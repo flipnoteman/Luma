@@ -1578,6 +1578,12 @@ pub(super) fn store_tiles(key: &FusedKey) -> Option<u32> {
     }
 }
 
+/// Whether `key` reads an element at a place relative to the one it computes (a shift or a view, not a take): the kernel needs the index
+/// of the first element of its piece (`base`) when the launch is not the whole array.
+pub(super) fn reads_relative(key: &FusedKey) -> bool {
+    key.instrs.iter().chain(key.subs.iter().flatten()).any(|instr| matches!(instr.op.kind, OpKind::Shift(kind) if !matches!(kind, ShiftKind::Take { .. } | ShiftKind::ParamTake { .. })))
+}
+
 /// The launch of one slab of a plain (not tiled) store kernel: the body of [`launch_store`]'s loop, which a schedule runs slab by slab.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn launch_store_slab<O: AsSeg, I: AsSeg>(
@@ -1590,6 +1596,14 @@ pub(super) fn launch_store_slab<O: AsSeg, I: AsSeg>(
     shifted: Option<&Shifted>,
     slab: SlabRange,
 ) -> Result<(), LumaError> {
+    let Some(first) = outputs.first() else { return Ok(()) };
+    // The plain kernel reads a shift or view at the index within its piece: a piece that is not the whole array needs the segmented variant
+    // (`base`). `plan_shifts` and the slab planner (`split::plan`) keep every other launch from getting here; this turns a mismatch between
+    // what they predict and what runs into an error, never into a wrong value.
+    if shifted.is_none() && (slab.a != 0 || slab.n != first.as_seg().len()) && reads_relative(key) {
+        debug_assert!(false, "a plain kernel with shifts or views ran over a piece of its array: {slab:?}");
+        return Err(LumaError::Gpu("a kernel with shifts or views was planned for one piece and ran over several".into()));
+    }
     let mut args = store_args_slab(key, outputs, inputs, scalars, shifted, slab)?;
     let groups = args.n.div_ceil(core.workgroup[0] * u32::from(key.coarsen.max(1)) * key.pack_factor());
     ctx.launch(core, fold_workgroups(ctx, groups)?, [args.n, 1, 1], &args.raw())?;
