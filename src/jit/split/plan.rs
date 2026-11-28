@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use super::slab::{self, Chosen, Env, Facts};
 use super::{Access, Open, Origin, Reach, SlabRange, Space, Step, StepKernel};
 use crate::context::Context;
-use crate::jit::launch::{store_tiles, GhostSlab};
+use crate::jit::launch::{reads_relative, store_tiles, GhostSlab};
 use crate::jit::structured::select::select_in;
 use crate::jit::structured::strategy::{Residencies, SplitClass, Strategy, Subject};
 use crate::profile::{Decision, DecisionSite};
@@ -315,7 +315,10 @@ fn finish_with_edges(ctx: &Context, open: &Open, steps: std::ops::Range<usize>) 
     let tiled = open.steps[steps.clone()].iter().any(|step| matches!(&step.kernel, StepKernel::Store { key, .. } if store_tiles(key).is_some()));
     let facts = facts(ctx, open, &steps, &candidates, tiled);
     let segment_slab = space.seg_len.min(space.len).max(1);
-    let by_segment = !stores_only || tiled || (facts.uniform && !resident(ctx, open, &steps, &candidates, segment_slab));
+    // A step on the plain kernel (no `base`) that reads through shifts or views runs only over a whole array: `plan_shifts` chose it because
+    // it predicted one piece, and a slab shorter than the array (the budget bound, the cost model) would read at the index within the slab.
+    let unbased = open.steps[steps.clone()].iter().any(|step| step.shifted.is_none() && matches!(&step.kernel, StepKernel::Store { key, .. } if reads_relative(key)));
+    let by_segment = !stores_only || tiled || unbased || (facts.uniform && !resident(ctx, open, &steps, &candidates, segment_slab));
     let (slab, choice) = if by_segment {
         (segment_slab, None)
     } else {

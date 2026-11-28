@@ -83,6 +83,7 @@ mod subgroup_divergence;
 mod sparse;
 mod spill;
 mod split;
+mod piece_base;
 mod split_slabs;
 mod strategies;
 mod threads;
