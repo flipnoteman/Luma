@@ -1139,3 +1139,57 @@ fn a_thread_that_ends_with_an_open_schedule_does_not_abort() {
     let x = crate::Array::<f32>::from_slice_on(&ctx, &[1.0; 8], 8).unwrap();
     assert_eq!((&x * 2.0).to_vec().unwrap(), vec![2.0f32; 8]);
 }
+
+/// Finding of the second end-of-wave 3 wgpu fuzz hang: a program of a split context whose deferred reduction keeps its operands (the step
+/// remembers its value, which holds arrays and nodes, each a handle of the context) left the thread's open schedule holding the context, as the
+/// handles the schedule is known to own did not add up to the context's. The thread kept the context (and on wgpu its device) until it ended:
+/// 64 of them used up the driver's devices.
+const DEFERRED_VALUE_SCHEDULE: fn() -> Program = || Program {
+    config: Config { split: true, chunk_bytes: Some(1024), ..Config::default_engine() },
+    math: true,
+    stmts: vec![
+        Input { dims: [24, 20, 1, 1], ty: Bool, seed: 9655956006084452020 },
+        Select { mask: 0, a: Const(0.0), b: Const(0.0), ty: U32 },
+        SumWhere { src: 1, mask: 0 },
+        Compare { lhs: 1, rhs: Var(2), op: NotEqual },
+        Assign { target: 3, path: vec![InjFlip { axis: 1 }], rhs: Var(0) },
+    ],
+};
+
+/// Many programs of the kinds that left schedules open, one after the other on one thread: only the last one's context may still be alive (it is
+/// let go when the thread opens another).
+#[test]
+fn contexts_of_finished_programs_are_released_when_the_thread_opens_the_next() {
+    let programs = [DEFERRED_VALUE_SCHEDULE(), FILE_LEAF_SCHEDULE()];
+    let before = super::contexts_alive();
+    for i in 0..40 {
+        let program = &programs[i % programs.len()];
+        let ctx = super::engine(&program.config).expect("a context opens");
+        if let Err(failure) = super::run_on(ctx, program, super::Filter::Off) {
+            panic!("{failure}\n{program:?}");
+        }
+        let alive = super::contexts_alive() - before;
+        assert!(alive <= 1, "after program {i}: {alive} contexts are alive");
+    }
+}
+
+/// A thread that ran a program and returned leaves no context behind, whatever its schedule held.
+#[test]
+fn a_thread_that_ran_a_program_leaves_no_context_behind() {
+    for program in [DEFERRED_VALUE_SCHEDULE(), FILE_LEAF_SCHEDULE()] {
+        let weak = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let ctx = super::engine(&program.config).expect("a context opens");
+                    let weak = ctx.downgrade();
+                    if let Err(failure) = super::run_on(ctx, &program, super::Filter::Off) {
+                        panic!("{failure}\n{program:?}");
+                    }
+                    weak
+                })
+                .join()
+                .unwrap()
+        });
+        assert!(weak.upgrade().is_none(), "the context outlived its thread: {program:?}");
+    }
+}

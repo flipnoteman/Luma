@@ -619,6 +619,20 @@ pub(crate) fn context_dropped(ctx: &Context) {
     }
 }
 
+/// Commits every schedule this thread has open, on any context: what a thread does before it opens another context. A schedule that
+/// arrays no longer ask for stays open until the thread ends, and it holds its context (and on a GPU its device, of which a driver
+/// gives a process about 64) as long as it does. Counting the handles of a context that are the schedule's own cannot find them all (the
+/// operands of a deferred value hold some), so the contexts a thread has finished with are let go when it moves on to the next. A commit
+/// is a trigger like any other: it runs the steps and changes no result.
+pub(crate) fn commit_all_here() {
+    let taken = OPEN.try_with(|all| std::mem::take(&mut all.borrow_mut().0)).unwrap_or_default();
+    for (_, schedule) in taken {
+        if let Err(error) = schedule.commit() {
+            log::warn!("luma: a deferred schedule failed when its thread opened another context: {error}");
+        }
+    }
+}
+
 /// Commits this thread's open schedule on `ctx`, if it has one.
 pub(crate) fn commit_here(ctx: &Context) -> Result<(), LumaError> {
     let taken = OPEN
