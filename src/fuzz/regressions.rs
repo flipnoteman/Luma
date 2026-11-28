@@ -1211,3 +1211,30 @@ fn a_store_with_views_over_an_input_of_shorter_segments_than_its_output_keeps_th
         ],
     });
 }
+
+/// Found by `split_io_failures` (cuda/wgpu under memory pressure in a parallel run; first read as a spill bug, but it is deterministic on the CPU with a small `chunk_bytes`, no fault and
+/// no pressure). A `Minimum` over a file leaf `F32` (segments of 256) and a view of a `Df32` array of 12 elements (one segment, whose length is 128 as it is for every `Df32` array) ran
+/// on a split context in slabs of 128, the shortest segment of an array the stage binds: the plain kernel, whose views of the second slab read at the index within the slab (element
+/// 128 wrong). `plan_shifts` counted only the inputs of several segments (and the pins and caps) when it predicted slabs shorter than the output's segment.
+#[test]
+fn a_store_with_views_over_a_one_segment_input_of_a_shorter_segment_than_its_output_runs_in_slabs_with_a_base() {
+    let program = Program {
+        config: Config { ..Config::default_engine() },
+        math: false,
+        stmts: vec![
+            Input { dims: [12, 1, 1, 1], ty: U32, seed: 0 },
+            Input { dims: [12, 1, 1, 1], ty: Df32, seed: 0 },
+            View { src: 1, view: Slice { axis: 0, lo: 6, hi: 9 } },
+            View { src: 2, view: Permute { perm: [2, 3, 0, 1] } },
+            Unary { src: 3, op: ToF32 },
+            Input { dims: [9, 6, 1, 1], ty: F32, seed: 6147161303255613092 },
+            Binary { lhs: Var(5), rhs: Var(4), op: Minimum },
+            Loop { kind: IterateAll, steps: 5, states: vec![0], body: vec![Reduce { src: 6, op: Sum }, Binary { lhs: Const(0.0), rhs: Var(0), op: Add }], next: vec![7] },
+        ],
+    };
+    for plan in [luma_io::FailPlan::default(), luma_io::FailPlan { read: Some((7, luma_io::Fault::Fail(std::io::ErrorKind::Other))), write: None }] {
+        if let Err(failure) = super::run_with_failure(&program, plan.clone()) {
+            panic!("{plan:?}: {failure}");
+        }
+    }
+}
