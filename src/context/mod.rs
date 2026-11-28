@@ -828,6 +828,7 @@ impl Context {
     fn open(options: ContextOptions, tune: impl FnOnce(&mut Tuning), removed: Caps) -> Result<Context> {
         // The contexts this thread has finished with give their devices back before it asks for another.
         crate::jit::split::commit_all_here();
+        crate::file::settle_writes();
         let backend = open_backend(options.backend, options.device)?;
         let info = backend.info();
         let limits = info.limits;
