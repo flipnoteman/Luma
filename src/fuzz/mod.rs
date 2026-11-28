@@ -1599,8 +1599,17 @@ fn drive<S: Strategy>(
     let result = runner.run(&strategy, |value| {
         body(value).map_err(TestCaseError::fail)?;
         // What the thread's next context would let go of first; nothing else may be keeping one.
-        crate::context::release_finished();
-        match contexts_alive() {
+        // A sweep of another thread may hold a store of this one's for a moment, so a context that is not gone yet is given a little time.
+        let mut alive = 1;
+        for _ in 0..50 {
+            crate::context::release_finished();
+            alive = contexts_alive();
+            if alive == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        match alive {
             0 => Ok(()),
             n => Err(TestCaseError::fail(format!("{n} context(s) of the case are still alive after it"))),
         }
