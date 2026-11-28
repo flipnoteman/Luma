@@ -208,7 +208,10 @@ impl Structured {
     /// Whether this reduction can be recorded together with `seed` (itself mergeable).
     #[inline(always)]
     pub(crate) fn partners_with(&self, seed: &Structured) -> bool {
-        self.thread == seed.thread
+        // A forced value is the common candidate of a long list (every earlier reduction of a loop that forces them one by one),
+        // so the one load that says no comes first.
+        self.is_unforced()
+            && self.thread == seed.thread
             && !self.in_recording
             && !self.forcing.load(Ordering::Relaxed)
             && self.comp().meta.ty == seed.comp().meta.ty
@@ -243,7 +246,7 @@ impl Structured {
     /// Whether this axis reduction can be recorded together with the axis reduction `seed` (itself mergeable): the same lines.
     #[inline(always)]
     pub(crate) fn axis_partners_with(&self, seed: &Structured) -> bool {
-        self.thread == seed.thread && !self.in_recording && !self.forcing.load(Ordering::Relaxed) && self.comp().meta.geom == seed.comp().meta.geom && self.axis_eligible()
+        self.is_unforced() && self.thread == seed.thread && !self.in_recording && !self.forcing.load(Ordering::Relaxed) && self.comp().meta.geom == seed.comp().meta.geom && self.axis_eligible()
     }
 
     /// Whether this reduction can be recorded together with `seed`, which is mergeable (of whichever kind it is).

@@ -156,8 +156,11 @@ impl JitState {
             if accs >= cap {
                 break;
             }
+            if std::ptr::eq(Arc::as_ptr(candidate), seed) || taken.contains(&Arc::as_ptr(candidate)) || !candidate.partner_of(seed) {
+                continue;
+            }
             let ops = candidate.ops().as_slice().len();
-            if std::ptr::eq(Arc::as_ptr(candidate), seed) || taken.contains(&Arc::as_ptr(candidate)) || accs + ops > cap || !candidate.partner_of(seed) {
+            if accs + ops > cap {
                 continue;
             }
             let candidate_inputs = candidate.epi().map_or(0, |epi| epi.inputs.len());
