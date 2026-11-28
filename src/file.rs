@@ -270,6 +270,8 @@ impl FileStore {
     pub(crate) fn drain_overlap(&self, offset: u64, len: u64) -> Result<()> {
         let jobs: Vec<Arc<WriteJob>> = lock(&self.pending).iter().filter(|job| !job.is_done() && job.overlaps(offset, len)).cloned().collect();
         if jobs.is_empty() {
+            // Finished jobs stay listed until here or the next write (each holds its store and the store its jobs).
+            lock(&self.pending).retain(|job| !job.is_done());
             return Ok(());
         }
         // The readbacks first: every write is under way before the first is waited for.
