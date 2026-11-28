@@ -52,11 +52,11 @@ pub(crate) use seg::{AsSeg, Held, SegMeta, SegRef, SlabRange};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SplitMode {
     /// Kernel-major launches at the call, as in 0.5.2.
-    #[default]
     Off,
     /// Schedules with slabs equal to segments.
     Segment,
     /// Whatever the planner picks (the same as `Segment` until slabs shrink below segments).
+    #[default]
     Auto,
 }
 
