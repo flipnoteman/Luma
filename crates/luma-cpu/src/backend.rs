@@ -336,22 +336,18 @@ fn compile_native(
 
 /// The kernel behind `kernel`, waiting for its compilation: a compile error is reported as is.
 fn native(kernel: &CompiledKernel) -> Result<CpuKernel<'_>, BackendError> {
-    match kernel.raw.resolve::<CompiledCpuKernel>() {
-        Ok(compiled) => return Ok(CpuKernel::Compiled(compiled)),
-        Err(BackendError::Unsupported(_)) => {}
-        Err(error) => return Err(error),
+    // One wait: a launch of a native product used to wait four times and build (and drop) a message per failed type.
+    let any = kernel.raw.resolve_any()?;
+    if let Some(compiled) = any.downcast_ref::<CompiledCpuKernel>() {
+        return Ok(CpuKernel::Compiled(compiled));
     }
-    if let Some(solve) = kernel.raw.downcast_ref::<NativeLineSolve>() {
+    if let Some(solve) = any.downcast_ref::<NativeLineSolve>() {
         return Ok(CpuKernel::LineSolve(solve));
     }
-    if let Some(product) = kernel.raw.downcast_ref::<NativeBatchedMatmul>() {
+    if let Some(product) = any.downcast_ref::<NativeBatchedMatmul>() {
         return Ok(CpuKernel::BatchedMatmul(product));
     }
-    kernel
-        .raw
-        .downcast_ref::<NativeMatmul>()
-        .map(CpuKernel::Matmul)
-        .ok_or_else(|| BackendError::Unsupported("the kernel belongs to another backend".into()))
+    any.downcast_ref::<NativeMatmul>().map(CpuKernel::Matmul).ok_or_else(|| BackendError::Unsupported("the kernel belongs to another backend".into()))
 }
 
 fn invalid(what: &str) -> BackendError {
