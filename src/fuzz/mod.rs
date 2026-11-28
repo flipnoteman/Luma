@@ -1598,9 +1598,10 @@ fn drive<S: Strategy>(
     let mut runner = TestRunner::new(config(file));
     let result = runner.run(&strategy, |value| {
         body(value).map_err(TestCaseError::fail)?;
-        // The last context of a case may wait for the thread's next one (see `split::commit_all_here`); an earlier one may not.
+        // What the thread's next context would let go of first; nothing else may be keeping one.
+        crate::context::release_finished();
         match contexts_alive() {
-            0 | 1 => Ok(()),
+            0 => Ok(()),
             n => Err(TestCaseError::fail(format!("{n} context(s) of the case are still alive after it"))),
         }
     });

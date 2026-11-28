@@ -178,6 +178,13 @@ pub struct Context {
     inner: Arc<Inner>,
 }
 
+/// What a thread does before it opens a context: lets go of the contexts it has finished with, so that their devices are back before it asks
+/// for another (see `split::commit_all_here` and `file::settle_writes`).
+pub(crate) fn release_finished() {
+    crate::jit::split::commit_all_here();
+    crate::file::settle_writes();
+}
+
 impl Drop for Context {
     fn drop(&mut self) {
         // A schedule this thread left open holds handles of its own (and its segments do): when they are all that keeps the context
@@ -826,9 +833,7 @@ impl Context {
     }
 
     fn open(options: ContextOptions, tune: impl FnOnce(&mut Tuning), removed: Caps) -> Result<Context> {
-        // The contexts this thread has finished with give their devices back before it asks for another.
-        crate::jit::split::commit_all_here();
-        crate::file::settle_writes();
+        release_finished();
         let backend = open_backend(options.backend, options.device)?;
         let info = backend.info();
         let limits = info.limits;
