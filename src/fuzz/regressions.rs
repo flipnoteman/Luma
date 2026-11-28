@@ -1219,7 +1219,7 @@ fn a_store_with_views_over_an_input_of_shorter_segments_than_its_output_keeps_th
 #[test]
 fn a_store_with_views_over_a_one_segment_input_of_a_shorter_segment_than_its_output_runs_in_slabs_with_a_base() {
     let program = Program {
-        config: Config { ..Config::default_engine() },
+        config: Config::default_engine(),
         math: false,
         stmts: vec![
             Input { dims: [12, 1, 1, 1], ty: U32, seed: 0 },
@@ -1233,7 +1233,7 @@ fn a_store_with_views_over_a_one_segment_input_of_a_shorter_segment_than_its_out
         ],
     };
     for plan in [luma_io::FailPlan::default(), luma_io::FailPlan { read: Some((7, luma_io::Fault::Fail(std::io::ErrorKind::Other))), write: None }] {
-        if let Err(failure) = super::run_with_failure(&program, plan.clone()) {
+        if let Err(failure) = super::run_with_failure(&program, plan) {
             panic!("{plan:?}: {failure}");
         }
     }
