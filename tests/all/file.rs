@@ -362,6 +362,28 @@ fn a_dirty_segment_is_written_back_on_eviction_and_on_drop() {
     assert_eq!(std::fs::read(file.path()).unwrap(), bytes_of(&data));
 }
 
+/// The last handle of a context goes right after the array's: the write-backs of its dirty segments (started by the drop, on the readback
+/// lane) finish before the buffers they read are freed, and nothing is lost. Run under compute-sanitizer memcheck in the gate.
+#[test]
+fn dropping_the_last_context_with_dirty_segments_and_write_backs_pending_loses_nothing() {
+    for flush_first in [false, true] {
+        let ctx = small();
+        let len = 1 << 14;
+        let data = values(len, 21);
+        let file = temp_file("drop-ctx");
+        let mut array = Array::<f32>::create_on(&ctx, file.path(), len, FileOptions::raw()).unwrap();
+        array.write(&data).unwrap();
+        if flush_first {
+            let _ = array.flush();
+            array += 1.0f32;
+        }
+        drop(array);
+        drop(ctx);
+        let want: Vec<f32> = if flush_first { data.iter().map(|v| v + 1.0).collect() } else { data };
+        assert_eq!(std::fs::read(file.path()).unwrap(), bytes_of(&want));
+    }
+}
+
 #[test]
 fn assign_and_compound_assignment_work_on_a_writable_file_array() {
     let ctx = small();

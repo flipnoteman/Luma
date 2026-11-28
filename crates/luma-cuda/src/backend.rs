@@ -179,6 +179,9 @@ struct CudaBuffer {
     /// The stream the block was allocated on (and is freed on) when it comes from the pool;
     /// `None` for a `cuMemAlloc` block.
     ordered: Option<Ordered>,
+    /// The last copy of the readback lane that read the block: a pool block's free (queued on the compute stream) waits for it, so that
+    /// the free never runs under a copy the other lane has not finished, whatever the host did meanwhile.
+    last_reader: Mutex<Option<Arc<CudaEvent>>>,
 }
 
 impl NativeBuffer for CudaBuffer {}
@@ -189,8 +192,13 @@ impl Drop for CudaBuffer {
             // Luma drops a buffer only once no recorded work needs it, so ordering the free
             // after the stream's pending work is enough and the host never waits for it.
             let _ = match &self.ordered {
-                // SAFETY: allocated from the pool on this stream and freed once.
-                Some(ordered) => unsafe { sys::cuMemFreeAsync(self.dptr, ordered.stream.cu_stream()) }.result(),
+                Some(ordered) => {
+                    if let Some(event) = self.last_reader.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+                        let _ = ordered.stream.wait(&event);
+                    }
+                    // SAFETY: allocated from the pool on this stream and freed once.
+                    unsafe { sys::cuMemFreeAsync(self.dptr, ordered.stream.cu_stream()) }.result()
+                }
                 // SAFETY: allocated by `cuMemAlloc` and freed once; the driver orders the free
                 // after work still using it, and unfinished work is anyway kept alive by its batch.
                 None => unsafe { result::free_sync(self.dptr) },
@@ -1040,7 +1048,7 @@ impl CudaBackend {
         // frees itself on the same stream.
         let allocated = unsafe { sys::cuMemAllocFromPoolAsync(&mut dptr, bytes.max(MIN_BUFFER) as usize, pool.pool, self.stream.cu_stream()) }.result();
         match allocated {
-            Ok(()) => Ok(CudaBuffer { dptr, ctx: Arc::clone(&self.shared.ctx), ordered: Some(Ordered { stream: Arc::clone(&self.stream), _pool: Arc::clone(pool) }) }),
+            Ok(()) => Ok(CudaBuffer { dptr, ctx: Arc::clone(&self.shared.ctx), ordered: Some(Ordered { stream: Arc::clone(&self.stream), _pool: Arc::clone(pool) }), last_reader: Mutex::new(None) }),
             Err(e) if is_out_of_memory(&e) => Err(BackendError::OutOfMemory { requested: bytes }),
             Err(e) => Err(gpu(e)),
         }
@@ -1052,7 +1060,7 @@ impl CudaBackend {
         self.bind()?;
         // SAFETY: plain allocation; the block frees itself.
         match unsafe { result::malloc_sync(bytes.max(MIN_BUFFER) as usize) } {
-            Ok(dptr) => Ok(CudaBuffer { dptr, ctx: Arc::clone(&self.shared.ctx), ordered: None }),
+            Ok(dptr) => Ok(CudaBuffer { dptr, ctx: Arc::clone(&self.shared.ctx), ordered: None, last_reader: Mutex::new(None) }),
             Err(e) if is_out_of_memory(&e) => Err(BackendError::OutOfMemory { requested: bytes }),
             Err(e) => Err(gpu(e)),
         }
@@ -1958,7 +1966,12 @@ impl Backend for CudaBackend {
             result::memcpy_dtoh_async(host, sptr, self.readback.cu_stream())
         }
         .map_err(gpu)?;
-        self.lane_ticket(native, &self.readback)
+        let ticket = self.lane_ticket(native, &self.readback)?;
+        // The block's free waits for this copy (on the GPU, not on the host).
+        if let Some(block) = src.downcast_ref::<CudaBuffer>() {
+            *lock(&block.last_reader) = lock(&native.last).clone();
+        }
+        Ok(ticket)
     }
 
     fn transfer_in(&self, stage: &Stage, dst: &Buffer, dst_offset: u64, bytes: u64, after: &[Ticket]) -> Result<Ticket, BackendError> {

@@ -76,6 +76,8 @@ fn merged_on_device(ctx: &Context, ops: &[ReduceOp], states: &[f32], count: usiz
     ctx.upload(&input, bytemuck::cast_slice(states)).unwrap();
     // Two slots per op of a pretend carry, the result in the second: the stride and slot reach the output index.
     let out = ctx.alloc_buffer((ops.len() * 2 * 4) as u64, STORAGE_USAGE).unwrap();
+    // The kernel writes only the second slot of each pair; the first is read back too, so it starts as zeros (not as whatever the block held).
+    ctx.upload(&out, &vec![0u8; ops.len() * 2 * 4]).unwrap();
     let words = [count as u32, 2, 1];
     ctx.launch(
         &core,
