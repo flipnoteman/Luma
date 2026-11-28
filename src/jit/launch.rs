@@ -654,9 +654,11 @@ fn plan_shifts(
     // the segmented variant passes, even for arrays that fit one segment (they run as slabs when an input is streamed, see
     // `split::deferred`).
     let below = ctx.split_mode() == split::SplitMode::Auto && !ctx.recording_here() && {
-        let seg = inputs.iter().filter(|input| input.segments() > 1).map(|input| input.segment_len()).fold(c, usize::min);
+        // The schedule bounds a slab by the segment of every array it binds (`split::plan`, `seg_min`), also one of a single segment that is
+        // shorter than the output's (an array of a wider element size).
+        let seg = inputs.iter().map(|input| input.segment_len()).fold(c, usize::min);
         let stride = inputs.iter().map(|input| input.layout().stride() as u64).fold(layout, u64::max);
-        split::below_segment(ctx, seg, stride)
+        seg < c || split::below_segment(ctx, seg, stride)
     };
     // The launch runs slabs exactly when `split::deferred` defers it; an output of one segment does so only for a streamed input.
     let runs_slabs = key.tail == Tail::Store && !ctx.check_finite() && inputs.iter().any(|input| input.is_streamed());
