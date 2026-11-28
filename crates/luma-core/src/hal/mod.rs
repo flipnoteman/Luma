@@ -964,6 +964,14 @@ impl RawKernel {
             Err(error) => Err(error.clone()),
         }
     }
+    /// The backend's kernel as `Any`, once compiled: one wait, and the caller tries its kernel types
+    /// in turn (a failed [`resolve`](Self::resolve) per type waits and builds an error each time).
+    pub fn resolve_any(&self) -> Result<&dyn Any, BackendError> {
+        match self.native.wait() {
+            Ok(native) => Ok(&**native as &dyn Any),
+            Err(error) => Err(error.clone()),
+        }
+    }
     /// The backend's kernel, if it compiled and is a `T`. Waits for the compilation.
     pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {
         self.resolve().ok()
