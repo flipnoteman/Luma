@@ -374,6 +374,17 @@ pub(crate) fn read_only(storage: &Storage) -> LumaError {
 }
 
 /// The in-process view of which extents of which files are open.
+/// Waits for the write-backs under way of every open file, so that the stores that nothing else holds let go of their jobs. A job and the
+/// store it writes hold one another until the job is done and dropped from the store's list, which only a later write or a drain of the
+/// store does: a context whose last array is gone would stay alive, with its device, for a write-back nobody looks at any more. A failed
+/// write is recorded at its file, where the next flush reports it.
+pub(crate) fn settle_writes() {
+    let stores: Vec<Arc<FileStore>> = lock(&REGISTRY).values().flatten().filter_map(Weak::upgrade).collect();
+    for store in stores {
+        let _ = store.drain();
+    }
+}
+
 static REGISTRY: LazyLock<Mutex<FxMap<FileKey, Vec<Weak<FileStore>>>>> = LazyLock::new(|| Mutex::new(FxMap::default()));
 
 /// File systems that gave up on locks (warned once each).
