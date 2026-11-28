@@ -310,7 +310,8 @@ pub struct ContextOptions {
     #[doc(hidden)]
     pub strategy: Option<&'static str>,
     /// Defers kernels over arrays of several segments into schedules that run segment by segment (`LUMA_SPLIT` = `off` | `segment` |
-    /// `auto`). Results are bit-identical to kernel-major launches. Removed before 0.6.0.
+    /// `auto`, the default). Results are bit-identical to kernel-major launches, except that float reductions over arrays of several segments
+    /// combine canonical blocks (see the CHANGELOG). Removed before 0.6.0.
     #[doc(hidden)]
     pub split: SplitMode,
     /// Pins the bytes of the slabs of schedules (`LUMA_SLAB_BYTES`): the slab length is `slab_bytes / (widest element)` rounded down to a
@@ -348,7 +349,7 @@ impl Default for ContextOptions {
             tf32_matmul: true,
             df_fma: None,
             strategy: None,
-            split: SplitMode::Off,
+            split: SplitMode::default(),
             slab_bytes: None,
         }
     }
