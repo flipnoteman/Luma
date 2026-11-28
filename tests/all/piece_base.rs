@@ -33,7 +33,7 @@ fn programs(ctx: &Context, n: usize) -> Vec<Vec<u32>> {
 fn check(name: &str, options: ContextOptions) {
     for n in [300, 900, 1500, 5 * 1024 + 17] {
         let want = programs(&whole(), n);
-        assert_eq!(programs(&cut(options.clone()), n), want, "{name}, {n} elements");
+        assert_eq!(programs(&cut(options), n), want, "{name}, {n} elements");
     }
 }
 
