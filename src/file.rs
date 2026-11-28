@@ -260,11 +260,13 @@ impl FileStore {
             pending.retain(|job| !job.is_done());
             pending.push(job);
         }
-        let mut writing = lock(&WRITING);
-        if !writing.iter().any(|known| std::ptr::eq(known.as_ptr(), Arc::as_ptr(self))) {
-            writing.retain(|known| known.strong_count() > 0);
-            writing.push(Arc::downgrade(self));
-        }
+        let _ = WRITING.try_with(|writing| {
+            let mut writing = writing.borrow_mut();
+            if !writing.iter().any(|known| std::ptr::eq(known.as_ptr(), Arc::as_ptr(self))) {
+                writing.retain(|known| known.strong_count() > 0);
+                writing.push(Arc::downgrade(self));
+            }
+        });
     }
 
     /// Whether a write-back of bytes of `[offset, offset + len)` is under way.
@@ -382,21 +384,24 @@ pub(crate) fn read_only(storage: &Storage) -> LumaError {
     }
 }
 
-/// The in-process view of which extents of which files are open.
-/// The stores that have had a write-back under way since the last [`settle_writes`] found them done.
-static WRITING: Mutex<Vec<Weak<FileStore>>> = Mutex::new(Vec::new());
+thread_local! {
+    /// The stores this thread started write-backs of since [`settle_writes`] last found them done.
+    static WRITING: std::cell::RefCell<Vec<Weak<FileStore>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
-/// Waits for the write-backs under way of every file, so that the stores that nothing else holds let go of their jobs. A job and the store it
-/// writes hold one another until the job is done and dropped from the store's list, which only a later write or a drain of the store does: a
-/// context whose last array is gone would stay alive, with its device, for a write-back nobody looks at any more. A failed write is recorded
-/// at its file, where the next flush reports it.
+/// Waits for the write-backs this thread started (on any file), so that the stores that nothing else holds let go of their jobs. A job and
+/// the store it writes hold one another until the job is done and dropped from the store's list, which only a later write or a drain of the
+/// store does: a context whose last array is gone would stay alive, with its device, for a write-back nobody looks at any more. A failed
+/// write is recorded at its file, where the next flush reports it. Only the thread's own: a thread does not finish the writes of another
+/// one's files (their errors and their timing are theirs).
 pub(crate) fn settle_writes() {
-    let stores: Vec<Arc<FileStore>> = std::mem::take(&mut *lock(&WRITING)).iter().filter_map(Weak::upgrade).collect();
+    let stores: Vec<Arc<FileStore>> = WRITING.try_with(|writing| std::mem::take(&mut *writing.borrow_mut())).unwrap_or_default().iter().filter_map(Weak::upgrade).collect();
     for store in stores {
         let _ = store.drain();
     }
 }
 
+/// The in-process view of which extents of which files are open.
 static REGISTRY: LazyLock<Mutex<FxMap<FileKey, Vec<Weak<FileStore>>>>> = LazyLock::new(|| Mutex::new(FxMap::default()));
 
 /// File systems that gave up on locks (warned once each).
