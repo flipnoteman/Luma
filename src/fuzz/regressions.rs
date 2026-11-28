@@ -1088,3 +1088,54 @@ fn a_df32_select_read_through_a_shift_beside_a_one_segment_array_is_exact_with_c
         ],
     });
 }
+
+/// Finding of `fuzz::split_io_failures` seed 29 (no fault is needed, only small chunks): a gather (`take`) of a lazy expression over an array in two
+/// segments of another element size (an `f32` expression over a `Df32` concat) was a plain launch of the one segment of the output: the sub-program
+/// that the gather evaluates read the second segment of the input as zeros. It is now refused as a lazy expression read through a view on arrays
+/// split over several buffers (a documented limit), like the same gather of the array itself.
+#[test]
+fn a_gather_of_an_expression_over_an_array_in_two_segments_does_not_read_zeros() {
+    check(Program {
+        config: Config { max_nodes: 2, chunk_bytes: Some(1024), ..Config::default_engine() },
+        math: false,
+        stmts: vec![
+            Input { dims: [7, 5, 1, 1], ty: Df32, seed: 1330138486669312 },
+            Range { dims: [7, 5, 1, 1], axis: 0, ty: U32 },
+            View { src: 0, view: Concat { axis: 1, others: vec![0, 0, 0] } },
+            Reduce { src: 1, op: Sum },
+            Unary { src: 2, op: ToF32 },
+            View { src: 4, view: Take { idx: 3 } },
+            Fetch { var: 5 },
+        ],
+    });
+}
+
+/// Findings of `fuzz::programs` seeds 3 and 19: a thread that ended with a schedule open committed it from its thread-local destructor, where the CPU
+/// backend's thread-local state was already gone: the process aborted ("cannot access a Thread Local Storage value during or after destruction").
+#[test]
+fn a_thread_that_ends_with_an_open_schedule_does_not_abort() {
+    let program = Program {
+        config: Config { split: true, file_leaves: true, ..Config::default_engine() },
+        math: false,
+        stmts: vec![
+            Input { dims: [1200, 1, 1, 1], ty: F32, seed: 5 },
+            Binary { lhs: Var(0), rhs: Const(2.0), op: Mul },
+            Reduce { src: 1, op: Sum },
+            Binary { lhs: Var(1), rhs: Var(1), op: Add },
+        ],
+    };
+    let ctx = super::engine(&program.config).expect("a context opens");
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut machine = super::Machine::new(ctx.clone(), program.math, true);
+            let created = super::created_counts(&program);
+            // No variable is read: what the statements deferred is still open when the thread ends (its arrays go with the machine).
+            for (k, stmt) in program.stmts.iter().enumerate() {
+                let _ = machine.step(stmt, "statement", Some(created[k]));
+            }
+        });
+    });
+    // The context outlives the thread, which left its work uncommitted: it still computes.
+    let x = crate::Array::<f32>::from_slice_on(&ctx, &[1.0; 8], 8).unwrap();
+    assert_eq!((&x * 2.0).to_vec().unwrap(), vec![2.0f32; 8]);
+}

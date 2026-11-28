@@ -641,7 +641,12 @@ fn plan_shifts(
     let split = inputs.iter().any(|input| input.segments() > 1)
         && key.instrs.iter().chain(key.subs.iter().flatten()).any(|instr| {
             matches!(instr.op.kind, OpKind::Shift(_))
-                && matches!(instr.args[0], Ref::Input(k) if input_at(key, inputs, k as usize).is_some_and(|input| input.segments() > 1))
+                && (matches!(instr.args[0], Ref::Input(k) if input_at(key, inputs, k as usize).is_some_and(|input| input.segments() > 1))
+                    // A sub-program is evaluated at the element the shift reads, which may be in any segment of what it reads.
+                    || matches!(instr.args[0], Ref::Sub(_))
+                        && key.subs.iter().flatten().any(|sub| {
+                            sub.args.iter().any(|arg| matches!(arg, Ref::Input(k) if input_at(key, inputs, *k as usize).is_some_and(|input| input.segments() > 1)))
+                        }))
         });
     // Under a recording nothing runs slabs (see `split::deferred`), and a ghost fill copies buffers the recording replays swapped:
     // the recorded launches keep the slots.

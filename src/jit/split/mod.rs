@@ -337,15 +337,17 @@ thread_local! {
     static OPEN: RefCell<OpenSchedules> = const { RefCell::new(OpenSchedules(Vec::new())) };
 }
 
-/// The open schedules of a thread. A thread that ends commits them (and logs a failure), as dropping a context does for pending work.
+/// The open schedules of a thread. A thread that ends only lets go of them: its destructor runs while the thread-local state of the
+/// backends (the CPU executor's) is being torn down, so it must not run work. A schedule that arrays still refer to commits when
+/// someone reads them (the buffers' readers hold it); one nobody can ask for is dropped, and a dropped context commits its own at
+/// [`context_dropped`] before that.
 struct OpenSchedules(Vec<(u64, Arc<Schedule>)>);
 
-impl Drop for OpenSchedules {
+impl Drop for Schedule {
     fn drop(&mut self) {
-        for (_, schedule) in self.0.drain(..) {
-            if let Err(error) = schedule.commit() {
-                log::warn!("luma: a deferred schedule failed when its thread ended: {error}");
-            }
+        // Dropped without a commit (the thread ended with it open and no array was left to ask for it).
+        if matches!(self.phase.get_mut().map(|phase| matches!(phase, Phase::Open)), Ok(true)) {
+            self.ctx.schedule_closed();
         }
     }
 }
