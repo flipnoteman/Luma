@@ -660,7 +660,11 @@ fn plan_shifts(
     };
     // The launch runs slabs exactly when `split::deferred` defers it; an output of one segment does so only for a streamed input.
     let runs_slabs = key.tail == Tail::Store && !ctx.check_finite() && inputs.iter().any(|input| input.is_streamed());
-    if len <= c && !split && !(below && runs_slabs && key.instrs.iter().any(|instr| matches!(instr.op.kind, OpKind::Shift(_)))) {
+    // The launch runs in pieces of the shortest segment among its outputs and the inputs split over several segments (see `piece_len`): an input
+    // of a wider element size than the outputs has shorter segments, and a program with shifts or views needs `base` in every piece after the first.
+    let piece = inputs.iter().filter(|input| input.segments() > 1).map(|input| input.segment_len()).fold(c, usize::min);
+    let pieces = len > piece && key.tail == Tail::Store && key.instrs.iter().any(|instr| matches!(instr.op.kind, OpKind::Shift(_)));
+    if len <= c && !split && !pieces && !(below && runs_slabs && key.instrs.iter().any(|instr| matches!(instr.op.kind, OpKind::Shift(_)))) {
         return Ok(None);
     }
     if !key.subs.is_empty() {
