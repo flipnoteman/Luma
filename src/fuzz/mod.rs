@@ -1280,6 +1280,21 @@ impl Arr {
 
 // -- Programs --
 
+thread_local! {
+    /// The contexts this thread opened for programs that may still be alive (weak, so that they do not keep any).
+    static OPENED: std::cell::RefCell<Vec<crate::context::WeakContext>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// How many of the contexts this thread opened for programs are still alive. A program's context is gone once the program is: one that
+/// stays keeps its device (on wgpu the driver has about 64) until its thread ends.
+pub(crate) fn contexts_alive() -> usize {
+    OPENED.with(|opened| {
+        let mut opened = opened.borrow_mut();
+        opened.retain(|weak| weak.upgrade().is_some());
+        opened.len()
+    })
+}
+
 /// The context of a program under its configuration; `None` if the device refuses it.
 fn engine(config: &Config) -> Option<Context> {
     engine_mode(config, config.split.then_some(crate::SplitMode::Auto))
@@ -1310,6 +1325,7 @@ fn engine_mode(config: &Config, mode: Option<crate::SplitMode>) -> Option<Contex
         options = options.split(crate::SplitMode::Auto).slab_bytes(Some(bytes));
     }
     let ctx = Context::with_options(options).ok()?;
+    OPENED.with(|opened| opened.borrow_mut().push(ctx.downgrade()));
     if config.memory_budget.is_some() {
         // The arrays are too small for recomputing to beat a transfer: evict by lineage whenever it is allowed.
         ctx.pager().force_lineage();
@@ -1580,7 +1596,14 @@ fn drive<S: Strategy>(
     body: impl Fn(S::Value) -> Result<(), String>,
 ) {
     let mut runner = TestRunner::new(config(file));
-    let result = runner.run(&strategy, |value| body(value).map_err(TestCaseError::fail));
+    let result = runner.run(&strategy, |value| {
+        body(value).map_err(TestCaseError::fail)?;
+        // The last context of a case may wait for the thread's next one (see `split::commit_all_here`); an earlier one may not.
+        match contexts_alive() {
+            0 | 1 => Ok(()),
+            n => Err(TestCaseError::fail(format!("{n} context(s) of the case are still alive after it"))),
+        }
+    });
     eprintln!(
         "fuzz: {} cases, {} programs ended early and {} statements were skipped on documented limits, known failures: {:?}",
         cases(),
