@@ -1636,7 +1636,8 @@ fn native_sides(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>) -> Outcome<([
             (Some(Src::Node(node)), _) if node.is_pending() => array.context().jit().request(node),
             (Some(_), _) => {}
             (None, Some(node)) => array.context().jit().request(node),
-            (None, None) => drop(array.ready()?),
+            // A stored operand reports its own failure here (poisoned, or a value that fails to force); it is pinned below.
+            (None, None) => drop(array.storage()?),
         }
     }
     if !ctx.same_as(rhs.context()) {
