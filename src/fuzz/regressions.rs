@@ -1193,3 +1193,21 @@ fn a_thread_that_ran_a_program_leaves_no_context_behind() {
         assert!(weak.upgrade().is_none(), "the context outlived its thread: {program:?}");
     }
 }
+
+/// Found by `split_io_failures` (seed 28, cuda, no fault needed; first read as intermittent): with `chunk_bytes` set, a `Compare` of two `Df32` views of a small array gave a `Bool` output of
+/// one segment, and the view of the `Df32` operand materialized to 168 elements, two segments of 128. The launch ran in pieces of the operand's segment, but the plan took the output's
+/// segment (all of the array): the kernel was not the segmented one, and the views of the second piece read at the index within the piece (element 131 wrong). `plan_shifts` counts the
+/// segments of the inputs, too.
+#[test]
+fn a_store_with_views_over_an_input_of_shorter_segments_than_its_output_keeps_the_base_of_every_piece() {
+    check(Program {
+        config: Config { max_nodes: 2, chunk_bytes: Some(1024), ..Config::default_engine() },
+        math: false,
+        stmts: vec![
+            Input { dims: [12, 1, 1, 1], ty: Df32, seed: 0 },
+            View { src: 0, view: Pad { widths: vec![(0, 2)], mode: Wrap } },
+            View { src: 0, view: Transpose },
+            Compare { lhs: 1, rhs: Var(2), op: Le },
+        ],
+    });
+}
