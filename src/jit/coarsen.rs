@@ -63,7 +63,7 @@ pub(super) fn plan(ctx: &Context, key: &FusedKey, single_buffers: bool, len: usi
 /// The groups of 4 elements per invocation of the vector variant of the launch, if it runs one.
 fn vector_plan(ctx: &Context, key: &FusedKey, single_buffers: bool, len: usize) -> Option<u8> {
     let tuning = ctx.tuning();
-    if tuning.vector == VectorMode::Off || !single_buffers || len % 4 != 0 || len > (1 << 30) || !vectorizable(key) {
+    if tuning.vector == VectorMode::Off || !single_buffers || !len.is_multiple_of(4) || len > (1 << 30) || !vectorizable(key) {
         return None;
     }
     // A 16-byte access needs a 16-byte aligned binding (see `Backend::storage_offset_align`).
