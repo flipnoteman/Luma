@@ -64,6 +64,11 @@ pub(crate) struct ContractionRun {
     /// Whether the strategy that runs this product applies an epilogue in its kernel (decided at the first absorption, then inherited by
     /// the values derived from it).
     in_kernel: OnceLock<bool>,
+    /// The value as an expression (W4): the plain product, or the value this one was derived from, with the absorbed steps applied
+    /// as elementwise nodes, made when a consumer that fuses reads it (an elementwise or reduction expression, a shader product's
+    /// operand). That consumer would have fused the steps into its own kernel: reading this value's buffer instead loses that. Once
+    /// made, forcing the value itself runs this expression, so the product is computed once.
+    chain: OnceLock<Option<Arc<Node>>>,
 }
 
 /// What an elementwise consumer of a lazy product added to it: the program the product's strategy applies to each output element
@@ -252,7 +257,7 @@ impl Structured {
             ContractionKind::Matmul { attrs, .. } => ("matmul", OpTag::Matmul { tf32: attrs.tf32.request() }),
             ContractionKind::Batched { .. } => ("matmul_batched", OpTag::MatmulBatched),
         };
-        let run = ContractionRun { operands: Mutex::new(Some([lhs.held_clone(), rhs.held_clone()])), kind, slot, inherited: OnceLock::new(), leaf_id: AtomicU64::new(0), depth, epilogue: None, absorbed_from: AtomicBool::new(false), in_kernel: OnceLock::new() };
+        let run = ContractionRun { operands: Mutex::new(Some([lhs.held_clone(), rhs.held_clone()])), kind, slot, inherited: OnceLock::new(), leaf_id: AtomicU64::new(0), depth, epilogue: None, absorbed_from: AtomicBool::new(false), in_kernel: OnceLock::new(), chain: OnceLock::new() };
         debug_assert!(run.form(lhs, rhs, location).is_none_or(|form| form.validate().is_ok()), "the form of an API product is well formed");
         let comp = Comp { form: Mutex::new(None), meta: Meta { ty: ElemTy::F32, len, tag, geom: None, launch: Launch::AtForce }, run: RunState::Contraction(Box::new(run)) };
         let value = Arc::new(Structured::new(Family::Comprehension(comp), false, name, location));
@@ -377,7 +382,7 @@ impl Structured {
                 attrs.hash(hasher);
                 lhs.shape().dims().hash(hasher);
                 rhs.shape().dims().hash(hasher);
-                let mut sources = SmallVec::from_buf([lhs.src().ok()?, rhs.src().ok()?]);
+                let mut sources = SmallVec::from_buf([lhs.src_leaf().ok()?, rhs.src_leaf().ok()?]);
                 // An absorbed epilogue: its structure, and what it reads (the arrays, as they are read, and the scalars, as classes).
                 if let Some(absorbed) = &run.epilogue {
                     // A value derived from one that is alive is computed with it (one product for both): not a plan of its own.
@@ -393,7 +398,7 @@ impl Structured {
                         }
                         input.map.hash(hasher);
                         array.shape().dims().hash(hasher);
-                        sources.push(array.src().ok()?);
+                        sources.push(array.src_leaf().ok()?);
                     }
                     // The passes of the epilogue are made when the value is forced, and the simplifier reads the values of their scalars then
                     // (`x * 1`, `x + 0`, `powf(x, 2)`, constants that fold): the values it reads are part of the key, and the others are classes.
@@ -422,10 +427,10 @@ impl Structured {
             RunState::Contraction(run) => {
                 let operands = lock(&run.operands);
                 let [lhs, rhs] = operands.as_ref()?;
-                let mut sources = SmallVec::from_buf([lhs.src().ok()?, rhs.src().ok()?]);
+                let mut sources = SmallVec::from_buf([lhs.src_leaf().ok()?, rhs.src_leaf().ok()?]);
                 if let Some(absorbed) = &run.epilogue {
                     for array in &absorbed.arrays {
-                        sources.push(array.src().ok()?);
+                        sources.push(array.src_leaf().ok()?);
                     }
                 }
                 Some(sources)
@@ -465,7 +470,7 @@ impl ContractionRun {
                 }
                 let word = |extent: usize| u32::try_from(extent).ok();
                 let dims = [word(geom.k)?, word(geom.m)?, word(geom.n)?, word(geom.batch())?];
-                Some(Comprehension::contract_batched(lhs.src().ok()?, rhs.src().ok()?, dims, geom.lhs_batched, geom.rhs_batched))
+                Some(Comprehension::contract_batched(lhs.src_leaf().ok()?, rhs.src_leaf().ok()?, dims, geom.lhs_batched, geom.rhs_batched))
             }
         }
     }
@@ -492,7 +497,7 @@ impl ContractionView<'_> {
             return None;
         }
         let geom = self.check().ok()?;
-        Some(Comprehension::contract(self.lhs.src().ok()?, self.rhs.src().ok()?, geom, self.attrs))
+        Some(Comprehension::contract(self.lhs.src_leaf().ok()?, self.rhs.src_leaf().ok()?, geom, self.attrs))
     }
 
     /// The errors a launch would give that depend on buffer sizes: an operand that is evaluated in several buffers, a result that needs
@@ -515,6 +520,13 @@ impl Structured {
     /// whole program, and one that does not take it returns the plain product, over which the program runs as one elementwise pass (bit
     /// for bit what the consumers would have computed). Pending products that share the left operand go along if a strategy takes them.
     fn run_product(&self, ctx: &Context, [lhs, rhs]: [&Array<f32>; 2], attrs: ContractionAttrs, run: &ContractionRun) -> Result<Arc<Storage>, Failure> {
+        // A consumer that fuses read the value as an expression: it is that expression, over a product computed once.
+        if let Some(Some(chain)) = run.chain.get() {
+            return match chain.force() {
+                Ok(storage) => Ok(Arc::clone(storage)),
+                Err(error) => Err(Failure::Inherited(Arc::clone(error))),
+            };
+        }
         let absorbed = run.epilogue.as_ref();
         if let Some(absorbed) = absorbed
             && let Some((ancestor, steps)) = absorbed.nearest_alive()
@@ -599,7 +611,7 @@ impl Structured {
         if self.in_recording || ctx.recording_here() {
             return found;
         }
-        let Ok(mine) = lhs.src() else { return found };
+        let Ok(mine) = lhs.src_leaf() else { return found };
         for value in lock(&ctx.jit().products).iter().filter_map(Weak::upgrade) {
             if found.len() + 1 >= MAX_PARTNERS {
                 break;
@@ -619,7 +631,7 @@ impl Structured {
             }
             let operands = lock(&run.operands);
             let Some([their_lhs, their_rhs]) = operands.as_ref() else { continue };
-            if their_lhs.shape() != lhs.shape() || their_lhs.src().ok().is_none_or(|theirs| !same_source(&theirs, &mine)) {
+            if their_lhs.shape() != lhs.shape() || their_lhs.src_leaf().ok().is_none_or(|theirs| !same_source(&theirs, &mine)) {
                 continue;
             }
             let partner = Partner { rhs: their_rhs.hold(), epilogue: run.epilogue.as_ref().map(|theirs| (Arc::clone(&theirs.program), theirs.arrays.clone())) };
@@ -687,6 +699,13 @@ impl crate::jit::JitState {
 /// `program` evaluated over `acc` as one fused elementwise kernel: the backend-neutral way to run an epilogue, the instructions
 /// built as the nodes the consumers would have been. `arrays` are the program's inputs.
 pub(crate) fn apply_separately(ctx: &Context, program: &EpiProgram, arrays: &[Array<f32>], acc: Src, shape: Shape, location: &'static Location<'static>) -> Result<Arc<Storage>, Failure> {
+    let last = separate_node(ctx, program, arrays, acc, shape, location)?;
+    let out = Array::<f32>::from_node(ctx, shape, last);
+    out.storage().cloned()
+}
+
+/// [`apply_separately`] without forcing: the last node of the elementwise chain of `program` over `acc`.
+pub(crate) fn separate_node(ctx: &Context, program: &EpiProgram, arrays: &[Array<f32>], acc: Src, shape: Shape, location: &'static Location<'static>) -> Result<Arc<Node>, Failure> {
     let mut temps: SmallVec<[Arc<Node>; 8]> = SmallVec::new();
     for instr in program.instrs.iter() {
         let mut args = [Src::unused(), Src::unused(), Src::unused()];
@@ -701,9 +720,46 @@ pub(crate) fn apply_separately(ctx: &Context, program: &EpiProgram, arrays: &[Ar
         }
         temps.push(jit::create(ctx, shape.len(), instr.op, args, "epilogue", location)?);
     }
-    let last = temps.pop().expect("an epilogue has an instruction");
-    let out = Array::<f32>::from_node(ctx, shape, last);
-    out.storage().cloned()
+    Ok(temps.pop().expect("an epilogue has an instruction"))
+}
+
+impl Structured {
+    /// The expression a fusing consumer reads for this value, if it is a product with an absorbed epilogue that is not forced yet
+    /// (see [`ContractionRun::chain`]); `None` for any other value, or where the consumer reads the value itself.
+    pub(crate) fn fused_chain(self: &Arc<Self>, ctx: &Context) -> Option<Arc<Node>> {
+        let RunState::Contraction(run) = &self.comp().run else { return None };
+        let absorbed = run.epilogue.as_ref()?;
+        if !self.is_unforced() || self.forcing.load(Ordering::Relaxed) || self.in_recording || self.thread != std::thread::current().id() {
+            return None;
+        }
+        run.chain.get_or_init(|| self.build_chain(ctx, run, absorbed)).clone()
+    }
+
+    fn build_chain(self: &Arc<Self>, ctx: &Context, run: &ContractionRun, absorbed: &Absorbed) -> Option<Arc<Node>> {
+        let ContractionKind::Matmul { attrs } = &run.kind else { return None };
+        let len = self.comp().meta.len;
+        // Over the value this one was derived from while it is alive (its product is computed once for both), else over a plain
+        // product of the same operands.
+        let (acc, program, arrays): (Src, &EpiProgram, &[Array<f32>]) = match absorbed.parent.upgrade() {
+            Some(parent) => {
+                let src = match parent.result_if_recorded() {
+                    Some(Ok(storage)) => Src::Buffer(Arc::clone(storage)),
+                    Some(Err(_)) => return None,
+                    None => match parent.fused_chain(ctx) {
+                        Some(node) => Src::Node(node),
+                        None => Src::Node(parent.leaf(ctx, len)),
+                    },
+                };
+                (src, &absorbed.delta, &absorbed.delta_arrays)
+            }
+            None => {
+                let [lhs, rhs] = lock(&run.operands).as_ref().map(|[lhs, rhs]| [lhs.held_clone(), rhs.held_clone()])?;
+                let (_, leaf) = Structured::contraction(ctx, &lhs, &rhs, ContractionKind::Matmul { attrs: *attrs }, len, SiteSlot::NONE, self.location);
+                (Src::Node(leaf), &absorbed.program, &absorbed.arrays)
+            }
+        };
+        separate_node(ctx, program, arrays, acc, absorbed.shape, self.location).ok()
+    }
 }
 
 /// The array that is `this` with `op` applied, if `this` is a lazy product that can take it into its epilogue.
@@ -796,7 +852,7 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, base: &Arc<Structured>, op
                 note("separate: operand shape".to_owned());
                 return None;
             };
-            let input = EpiInput { src: array.src().ok()?, map, ty: ElemTy::F32 };
+            let input = EpiInput { src: array.src_leaf().ok()?, map, ty: ElemTy::F32 };
             arrays.push(array);
             StepOperand::Input(input)
         }
@@ -848,6 +904,7 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, base: &Arc<Structured>, op
         epilogue: Some(Absorbed { program: Arc::new(program), arrays: all.clone(), shape, parent: Arc::downgrade(base), delta, delta_arrays: arrays, earlier }),
         absorbed_from: AtomicBool::new(false),
         in_kernel: OnceLock::from(in_kernel),
+        chain: OnceLock::new(),
     };
     let comp = Comp { form: Mutex::new(None), meta: Meta { ty: ElemTy::F32, len: base.comp().meta.len, tag: base.comp().meta.tag.clone(), geom: None, launch: Launch::AtForce }, run: RunState::Contraction(Box::new(derived)) };
     let value = Arc::new(Structured::new(Family::Comprehension(comp), false, base.name, base.location));
