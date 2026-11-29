@@ -1983,10 +1983,16 @@ pub(crate) struct BlockSource {
     pub(crate) ops: ReduceList,
 }
 
-/// The elements of a canonical block of a reduction over segments of `seg_len` elements: at most 2^16, and a divisor of `seg_len`
-/// (a power of two), so that every segment is a whole number of blocks and the block index is global.
+/// The most elements of a canonical block (see [`canonical_block`]). The first pass runs one workgroup per block, so a segment of `C`
+/// elements keeps `C / 2^13` workgroups busy: with 2^16 a segment of 4 MiB (2^20 `f32`) was 16 workgroups on a GPU of 80 or more
+/// multiprocessors, and a reduction over a spilled array (`spill/column_sweep`) paid about 70 us per call over the plain kernels for it.
+/// The block states are small (a segment of 2^25 elements leaves 4096 of them), so the merge that folds them costs next to nothing.
+pub(crate) const CANONICAL_BLOCK_MAX: usize = 1 << 13;
+
+/// The elements of a canonical block of a reduction over segments of `seg_len` elements: at most [`CANONICAL_BLOCK_MAX`], and a divisor
+/// of `seg_len` (a power of two), so that every segment is a whole number of blocks and the block index is global.
 pub(crate) fn canonical_block(seg_len: usize) -> u32 {
-    seg_len.min(1 << 16) as u32
+    seg_len.min(CANONICAL_BLOCK_MAX) as u32
 }
 
 pub(crate) fn reduce_blocks_source(node: &Arc<Node>, ops: ReduceList) -> Result<Option<BlockSource>, Failure> {
