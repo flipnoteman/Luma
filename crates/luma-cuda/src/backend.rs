@@ -905,6 +905,16 @@ impl CudaShared {
             let func = crate::jit::load_ptx(&self.ctx, &image, entry).map_err(gpu)?;
             let (ctx, disk, stem) = (Arc::clone(&self.ctx), Arc::clone(&self.disk), stem.to_owned());
             drop(RawKernel::spawn(move || {
+                // Only while nothing else is building (10 ms of quiet, given up after 250 ms): it never competes with a foreground compile.
+                let (mut quiet, mut waited) = (0, 0);
+                while quiet < 2 && waited < 50 {
+                    std::thread::sleep(Duration::from_millis(5));
+                    waited += 1;
+                    quiet = if BUILDING.load(Ordering::Relaxed) == 0 { quiet + 1 } else { 0 };
+                }
+                if quiet < 2 {
+                    return Ok(Stored);
+                }
                 if let Ok(cubin) = crate::jit::compile_cubin(&ctx, &image) {
                     disk.store_blob(&stem, CUBIN_MAGIC, &cubin);
                 }
@@ -2314,7 +2324,7 @@ mod tests {
         let ptx = ".version 7.8\n.target sm_80\n.address_size 64\n.visible .entry kernel_a()\n{\nret;\n}\n".to_owned();
         let (_, first) = shared.cached_function(&stem, "kernel_a", || Ok((ptx, Duration::ZERO))).expect("the PTX compiles");
         assert!(first.nvvm.is_some(), "a fresh stem is built");
-        // A lone build stores its cubin on the compile pool.
+        // A lone build stores its cubin on the compile pool once things are quiet.
         let start = Instant::now();
         while shared.disk.load_blob(&stem, CUBIN_MAGIC).is_none() {
             assert!(start.elapsed() < Duration::from_secs(30), "the cubin was never stored");
