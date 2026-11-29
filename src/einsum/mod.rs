@@ -261,11 +261,11 @@ fn pair(labels: &Labels, a: Term, b: Term, keep: u64, want: Option<Slots>, locat
         let slots = want.unwrap_or(result.slots);
         return Ok(result.arranged(&slots, location));
     }
-    if k.is_empty() {
-        if let Some(result) = generic_pair(labels, &a, &b, &k, keep, want)? {
-            note_tier(2);
-            return Ok(result);
-        }
+    if k.is_empty()
+        && let Some(result) = generic_pair(labels, &a, &b, &k, keep, want)?
+    {
+        note_tier(2);
+        return Ok(result);
     }
     note_tier(3);
     let result = copy_then_matmul(labels, &a, &b, &k, &m, &n, &batch, location);

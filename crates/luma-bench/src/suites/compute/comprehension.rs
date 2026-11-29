@@ -17,17 +17,19 @@ fn rel_diff(a: &[f32], b: &[f32]) -> f64 {
 }
 
 /// One trigger: `einsum(spec, [a, b])` against `hand(a, b)`; dims are luma dims (fastest axis first).
-fn pair(h: &mut Harness, id: &str, tag: &str, spec: &str, da: [usize; 4], db: [usize; 4], flops: f64, hand: &dyn Fn(&Array<f32>, &Array<f32>) -> Array<f32>) {
+type Hand<'a> = &'a dyn Fn(&Array<f32>, &Array<f32>) -> Array<f32>;
+
+fn pair(h: &mut Harness, tag: &str, spec: &str, da: [usize; 4], db: [usize; 4], flops: f64, hand: Hand) {
     let n = |d: [usize; 4]| d.iter().product::<usize>();
     let a = upload(h, &values(n(da), 301, -1.0, 1.0), da);
     let b = upload(h, &values(n(db), 302, -1.0, 1.0), db);
     let got = host(&luma::einsum(spec, &[&a, &b]));
     let want = host(&hand(&a, &b));
     let r = rel_diff(&got, &want);
-    assert!(r < 2e-3, "{id} {tag}: einsum differs from the hand-written baseline by {r}");
+    assert!(r < 2e-3, "{spec} {tag}: einsum differs from the hand-written baseline by {r}");
     let work = if flops > 0.0 { Work::Flops(flops) } else { Work::None };
-    h.case(&format!("comprehension/{id}/einsum"), tag, work, &mut || luma::einsum(spec, &[&a, &b]).eval().unwrap());
-    h.case(&format!("comprehension/{id}/hand"), tag, work, &mut || hand(&a, &b).eval().unwrap());
+    h.case(&format!("comprehension/{spec}/einsum"), tag, work, &mut || luma::einsum(spec, &[&a, &b]).eval().unwrap());
+    h.case(&format!("comprehension/{spec}/hand"), tag, work, &mut || hand(&a, &b).eval().unwrap());
 }
 
 fn contractions(h: &mut Harness) {
@@ -38,7 +40,7 @@ fn contractions(h: &mut Harness) {
             continue;
         }
         let (j, l) = (i, k);
-        pair(h, "ijk,kl->ijl", &format!("i=j={i} k=l={k}"), "ijk,kl->ijl", [k, j, i, 1], [l, k, 1, 1], 2.0 * (i * j * k * l) as f64, &|a, b| a.reshape([k, i * j]).matmul(b).reshape([l, j, i]));
+        pair(h, &format!("i=j={i} k=l={k}"), "ijk,kl->ijl", [k, j, i, 1], [l, k, 1, 1], 2.0 * (i * j * k * l) as f64, &|a, b| a.reshape([k, i * j]).matmul(b).reshape([l, j, i]));
     }
     // ijk,jkl->il: two K labels, adjacent in both.
     for &(i, jk) in sel(h, &[(128usize, 32usize)], &[(256, 32), (1024, 64), (2048, 128)]) {
@@ -46,7 +48,7 @@ fn contractions(h: &mut Harness) {
             continue;
         }
         let (j, k, l) = (jk, jk, i);
-        pair(h, "ijk,jkl->il", &format!("i=l={i} j=k={jk}"), "ijk,jkl->il", [k, j, i, 1], [l, k, j, 1], 2.0 * (i * j * k * l) as f64, &|a, b| a.reshape([j * k, i]).matmul(&b.reshape([l, j * k])));
+        pair(h, &format!("i=l={i} j=k={jk}"), "ijk,jkl->il", [k, j, i, 1], [l, k, j, 1], 2.0 * (i * j * k * l) as f64, &|a, b| a.reshape([j * k, i]).matmul(&b.reshape([l, j * k])));
     }
     // ijl,ljk->ik: contracted labels in opposite order and not adjacent in b: the hand version copies b permuted.
     for &(i, jl) in sel(h, &[(128usize, 32usize)], &[(256, 32), (1024, 64), (2048, 128)]) {
@@ -54,7 +56,7 @@ fn contractions(h: &mut Harness) {
             continue;
         }
         let (j, l, k) = (jl, jl, i);
-        pair(h, "ijl,ljk->ik", &format!("i=k={i} j=l={jl}"), "ijl,ljk->ik", [l, j, i, 1], [k, j, l, 1], 2.0 * (i * j * k * l) as f64, &|a, b| {
+        pair(h, &format!("i=k={i} j=l={jl}"), "ijl,ljk->ik", [l, j, i, 1], [k, j, l, 1], 2.0 * (i * j * k * l) as f64, &|a, b| {
             // b: dims [k, j, l]; K order of the pair is (j, l): j slowest.
             let bp = b.permute_axes([0, 2, 1, 3]).reshape([k, l * j]);
             a.reshape([l * j, i]).matmul(&bp)
@@ -66,23 +68,23 @@ fn contractions(h: &mut Harness) {
             continue;
         }
         let l = 64;
-        pair(h, "ijk,lj->ikl", &format!("i=k={ik} j={j}"), "ijk,lj->ikl", [ik, j, ik, 1], [j, l, 1, 1], 2.0 * (ik * ik * j * l) as f64, &|a, b| {
+        pair(h, &format!("i=k={ik} j={j}"), "ijk,lj->ikl", [ik, j, ik, 1], [j, l, 1, 1], 2.0 * (ik * ik * j * l) as f64, &|a, b| {
             // a: dims [k, j, i] -> [j, k, i] copy -> [j, i*k]; b: dims [j, l]; out [l, k, i].
             a.permute_axes([1, 0, 2, 3]).reshape([j, ik * ik]).matmul(&b.transpose()).reshape([l, ik, ik])
         });
     }
     // abcd,cd->ab: matrix-vector over two adjacent labels.
     for &n in sel(h, &[16usize], &[32, 64]) {
-        pair(h, "abcd,cd->ab", &format!("{n}^4"), "abcd,cd->ab", [n, n, n, n], [n, n, 1, 1], 2.0 * (n as f64).powi(4), &|a, b| a.reshape([n * n, n * n]).matmul(&b.reshape([1, n * n])).reshape([n, n]));
+        pair(h, &format!("{n}^4"), "abcd,cd->ab", [n, n, n, n], [n, n, 1, 1], 2.0 * (n as f64).powi(4), &|a, b| a.reshape([n * n, n * n]).matmul(&b.reshape([1, n * n])).reshape([n, n]));
     }
     // ab,cd->abcd: outer product (K = 1).
     for &n in sel(h, &[16usize], &[32, 64]) {
-        pair(h, "ab,cd->abcd", &format!("{n}^4"), "ab,cd->abcd", [n, n, 1, 1], [n, n, 1, 1], 0.0, &|a, b| a.reshape([1, n * n]).matmul(&b.reshape([n * n, 1])).reshape([n, n, n, n]));
+        pair(h, &format!("{n}^4"), "ab,cd->abcd", [n, n, 1, 1], [n, n, 1, 1], 0.0, &|a, b| a.reshape([1, n * n]).matmul(&b.reshape([n * n, 1])).reshape([n, n, n, n]));
     }
     // bij,bj->bi and bhqd,bhkd->bhqk: batched forms that are tier 1 (the sanity rows of the corpus).
     for &n in sel(h, &[64usize], &[128, 256]) {
         let (b, hh, q, d) = (4, 4, n, 64);
-        pair(h, "bhqd,bhkd->bhqk", &format!("q=k={n}"), "bhqd,bhkd->bhqk", [d, q, hh, b], [d, q, hh, b], 2.0 * (b * hh * q * q * d) as f64, &|a, bb| a.matmul_batched(&bb.permute_axes([1, 0, 2, 3])));
+        pair(h, &format!("q=k={n}"), "bhqd,bhkd->bhqk", [d, q, hh, b], [d, q, hh, b], 2.0 * (b * hh * q * q * d) as f64, &|a, bb| a.matmul_batched(&bb.permute_axes([1, 0, 2, 3])));
     }
 }
 
