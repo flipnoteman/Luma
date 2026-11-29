@@ -261,6 +261,12 @@ fn pair(labels: &Labels, a: Term, b: Term, keep: u64, want: Option<Slots>, locat
         let slots = want.unwrap_or(result.slots);
         return Ok(result.arranged(&slots, location));
     }
+    if k.is_empty() && want.is_none() {
+        // The result feeds the next pair: a lazy product of broadcast views fuses into the pair that reads it (the generic form would
+        // be evaluated into a buffer first: 4.6x on `bi,bj,bij->b`, W4-R2).
+        note_tier(2);
+        return Ok(broadcast_product(labels, &a, &b, keep, location));
+    }
     if k.is_empty()
         && let Some(result) = generic_pair(labels, &a, &b, &k, keep, want)?
     {
@@ -326,6 +332,23 @@ fn generic_pair(labels: &Labels, a: &Term, b: &Term, k: &[u8], keep: u64, want: 
         return Ok(None);
     }
     Ok(Some(Term { slots: pack(&result), array: lower::build(a.array.context(), &form) }))
+}
+
+/// The product of `a` and `b` (no contracted label) as a lazy elementwise program over views broadcast to the labels `keep` needs.
+#[track_caller]
+fn broadcast_product(labels: &Labels, a: &Term, b: &Term, keep: u64, location: &'static Location<'static>) -> Term {
+    let kept = |label: &u8| keep & bit(*label) != 0;
+    let from_a: Vec<u8> = labels_of(&a.slots).filter(kept).collect();
+    let from_b: Vec<u8> = labels_of(&b.slots).filter(kept).filter(|label| !from_a.contains(label)).collect();
+    let result = [from_a, from_b].concat();
+    let slots = pack(&result);
+    let dims = slots.map(|slot| slot.map_or(1, |label| labels.extent(label)));
+    // Each operand with its labels where the result has them and extent-1 axes elsewhere, then broadcast to the result's extents.
+    let view = |term: &Term| {
+        let want = slots.map(|slot| slot.filter(|label| term.slots.contains(&Some(*label))));
+        term.permuted(&want, location).broadcast_to(dims)
+    };
+    Term { slots, array: view(a) * view(b) }
 }
 
 /// Tier 4: the pair has the same labels on both sides (the contracted ones `k` and the `batch` ones): the product of the two views
