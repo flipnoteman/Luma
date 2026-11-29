@@ -661,6 +661,9 @@ impl fmt::Display for Explain {
         if !self.launch_order_available {
             writeln!(f, "note: launch order unavailable; rows are per-label means")?;
         }
+        if !self.kernels.is_empty() && self.choices.is_empty() && self.cuts.is_empty() && self.kernels.iter().all(|k| k.op == "?") {
+            writeln!(f, "note: no decisions were recorded for these kernels (a compiled callable replays recorded launches without planning)")?;
+        }
         writeln!(f)?;
         // A label of a backend's own kernel can be a screenful: the compact form cuts it, `{:#}` keeps it.
         let label_of = |k: &KernelExplain| if full || k.label.chars().count() <= LABEL_WIDTH { k.label.clone() } else { format!("{}...", k.label.chars().take(LABEL_WIDTH - 3).collect::<String>()) };
