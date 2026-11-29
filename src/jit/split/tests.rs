@@ -137,11 +137,11 @@ fn blocks_context(chunk_bytes: u64) -> Context {
 
 #[test]
 fn float_reductions_do_not_depend_on_the_chunk_size() {
-    // Blocks are `min(2^16, segment)`: segments of at least 2^16 elements (256 KiB) all cut the data into the same blocks.
+    // Blocks are `min(2^13, segment)`: segments of at least 2^13 elements (32 KiB) all cut the data into the same blocks.
     let n = 3 * (1 << 20) + 12_345;
     let data = float_data(n);
     let mut seen: Vec<(f32, f32, f32, Vec<f32>)> = Vec::new();
-    for chunk in [1u64 << 19, 1 << 20, 1 << 22] {
+    for chunk in [1u64 << 15, 1 << 19, 1 << 20, 1 << 22] {
         let ctx = blocks_context(chunk);
         let x = Array::from_slice_on(&ctx, &data, n).unwrap();
         let reduced = x.reduce([crate::Reduction::Sum, crate::Reduction::Min, crate::Reduction::Max, crate::Reduction::SumOfSquares]).to_vec().unwrap();
@@ -156,6 +156,18 @@ fn float_reductions_do_not_depend_on_the_chunk_size() {
     }
     let exact: f64 = data.iter().map(|&v| f64::from(v)).sum();
     assert!((f64::from(seen[0].0) - exact).abs() <= exact.abs() * 1e-4 + 1.0, "{} against {exact}", seen[0].0);
+}
+
+#[test]
+fn a_segment_of_a_spilled_array_has_enough_blocks_to_fill_a_gpu() {
+    use crate::jit::launch::{canonical_block, CANONICAL_BLOCK_MAX};
+    // Segments of 1 MiB and more (2^18 `f32`) give the first pass at least 32 workgroups, and the block does not move with the segment.
+    for log in 13..=27 {
+        assert_eq!(canonical_block(1 << log) as usize, CANONICAL_BLOCK_MAX);
+    }
+    assert_eq!(canonical_block(1 << 20) as usize * 128, 1 << 20, "a segment of 4 MiB keeps 128 workgroups busy");
+    // A segment shorter than a block is one block.
+    assert_eq!(canonical_block(1 << 10), 1 << 10);
 }
 
 // -- re-selection (D9) --
@@ -244,7 +256,7 @@ pub(super) static FORCE_ORDER: std::sync::atomic::AtomicU8 = std::sync::atomic::
 #[test]
 fn float_reductions_do_not_depend_on_slab_order() {
     let _serial = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Segments of 2^16 elements: 6 slabs, blocks of 2^16, and orders a ring would never choose.
+    // Segments of 2^16 elements: 6 slabs of 8 blocks, and orders a ring would never choose.
     let n = 6 * (1 << 16) - 777;
     let data = float_data(n);
     let mut seen: Vec<Vec<u32>> = Vec::new();

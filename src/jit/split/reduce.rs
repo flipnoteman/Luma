@@ -1,6 +1,6 @@
 //! Float reductions over arrays of several segments as canonical blocks (W3-U6 D8).
 //!
-//! The elements are cut into blocks of `B = min(2^16, C)` (`C`: the elements of a full segment, a power of two). The first pass of a
+//! The elements are cut into blocks of `B = min(2^13, C)` (`C`: the elements of a full segment, a power of two). The first pass of a
 //! slab leaves the state of every block (workgroup `g` reduces exactly the elements of block `g`); a balanced merge folds the states
 //! of the slab into the slab's slot of the stage's *carry*; after the last slab the same merge folds the slots (in slab order, whatever
 //! order the slabs were visited in) and applies the epilogue into the result. A slab is a power-of-two range of blocks, so every slab
