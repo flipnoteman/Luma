@@ -542,6 +542,7 @@ mod tests {
             guard: None,
             params: None,
             coarsen: 1,
+            vec: 1,
         }
     }
 

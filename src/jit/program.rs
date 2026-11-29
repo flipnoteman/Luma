@@ -236,6 +236,9 @@ pub(crate) struct FusedKey {
     /// Set by `launch::run_store` (see `jit::coarsen`): how many elements each invocation of a
     /// plain store kernel computes (1, 2, 4 or 8); 1 for every other kernel.
     pub(crate) coarsen: u8,
+    /// Set by `launch::run_store` (see `coarsen::vector_plan`): 4 if the plain store kernel loads and stores 16 bytes per array
+    /// (`vec4`) and each of its invocations computes `coarsen` groups of 4 adjacent elements; 1 for every other kernel.
+    pub(crate) vec: u8,
 }
 
 /// Whether the WGSL of `instr` calls a function of the double-float library
@@ -309,6 +312,7 @@ impl std::hash::Hash for FusedKey {
         self.guard.hash(state);
         self.params.hash(state);
         self.coarsen.hash(state);
+        self.vec.hash(state);
     }
 }
 
@@ -356,6 +360,12 @@ impl FusedKey {
     /// The elements each invocation of the store kernel computes: 4 if it writes an 8-bit
     /// integer, 2 for a 16-bit one, else 1 (a kernel that also writes bits packs by workgroup and
     /// writes its small integers one element at a time).
+    /// The elements each invocation of the store kernel's launch computes: `coarsen` groups of `vec` elements, or the packed
+    /// elements of a word.
+    pub(crate) fn per_invocation(&self) -> u32 {
+        u32::from(self.coarsen.max(1)) * u32::from(self.vec.max(1)) * self.pack_factor()
+    }
+
     pub(crate) fn pack_factor(&self) -> u32 {
         if !self.writes_small() || self.writes_bits() {
             return 1;
@@ -1159,6 +1169,7 @@ impl Flattener {
                 guard,
                 params: None,
                 coarsen: 1,
+                vec: 1,
             },
             inputs: self.inputs,
             scalars: self.scalars,
@@ -2092,6 +2103,7 @@ impl Recipe {
                 guard: self.guard,
                 params: None,
                 coarsen: 1,
+                vec: 1,
             },
             inputs,
             scalars,
@@ -2411,6 +2423,7 @@ mod validate_tests {
             guard: None,
             params: None,
             coarsen: 1,
+            vec: 1,
         }
     }
 

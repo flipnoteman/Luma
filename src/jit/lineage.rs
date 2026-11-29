@@ -238,7 +238,7 @@ impl Recompute {
         let groups = match (&key.tile, &key.staging) {
             (Some(tile), _) => tile.tiles(),
             (None, Some(staging)) => staging.tiles(),
-            (None, None) => n.div_ceil(self.core.workgroup[0] * u32::from(key.coarsen.max(1)) * key.pack_factor()),
+            (None, None) => n.div_ceil(self.core.workgroup[0] * key.per_invocation()),
         };
         ctx.launch(&self.core, fold_workgroups(ctx, groups)?, [n, 1, 1], &raw)
     }

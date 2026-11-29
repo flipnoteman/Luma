@@ -1146,6 +1146,7 @@ fn rebuilt(key: &FusedKey, main: Vec<Instr>, subs: Vec<Vec<Instr>>, outputs: Vec
         guard: key.guard,
         params: None,
         coarsen: 1,
+        vec: 1,
     }
 }
 
@@ -1449,6 +1450,7 @@ mod tests {
             guard: None,
             params: None,
             coarsen: 1,
+            vec: 1,
         }
     }
 
