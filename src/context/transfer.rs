@@ -339,6 +339,11 @@ impl Context {
         self.hal().transfers_free_stage_on_record()
     }
 
+    /// [`luma_core::hal::Backend::ring_batch_bytes`].
+    pub(crate) fn ring_batch_bytes(&self) -> u64 {
+        self.hal().ring_batch_bytes()
+    }
+
     /// [`luma_core::hal::Backend::transfer_out`].
     pub(crate) fn transfer_out(&self, src: &Buffer, stage: &mut luma_core::hal::Stage, bytes: u64, after: &[luma_core::hal::Ticket]) -> Result<luma_core::hal::Ticket> {
         self.abort_recording_for("transfer")?;

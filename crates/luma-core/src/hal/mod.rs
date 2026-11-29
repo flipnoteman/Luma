@@ -1836,6 +1836,11 @@ pub trait Backend: fmt::Debug + Send + Sync + 'static {
     fn transfers_free_stage_on_record(&self) -> bool {
         false
     }
+    /// Bytes of staging memory the backend lets a schedule's ring leave pending in one batch before it submits (two batches can be
+    /// in flight); 0 where the backend submits every transfer on its own. The ring counts twice this against the memory budget.
+    fn ring_batch_bytes(&self) -> u64 {
+        0
+    }
     /// Copies `bytes` bytes of `src` from `src_offset` into the start of `stage` once every
     /// ticket of `after` has completed. The default reads back synchronously, so the ticket is
     /// done on return.

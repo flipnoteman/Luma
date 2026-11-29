@@ -177,6 +177,10 @@ fn word(bytes: u64) -> u64 {
     bytes.next_multiple_of(4)
 }
 
+fn streams_in(choice: &Choice) -> bool {
+    choice.streams.iter().any(|s| s.dir == Dir::In)
+}
+
 /// Runs the slabs of `stage` in `order` through the ring.
 pub(super) fn run_slabs<'t>(ctx: &Context, open: &Open, stage: &Stage, choice: &Choice, order: &[usize], transient: &dyn Fn(u32) -> Option<&'t Buffer>, carries: &Carries<'_>) -> Result<(), LumaError> {
     let steps = &open.steps[stage.steps.clone()];
@@ -197,6 +201,9 @@ pub(super) fn run_slabs<'t>(ctx: &Context, open: &Open, stage: &Stage, choice: &
     // A backend that copies a stage out when the transfer is recorded (wgpu) lets the ring write its host memory again at once, and
     // submits the uploads and kernels of several slabs together instead of waiting for each upload.
     let free_on_record = ctx.transfers_free_stage_on_record();
+    // The staging memory those batches hold (two in flight) counts against the memory budget while the stage runs, so the pager makes
+    // room for it instead of the device running out of memory.
+    let _staging = (free_on_record && streams_in(choice)).then(|| crate::gpu::pager::Accounted::new(ctx, 2 * ctx.ring_batch_bytes()));
     let mut up: Vec<Vec<Ticket>> = vec![Vec::new(); n];
     let mut down: Vec<Vec<Ticket>> = vec![Vec::new(); n];
     let mut done: Vec<Option<Ticket>> = vec![None; n];
