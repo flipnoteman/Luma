@@ -458,14 +458,8 @@ impl Prepared {
         let (_, op) = self.part.and_then(combine_of).expect("a reducing form has a combiner");
         // One output point: the axis reduction would run one line in one workgroup (1.16 s for 16M elements on an RTX 3090), the
         // whole-array reduction splits it over the device.
-        if extent[..extent.len() - 1].iter().all(|&e| e == 1) && let Some(whole) = match op {
-            ReduceOp::Sum => Some(array.sum()),
-            ReduceOp::Min => Some(array.min()),
-            ReduceOp::Max => Some(array.max()),
-            ReduceOp::Prod => Some(array.prod()),
-            _ => None,
-        } {
-            return Ok(Arc::clone(whole.storage()?));
+        if extent[..extent.len() - 1].iter().all(|&e| e == 1) && matches!(op, ReduceOp::Sum | ReduceOp::Min | ReduceOp::Max | ReduceOp::Prod) {
+            return Ok(Arc::clone(array.reduce_now(op)?.storage()?));
         }
         let outs = array.run_axis_reduce(extent.len() - 1, ReduceList::new(&[op]))?;
         let out = outs.into_iter().next().expect("one op, one result");

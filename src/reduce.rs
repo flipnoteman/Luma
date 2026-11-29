@@ -719,6 +719,19 @@ impl<T: ScalarType> Array<T> {
         Some((self.src().ok()?, false))
     }
 
+    /// The reduction `op` of the whole array, recorded now (a pending operand is computed inside its first pass): one value, split over
+    /// the device. Unlike [`Array::sum`] it is not left pending to group with other reductions.
+    pub(crate) fn reduce_now(&self, op: ReduceOp) -> std::result::Result<Array<T>, Failure> {
+        let ctx = self.context();
+        let shape = Shape::from(1usize);
+        self.src()?;
+        let storage = Arc::new(Storage::new(ctx, 1, T::LAYOUT));
+        let pin = storage.pin(0)?;
+        let mut scratch = Scratch::new(ctx);
+        reduce_into(&mut Emit::now(ctx), self, T::LAYOUT.is_packed(), T::LAYOUT.stride() as u64, T::reduce_type(), ReduceList::new(&[op]), PassMode::Auto, &mut scratch, Some(pin.buffer()), None)?;
+        Ok(Array::from_storage(ctx, shape, storage))
+    }
+
     fn run_reduce(&self, tag: OpTag, name: &'static str, location: &'static Location<'static>) -> std::result::Result<Array<T>, Failure> {
         let ctx = self.context();
         let shape = Shape::from(tag.op_count());
