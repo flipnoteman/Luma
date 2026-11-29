@@ -23,7 +23,9 @@ fn rounded(x: f32) -> f64 {
 }
 
 /// Checks samples of `got` (`m x n` row-major) of the product of the row-major `a` (`m x k`) and `b` (`k x n`).
-fn check(a: &[f32], b: &[f32], (m, n, k): (usize, usize, usize), got: &[f32], what: &str) {
+/// `unit`: the rounded-operand unit ran (else the product is a TF32 / `f32` one: only the bound against the exact product, at the TF32
+/// kernels' 2e-3).
+fn check(a: &[f32], b: &[f32], (m, n, k): (usize, usize, usize), got: &[f32], unit: bool, what: &str) {
     assert_eq!(got.len(), m * n);
     let step = (m * n / 600).max(1);
     for at in (0..m * n).step_by(step).chain([0, m * n - 1]) {
@@ -38,9 +40,9 @@ fn check(a: &[f32], b: &[f32], (m, n, k): (usize, usize, usize), got: &[f32], wh
             exact_abs += e.abs();
         }
         let value = f64::from(got[at]);
-        assert!((value - want).abs() <= 16.0 / 16_777_216.0 * abs + 1e-30, "{what}: ({row}, {col}) of {m}x{n}: got {value}, rounded-operand product {want}");
+        assert!(!unit || (value - want).abs() <= 16.0 / 16_777_216.0 * abs + 1e-30, "{what}: ({row}, {col}) of {m}x{n}: got {value}, rounded-operand product {want}");
         // Against the exact product: each operand is rounded by at most 2^-11 of its value.
-        assert!((value - exact).abs() <= 1.02 * 2.0 * 4.8828125e-4 * exact_abs + 1e-6, "{what}: ({row}, {col}): got {value}, exact {exact}");
+        assert!((value - exact).abs() <= if unit { 1.02 * 2.0 * 4.8828125e-4 } else { 2.0e-3 } * exact_abs + 1e-6, "{what}: ({row}, {col}): got {value}, exact {exact}");
     }
 }
 
@@ -68,13 +70,15 @@ fn rounded_operand_products_are_within_the_bounds() {
                 (true, true) => lhs.matmul_tt(&rhs),
             };
             let got = out.to_vec().unwrap();
-            check(&a, &b, dims, &got, &format!("{dims:?} {flags:?}"));
-            ran += usize::from(ran_f16(&ctx));
+            let unit = ran_f16(&ctx);
+            check(&a, &b, dims, &got, unit, &format!("{dims:?} {flags:?}"));
+            ran += usize::from(unit);
             let again = lhs_again(&ctx, &a, &b, dims, flags);
             assert!(got.iter().zip(&again).all(|(x, y)| x.to_bits() == y.to_bits()), "{dims:?} {flags:?}: not reproducible");
         }
     }
     println!("{ran} of {} products ran the rounded-operand unit", shapes.len() * 4);
+    assert!(ran >= 8 || ctx.backend() != luma::BackendKind::Cuda, "the unit ran for the shapes it takes");
 }
 
 fn lhs_again(ctx: &Context, a: &[f32], b: &[f32], (m, n, k): (usize, usize, usize), flags: (bool, bool)) -> Vec<f32> {
