@@ -52,6 +52,9 @@ const READ_WINDOW: usize = 4;
 /// Pieces of a spilling readback (the device is full), one staging block at a time.
 const SPILL_CHUNK: usize = 32 << 20;
 
+/// Pieces of a spilling readback in flight (the pinned memory of all of them is [`SPILL_CHUNK`]): the host copies one out while the next crosses the bus.
+const SPILL_WINDOW: usize = 2;
+
 /// Pinned staging memory held by unfinished work, above which a new request waits for it. New
 /// pinned memory costs 0.4 ms per MiB, so waiting for the GPU to finish earlier copies is
 /// cheaper than staging further ahead.
@@ -1903,9 +1906,9 @@ impl Backend for CudaBackend {
         // Chunks are staged and waited for one after the other when memory is short, otherwise
         // a few copies are queued first so copying one piece out overlaps the transfer of the
         // next.
-        let window = if spill { 1 } else { READ_WINDOW };
+        let window = if spill { SPILL_WINDOW } else { READ_WINDOW };
         let chunk = if spill {
-            SPILL_CHUNK.min(total)
+            (SPILL_CHUNK / SPILL_WINDOW).min(total)
         } else if total < 2 * READ_CHUNK_MIN {
             total
         } else {
