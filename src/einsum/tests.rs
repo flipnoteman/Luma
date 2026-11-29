@@ -266,3 +266,25 @@ fn a_reassociated_chain_of_four_adds_products_that_read_fed_placeholders() {
     let got = einsum("ab,bc,cd,de->ae", &refs).to_vec().unwrap();
     assert_eq!(got.len(), dims[0] * dims[4]);
 }
+
+/// The tier each trigger spec of W4-R2 takes (the bench rows `compute/comprehension/*` time them against hand-written baselines).
+#[test]
+fn trigger_specs_take_these_tiers() {
+    let s = [('a', 2), ('b', 3), ('c', 2), ('d', 2), ('h', 2), ('i', 4), ('j', 5), ('k', 3), ('l', 2), ('q', 3)];
+    for (spec, want) in [
+        ("ijk,kl->ijl", vec![2]),
+        ("ijk,jkl->il", vec![2]),
+        ("ijl,ljk->ik", vec![2]),
+        ("ijk,lj->ikl", vec![2]),
+        ("abcd,cd->ab", vec![2]),
+        ("ab,cd->abcd", vec![2]),
+        ("bhqd,bhkd->bhqk", vec![1]),
+        ("ij,ij->", vec![2]),
+        ("bi,bj,bij->b", vec![2, 2]),
+    ] {
+        tiers();
+        check_in(spec, &s);
+        let got = tiers();
+        assert_eq!(got, want, "{spec}");
+    }
+}
