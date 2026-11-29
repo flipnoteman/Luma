@@ -61,6 +61,9 @@ pub(crate) struct ContractionRun {
     /// Set when a consumer was absorbed from this value: forcing it is not a lone force for its site (see
     /// [`super::sites::Sites::note_forced_alone`]).
     absorbed_from: AtomicBool,
+    /// Whether the strategy that runs this product applies an epilogue in its kernel (decided at the first absorption, then inherited by
+    /// the values derived from it).
+    in_kernel: OnceLock<bool>,
 }
 
 /// What an elementwise consumer of a lazy product added to it: the program the product's strategy applies to each output element
@@ -249,7 +252,7 @@ impl Structured {
             ContractionKind::Matmul { attrs, .. } => ("matmul", OpTag::Matmul { tf32: attrs.tf32.request() }),
             ContractionKind::Batched { .. } => ("matmul_batched", OpTag::MatmulBatched),
         };
-        let run = ContractionRun { operands: Mutex::new(Some([lhs.held_clone(), rhs.held_clone()])), kind, slot, inherited: OnceLock::new(), leaf_id: AtomicU64::new(0), depth, epilogue: None, absorbed_from: AtomicBool::new(false) };
+        let run = ContractionRun { operands: Mutex::new(Some([lhs.held_clone(), rhs.held_clone()])), kind, slot, inherited: OnceLock::new(), leaf_id: AtomicU64::new(0), depth, epilogue: None, absorbed_from: AtomicBool::new(false), in_kernel: OnceLock::new() };
         debug_assert!(run.form(lhs, rhs, location).is_none_or(|form| form.validate().is_ok()), "the form of an API product is well formed");
         let comp = Comp { form: Mutex::new(None), meta: Meta { ty: ElemTy::F32, len, tag, geom: None, launch: Launch::AtForce }, run: RunState::Contraction(Box::new(run)) };
         let value = Arc::new(Structured::new(Family::Comprehension(comp), false, name, location));
@@ -800,6 +803,13 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, base: &Arc<Structured>, op
         return None;
     };
     let operands = lock(&run.operands).as_ref().map(|[lhs, rhs]| [lhs.hold(), rhs.hold()])?;
+    // Only a product whose strategy applies the program at its stores takes a consumer: otherwise it is a separate pass over the product
+    // and the consumer loses the fusion it would have had into the next kernel (a prologue, a reduction's input).
+    let in_kernel = *run.in_kernel.get_or_init(|| contraction::takes_epilogue_here(ctx, &operands[0], &operands[1], *attrs, base.location));
+    if !in_kernel || !contraction::epilogue_fits(&program) {
+        note("separate: no epilogue kernel".to_owned());
+        return None;
+    }
     let mut all: SmallVec<[Array<f32>; 3]> = run.epilogue.as_ref().map(|parent| parent.arrays.clone()).unwrap_or_default();
     all.extend(arrays.iter().cloned());
     let count = program.instrs.len();
@@ -819,6 +829,7 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, base: &Arc<Structured>, op
         depth: run.depth,
         epilogue: Some(Absorbed { program: Arc::new(program), arrays: all.clone(), shape, parent: Arc::downgrade(base), delta, delta_arrays: arrays, earlier }),
         absorbed_from: AtomicBool::new(false),
+        in_kernel: OnceLock::from(in_kernel),
     };
     let comp = Comp { form: Mutex::new(None), meta: Meta { ty: ElemTy::F32, len: base.comp().meta.len, tag: base.comp().meta.tag.clone(), geom: None, launch: Launch::AtForce }, run: RunState::Contraction(Box::new(derived)) };
     let value = Arc::new(Structured::new(Family::Comprehension(comp), false, base.name, base.location));

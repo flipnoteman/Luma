@@ -427,6 +427,23 @@ const fn takes_epilogue(id: StrategyId) -> bool {
     matches!(id, StrategyId::GEMM_TF32 | StrategyId::GEMM_TF32_RAGGED | StrategyId::GEMM_TF32_PADDED | StrategyId::CONTRACTION_NATIVE_CPU)
 }
 
+/// Whether the strategy that would run the product of `lhs` and `rhs` applies an absorbed epilogue at its stores. A consumer is absorbed
+/// only then: a strategy that does not take it leaves the program as a separate pass after the product, which is the elementwise node
+/// the consumer was, minus the fusion it would have had into the next kernel (an operand prologue of the next product, the input of a
+/// reduction, a longer chain). The first entry of the table that fits is the one that runs (the cost ranking reorders members of one
+/// group, and the members of a group agree on this).
+pub(crate) fn takes_epilogue_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, location: &'static Location<'static>) -> bool {
+    if attrs.half || ctx.split_mode() != crate::jit::split::SplitMode::Off {
+        return false;
+    }
+    let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
+    let subject = Subject::Contraction(&view);
+    if let Some(id) = ctx.strategy_override(FamilyTag::Contraction) {
+        return CONTRACTION_STRATEGIES.iter().find(|strategy| strategy.id == id).is_some_and(|strategy| strategy.epilogue && select::admit(strategy, &subject, ctx, &Residencies::DEVICE).is_ok());
+    }
+    CONTRACTION_STRATEGIES.iter().find(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).is_ok()).is_some_and(|strategy| strategy.epilogue)
+}
+
 /// A baseline entry: it exists at f0e5723 and is never refused by the variant budget or by "still compiling"; no cost, the
 /// first of the table that fits runs.
 #[allow(clippy::too_many_arguments)]
@@ -978,7 +995,7 @@ const SHADER_EPILOGUE_INSTRS: usize = 6;
 
 /// Whether the shader kernels can apply `program`: one stored value, and per element `f32` arithmetic of the operations the elementwise
 /// kernels write inline (no helper functions, no bit operations), over `f32` inputs and scalars.
-fn epilogue_fits(program: &EpiProgram) -> bool {
+pub(crate) fn epilogue_fits(program: &EpiProgram) -> bool {
     use crate::jit::program::Instr;
     let f32_instr = |instr: &Instr| {
         let kind = match instr.op.kind {
