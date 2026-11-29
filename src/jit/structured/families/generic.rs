@@ -76,7 +76,8 @@ fn params(plan: &Prepared) -> Params {
 
 fn fits_contract(subject: &Subject<'_>, _: &Context, _: &Residencies) -> Option<Params> {
     let (form, _) = form(subject)?;
-    contract::prepare(form).map(|plan| Params::Generic(GenericParams { tiles: 1, taps: u32::try_from(plan.k).unwrap_or(u32::MAX) }))
+    // A dot (one output point) is a reduction: one GEMM tile would run the whole `k` in one workgroup (1.16 s for 16M products).
+    contract::prepare(form).filter(|plan| plan.m * plan.n * plan.batch() > 1).map(|plan| Params::Generic(GenericParams { tiles: 1, taps: u32::try_from(plan.k).unwrap_or(u32::MAX) }))
 }
 
 fn fits_reduce(subject: &Subject<'_>, _: &Context, _: &Residencies) -> Option<Params> {
