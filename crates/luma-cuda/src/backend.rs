@@ -1,5 +1,5 @@
 //! The CUDA runtime: a device pool, buffers, NVVM compilation (the driver's own NVVM library) with
-//! a PTX disk cache, one ordered
+//! a cubin disk cache, one ordered
 //! stream per backend and CUDA graph capture and replay. Device memory comes from a dedicated
 //! stream-ordered memory pool (`cuMemAllocFromPoolAsync` / `cuMemFreeAsync`) so that freeing a
 //! buffer never synchronizes the device; devices without pools use `cuMemAlloc` / `cuMemFree`.
@@ -18,9 +18,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use cudarc::driver::{CudaContext, CudaEvent, CudaFunction, CudaGraph, CudaStream, DriverError, result, sys};
-use cudarc::nvrtc::Ptx;
-use luma_core::hal::cache::{self, PTX_MAGIC};
+use cudarc::driver::{CudaContext, CudaEvent, CudaGraph, CudaStream, DriverError, result, sys};
+use luma_core::hal::cache::{self, CUBIN_MAGIC};
 use luma_core::hal::{copy_parallel, size_class};
 use luma_core::kir::{self, KernelModule};
 use luma_core::{
@@ -302,9 +301,9 @@ fn check_mask(module: &KernelModule, used: Option<&[bool]>) -> Result<(), Backen
 
 /// Where the time of building a kernel's function went (logged at debug level per kernel).
 struct Phases {
-    /// NVVM (IR to PTX); `None` when the PTX came from the disk cache.
+    /// NVVM (IR to PTX); `None` when the cubin came from the disk cache.
     nvvm: Option<Duration>,
-    /// `cuModuleLoadData` (PTX to SASS by the driver's JIT, or the driver's own cache) and the function lookup.
+    /// The driver's JIT (`cuLink`: PTX to a cubin) and the module load, or just the load of a cached cubin, and the function lookup.
     load: Duration,
     ptx_bytes: usize,
 }
@@ -313,7 +312,7 @@ impl fmt::Display for Phases {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.nvvm {
             Some(nvvm) => write!(f, "NVVM {:.1} ms ({} bytes of PTX), module load {:.1} ms", nvvm.as_secs_f64() * 1e3, self.ptx_bytes, self.load.as_secs_f64() * 1e3),
-            None => write!(f, "PTX from the disk cache, module load {:.1} ms", self.load.as_secs_f64() * 1e3),
+            None => write!(f, "cubin from the disk cache, module load {:.1} ms", self.load.as_secs_f64() * 1e3),
         }
     }
 }
@@ -393,14 +392,15 @@ fn compile_gemm_ptx(shared: &CudaShared, spec: &GemmSpec, hook: Option<&KernelMo
         let _ = std::fs::write(dir.join(name), &source);
     }
     shared.ctx.bind_to_thread().map_err(gpu)?;
-    let module = shared.ctx.load_module(Ptx::from_src(source)).map_err(gpu)?;
-    let func = module.load_function("main").map_err(gpu)?;
+    // The PTX is made here, not by NVVM, and is the whole key (with the revision of the generators).
+    let stem = format!("cubin-g{:016x}", cache::fnv1a(source.as_bytes()) ^ cuda_code_revision().rotate_left(29));
+    let (func, _) = shared.cached_function(&stem, "main", || Ok((source, Duration::ZERO)))?;
     if bytes > 48 * 1024 {
         func.set_attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, bytes as i32).map_err(gpu)?;
     }
     if DUMP_DIR.is_some() {
         // A tuning aid: registers, spills and resident workgroups per multiprocessor.
-        let spilled = func.get_attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES).unwrap_or(-1);
+        let spilled = func.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES).unwrap_or(-1);
         eprintln!(
             "gemm-info {}{} {}x{} t{}{}: {} registers, {} bytes of local memory, {} bytes of shared memory, {:?} workgroups per multiprocessor",
             if spec.unit == GemmUnit::Fma { "f32" } else { "tf32" },
@@ -409,10 +409,10 @@ fn compile_gemm_ptx(shared: &CudaShared, spec: &GemmSpec, hook: Option<&KernelMo
             spec.cols,
             u8::from(spec.lhs_transposed),
             u8::from(spec.rhs_transposed),
-            func.num_regs().unwrap_or(-1),
+            func.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_NUM_REGS).unwrap_or(-1),
             spilled,
             bytes,
-            func.occupancy_max_active_blocks_per_multiprocessor(threads, bytes as usize, None).ok()
+            func.occupancy(threads, bytes as usize)
         );
     }
     Ok(CudaKernel {
@@ -432,7 +432,7 @@ fn compile_gemm_ptx(shared: &CudaShared, spec: &GemmSpec, hook: Option<&KernelMo
 /// A compiled kernel.
 #[derive(Debug)]
 struct CudaKernel {
-    func: CudaFunction,
+    func: crate::jit::LoadedFunction,
     workgroup: [u32; 3],
     /// Dynamic shared memory of a workgroup.
     shared_bytes: u32,
@@ -856,47 +856,53 @@ impl CudaShared {
         Ok(shared)
     }
 
+    /// The function `entry` of the cubin of `stem` in the disk cache; on a miss the PTX `ptx` yields (and its
+    /// NVVM time) is compiled by the driver's JIT and its cubin stored. A cubin is device and driver specific:
+    /// the cache's key names the device, its compute capability and the driver version.
+    fn cached_function(&self, stem: &str, entry: &str, ptx: impl FnOnce() -> Result<(String, Duration), BackendError>) -> Result<(crate::jit::LoadedFunction, Phases), BackendError> {
+        if let Some(cubin) = self.disk.load_blob(stem, CUBIN_MAGIC) {
+            let started = Instant::now();
+            match crate::jit::load(&self.ctx, &cubin, entry) {
+                Ok(func) => return Ok((func, Phases { nvvm: None, load: started.elapsed(), ptx_bytes: 0 })),
+                // A stale cache entry: rebuild it.
+                Err(_) => self.disk.remove_blob(stem),
+            }
+        }
+        let (text, nvvm) = ptx()?;
+        let started = Instant::now();
+        let mut image = text.into_bytes();
+        image.push(0);
+        let cubin = crate::jit::compile_cubin(&self.ctx, &image).map_err(gpu)?;
+        let func = crate::jit::load(&self.ctx, &cubin, entry).map_err(gpu)?;
+        let phases = Phases { nvvm: Some(nvvm), load: started.elapsed(), ptx_bytes: image.len() - 1 };
+        self.disk.store_blob(stem, CUBIN_MAGIC, &cubin);
+        Ok((func, phases))
+    }
+
     /// The kernel compiled from NVVM IR `source`, through the disk cache.
-    fn build_function(&self, source: &str, label: &str) -> Result<(CudaFunction, Phases), BackendError> {
+    fn build_function(&self, source: &str, label: &str) -> Result<(crate::jit::LoadedFunction, Phases), BackendError> {
         let (major, minor) = self.cc;
         // Last byte: emitter revision; bump whenever the emitted IR or the NVVM options change.
-        let meta = [major as u8, minor as u8, self.nvvm.version.0 as u8, self.nvvm.version.1 as u8, 8];
+        let meta = [major as u8, minor as u8, self.nvvm.version.0 as u8, self.nvvm.version.1 as u8, 9];
         // The NVVM IR text is part of the key, so an emitter change that alters it changes the key; the
         // revision of the sources covers what the text does not show (the NVVM options, the PTX
-        // post-processing).
+        // post-processing, the JIT options).
         let revision = cuda_code_revision();
         let hash = cache::fnv1a(source.as_bytes()) ^ cache::fnv1a(&meta).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ revision.rotate_left(29);
-        let stem = format!("ptx-{hash:016x}");
-        let load = |text: String| self.ctx.load_module(Ptx::from_src(text)).and_then(|m| m.load_function(ENTRY));
-        let dump = |ptx: &str| {
+        let stem = format!("cubin-{hash:016x}");
+        self.cached_function(&stem, ENTRY, || {
+            let started = Instant::now();
+            let text = self.nvvm.compile(source, major, minor).map_err(|e| BackendError::ShaderCompile(format!("kernel `{label}`:\n{e}")))?;
+            let nvvm = started.elapsed();
             if let Some(dir) = DUMP_DIR.as_deref() {
                 // Best effort: a debugging aid must not fail a compile.
                 let _ = std::fs::create_dir_all(dir);
                 let _ = std::fs::write(dir.join(format!("{stem}.ll")), source);
-                let _ = std::fs::write(dir.join(format!("{stem}.ptx")), ptx);
+                let _ = std::fs::write(dir.join(format!("{stem}.ptx")), &text);
                 let _ = std::fs::write(dir.join(format!("{stem}.label")), label);
             }
-        };
-        if let Some(text) = self.disk.load_blob(&stem, PTX_MAGIC).and_then(|bytes| String::from_utf8(bytes).ok())
-            && !text.contains('\0')
-        {
-            dump(&text);
-            let started = Instant::now();
-            match load(text) {
-                Ok(func) => return Ok((func, Phases { nvvm: None, load: started.elapsed(), ptx_bytes: 0 })),
-                // A stale cache entry: rebuild it.
-                Err(_) => self.disk.remove_blob(&stem),
-            }
-        }
-        let started = Instant::now();
-        let text = self.nvvm.compile(source, major, minor).map_err(|e| BackendError::ShaderCompile(format!("kernel `{label}`:\n{e}")))?;
-        let nvvm = started.elapsed();
-        dump(&text);
-        let started = Instant::now();
-        let func = load(text.clone()).map_err(gpu)?;
-        let phases = Phases { nvvm: Some(nvvm), load: started.elapsed(), ptx_bytes: text.len() };
-        self.disk.store_blob(&stem, PTX_MAGIC, text.as_bytes());
-        Ok((func, phases))
+            Ok((text, nvvm))
+        })
     }
 
     fn open() -> Result<CudaShared, BackendError> {
@@ -2240,6 +2246,32 @@ mod tests {
             return None;
         };
         Some((backend, GemmSpec::new(rows, cols, false, false, GemmUnit::Fma)))
+    }
+
+    #[test]
+    fn a_cubin_is_stored_and_loaded_without_the_jit() {
+        let Ok(backend) = open_backend() else {
+            println!("SKIPPED: no CUDA device");
+            return;
+        };
+        let shared = &backend.shared;
+        if shared.disk.dir().is_none() {
+            println!("SKIPPED: the disk cache is off");
+            return;
+        }
+        // A module nobody else builds: the kernel's name carries the process id.
+        let stem = format!("cubin-test-{:016x}", cache::fnv1a(std::process::id().to_string().as_bytes()));
+        let ptx = ".version 7.8\n.target sm_80\n.address_size 64\n.visible .entry kernel_a()\n{\nret;\n}\n".to_owned();
+        let (_, first) = shared.cached_function(&stem, "kernel_a", || Ok((ptx, Duration::ZERO))).expect("the PTX compiles");
+        assert!(first.nvvm.is_some(), "a fresh stem is built");
+        let (_, second) = shared.cached_function(&stem, "kernel_a", || panic!("the cubin is in the cache")).expect("the cubin loads");
+        assert!(second.nvvm.is_none(), "the second load takes the cubin");
+        // A stored image that is not a cubin is dropped and rebuilt.
+        assert!(shared.disk.store_blob(&stem, CUBIN_MAGIC, b"not a cubin"));
+        let ptx = ".version 7.8\n.target sm_80\n.address_size 64\n.visible .entry kernel_a()\n{\nret;\n}\n".to_owned();
+        let (_, third) = shared.cached_function(&stem, "kernel_a", || Ok((ptx, Duration::ZERO))).expect("a stale entry is rebuilt");
+        assert!(third.nvvm.is_some());
+        shared.disk.remove_blob(&stem);
     }
 
     fn wait_ready(kernel: &RawKernel) {

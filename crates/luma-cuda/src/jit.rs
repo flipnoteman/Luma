@@ -1,0 +1,100 @@
+//! Turning PTX into a loaded kernel through the driver's JIT, with the options cudarc's
+//! `load_module` does not take, and loading the cubin it produces.
+//!
+//! The JIT (`libnvidia-ptxjitcompiler`) costs a fixed 4-5 ms per module however small, serialises
+//! across threads inside the driver, and cannot be amortised over several PTX inputs, so a cubin
+//! is what the disk cache stores (loading one takes tens of microseconds).
+
+use std::ffi::{c_void, CString};
+use std::sync::Arc;
+
+use cudarc::driver::{result, sys, CudaContext, DriverError};
+
+/// A function of a module this crate loaded itself; the module is unloaded when it drops.
+#[derive(Debug)]
+pub(crate) struct LoadedFunction {
+    ctx: Arc<CudaContext>,
+    module: sys::CUmodule,
+    function: sys::CUfunction,
+}
+
+// SAFETY: module and function are opaque driver handles usable from any thread with the context bound.
+unsafe impl Send for LoadedFunction {}
+unsafe impl Sync for LoadedFunction {}
+
+impl LoadedFunction {
+    pub(crate) fn cu_function(&self) -> sys::CUfunction {
+        self.function
+    }
+
+    pub(crate) fn attribute(&self, attribute: sys::CUfunction_attribute) -> Result<i32, DriverError> {
+        self.ctx.bind_to_thread()?;
+        // SAFETY: `function` belongs to a module loaded and kept alive by `self`.
+        unsafe { result::function::get_function_attribute(self.function, attribute) }
+    }
+
+    pub(crate) fn set_attribute(&self, attribute: sys::CUfunction_attribute, value: i32) -> Result<(), DriverError> {
+        self.ctx.bind_to_thread()?;
+        // SAFETY: as above.
+        unsafe { result::function::set_function_attribute(self.function, attribute, value) }
+    }
+
+    /// Workgroups of `threads` threads and `shared_bytes` of dynamic shared memory per multiprocessor (a tuning aid).
+    pub(crate) fn occupancy(&self, threads: u32, shared_bytes: usize) -> Option<u32> {
+        let mut blocks = 0;
+        // SAFETY: writes one int; `function` is live.
+        unsafe { sys::cuOccupancyMaxActiveBlocksPerMultiprocessor(&mut blocks, self.function, threads as i32, shared_bytes) }.result().ok()?;
+        Some(blocks as u32)
+    }
+}
+
+impl Drop for LoadedFunction {
+    fn drop(&mut self) {
+        // Best effort, as cudarc's own module drop: the context may already be gone.
+        if self.ctx.bind_to_thread().is_ok() {
+            // SAFETY: the module was loaded by `load` and is unloaded once.
+            let _ = unsafe { result::module::unload(self.module) };
+        }
+    }
+}
+
+/// The cubin `image` as a module with `entry` looked up in it.
+pub(crate) fn load(ctx: &Arc<CudaContext>, image: &[u8], entry: &str) -> Result<LoadedFunction, DriverError> {
+    ctx.bind_to_thread()?;
+    // SAFETY: `image` is a complete cubin and outlives the call (the driver copies what it keeps).
+    let module = unsafe { result::module::load_data(image.as_ptr().cast()) }?;
+    let name = CString::new(entry).expect("entry names have no NUL");
+    // SAFETY: `module` was just loaded.
+    match unsafe { result::module::get_function(module, name) } {
+        Ok(function) => Ok(LoadedFunction { ctx: Arc::clone(ctx), module, function }),
+        Err(e) => {
+            // SAFETY: loaded above and not used after this.
+            let _ = unsafe { result::module::unload(module) };
+            Err(e)
+        }
+    }
+}
+
+/// The cubin of the NUL-terminated PTX `ptx` for the device of `ctx` (the JIT's work, done by `cuLink` so that its result can be kept).
+pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8]) -> Result<Vec<u8>, DriverError> {
+    ctx.bind_to_thread()?;
+    // The driver's own cache is skipped: luma keeps the cubins, and the driver's lookup and write cost 2-3 ms per kernel.
+    let mut options = [sys::CUjit_option::CU_JIT_CACHE_MODE];
+    let mut values = [sys::CUjit_cacheMode::CU_JIT_CACHE_OPTION_NONE as usize as *mut c_void];
+    let mut state: sys::CUlinkState = std::ptr::null_mut();
+    // SAFETY: the option arrays hold one entry each; `state` is destroyed below on every path after it exists.
+    unsafe { sys::cuLinkCreate_v2(1, options.as_mut_ptr(), values.as_mut_ptr(), &mut state) }.result()?;
+    let out = (|| {
+        // SAFETY: `ptx` outlives the link (the driver copies what it keeps); the cubin it returns belongs to `state` and is copied before the destroy.
+        unsafe {
+            sys::cuLinkAddData_v2(state, sys::CUjitInputType::CU_JIT_INPUT_PTX, ptx.as_ptr() as *mut c_void, ptx.len(), c"luma".as_ptr(), 0, std::ptr::null_mut(), std::ptr::null_mut()).result()?;
+            let mut cubin: *mut c_void = std::ptr::null_mut();
+            let mut size = 0usize;
+            sys::cuLinkComplete(state, &mut cubin, &mut size).result()?;
+            Ok(std::slice::from_raw_parts(cubin.cast::<u8>(), size).to_vec())
+        }
+    })();
+    // SAFETY: created above.
+    unsafe { sys::cuLinkDestroy(state) };
+    out
+}
