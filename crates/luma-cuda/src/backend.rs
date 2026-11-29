@@ -947,6 +947,15 @@ impl CudaShared {
         let identity = format!("{name}\n{major}.{minor}\n{driver}");
         let key = format!("cuda-sm{major}{minor}-{:016x}", cache::fnv1a(identity.as_bytes()));
         let disk = DiskCache::open(cache::directory(), key);
+        // Earlier versions kept PTX (`ptx-*.bin`); nothing reads those any more.
+        if let Some(dir) = disk.dir() {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let name = entry.file_name();
+                if name.to_str().is_some_and(|n| n.starts_with("ptx-") && n.ends_with(".bin")) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
 
         let info = DeviceInfo {
             backend: BackendKind::Cuda,
