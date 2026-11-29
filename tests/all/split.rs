@@ -687,3 +687,22 @@ fn integer_reductions_over_segments_are_exact_per_slab_partials() {
     let xs = Array::<u32>::from_slice_on(&on, &int_data(), N).unwrap();
     assert_eq!(xs.sum().item().unwrap(), want);
 }
+
+/// A streamed input from host memory through a ring of two slots over many slabs: every slot's host stage is refilled and uploaded again
+/// (a transfer that consumed the stage would fail on the second use of a slot), bit-equal to the kernel-major path.
+#[test]
+fn a_ring_reuses_its_host_stages_over_many_slabs() {
+    let n = 64 * 1024;
+    let xs: Vec<f32> = (0..n).map(|i| ((i * 37) % 101) as f32 * 0.125 - 5.0).collect();
+    let run = |mode| {
+        let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(1 << 14).memory_budget(1 << 17).split(mode)).expect("a device is available");
+        let x = Array::from_slice_on(&ctx, &xs, n).unwrap();
+        let y = ((&x * 2.0 + 1.0).abs().sqrt() - &x).to_vec().unwrap();
+        (y.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), ctx.stream_stats())
+    };
+    let (on, stats) = run(SplitMode::Auto);
+    let (off, _) = run(SplitMode::Off);
+    assert_eq!(on, off);
+    eprintln!("{stats:?}");
+    assert!(stats.slabs >= 16, "{stats:?}");
+}

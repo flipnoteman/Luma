@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::mem::MaybeUninit;
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -282,13 +282,11 @@ fn write_parallel(src: &[u8], mut dst: wgpu::WriteOnly<'_, [u8]>) {
 /// are never copied on the host.
 #[derive(Debug)]
 struct WgpuStage {
-    /// `None` once the upload took it (or when dropping). Behind a lock because [`Backend::transfer_in`] takes the stage by
-    /// shared reference.
-    buffer: Mutex<Option<Buffer>>,
+    /// `None` once the upload took it (or when dropping).
+    buffer: Option<Buffer>,
     /// Start of the buffer's mapped range, valid while `buffer` is mapped and held here.
     ptr: *mut u8,
-    /// Bytes of the mapped range (0 once the upload took the buffer).
-    len: AtomicUsize,
+    len: usize,
     /// Where an unused buffer goes back to (it is still mapped).
     pool: Arc<Mutex<FreeUploads>>,
 }
@@ -301,18 +299,18 @@ unsafe impl Sync for WgpuStage {}
 impl NativeStage for WgpuStage {
     fn bytes(&self) -> &[u8] {
         // SAFETY: the mapped range holds `len` bytes while the buffer is held (`len` is 0 after the upload took it).
-        unsafe { std::slice::from_raw_parts(self.ptr, self.len.load(Ordering::Acquire)) }
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
     }
 
     fn bytes_mut(&mut self) -> &mut [u8] {
         // SAFETY: as above, and `&mut self` makes the host the only user.
-        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len.load(Ordering::Acquire)) }
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
     }
 }
 
 impl Drop for WgpuStage {
     fn drop(&mut self) {
-        if let Some(buffer) = self.buffer.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        if let Some(buffer) = self.buffer.take() {
             // Never uploaded: still mapped, so the next upload takes it as it is.
             let _ = lock(&self.pool).put(buffer);
         }
@@ -1104,23 +1102,6 @@ impl WgpuBackend {
         Ok(())
     }
 
-    /// Records the copy of the first `bytes` bytes of a mapped upload stage into `dst` at `offset` and hands the stage's buffer to the batch
-    /// (it is mapped again once the batch has run). `false` when the stage has no buffer left or holds fewer bytes: the caller copies from the host.
-    fn copy_out_of_stage(&self, native: &WgpuStage, dst: &Buffer, offset: u64, bytes: u64) -> Result<bool, BackendError> {
-        if bytes as usize > native.len.load(Ordering::Acquire) {
-            return Ok(false);
-        }
-        let target = raw(dst)?;
-        let Some(staging) = lock(&native.buffer).take() else { return Ok(false) };
-        native.len.store(0, Ordering::Release);
-        own(&staging).unmap();
-        let mut guard = self.batch()?;
-        self.encoder(&mut guard).copy_buffer_to_buffer(own(&staging), 0, target, offset, bytes);
-        lock(&self.uploads).in_flight += staging.size();
-        guard.uploads.push(staging);
-        Ok(true)
-    }
-
     /// Submits the pending batch; the ticket is its submission (done when nothing was pending).
     fn submitted_ticket(&self) -> Ticket {
         match self.batch() {
@@ -1820,16 +1801,22 @@ impl Backend for WgpuBackend {
             let mut view = own(&buffer).get_mapped_range_mut(..len).map_err(|e| BackendError::MapRange(e.to_string()))?;
             view.slice(..).as_raw_ptr().cast::<u8>().as_ptr()
         };
-        Ok(Stage::new(dir, WgpuStage { buffer: Mutex::new(Some(buffer)), ptr, len: AtomicUsize::new(len as usize), pool: Arc::clone(&self.uploads) }))
+        Ok(Stage::new(dir, WgpuStage { buffer: Some(buffer), ptr, len: len as usize, pool: Arc::clone(&self.uploads) }))
     }
 
     fn record_upload_staged(&self, dst: &Buffer, stage: &mut Stage, bytes: u64, max_buffer_bytes: u64) -> Result<Ticket, BackendError> {
-        if let Some(native) = stage.downcast_ref::<WgpuStage>()
-            && self.copy_out_of_stage(native, dst, 0, bytes)?
-        {
+        let Some(native) = stage.downcast_mut::<WgpuStage>().filter(|native| native.buffer.is_some() && bytes as usize <= native.len) else {
+            self.upload_at(dst, 0, &stage.as_slice()[..bytes as usize], max_buffer_bytes)?;
             return Ok(Ticket::done());
-        }
-        self.upload_at(dst, 0, &stage.as_slice()[..bytes as usize], max_buffer_bytes)?;
+        };
+        let target = raw(dst)?;
+        let Some(staging) = native.buffer.take() else { return Err(BackendError::Gpu("a stage without memory".into())) };
+        native.len = 0;
+        own(&staging).unmap();
+        let mut guard = self.batch()?;
+        self.encoder(&mut guard).copy_buffer_to_buffer(own(&staging), 0, target, 0, bytes);
+        lock(&self.uploads).in_flight += staging.size();
+        guard.uploads.push(staging);
         Ok(Ticket::done())
     }
 
@@ -1863,16 +1850,27 @@ impl Backend for WgpuBackend {
         // One queue, in order: `after` is satisfied by everything recorded so far. The only
         // overlap is host staging against compute: the copy shares the queue with the kernels.
         check_transfer(stage, StageDir::ToDevice, dst, dst_offset, bytes)?;
-        // A stage that is still a mapped upload buffer is copied out of on the device: reading it on the host (write-combined memory,
-        // two orders of magnitude slower than a read of ordinary memory) into another staging buffer would be the slowest copy there is.
-        let copied = match stage.downcast_ref::<WgpuStage>() {
-            Some(native) => self.copy_out_of_stage(native, dst, dst_offset, bytes)?,
-            None => false,
-        };
-        if !copied {
-            self.upload_at(dst, dst_offset, &stage.as_slice()[..bytes as usize], self.info().limits.max_buffer_bytes)?;
-        }
+        self.upload_at(dst, dst_offset, &stage.as_slice()[..bytes as usize], self.info().limits.max_buffer_bytes)?;
         Ok(self.submitted_ticket())
+    }
+
+    fn transfer_in_owned(&self, stage: &mut Stage, dst: &Buffer, dst_offset: u64, bytes: u64, after: &[Ticket]) -> Result<Ticket, BackendError> {
+        check_transfer(stage, StageDir::ToDevice, dst, dst_offset, bytes)?;
+        // A stage that is still a mapped upload buffer is copied out of on the device: reading it on the host (write-combined memory,
+        // two orders of magnitude slower than ordinary memory) into another staging buffer would be the slowest copy there is.
+        if let Some(native) = stage.downcast_mut::<WgpuStage>().filter(|native| native.buffer.is_some() && bytes as usize <= native.len) {
+            let target = raw(dst)?;
+            let Some(staging) = native.buffer.take() else { return Err(BackendError::Gpu("a stage without memory".into())) };
+            native.len = 0;
+            own(&staging).unmap();
+            let mut guard = self.batch()?;
+            self.encoder(&mut guard).copy_buffer_to_buffer(own(&staging), 0, target, dst_offset, bytes);
+            lock(&self.uploads).in_flight += staging.size();
+            guard.uploads.push(staging);
+            drop(guard);
+            return Ok(self.submitted_ticket());
+        }
+        self.transfer_in(stage, dst, dst_offset, bytes, after)
     }
 
     fn barrier(&self, _after: &[Ticket]) -> Result<Ticket, BackendError> {
