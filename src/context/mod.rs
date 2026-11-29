@@ -188,14 +188,21 @@ pub(crate) fn release_finished() {
 
 impl Drop for Context {
     fn drop(&mut self) {
-        // The last handle writes what the process learned (`TuneCache::ReadWrite`), never on a launch path.
-        if Arc::strong_count(&self.inner) == 1 && self.inner.jit.explorer.mode() == TuneCache::ReadWrite {
-            self.inner.jit.explorer.flush(self);
-        }
+
         // A schedule this thread left open holds handles of its own (and its segments do): when they are all that keeps the context
         // alive, nothing can ask for its steps any more, so they run now (trigger 8).
         if self.inner.schedules_open.load(std::sync::atomic::Ordering::Relaxed) != 0 {
             crate::jit::split::context_dropped(self);
+        }
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        // The last handle is gone: write what the process learned (`TuneCache::ReadWrite`). Not in `Context::drop`, which runs for every handle.
+        if self.jit.explorer.mode() == TuneCache::ReadWrite {
+            let env = crate::jit::structured::explore::Env { disk: self.backend.disk_cache(), caps: self.caps.bits(), numerics: self.numerics, telemetry: &self.jit.telemetry, min: self.tuning.telemetry_min };
+            self.jit.explorer.flush_env(&env);
         }
     }
 }
