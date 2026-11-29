@@ -2112,7 +2112,10 @@ mod tests {
         let entries = super::super::strategy::table(FamilyTag::Contraction);
         assert!(entries.len() <= super::super::strategy::MAX_PER_FAMILY);
         for (at, strategy) in entries.iter().enumerate() {
-            assert_eq!(usize::from(strategy.id.1), at, "{} sits at its id", strategy.name);
+            // Ids are the places of the entries as they were; `gemm-f16` (W4) has the next id and sits ahead of the TF32 kernels, where the
+            // first fit runs.
+            let place = if strategy.id == StrategyId::GEMM_F16 { 1 } else { at - usize::from(at > 1) };
+            assert_eq!(usize::from(strategy.id.1), place, "{} sits at its id", strategy.name);
             assert_eq!(strategy.id.family(), FamilyTag::Contraction);
             assert!(strategy.lower.is_some());
             // The ragged and the padded kernels are the only ones ranked by cost, and the only ones that are not baselines.
@@ -2125,7 +2128,7 @@ mod tests {
             assert_eq!(group, if cut { 2 } else { 1 }, "{}", strategy.name);
         }
         let names: Vec<&str> = entries.iter().map(|strategy| strategy.name).collect();
-        assert_eq!(names, ["host", "gemm-tf32", "gemm-tf32-ragged", "gemm-tf32-padded", "gemm-f32", "gemm-f32-ragged", "gemm-f32-padded", "native-cpu", "skinny", "tiled"]);
+        assert_eq!(names, ["host", "gemm-f16", "gemm-tf32", "gemm-tf32-ragged", "gemm-tf32-padded", "gemm-f32", "gemm-f32-ragged", "gemm-f32-padded", "native-cpu", "skinny", "tiled"]);
         let class = |name: &str| entries.iter().find(|strategy| strategy.name == name).unwrap().bits;
         assert_eq!(class("gemm-tf32"), class("gemm-tf32-ragged"));
         assert_eq!(class("gemm-tf32"), class("gemm-tf32-padded"));
