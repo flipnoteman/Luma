@@ -148,7 +148,10 @@ assert_eq!(r.len(), 1000);
 # Ok::<(), luma::LumaError>(())
 ```
 
-## Looking at what ran: `Profile`
+## Looking at what ran: `Profile` and `explain()`
+
+(`ctx.explain(|| ..)` and `array.explain()` report the kernels together with the strategy chosen for each operation, where
+fusion was cut and why, and suggestions: see [Explaining a computation](explain.md).)
 
 `ctx.profile(|| ..)` runs a closure and returns the GPU time of every kernel launched during it,
 by label, and the places where expressions were split. It needs timestamp queries on the device

@@ -20,6 +20,7 @@
 - [Half-precision floats](half.md)
 - [Custom kernels](custom-kernels.md)
 - [Performance guide](performance.md)
+- [Explaining a computation](explain.md)
 - [Worked examples](examples.md)
 - [Images and filters](images.md)
 - [Features, matching and image analysis](vision.md)
