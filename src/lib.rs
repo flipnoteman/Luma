@@ -219,6 +219,7 @@ pub use context::{default_context, flush, Context, ContextOptions, DeviceSummary
 pub use gpu::pager::{MemoryStats, PagingStats};
 #[doc(hidden)]
 pub use jit::split::{SplitMode, StreamStats};
+pub use jit::structured::explore::{Explore, TuneCache, TuneReport};
 pub use numerics::{Numerics, Reduced};
 #[allow(deprecated)]
 pub use luma_core::{BackendKind, BindingInfo, BindingKind, CostModel, Decision, DecisionSite, DeviceKind, MemoryModel, TransferModel, Features, FusionSplit, KernelTiming, Profile, SplitReason, TuningProfile, Verdict};

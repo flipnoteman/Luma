@@ -3173,6 +3173,8 @@ pub(crate) struct JitState {
     pub(crate) selcache: structured::select::SelState,
     /// Sampled launch timings of strategies (see [`structured::telemetry`]).
     pub(crate) telemetry: structured::telemetry::Telemetry,
+    /// Verified exploration and the tuning file (W4-U7).
+    pub(crate) explorer: structured::explore::Explorer,
     /// Kernels of non-baseline strategies built so far, against the variant budget.
     pub(crate) variants: structured::select::Variants,
     /// Nodes `eval` asked for that are not computed yet; dropped ones are skipped.
@@ -3333,6 +3335,7 @@ impl JitState {
             rules: rules::RulesState::new(numerics),
             selcache: structured::select::SelState::new(),
             telemetry: structured::telemetry::Telemetry::default(),
+            explorer: structured::explore::Explorer::default(),
             variants: structured::select::Variants::default(),
             requested: Mutex::new(RequestList::default()),
             max_nodes: AtomicUsize::new(max_nodes),

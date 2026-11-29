@@ -36,6 +36,15 @@ pub(crate) struct ShapeClass {
 }
 
 impl ShapeClass {
+    /// The class in one word (the tuning file's spelling).
+    pub(crate) fn pack(self) -> u64 {
+        u64::from(u32::from_le_bytes(self.log2)) | u64::from(self.aligned) << 32 | u64::from(self.small) << 40
+    }
+
+    pub(crate) fn unpack(word: u64) -> ShapeClass {
+        ShapeClass { log2: (word as u32).to_le_bytes(), aligned: (word >> 32) as u8, small: (word >> 40) as u8 }
+    }
+
     pub(crate) fn of(dims: [u32; 4]) -> ShapeClass {
         let mut class = ShapeClass { log2: [0; 4], aligned: 0, small: 0 };
         for (d, &extent) in dims.iter().enumerate() {
@@ -115,6 +124,10 @@ pub(crate) struct Telemetry {
     /// Executions, by family: the exploration clock.
     explores: [AtomicU32; FAMILY_COUNT],
     seq: AtomicU64,
+    /// Device nanoseconds of the sampled executions that completed (the budget of exploration is a share of the time measured).
+    timed_ns: AtomicU64,
+    /// The most executions apart that samples may be: `Context::tune` lowers it to 1 for its run.
+    cap: AtomicU32,
     /// Bumped when a cell gets its `min_samples`th sample: invalidates the cached rankings.
     epoch: AtomicU64,
     /// Sampled executions that have not been completed or discarded.
@@ -136,6 +149,8 @@ impl Default for Telemetry {
             counters: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU32::new(0))),
             explores: std::array::from_fn(|_| AtomicU32::new(0)),
             seq: AtomicU64::new(0),
+            timed_ns: AtomicU64::new(0),
+            cap: AtomicU32::new(u32::MAX),
             epoch: AtomicU64::new(0),
             pending: AtomicU32::new(0),
             tick: AtomicU32::new(0),
@@ -159,7 +174,7 @@ impl Telemetry {
     /// Starts an execution of `id` on `subject`: the emitter it launches into, timed if this is one of the sampled executions.
     #[inline]
     pub(crate) fn begin<'a>(&self, ctx: &'a Context, subject: &Subject<'_>, id: StrategyId, host: bool) -> Begun<'a> {
-        let every = ctx.tuning().telemetry_every;
+        let every = ctx.tuning().telemetry_every.min(self.cap.load(Ordering::Relaxed));
         if every == 0 {
             return Begun { emit: Emit::now(ctx), timer: None };
         }
@@ -168,6 +183,21 @@ impl Telemetry {
             return Begun { emit: Emit::now(ctx), timer: None };
         }
         self.begin_sampled(ctx, subject, id, host)
+    }
+
+    /// [`Telemetry::begin`] for an execution that is always timed (a trial of `explore`).
+    pub(crate) fn begin_forced<'a>(&self, ctx: &'a Context, subject: &Subject<'_>, id: StrategyId, host: bool) -> Begun<'a> {
+        self.begin_sampled(ctx, subject, id, host)
+    }
+
+    /// Makes every execution a sample (`every == 1`), or lifts that again (`u32::MAX`).
+    pub(crate) fn cap_every(&self, every: u32) {
+        self.cap.store(every, Ordering::Relaxed);
+    }
+
+    /// Device nanoseconds of the executions timed so far.
+    pub(crate) fn timed_ns(&self) -> u64 {
+        self.timed_ns.load(Ordering::Relaxed)
     }
 
     #[cold]
@@ -251,6 +281,7 @@ impl Telemetry {
     }
 
     pub(crate) fn complete(&self, min_samples: u32, cell: CellKey, ns: f64) {
+        self.timed_ns.fetch_add(ns as u64, Ordering::Relaxed);
         let filled = lock(&self.cells).entry(cell).or_insert(Cell { ring: [0.0; RING], filled: 0, next: 0 }).push(ns as f32);
         if u32::from(filled) == min_samples {
             self.epoch.fetch_add(1, Ordering::Relaxed);
@@ -288,6 +319,39 @@ impl Telemetry {
         let cells = lock(&self.cells);
         let cell = cells.get(cell).filter(|cell| u32::from(cell.filled) >= min_samples.max(1))?;
         Some(cell.median())
+    }
+
+    /// Cells that are full and whose samples agree (the largest is at most three times the median: a contended run never reaches
+    /// the tuning file): `(cell, median, samples)`.
+    pub(crate) fn steady_cells(&self) -> Vec<(CellKey, f32, u8)> {
+        lock(&self.cells)
+            .iter()
+            .filter(|(_, cell)| usize::from(cell.filled) == RING)
+            .filter_map(|(key, cell)| {
+                let median = cell.median();
+                let max = cell.ring.iter().copied().fold(0.0f32, f32::max);
+                (median > 0.0 && f64::from(max) <= 3.0 * median).then_some((*key, median as f32, cell.filled))
+            })
+            .collect()
+    }
+
+    /// Gives a cell its median in `min_samples` slots (from the tuning file), unless it already has that many samples of its own.
+    pub(crate) fn seed(&self, min_samples: u32, cell: CellKey, ns: f32) {
+        let mut cells = lock(&self.cells);
+        let slot = cells.entry(cell).or_insert(Cell { ring: [0.0; RING], filled: 0, next: 0 });
+        if u32::from(slot.filled) >= min_samples.max(1) {
+            return;
+        }
+        for _ in 0..min_samples.clamp(1, RING as u32) {
+            slot.push(ns);
+        }
+        drop(cells);
+        self.epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The executions of `family` that asked whether to explore so far.
+    pub(crate) fn explore_clock(&self, family: FamilyTag) -> u32 {
+        self.explores[family.index()].load(Ordering::Relaxed)
     }
 
     /// How many samples the cell has.
