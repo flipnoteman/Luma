@@ -1910,6 +1910,13 @@ fn native_side(array: &Array<f32>, window: Option<MatrixWindow>) -> Outcome<(Mat
 /// The side of the product `array` stands for: its expression if it is pending (so it may be
 /// fused), else its buffer.
 fn side(ctx: &Context, array: &Array<f32>) -> Outcome<MatmulSide> {
+    // A product with an absorbed epilogue that this kernel fuses into its loads, as it would the expression it was.
+    if let Some(chain) = array.fused_chain() {
+        if chain.len() as u64 * 4 > ctx.segment_bytes() {
+            return Err(LumaError::Chunked("a matrix product of an array split over several buffers").into());
+        }
+        return Ok(MatmulSide::Pending(chain));
+    }
     match array.pending() {
         Some(node) => {
             if node.len() as u64 * 4 > ctx.segment_bytes() {

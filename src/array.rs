@@ -920,6 +920,16 @@ impl<T: GpuType> Array<T> {
     /// This array as an operand of a lazy operation, without evaluating it: its buffer, or the
     /// pending expression that produces it.
     pub(crate) fn src(&self) -> std::result::Result<Src, Failure> {
+        self.src_with(true)
+    }
+
+    /// [`Array::src`] where a product with an absorbed epilogue stands for itself (its leaf) and not for the expression a fusing
+    /// consumer reads (see `ContractionRun::chain`): the product's own operands and forms.
+    pub(crate) fn src_leaf(&self) -> std::result::Result<Src, Failure> {
+        self.src_with(false)
+    }
+
+    fn src_with(&self, fused: bool) -> std::result::Result<Src, Failure> {
         match &self.repr {
             Repr::Valid(storage) => Ok(Src::Buffer(Arc::clone(storage))),
             Repr::Lazy(held) => held.latest().as_src(),
@@ -927,11 +937,24 @@ impl<T: GpuType> Array<T> {
             Repr::Structured(value, leaf) => match value.result_if_recorded() {
                 Some(result) => result.as_ref().map(|storage| Src::Buffer(Arc::clone(storage))).map_err(|error| Failure::Inherited(Arc::clone(error))),
                 // Not recorded yet: an operation on it is built without recording it.
-                None => Ok(Src::Node(match leaf {
-                    Some(leaf) => Arc::clone(leaf),
-                    None => value.leaf(&self.ctx, self.len()),
-                })),
+                None => {
+                    if fused && let Some(chain) = value.fused_chain(&self.ctx) {
+                        return Ok(Src::Node(chain));
+                    }
+                    Ok(Src::Node(match leaf {
+                        Some(leaf) => Arc::clone(leaf),
+                        None => value.leaf(&self.ctx, self.len()),
+                    }))
+                }
             },
+        }
+    }
+
+    /// The expression that stands for this array where a consumer fuses it, if it is a product with an absorbed epilogue not forced yet.
+    pub(crate) fn fused_chain(&self) -> Option<Arc<Node>> {
+        match &self.repr {
+            Repr::Structured(value, _) => value.fused_chain(&self.ctx),
+            _ => None,
         }
     }
 
