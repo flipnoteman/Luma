@@ -429,6 +429,30 @@ fn compile_gemm_ptx(shared: &CudaShared, spec: &GemmSpec, hook: Option<&KernelMo
     })
 }
 
+/// Cold kernel builds in progress (see `CudaShared::cached_function`).
+static BUILDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct Building;
+
+impl Building {
+    fn enter() -> Building {
+        BUILDING.fetch_add(1, Ordering::Relaxed);
+        Building
+    }
+}
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        BUILDING.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// What the job that stores a cubin on the compile pool returns (nothing: it is a [`RawKernel`] only to run there).
+#[derive(Debug)]
+struct Stored;
+
+impl NativeKernel for Stored {}
+
 /// A compiled kernel.
 #[derive(Debug)]
 struct CudaKernel {
@@ -868,15 +892,32 @@ impl CudaShared {
                 Err(_) => self.disk.remove_blob(stem),
             }
         }
+        // Kernels being built at once: `cuModuleLoadData` serialises across threads in the driver and `cuLink` does not, so
+        // concurrent builds go through `cuLink`; a lone one loads the PTX directly (a link and a cubin load cost about 1 ms
+        // more) and its cubin is made for the disk cache on the compile pool, off the caller's path.
+        let _building = Building::enter();
         let (text, nvvm) = ptx()?;
         let started = Instant::now();
         let mut image = text.into_bytes();
         image.push(0);
-        let cubin = crate::jit::compile_cubin(&self.ctx, &image).map_err(gpu)?;
-        let func = crate::jit::load(&self.ctx, &cubin, entry).map_err(gpu)?;
-        let phases = Phases { nvvm: Some(nvvm), load: started.elapsed(), ptx_bytes: image.len() - 1 };
-        self.disk.store_blob(stem, CUBIN_MAGIC, &cubin);
-        Ok((func, phases))
+        let ptx_bytes = image.len() - 1;
+        let func = if BUILDING.load(Ordering::Relaxed) <= 1 {
+            let func = crate::jit::load_ptx(&self.ctx, &image, entry).map_err(gpu)?;
+            let (ctx, disk, stem) = (Arc::clone(&self.ctx), Arc::clone(&self.disk), stem.to_owned());
+            drop(RawKernel::spawn(move || {
+                if let Ok(cubin) = crate::jit::compile_cubin(&ctx, &image) {
+                    disk.store_blob(&stem, CUBIN_MAGIC, &cubin);
+                }
+                Ok(Stored)
+            }));
+            func
+        } else {
+            let cubin = crate::jit::compile_cubin(&self.ctx, &image).map_err(gpu)?;
+            let func = crate::jit::load(&self.ctx, &cubin, entry).map_err(gpu)?;
+            self.disk.store_blob(stem, CUBIN_MAGIC, &cubin);
+            func
+        };
+        Ok((func, Phases { nvvm: Some(nvvm), load: started.elapsed(), ptx_bytes }))
     }
 
     /// The kernel compiled from NVVM IR `source`, through the disk cache.
@@ -2273,6 +2314,12 @@ mod tests {
         let ptx = ".version 7.8\n.target sm_80\n.address_size 64\n.visible .entry kernel_a()\n{\nret;\n}\n".to_owned();
         let (_, first) = shared.cached_function(&stem, "kernel_a", || Ok((ptx, Duration::ZERO))).expect("the PTX compiles");
         assert!(first.nvvm.is_some(), "a fresh stem is built");
+        // A lone build stores its cubin on the compile pool.
+        let start = Instant::now();
+        while shared.disk.load_blob(&stem, CUBIN_MAGIC).is_none() {
+            assert!(start.elapsed() < Duration::from_secs(30), "the cubin was never stored");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let (_, second) = shared.cached_function(&stem, "kernel_a", || panic!("the cubin is in the cache")).expect("the cubin loads");
         assert!(second.nvvm.is_none(), "the second load takes the cubin");
         // A stored image that is not a cubin is dropped and rebuilt.
@@ -2280,6 +2327,7 @@ mod tests {
         let ptx = ".version 7.8\n.target sm_80\n.address_size 64\n.visible .entry kernel_a()\n{\nret;\n}\n".to_owned();
         let (_, third) = shared.cached_function(&stem, "kernel_a", || Ok((ptx, Duration::ZERO))).expect("a stale entry is rebuilt");
         assert!(third.nvvm.is_some());
+        std::thread::sleep(Duration::from_millis(500));
         shared.disk.remove_blob(&stem);
     }
 
