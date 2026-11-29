@@ -778,6 +778,11 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, base: &Arc<Structured>, op
             if !ctx.same_as(array.context()) || array.has_props() || array.is_read_view() {
                 return None;
             }
+            // An operand that is still an expression would be evaluated first, as a pass of its own: the consumer would have fused it.
+            if array.pending().is_some() {
+                note("separate: operand pending".to_owned());
+                return None;
+            }
             let (out, mine) = (shape.dims(), array.shape().dims());
             let map = if mine == out {
                 EpiMap::Point
