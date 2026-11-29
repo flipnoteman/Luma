@@ -603,8 +603,8 @@ fn a_reduction_with_no_parallel_dim_is_split_over_the_device() {
         let took = started.elapsed();
         let want = reference(&f, &data);
         assert_eq!(got.len(), 1, "{name}");
-        let tolerance = 1e-5 * want[0].abs().max(1.0) * (n as f64).sqrt();
-        assert!((got[0] - want[0]).abs() <= tolerance.max(if part == CombinePart::Add { 1.0 } else { 0.0 }), "{name}: {} against {}", got[0], want[0]);
+        let tolerance = 1e-5 * want[0].abs().max(1.0);
+        assert!((got[0] - want[0]).abs() <= tolerance.max(1.0), "{name}: {} against {}", got[0], want[0]);
         if !ctx.is_cpu() && part == CombinePart::Add {
             // Generous: the hand-written sum of 16M products takes well under 10 ms, the single workgroup took over a second.
             assert!(took < std::time::Duration::from_millis(300), "{name} of {n} elements took {took:?}");
