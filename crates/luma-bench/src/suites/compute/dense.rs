@@ -267,9 +267,26 @@ fn rules(h: &mut Harness) {
     }
 }
 
+/// A transposed read that feeds a fused reduce (W4-R4R5c): `diag(a·b)`, `trace(a·b)` and `(2·Xᵀ).sum_axis(0)`. Under
+/// `LUMA_NUMERICS=algebraic` and above the size threshold the transposed operand is staged (evaluated contiguously) first; the sizes
+/// bracket the threshold so that the cases show where staging stops paying.
+fn rules_staged(h: &mut Harness) {
+    let sizes: &[usize] = if h.ctx.is_cpu() { pick(h, &[128], &[128, 256]) } else { pick(h, &[1024, 2048], &[1024, 1536, 2048, 3072, 4096]) };
+    for &n in sizes {
+        let tag = format!("{n}x{n}");
+        let (a, b) = (upload(h, &values(n * n, 51, -1.0, 1.0), [n, n]), upload(h, &values(n * n, 52, -1.0, 1.0), [n, n]));
+        h.case("rules/diag_product", &tag, Work::None, &mut || a.matmul(&b).diag(0).eval().unwrap());
+        h.case("rules/trace_product", &tag, Work::None, &mut || {
+            a.matmul(&b).trace().item().unwrap();
+        });
+        h.case("rules/scaled_t_sum", &tag, Work::None, &mut || (&b.transpose() * 2.0f32).sum_axis(0).eval().unwrap());
+    }
+}
+
 pub fn run(h: &mut Harness) {
     h.guarded("einsum", einsum_rows);
     h.guarded("rules", rules);
+    h.guarded("rules", rules_staged);
     h.guarded("dense", general);
     h.guarded("dense", launches);
     h.guarded("dense", refined);
