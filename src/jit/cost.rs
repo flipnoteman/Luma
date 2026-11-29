@@ -23,6 +23,12 @@ fn call_weight(id: u16) -> f64 {
     f64::from(super::calls::def(id).weight())
 }
 
+/// What one element of the kernel of `key` costs in f32-operation units: the operations of its main program and of its
+/// sub-programs (the index math of views and gathers included).
+pub(crate) fn program_weight(key: &super::program::FusedKey, cost: &CostModel) -> f64 {
+    key.instrs.iter().chain(key.subs.iter().flatten()).map(|instr| op_weight(&instr.op, cost)).sum()
+}
+
 /// The cost of `op` per element in f32-operation units.
 pub(crate) fn op_weight(op: &Op, cost: &CostModel) -> f64 {
     if let OpKind::Call { id, .. } = op.kind {
