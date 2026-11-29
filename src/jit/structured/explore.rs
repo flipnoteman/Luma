@@ -149,9 +149,22 @@ pub(crate) fn source_revision_of(family: FamilyTag) -> u64 {
 }
 
 fn numerics_hash(ctx: &Context) -> u64 {
+    hash_numerics(&ctx.numerics())
+}
+
+fn hash_numerics(numerics: &crate::numerics::Numerics) -> u64 {
     let mut hasher = FxHasher::default();
-    ctx.numerics().hash(&mut hasher);
+    numerics.hash(&mut hasher);
     hasher.finish()
+}
+
+/// What `flush` needs of a context, so that it can run when the last handle is gone (`Inner::drop`).
+pub(crate) struct Env<'a> {
+    pub(crate) disk: &'a luma_core::DiskCache,
+    pub(crate) caps: u32,
+    pub(crate) numerics: crate::numerics::Numerics,
+    pub(crate) telemetry: &'a super::telemetry::Telemetry,
+    pub(crate) min: u32,
 }
 
 /// What a record of a win, loss or fail is keyed by besides the shape: the numerics policy and the call's own attributes.
@@ -466,15 +479,24 @@ impl Explorer {
             return;
         }
         self.resolve(ctx);
-        self.decide(ctx);
-        let numerics = numerics_hash(ctx);
-        let caps = ctx.caps().bits();
+        let env = Env { disk: ctx.disk_cache(), caps: ctx.caps().bits(), numerics: ctx.numerics(), telemetry: &ctx.jit().telemetry, min: ctx.tuning().telemetry_min };
+        self.flush_env(&env);
+    }
+
+    /// [`Explorer::flush`] without a context: what was learned is written (trials still waiting for a comparison are dropped).
+    pub(crate) fn flush_env(&self, env: &Env<'_>) {
+        if self.mode() != TuneCache::ReadWrite {
+            return;
+        }
+        self.decide_with(env.telemetry, env.min, env.numerics);
+        let numerics = hash_numerics(&env.numerics);
+        let caps = env.caps;
         let mut records = std::mem::take(&mut lock(&self.state).dirty);
         for record in &mut records {
             record.caps = caps;
         }
-        for (cell, median, filled) in ctx.jit().telemetry.steady_cells() {
-            if cell.numerics != ctx.numerics() {
+        for (cell, median, filled) in env.telemetry.steady_cells() {
+            if cell.numerics != env.numerics {
                 continue;
             }
             records.push(TuneRecord {
@@ -497,7 +519,7 @@ impl Explorer {
             return;
         }
         if !records.is_empty() {
-            ctx.disk_cache().store_tuning(&records);
+            env.disk.store_tuning(&records);
         }
     }
 
@@ -684,9 +706,10 @@ impl Explorer {
 
     /// Win or loss for every verified pair whose two cells have their samples.
     pub(crate) fn decide(&self, ctx: &Context) {
-        let min = ctx.tuning().telemetry_min;
-        let telemetry = &ctx.jit().telemetry;
-        let numerics = ctx.numerics();
+        self.decide_with(&ctx.jit().telemetry, ctx.tuning().telemetry_min, ctx.numerics());
+    }
+
+    fn decide_with(&self, telemetry: &super::telemetry::Telemetry, min: u32, numerics: crate::numerics::Numerics) {
         let mut state = lock(&self.state);
         let keys: Vec<TrackKey> = state.tracks.iter().filter(|(_, track)| track.verified && !track.decided).map(|(key, _)| *key).collect();
         for key in keys {
