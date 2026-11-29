@@ -40,6 +40,9 @@ pub(crate) const UNROLL_MAX: u64 = 64;
 /// Launches one lowering may make (tiles times partial results); beyond it the form has no lowering.
 pub(crate) const MAX_TILES: u64 = 4096;
 
+/// The reduce extent from which a single output point is reduced by the whole-array reduction (below it one workgroup per line is as fast).
+const WHOLE_REDUCE_MIN: u64 = 1 << 16;
+
 /// Points one node of a tile may have: every index in the kernel fits `u32`. `LUMA_TILE_BUDGET` lowers it (a test hook, so that the
 /// tiler and the chunked reduction run at test size).
 pub(crate) fn tile_budget() -> u64 {
@@ -458,10 +461,20 @@ impl Prepared {
         let (_, op) = self.part.and_then(combine_of).expect("a reducing form has a combiner");
         // One output point: the axis reduction would run one line in one workgroup (1.16 s for 16M elements on an RTX 3090), the
         // whole-array reduction splits it over the device.
-        if extent[..extent.len() - 1].iter().all(|&e| e == 1) && matches!(op, ReduceOp::Sum | ReduceOp::Min | ReduceOp::Max | ReduceOp::Prod) {
-            // The product is written once and read by the split reduction (a pending operand is not recorded by `reduce_now`).
+        if extent[..extent.len() - 1].iter().all(|&e| e == 1) && extent[extent.len() - 1] >= WHOLE_REDUCE_MIN {
+            // The product is written once and the whole-array reduction reads it (a lazy reduction of the pending product would group with
+            // the reductions of the value being planned).
             array.eval()?;
-            return Ok(Arc::clone(array.reduce_now(op)?.storage()?));
+            let whole = match op {
+                ReduceOp::Sum => Some(array.sum()),
+                ReduceOp::Min => Some(array.min()),
+                ReduceOp::Max => Some(array.max()),
+                ReduceOp::Prod => Some(array.prod()),
+                _ => None,
+            };
+            if let Some(whole) = whole {
+                return Ok(Arc::clone(whole.storage()?));
+            }
         }
         let outs = array.run_axis_reduce(extent.len() - 1, ReduceList::new(&[op]))?;
         let out = outs.into_iter().next().expect("one op, one result");
