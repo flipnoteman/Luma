@@ -76,9 +76,20 @@ fn wgpu_usage(usage: BufferUsage) -> wgpu::BufferUsages {
 #[derive(Debug)]
 struct WgpuBuffer(wgpu::Buffer);
 
+/// Staging bytes the batch of a schedule's ring holds before it is submitted (see `WgpuBackend::pace_ring`). Below this the GPU is
+/// busy for less than a driver's load window per batch (2 GiB: about 150 ms on an RTX 3090 that sits at its lowest clocks; 1 GiB
+/// raised the clocks in about half the runs, 4 GiB always), and a GPU that dropped to a low power state after an idle or
+/// disk-bound phase stays there.
+const RING_BATCH_BYTES: u64 = 2 << 30;
+
 /// The submission a transfer or barrier ticket waits for.
 #[derive(Debug)]
 struct WgpuTicket(wgpu::SubmissionIndex);
+
+/// The submission a ticket waits for, which the batch it was recorded in may not have made yet: set by the flush that submits that
+/// batch (`None` when it had nothing to submit). Waiting for an unset one flushes the batch first.
+#[derive(Debug, Default)]
+struct WgpuLazy(OnceLock<Option<wgpu::SubmissionIndex>>);
 
 impl NativeBuffer for WgpuBuffer {}
 
@@ -615,6 +626,8 @@ struct Batch {
     armed: Option<(std::thread::ThreadId, u64)>,
     /// Whether a launch of this batch holds a slot of `WgpuBackend::timers`.
     timed: bool,
+    /// What the lazy tickets handed out since the last flush wait for (see [`WgpuLazy`]).
+    lazy: Option<Arc<WgpuLazy>>,
 }
 
 /// What a kernel may use of the shader features the device was opened with.
@@ -715,6 +728,10 @@ pub struct WgpuBackend {
     cost: Arc<OnceLock<CostModel>>,
     /// Mapped upload staging buffers, refilled by the map callbacks of submitted ones.
     uploads: Arc<Mutex<FreeUploads>>,
+    /// Staging bytes a ring's pending batch holds before it is submitted (`LUMA_RING_BATCH_MIB`, default [`RING_BATCH_BYTES`] at
+    /// most a third of the idle-buffer cap), and the last such submission.
+    ring_batch_bytes: u64,
+    paced: Mutex<Option<wgpu::SubmissionIndex>>,
     /// Recycled mappable storage buffers (unified memory), mapped again for zero-copy uploads.
     mappable: Arc<Mutex<FreeUploads>>,
     /// Idle readback buffers.
@@ -832,12 +849,15 @@ impl WgpuBackend {
             profiler: None,
             armed: None,
             timed: false,
+            lazy: None,
         };
 
         Ok(WgpuBackend {
             disk: Arc::clone(&gpu.0.disk),
             cost: Arc::clone(&gpu.0.cost),
             uploads: Arc::new(Mutex::new(FreeUploads::new(cap))),
+            ring_batch_bytes: std::env::var("LUMA_RING_BATCH_MIB").ok().and_then(|v| v.parse::<u64>().ok()).map_or_else(|| RING_BATCH_BYTES.min(cap / 3), |mib| mib << 20),
+            paced: Mutex::new(None),
             mappable: Arc::new(Mutex::new(FreeUploads::new(cap))),
             readbacks: Arc::new(Mutex::new(FreeUploads::new(cap))),
             released: Arc::new(Mutex::new(Vec::new())),
@@ -1102,17 +1122,6 @@ impl WgpuBackend {
         Ok(())
     }
 
-    /// Submits the pending batch; the ticket is its submission (done when nothing was pending).
-    fn submitted_ticket(&self) -> Ticket {
-        match self.batch() {
-            Ok(mut batch) => match self.flush_locked(&mut batch) {
-                Some(index) => Ticket::new(WgpuTicket(index)),
-                None => Ticket::done(),
-            },
-            Err(_) => Ticket::done(),
-        }
-    }
-
     /// Submits the pending batch (if there is one) and prepares the next. Never waits.
     fn flush_locked(&self, batch: &mut Batch) -> Option<wgpu::SubmissionIndex> {
         // The open pass has to end before the encoder can be finished.
@@ -1171,7 +1180,68 @@ impl WgpuBackend {
                 }
             });
         }
+        if let Some(lazy) = batch.lazy.take() {
+            let _ = lazy.0.set(submission.clone());
+        }
         submission
+    }
+
+    /// A ticket for everything recorded so far that the batch's submission, whenever it happens, completes. Done when nothing is pending.
+    fn lazy_ticket(&self, batch: &mut Batch) -> Ticket {
+        if batch.encoder.is_none() {
+            return Ticket::done();
+        }
+        let lazy = batch.lazy.get_or_insert_with(Default::default);
+        Ticket::new(Arc::clone(lazy))
+    }
+
+    /// Whether the submission `index` has completed.
+    fn index_done(&self, index: &wgpu::SubmissionIndex) -> Result<bool, BackendError> {
+        match self.device().poll(wgpu::PollType::Wait { submission_index: Some(index.clone()), timeout: Some(Duration::ZERO) }) {
+            Ok(_) => Ok(true),
+            Err(wgpu::PollError::Timeout) => Ok(false),
+            Err(e) => Err(BackendError::Poll(e.to_string())),
+        }
+    }
+
+    /// Waits for the submission `index`, polling for `spin` first.
+    fn wait_index(&self, index: &wgpu::SubmissionIndex, spin: Duration) -> Result<(), BackendError> {
+        let deadline = Instant::now() + spin;
+        while Instant::now() < deadline {
+            if self.index_done(index)? {
+                return self.take_gpu_error();
+            }
+            std::hint::spin_loop();
+        }
+        self.device().poll(wgpu::PollType::Wait { submission_index: Some(index.clone()), timeout: None }).map_err(|e| BackendError::Poll(e.to_string()))?;
+        self.take_gpu_error()
+    }
+
+    /// Bytes of staging memory the pending batch will copy from.
+    fn pending_staging(batch: &Batch) -> u64 {
+        batch.uploads.iter().map(Buffer::size).sum()
+    }
+
+    /// Paces the batches a schedule's ring records (see [`Backend::transfer_in`]): once the pending batch copies from
+    /// `ring_batch_bytes` bytes of staging memory it is submitted, and the submission before it is waited for. Slab by slab
+    /// submissions keep the GPU about a third busy, and a GPU that sits at a low power state (after a disk-bound phase)
+    /// stays there (PCIe gen1 and 210 MHz: a 4 GiB file then reads at 2.8 GB/s instead of 20). Many slabs per submission,
+    /// as the pager's batch of the same stage does, make the GPU's work one dense burst of a few hundred milliseconds, which
+    /// raises the link and the clocks. At most two batches of staging memory are in flight.
+    fn pace_ring(&self) -> Result<(), BackendError> {
+        let flushed = {
+            let mut batch = self.batch()?;
+            if Self::pending_staging(&batch) < self.ring_batch_bytes {
+                return Ok(());
+            }
+            self.flush_locked(&mut batch)
+        };
+        let Some(index) = flushed else { return Ok(()) };
+        let before = lock(&self.paced).replace(index);
+        if let Some(before) = before {
+            self.device().poll(wgpu::PollType::Wait { submission_index: Some(before), timeout: None }).map_err(|e| BackendError::Poll(e.to_string()))?;
+        }
+        Ok(())
     }
 
     /// Submits the pending batch, waits for the GPU to finish it and resolves the timestamps of
@@ -1851,7 +1921,9 @@ impl Backend for WgpuBackend {
         // overlap is host staging against compute: the copy shares the queue with the kernels.
         check_transfer(stage, StageDir::ToDevice, dst, dst_offset, bytes)?;
         self.upload_at(dst, dst_offset, &stage.as_slice()[..bytes as usize], self.info().limits.max_buffer_bytes)?;
-        Ok(self.submitted_ticket())
+        let ticket = self.lazy_ticket(&mut *self.batch()?);
+        self.pace_ring()?;
+        Ok(ticket)
     }
 
     fn transfer_in_owned(&self, stage: &mut Stage, dst: &Buffer, dst_offset: u64, bytes: u64, after: &[Ticket]) -> Result<Ticket, BackendError> {
@@ -1867,40 +1939,54 @@ impl Backend for WgpuBackend {
             self.encoder(&mut guard).copy_buffer_to_buffer(own(&staging), 0, target, dst_offset, bytes);
             lock(&self.uploads).in_flight += staging.size();
             guard.uploads.push(staging);
+            let ticket = self.lazy_ticket(&mut guard);
             drop(guard);
-            return Ok(self.submitted_ticket());
+            self.pace_ring()?;
+            return Ok(ticket);
         }
         self.transfer_in(stage, dst, dst_offset, bytes, after)
     }
 
     fn barrier(&self, _after: &[Ticket]) -> Result<Ticket, BackendError> {
-        Ok(self.submitted_ticket())
+        let ticket = self.lazy_ticket(&mut *self.batch()?);
+        self.pace_ring()?;
+        Ok(ticket)
+    }
+
+    fn transfers_free_stage_on_record(&self) -> bool {
+        true
     }
 
     fn ticket_done(&self, t: &Ticket) -> Result<bool, BackendError> {
         let Some(WgpuTicket(index)) = t.downcast_ref() else {
+            if let Some(lazy) = t.downcast_ref::<Arc<WgpuLazy>>() {
+                // Not submitted yet: not done.
+                return match lazy.0.get() {
+                    None => Ok(false),
+                    Some(None) => Ok(true),
+                    Some(Some(index)) => self.index_done(index),
+                };
+            }
             return if t.is_done_marker() { Ok(true) } else { Err(BackendError::Unsupported("a ticket of another backend".into())) };
         };
-        match self.device().poll(wgpu::PollType::Wait { submission_index: Some(index.clone()), timeout: Some(Duration::ZERO) }) {
-            Ok(_) => Ok(true),
-            Err(wgpu::PollError::Timeout) => Ok(false),
-            Err(e) => Err(BackendError::Poll(e.to_string())),
-        }
+        self.index_done(index)
     }
 
     fn ticket_wait(&self, t: &Ticket, spin: Duration) -> Result<(), BackendError> {
+        if let Some(lazy) = t.downcast_ref::<Arc<WgpuLazy>>() {
+            if lazy.0.get().is_none() {
+                self.flush_batch()?;
+            }
+            // The flush set it, unless it belonged to a batch another flush took (then it is set already).
+            return match lazy.0.get() {
+                Some(Some(index)) => self.wait_index(index, spin),
+                _ => self.take_gpu_error(),
+            };
+        }
         let Some(WgpuTicket(index)) = t.downcast_ref() else {
             return if t.is_done_marker() { Ok(()) } else { Err(BackendError::Unsupported("a ticket of another backend".into())) };
         };
-        let deadline = Instant::now() + spin;
-        while Instant::now() < deadline {
-            if self.ticket_done(t)? {
-                return self.take_gpu_error();
-            }
-            std::hint::spin_loop();
-        }
-        self.device().poll(wgpu::PollType::Wait { submission_index: Some(index.clone()), timeout: None }).map_err(|e| BackendError::Poll(e.to_string()))?;
-        self.take_gpu_error()
+        self.wait_index(index, spin)
     }
 
     fn record_graph(&self, _graph: &dyn ExecGraph, _dispatches: u32) -> Result<u32, BackendError> {
@@ -2342,5 +2428,57 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(times.is_empty(), "{times:?}");
+    }
+
+    /// A lazy ticket of the ring's batch, whether it has been submitted.
+    fn submitted(ticket: &Ticket) -> bool {
+        ticket.downcast_ref::<Arc<WgpuLazy>>().is_some_and(|lazy| lazy.0.get().is_some())
+    }
+
+    #[test]
+    fn ring_uploads_are_submitted_together_once_the_batch_holds_enough_staging_memory() {
+        let Some(mut backend) = open() else { return };
+        const SLAB: u64 = 1 << 20;
+        backend.ring_batch_bytes = 3 * SLAB;
+        let ring: Vec<Buffer> = (0..4).map(|_| backend.create_buffer_unordered(SLAB, BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST).unwrap()).collect();
+        let mut tickets = Vec::new();
+        for (at, buffer) in ring.iter().enumerate() {
+            let mut stage = backend.stage_alloc(SLAB, StageDir::ToDevice).unwrap();
+            stage.as_mut_slice().fill(at as u8 + 1);
+            tickets.push(backend.transfer_in_owned(&mut stage, buffer, 0, SLAB, &[]).unwrap());
+            // The first two slabs wait in the batch; the third reaches the threshold and all three go out in one submission.
+            let want = if at < 2 { [false; 3] } else { [true; 3] };
+            let got: Vec<bool> = tickets.iter().take(3).map(submitted).collect();
+            assert_eq!(got, want[..got.len()], "after slab {at}");
+        }
+        // The fourth waits again; waiting for its ticket submits it.
+        assert!(!submitted(&tickets[3]));
+        assert!(!backend.ticket_done(&tickets[3]).unwrap());
+        backend.ticket_wait(&tickets[3], Duration::ZERO).unwrap();
+        assert!(submitted(&tickets[3]) && backend.ticket_done(&tickets[3]).unwrap());
+        // A barrier with nothing pending is done at once.
+        assert!(backend.barrier(&[]).unwrap().is_done_marker());
+        for (at, buffer) in ring.iter().enumerate() {
+            let mut back = vec![MaybeUninit::<u8>::uninit(); SLAB as usize];
+            backend.read_into(buffer, &mut back, false, Duration::ZERO).unwrap();
+            // SAFETY: `read_into` wrote every byte.
+            let back: Vec<u8> = back.into_iter().map(|byte| unsafe { byte.assume_init() }).collect();
+            assert!(back.iter().all(|&byte| byte == at as u8 + 1), "slab {at}");
+        }
+    }
+
+    #[test]
+    fn a_ring_barrier_is_submitted_with_the_batch_that_holds_its_kernels() {
+        let Some(backend) = open() else { return };
+        let (kernel, buffer, _) = double_launch(&backend);
+        let args = [RawArg::write(&buffer, 4096)];
+        backend.record_launch(&kernel, Dispatch::Direct([16, 1, 1]), [1000, 1, 1], &args).unwrap();
+        let ticket = backend.barrier(&[]).unwrap();
+        assert!(!submitted(&ticket) && !backend.ticket_done(&ticket).unwrap());
+        // Another flush (here a sync) submits it too.
+        backend.sync(Duration::ZERO).unwrap();
+        assert!(submitted(&ticket));
+        backend.ticket_wait(&ticket, Duration::ZERO).unwrap();
+        assert!(backend.ticket_done(&ticket).unwrap());
     }
 }

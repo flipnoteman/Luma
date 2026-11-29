@@ -1830,6 +1830,12 @@ pub trait Backend: fmt::Debug + Send + Sync + 'static {
     fn transfer_in_owned(&self, stage: &mut Stage, dst: &Buffer, dst_offset: u64, bytes: u64, after: &[Ticket]) -> Result<Ticket, BackendError> {
         self.transfer_in(stage, dst, dst_offset, bytes, after)
     }
+    /// Whether [`Backend::transfer_in`] and [`Backend::transfer_in_owned`] are done with the stage's host memory when they return
+    /// (the bytes were copied into a staging buffer of the backend, or the stage's own memory was taken): the host may write the
+    /// stage again without waiting for the ticket. The default is `false`.
+    fn transfers_free_stage_on_record(&self) -> bool {
+        false
+    }
     /// Copies `bytes` bytes of `src` from `src_offset` into the start of `stage` once every
     /// ticket of `after` has completed. The default reads back synchronously, so the ticket is
     /// done on return.
