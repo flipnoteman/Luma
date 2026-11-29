@@ -1070,7 +1070,7 @@ fn record(ctx: &Context, subject: &Subject<'_>, entries: &[Strategy], selection:
         }
         // An opt-in numerics class the context has not enabled is not a candidate: the log of a context without it is the one it
         // always was.
-        if selection.skipped[at] == Skip::Numerics && matches!(strategy.numerics, NumClass::Reduced(bits) if bits == Reduced::F16_OPERANDS) {
+        if matches!(selection.skipped[at], Skip::Numerics | Skip::Caps) && matches!(strategy.numerics, NumClass::Reduced(bits) if bits == Reduced::F16_OPERANDS) {
             continue;
         }
         let verdict = if declined.contains(&Some(strategy.id)) {

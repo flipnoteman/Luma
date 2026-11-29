@@ -381,7 +381,7 @@ pub(crate) const CONTRACTION_STRATEGIES: [Strategy; 11] = [
     // the padded kernels of one precision give the same bits for the same plan: one class each (3: TF32, 4: `f32`).
     entry(StrategyId::CONTRACTION_HOST, "host", Caps::HOST_PATH, FitsInputs::HOST, NumClass::Exact, 1, 0, fits_host, lower_host),
     // Opt-in (`LUMA_NUMERICS=...+f16-matmul`): its own bit class, ahead of the TF32 kernels where its cost says it is faster (`fits`).
-    entry(StrategyId::GEMM_F16, "gemm-f16", Caps::empty(), FitsInputs::OPERANDS, NumClass::Reduced(Reduced::F16_OPERANDS), 9, 8, fits_gemm_f16, lower_gemm_f16),
+    entry(StrategyId::GEMM_F16, "gemm-f16", Caps::F16_ROUNDED, FitsInputs::OPERANDS, NumClass::Reduced(Reduced::F16_OPERANDS), 9, 8, fits_gemm_f16, lower_gemm_f16),
     entry(StrategyId::GEMM_TF32, "gemm-tf32", Caps::TF32, FitsInputs::OPERANDS, NumClass::Reduced(Reduced::TF32_MATMUL), 3, 1, fits_gemm_tf32, lower_gemm),
     cut(StrategyId::GEMM_TF32_RAGGED, "gemm-tf32-ragged", Caps::TF32, NumClass::Reduced(Reduced::TF32_MATMUL), 3, 2, fits_gemm_tf32_ragged),
     cut(StrategyId::GEMM_TF32_PADDED, "gemm-tf32-padded", Caps::TF32, NumClass::Reduced(Reduced::TF32_MATMUL), 3, 2, fits_gemm_tf32_padded),
