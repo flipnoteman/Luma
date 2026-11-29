@@ -570,7 +570,10 @@ impl Explorer {
         } else {
             match reference(entries, rival_entry.numerics, subject, ctx) {
                 Some((reference, params)) if reference != rival.0 => {
-                    let bound = if rival_entry.numerics == NumClass::Exact { Bound::Bitwise } else { Bound::Relative { eps: eps_of(rival_entry.numerics), len: subject.dims()[2].max(1) } };
+                    // Bits are only promised within a bit class: another class of the same numerics class (products that slice `K`
+                    // differently) is held to the class's bound, not to the reference's bits.
+                    let same_bits = entries.iter().find(|strategy| strategy.id == reference).is_some_and(|strategy| strategy.bits == rival_entry.bits);
+                    let bound = if same_bits { Bound::Bitwise } else { Bound::Relative { eps: eps_of(rival_entry.numerics), len: subject.dims()[2].max(1) } };
                     (bound, Some((reference, params)))
                 }
                 Some(_) => {
