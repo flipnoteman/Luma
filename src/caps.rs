@@ -59,6 +59,8 @@ impl Caps {
     /// Cooperative-matrix products on `f16` operands (the backend has `GemmUnit::CoopF16` tiles: wgpu on a Vulkan device whose subgroup
     /// is 32 wide and that reports the cooperative-matrix feature).
     pub(crate) const COOP_F16: Self = Self(1 << 18);
+    /// The backend has a unit for `f32` operands rounded to `f16` (`GemmUnit::F16Operands` or `CoopF16Operands` tiles).
+    pub(crate) const F16_ROUNDED: Self = Self(1 << 19);
 
     /// Whether every capability of `other` is set.
     pub(crate) const fn contains(self, other: Self) -> bool {
@@ -109,6 +111,7 @@ impl Caps {
         set(!backend.gemm_tiles(GemmUnit::F16).is_empty(), Caps::F16_MMA);
         set(!backend.gemm_tiles(GemmUnit::Bf16).is_empty(), Caps::BF16_MMA);
         set(!backend.gemm_tiles(GemmUnit::CoopF16).is_empty(), Caps::COOP_F16);
+        set(!backend.gemm_tiles(GemmUnit::F16Operands).is_empty() || !backend.gemm_tiles(GemmUnit::CoopF16Operands).is_empty(), Caps::F16_ROUNDED);
         caps
     }
 }
