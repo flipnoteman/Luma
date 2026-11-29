@@ -4320,9 +4320,6 @@ impl JitState {
                             log::debug!("luma: the constant variant of a hot kernel did not compile; keeping the parameterized one");
                             entry.respec = Respec::Refused;
                         } else {
-                            if std::env::var("W4_TRACE").is_ok() {
-                                eprintln!("respec swap");
-                            }
                             entry.core = Arc::clone(core);
                             entry.extra_words = Box::new([]);
                             entry.params = None;
@@ -4440,11 +4437,7 @@ impl JitState {
     fn respecialise(&self, ctx: &Context, key: &program::FusedKey, fast_hash: u64) {
         let tuning = ctx.tuning();
         let verdict = (|| {
-            if std::env::var("W4_TRACE").is_ok() {
-                let cost = ctx.cost_model();
-                eprintln!("respec trigger: weight {} balance {} bytes in {} out {}", cost::program_weight(key, &cost), cost.f32_ops_per_ns / cost.bandwidth_gbs, key.input_tys.len(), key.outputs.len());
-            }
-            if std::env::var("W4_FORCE").is_err() && !arith_bound(key, &ctx.cost_model()) {
+            if !arith_bound(key, &ctx.cost_model()) {
                 return None;
             }
             if self.respec_count.fetch_add(1, Ordering::Relaxed) >= tuning.respec_max {
