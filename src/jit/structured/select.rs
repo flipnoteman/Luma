@@ -670,7 +670,7 @@ pub(crate) fn select_in(entries: &'static [Strategy], ctx: &Context, subject: &S
 
     // 3-5. One candidate, else the ranking.
     let mut order = [0u8; MAX_PER_FAMILY];
-    let measured = ctx.jit().explorer.mode() != super::explore::TuneCache::Off;
+    let measured = ctx.jit().explorer.measuring();
     if measured {
         // The tuning file's cells seed telemetry before the first ranking of the family.
         ctx.jit().explorer.ensure_loaded(ctx, subject.family());

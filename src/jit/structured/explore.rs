@@ -302,6 +302,8 @@ struct State {
 /// The context's exploration state (`JitState::explorer`).
 pub(crate) struct Explorer {
     every: AtomicU32,
+    /// `every != 0 || mode != Off`: the one load of the selection path that has neither.
+    busy: AtomicBool,
     cross: AtomicBool,
     mode: AtomicU8,
     /// `Context::tune` is running: no budget, no spacing.
@@ -329,6 +331,7 @@ impl Default for Explorer {
     fn default() -> Self {
         Explorer {
             every: AtomicU32::new(0),
+            busy: AtomicBool::new(false),
             cross: AtomicBool::new(false),
             mode: AtomicU8::new(0),
             tuning: AtomicBool::new(false),
@@ -354,6 +357,11 @@ impl Explorer {
         self.every.store(every, Ordering::Relaxed);
         self.cross.store(cross && every != 0, Ordering::Relaxed);
         self.mode.store(mode as u8, Ordering::Relaxed);
+        self.refresh();
+    }
+
+    fn refresh(&self) {
+        self.busy.store(self.every() != 0 || self.mode.load(Ordering::Relaxed) != 0, Ordering::Relaxed);
     }
 
     #[inline(always)]
@@ -366,10 +374,16 @@ impl Explorer {
         TuneCache::from_u8(self.mode.load(Ordering::Relaxed))
     }
 
+    /// Whether the tuning file is in use.
+    #[inline(always)]
+    pub(crate) fn measuring(&self) -> bool {
+        self.busy.load(Ordering::Relaxed) && self.mode() != TuneCache::Off
+    }
+
     /// Whether selecting for `family` is the plain priority chain: no exploration, and nothing in the tuning file to apply.
     #[inline(always)]
     pub(crate) fn idle(&self, ctx: &Context, family: FamilyTag) -> bool {
-        self.every() == 0 && (self.mode.load(Ordering::Relaxed) == 0 || !self.has_records(ctx, family))
+        !self.busy.load(Ordering::Relaxed) || (self.every() == 0 && !self.has_records(ctx, family))
     }
 
     #[cold]
@@ -702,6 +716,7 @@ impl Explorer {
         self.cross.store(true, Ordering::Relaxed);
         self.mode.store(TuneCache::ReadWrite as u8, Ordering::Relaxed);
         self.tuning.store(true, Ordering::Relaxed);
+        self.refresh();
         ctx.jit().telemetry.cap_every(1);
         before
     }
@@ -718,6 +733,7 @@ impl Explorer {
         self.every.store(before.0, Ordering::Relaxed);
         self.cross.store(before.1, Ordering::Relaxed);
         self.mode.store(before.2 as u8, Ordering::Relaxed);
+        self.refresh();
         report
     }
 
