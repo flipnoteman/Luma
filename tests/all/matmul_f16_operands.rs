@@ -75,6 +75,7 @@ fn rounded_operand_products_are_within_the_bounds() {
             ran += usize::from(unit);
             let again = lhs_again(&ctx, &a, &b, dims, flags);
             assert!(got.iter().zip(&again).all(|(x, y)| x.to_bits() == y.to_bits()), "{dims:?} {flags:?}: not reproducible");
+            ctx.take_decisions();
         }
     }
     println!("{ran} of {} products ran the rounded-operand unit", shapes.len() * 4);
