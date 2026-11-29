@@ -3,7 +3,8 @@
 //! the budget; each runs with the mode `off` (kernel-major: every kernel pages the whole array) and `auto` (one pass over the
 //! slabs, the stages' intermediates never materialised). `sum_of_product_2x` is `(x * y).sum()` over two arrays whose sum is twice
 //! the budget (the product never forms), and `chain8_cpu_blocking` is the chain over in-memory segments on the CPU (slab-major keeps a
-//! slab's chain in cache). Each row prints its `StreamStats` beside the time.
+//! slab's chain in cache). `count_gt_2x`, `any_gt_2x` and `mask_count_2x` are the bit-packed `bool` reductions `(x > y).count()`, `(x > y).any()`
+//! and the count of an evaluated mask over the same two arrays (the mask never forms in the first two). Each row prints its `StreamStats` beside the time.
 
 use std::time::Instant;
 
@@ -120,6 +121,51 @@ pub fn run(h: &mut Harness) {
             if let [off, auto] = sums[..] {
                 // Canonical blocks change the last bits of a multi-segment float sum.
                 assert!(((off - auto) / off.abs().max(1.0)).abs() < 1e-3, "split/sum_of_product_2x: {off} against {auto}");
+            }
+        }
+        // Bit-packed `bool` reductions of a comparison of two arrays of the budget each: exact per-slab partials in `auto`.
+        {
+            let array_mib = budget;
+            let n = (array_mib << 20) as usize / 4;
+            let (xs, ys) = (fill(n), fill(n).into_iter().rev().collect::<Vec<_>>());
+            let mut counts = Vec::new();
+            for (label, mode) in [("off", SplitMode::Off), ("auto", SplitMode::Auto)] {
+                let Some(ctx) = context(budget << 20, (array_mib << 20) / 16, mode) else { continue };
+                let (x, y) = (A::from_slice_on(&ctx, &xs, n).unwrap(), A::from_slice_on(&ctx, &ys, n).unwrap());
+                let mask = x.gt(&y);
+                mask.eval().unwrap();
+                ctx.sync().unwrap();
+                let before = snapshot(&ctx);
+                let start = Instant::now();
+                let mut calls = 0u64;
+                let mut last = 0u32;
+                h.transfer_case(&format!("split/count_gt_2x_{label}"), &format!("2x{array_mib}M/{budget}M"), Work::Bytes((2 * n * 4) as f64), &mut || {
+                    last = x.gt(&y).count().item().unwrap();
+                    calls += 1;
+                });
+                print_stats("count_gt_2x", label, calls, start, &before, &ctx);
+                let mut any = false;
+                let before = snapshot(&ctx);
+                let start = Instant::now();
+                let mut calls = 0u64;
+                h.transfer_case(&format!("split/any_gt_2x_{label}"), &format!("2x{array_mib}M/{budget}M"), Work::Bytes((2 * n * 4) as f64), &mut || {
+                    any = (&x * 0.5).gt(&y).any().item().unwrap();
+                    calls += 1;
+                });
+                print_stats("any_gt_2x", label, calls, start, &before, &ctx);
+                let before = snapshot(&ctx);
+                let start = Instant::now();
+                let mut calls = 0u64;
+                let mut masked = 0u32;
+                h.transfer_case(&format!("split/mask_count_2x_{label}"), &format!("{n}/{budget}M"), Work::Bytes((n / 8) as f64), &mut || {
+                    masked = mask.count().item().unwrap();
+                    calls += 1;
+                });
+                print_stats("mask_count_2x", label, calls, start, &before, &ctx);
+                counts.push((last, any, masked));
+            }
+            if let [off, auto] = &counts[..] {
+                assert_eq!(off, auto, "split/bool reductions: auto differs from off");
             }
         }
     });

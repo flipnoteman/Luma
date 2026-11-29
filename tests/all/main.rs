@@ -85,6 +85,7 @@ mod sparse;
 mod spill;
 mod split;
 mod piece_base;
+mod split_bool;
 mod split_slabs;
 mod strategies;
 mod threads;

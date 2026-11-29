@@ -41,11 +41,20 @@ pub(crate) struct Blocks {
     wgsl: &'static str,
     /// Bytes of one state (of one op).
     cell: u64,
+    /// Whether the first pass reads the words of a bit-packed `bool` array (`Builtin::ReduceBits`): a block is then `block()` words.
+    bits: bool,
 }
 
 impl Blocks {
+    /// The units of a canonical block: elements, or words of 32 elements for a bit-packed input.
     fn block(&self) -> u32 {
         self.ops.block().expect("a block first pass")
+    }
+
+    /// The blocks of `n` elements.
+    fn blocks_of(&self, n: usize) -> u32 {
+        let units = if self.bits { n.div_ceil(32) } else { n };
+        (units as u64).div_ceil(u64::from(self.block())) as u32
     }
 }
 
@@ -62,7 +71,8 @@ pub(crate) struct Spec {
 /// Whether a reduction over `len` elements of `layout` in `ctx` is done in canonical blocks: the context splits (`LUMA_SPLIT` is not
 /// `off`) and the elements span several segments. The partial of a slab of an integer reduction is exact (the operations are associative
 /// and commutative on integers, wrapping included), so the same blocks and the same tree give the bits the single pass gives; a float
-/// reduction's bits are the tree's (see the module documentation). Bit-packed and single-segment reductions keep their kernels.
+/// reduction's bits are the tree's (see the module documentation). A bit-packed `bool` reduction (popcount, any, all) is exact too, and
+/// its blocks are runs of words. Single-segment reductions keep their kernels.
 pub(crate) fn applies(ctx: &Context, len: usize, layout: crate::gpu_type::ElemLayout) -> bool {
     ctx.split_mode() != super::SplitMode::Off && Storage::segment_count_of(ctx, len, layout) > 1
 }
@@ -82,6 +92,7 @@ pub(crate) fn record(
 ) -> Result<(), Failure> {
     #[allow(clippy::type_complexity)]
     let (first, inputs, reaches, scalars, shifted, space, ops): (First, Vec<Arc<Storage>>, Vec<Reach>, Vec<u32>, _, Space, ReduceList);
+    let (mut wgsl, mut cell, mut bits) = (spec.wgsl, spec.cell, false);
     match fused {
         Some(source) => {
             let BlockSource { core, key, inputs: ins, scalars: sc, shifted: sh, len, seg_len, ops: blocked } = source;
@@ -96,8 +107,16 @@ pub(crate) fn record(
         None => {
             let array = storage()?;
             let meta = array.as_seg().meta();
-            let blocked = spec.ops.blocked(canonical_block(meta.seg_len));
-            let core = ctx.builtin(Builtin::Reduce(blocked, false), spec.wgsl)?;
+            // A packed `bool` array is read a word at a time: its blocks are runs of words (`seg_len` is a multiple of 32).
+            bits = meta.layout.is_packed();
+            let (blocked, core) = if bits {
+                (wgsl, cell) = ("u32", 4);
+                let blocked = spec.ops.blocked(canonical_block(meta.seg_len) / 32);
+                (blocked, ctx.builtin(Builtin::ReduceBits(blocked), "u32")?)
+            } else {
+                let blocked = spec.ops.blocked(canonical_block(meta.seg_len));
+                (blocked, ctx.builtin(Builtin::Reduce(blocked, false), spec.wgsl)?)
+            };
             first = First::Buffer { core };
             inputs = vec![array];
             reaches = vec![Reach::Point];
@@ -107,7 +126,7 @@ pub(crate) fn record(
             ops = blocked;
         }
     }
-    let blocks = Blocks { first, ops, epi: spec.epi, wgsl: spec.wgsl, cell: spec.cell };
+    let blocks = Blocks { first, ops, epi: spec.epi, wgsl, cell, bits };
     let step = Step {
         origin,
         class: SplitClass::Reduce,
@@ -176,7 +195,7 @@ impl<'a> Carries<'a> {
         for step in steps {
             let StepKernel::ReduceBlocks(blocks) = &step.kernel else { continue };
             let count = blocks.ops.as_slice().len() as u64;
-            let full = (step.space.seg_len.min(step.space.len) as u64).div_ceil(u64::from(blocks.block())) as u32;
+            let full = blocks.blocks_of(step.space.seg_len.min(step.space.len));
             let slabs = step.space.slabs() as u32;
             let merge = ctx.builtin(Builtin::Reduce(blocks.ops.balanced(), true), blocks.wgsl)?;
             let last = ctx.builtin(Builtin::Reduce(blocks.ops.balanced().with_epilogue(EpiId::of(blocks.epi.as_deref())), true), blocks.wgsl)?;
@@ -202,7 +221,7 @@ impl<'a> Carries<'a> {
         let Space { len, seg_len } = step.space;
         let start = slab * seg_len;
         let n = (start + seg_len).min(len) - start;
-        let nblocks = (n as u64).div_ceil(u64::from(blocks.block())) as u32;
+        let nblocks = blocks.blocks_of(n);
         let count = blocks.ops.as_slice().len() as u64;
         let bytes = count * u64::from(carry.full) * blocks.cell;
         match &blocks.first {
@@ -210,14 +229,15 @@ impl<'a> Carries<'a> {
             First::Buffer { core } => {
                 let input = ins[0];
                 let pin = input.pin_read(slab)?;
-                let mut words = vec![n as u32];
+                // A bit-packed input: `{words, elements}` and a launch over the words (as `Builtin::ReduceBits` takes them).
+                let (items, mut words) = if blocks.bits { (n.div_ceil(32) as u32, vec![n.div_ceil(32) as u32, n as u32]) } else { (n as u32, vec![n as u32]) };
                 if blocks.wgsl == "df32" {
                     words.push(0);
                 }
                 ctx.launch(
                     core,
                     fold_workgroups(ctx, nblocks)?,
-                    [n as u32, 1, 1],
+                    [items, 1, 1],
                     &[
                         RawArg::write(&carry.blocks, bytes),
                         RawArg::read(pin.buffer(), input.layout().bytes(n)),
