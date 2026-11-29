@@ -474,6 +474,21 @@ pub(crate) fn takes_epilogue_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f
     CONTRACTION_STRATEGIES.iter().find(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).is_ok()).is_some_and(|strategy| strategy.epilogue)
 }
 
+/// Whether the strategy that would run the product applies an absorbed epilogue through a hook of a native kernel (the tensor-core
+/// products, the CPU's native product) and not in the stores of a shader kernel. The hooked kernel costs a little where its output is
+/// small or its K short, and the consumer that fuses the expression it was has none of that (W4); a shader kernel's epilogue is free.
+pub(crate) fn hooks_epilogue_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, location: &'static Location<'static>) -> bool {
+    if attrs.half {
+        return false;
+    }
+    let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
+    let subject = Subject::Contraction(&view);
+    if let Some(id) = ctx.strategy_override(FamilyTag::Contraction) {
+        return takes_epilogue(id);
+    }
+    CONTRACTION_STRATEGIES.iter().find(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).is_ok()).is_some_and(|strategy| takes_epilogue(strategy.id))
+}
+
 /// A baseline entry: it exists at f0e5723 and is never refused by the variant budget or by "still compiling"; no cost, the
 /// first of the table that fits runs.
 #[allow(clippy::too_many_arguments)]
