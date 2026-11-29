@@ -13,7 +13,7 @@
 //! generators, the edge functions, a few numeric series) come from one [`Library`] per kernel,
 //! lowered once per distinct text.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use luma_core::kir::{
@@ -69,6 +69,20 @@ pub(super) fn write_elem(ty: ElemTy) -> KirType {
         ElemTy::Bool | ElemTy::U8 | ElemTy::I8 | ElemTy::U16 | ElemTy::I16 | ElemTy::F16 | ElemTy::BF16 => KirType::Atomic(ScalarTy::U32),
         other => reg(other),
     }
+}
+
+/// The 4-byte scalar of an element type the vector variant handles (`f32`, `u32`, `i32`).
+fn word_scalar(ty: ElemTy) -> ScalarTy {
+    match ty {
+        ElemTy::U32 => ScalarTy::U32,
+        ElemTy::I32 => ScalarTy::I32,
+        _ => ScalarTy::F32,
+    }
+}
+
+/// The element type of a storage buffer of the vector variant holding elements of `ty`: 4 of them.
+fn vec_elem(ty: ElemTy) -> KirType {
+    KirType::vec(word_scalar(ty), 4)
 }
 
 /// The element type of a read-only storage buffer holding elements of `ty`: the words of a packed
@@ -231,6 +245,11 @@ pub(super) struct Lower<'a> {
     ld_fns: Vec<Option<(FnId, KirType)>>,
     /// The function `wrap(v, n)` of the tiled kernels.
     pub(super) wrap: Option<FnId>,
+    /// The vector variant (`Build::vector`) writes the program once per lane of the `vec4`s it loaded: the lane being written, the
+    /// `vec4` loaded of each input, and of each output whose buffer an in-place input is read from.
+    vec_lane: Cell<Option<u32>>,
+    vec_ins: RefCell<Vec<Option<Val>>>,
+    vec_outs: RefCell<Vec<Option<Val>>>,
     failed: RefCell<Option<String>>,
 }
 
@@ -253,6 +272,9 @@ impl<'a> Lower<'a> {
             sub_fns: Vec::new(),
             ld_fns: Vec::new(),
             wrap: None,
+            vec_lane: Cell::new(None),
+            vec_ins: RefCell::new(Vec::new()),
+            vec_outs: RefCell::new(Vec::new()),
             failed: RefCell::new(None),
         }
     }
@@ -907,6 +929,17 @@ impl<'a> Lower<'a> {
     /// Element `index` of input `k`, from where the kernel has the input: its own buffer, or,
     /// with `inplace`, for an input the kernel overwrites, the output buffer.
     pub(super) fn input_load(&self, fb: &mut FnBuilder<'_>, ty: ElemTy, k: u32, index: Val, inplace: bool) -> Val {
+        if let Some(lane) = self.vec_lane.get() {
+            // The vector variant: the lane of the `vec4` loaded for the group (see `Build::vector`).
+            let loaded = match self.in_place.iter().find(|&&(input, _)| inplace && input == k) {
+                Some(&(_, j)) => self.vec_outs.borrow().get(j as usize).copied().flatten(),
+                None => self.vec_ins.borrow().get(k as usize).copied().flatten(),
+            };
+            return match loaded {
+                Some(value) => fb.field(value, lane, reg(ty)),
+                None => self.fail(fb, format!("input {k} was not loaded as a vector")),
+            };
+        }
         if inplace && let Some(&(_, j)) = self.in_place.iter().find(|&&(input, _)| input == k) {
             return match self.outs.get(j as usize) {
                 Some(&binding) => self.load_out(fb, ty, binding, index),
@@ -2050,6 +2083,8 @@ enum Variant {
     Packed,
     /// A store with 8-bit or 16-bit integer outputs, written as whole words.
     Words,
+    /// A plain store whose arrays are bound as `vec4`s: 16 bytes per access (see `coarsen::vectorizable`).
+    Vector,
     Plain,
 }
 
@@ -2198,6 +2233,7 @@ pub(super) fn store_module(key: &FusedKey, tuning: &Tuning, segment_len: u32, lo
         let elem = match key.tail {
             Tail::ScatterAdd { .. } => KirType::Atomic(atomic_scalar(out_elem(at))),
             _ if build.env.plain_words && out_elem(at).is_small() => KirType::U32,
+            _ if key.vec > 1 => vec_elem(out_elem(at)),
             _ => write_elem(out_elem(at)),
         };
         build.env.outs.push(mb.add_storage_read_write(&format!("out{j}"), elem));
@@ -2210,7 +2246,8 @@ pub(super) fn store_module(key: &FusedKey, tuning: &Tuning, segment_len: u32, lo
             continue;
         }
         if !segmented || direct(&key.instrs, k as u32) || ghost(k) {
-            build.env.ins[k] = Some(mb.add_storage_read(&format!("in{k}"), read_elem(ty)));
+            let elem = if key.vec > 1 { vec_elem(ty) } else { read_elem(ty) };
+            build.env.ins[k] = Some(mb.add_storage_read(&format!("in{k}"), elem));
         }
         for s in 0..slots(k) {
             let binding = mb.add_storage_read(&format!("in{k}_{s}"), read_elem(ty));
@@ -2304,6 +2341,9 @@ impl<'a> Build<'a> {
         if key.pack_factor() > 1 {
             return Variant::Words;
         }
+        if key.vec > 1 {
+            return Variant::Vector;
+        }
         Variant::Plain
     }
 
@@ -2387,7 +2427,7 @@ impl<'a> Build<'a> {
                     self.shared.push(mb.add_shared(&format!("luma_bits{j}"), KirType::Atomic(ScalarTy::U32), words));
                 }
             }
-            Variant::Runs | Variant::Packed | Variant::Words | Variant::Plain => {}
+            Variant::Runs | Variant::Packed | Variant::Words | Variant::Vector | Variant::Plain => {}
         }
     }
 
@@ -2400,6 +2440,7 @@ impl<'a> Build<'a> {
             Variant::Runs => self.runs(fb),
             Variant::Packed => self.packed(fb),
             Variant::Words => self.words(fb),
+            Variant::Vector => self.vector(fb),
             Variant::Plain => self.plain(fb),
         }
     }
@@ -2553,6 +2594,68 @@ impl<'a> Build<'a> {
         self.emit_stores(fb, &prog, i);
         for (e, inside, prog) in &rest {
             fb.if_then(*inside, |b| self.emit_stores(b, prog, *e));
+        }
+    }
+
+    /// The vector variant of the plain store kernel (see `coarsen::vectorizable`): every array is bound as `vec4`s, and invocation `w`
+    /// computes `key.coarsen` groups of 4 adjacent elements, group `k` being `w + k * stride` (a grid-stride layout at the granularity of
+    /// groups, so that the 32 invocations of a warp read 512 contiguous bytes with one instruction): one 16-byte load of each input
+    /// per group, the program written out once per lane, and one 16-byte store of each output. All the loads come before the first
+    /// store. The arithmetic of every element is that of the scalar kernel, so the results are bit-identical.
+    fn vector(&self, fb: &mut FnBuilder<'_>) {
+        let (key, env) = (self.key, &self.env);
+        let w = element_index(fb, self.wg);
+        let groups = fb.let_val("groups", fb.grid_size(0) >> lu(fb, 2));
+        let outside = fb.ge(w, groups);
+        fb.if_then(outside, |b| b.ret(None));
+        let c = u32::from(key.coarsen.max(1));
+        let nwg = fb.builtin(BuiltinVar::NumWorkgroups);
+        let (nx, ny) = (fb.field(nwg, 0, KirType::U32), fb.field(nwg, 1, KirType::U32));
+        let stride = fb.let_val("stride", nx * ny * lu(fb, self.wg));
+        let last = groups - lu(fb, 1);
+        // Per group: its index, whether it is inside the array, and the program at each lane.
+        let mut done: Vec<(Val, Option<Val>, Vec<Prog<'a>>)> = Vec::with_capacity(c as usize);
+        for k in 0..c {
+            let (g, inside, at) = if k == 0 {
+                (w, None, w)
+            } else {
+                let g = fb.let_val("g", w + stride * lu(fb, k));
+                let inside = fb.let_val("ok", fb.lt(g, groups));
+                // Groups past the end read the last one, so that the loads need no branch; their stores are skipped.
+                (g, Some(inside), fb.let_val("gc", fb.select(inside, g, last)))
+            };
+            let mut ins = vec![None; key.input_tys.len()];
+            for (k_in, slot) in ins.iter_mut().enumerate() {
+                if let Some(binding) = env.ins[k_in] {
+                    *slot = Some(fb.let_val(&format!("v{k_in}"), fb.load(binding, at)));
+                }
+            }
+            let mut outs = vec![None; env.outs.len()];
+            for &(_, j) in &key.in_place {
+                outs[j as usize] = Some(fb.let_val(&format!("o{j}"), fb.load(env.outs[j as usize], at)));
+            }
+            *env.vec_ins.borrow_mut() = ins;
+            *env.vec_outs.borrow_mut() = outs;
+            let mut lanes = Vec::with_capacity(4);
+            for lane in 0..4 {
+                env.vec_lane.set(Some(lane));
+                let e = fb.let_val("e", (at << lu(fb, 2)) + lu(fb, lane));
+                let index = self.global(fb, e);
+                lanes.push(self.program(fb, e, index));
+            }
+            env.vec_lane.set(None);
+            done.push((g, inside, lanes));
+        }
+        for (g, inside, lanes) in &done {
+            for (j, &at) in self.outputs.iter().enumerate() {
+                let ty = self.out_elem(at);
+                let parts: Vec<Val> = lanes.iter().map(|prog| self.value(fb, prog, at)).collect();
+                let value = fb.compose(vec_elem(ty), &parts);
+                match inside {
+                    None => fb.store(env.outs[j], *g, value),
+                    Some(inside) => fb.if_then(*inside, |b| b.store(env.outs[j], *g, value)),
+                }
+            }
         }
     }
 

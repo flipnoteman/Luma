@@ -13,7 +13,7 @@
 
 use crate::builtin::UnOp;
 use crate::context::Context;
-use crate::tuning::Coarsen;
+use crate::tuning::{Coarsen, VectorMode};
 
 use super::cost::{op_weight, CostModel};
 use super::program::{FusedKey, Tail};
@@ -37,8 +37,63 @@ pub(super) fn coarsenable(key: &FusedKey) -> bool {
         && !key.writes_small()
 }
 
-/// The elements per invocation of the launch of `key` over `len` elements.
-pub(super) fn plan(ctx: &Context, key: &FusedKey, len: usize) -> u8 {
+/// Whether the plain store kernel of `key` can load and store `vec4`s: every array it reads is read at the element being computed
+/// (no shift, view or gather, so no sub-program), every array is of 4-byte scalars (`f32`, `u32`, `i32`), and it is a plain store.
+pub(super) fn vectorizable(key: &FusedKey) -> bool {
+    let word = |ty: ElemTy| matches!(ty, ElemTy::F32 | ElemTy::U32 | ElemTy::I32);
+    coarsenable(key)
+        && key.subs.is_empty()
+        && key.guard.is_none()
+        && key.input_tys.iter().all(|&ty| word(ty))
+        && key.outputs.iter().all(|&at| key.instrs.get(at as usize).is_some_and(|instr| word(instr.op.out_ty())))
+        && key.instrs.iter().all(|instr| !matches!(instr.op.kind, OpKind::Shift(_)))
+}
+
+/// The elements per invocation of the launch of `key` over `len` elements: `(coarsen, vec)`, `vec` being 4 if the invocations
+/// load and store 16 bytes (the elements of an invocation are then `coarsen` groups of 4 adjacent ones, see `kirgen::Build::vector`).
+/// `single_buffers`: every array of the launch is one buffer binding from its start.
+pub(super) fn plan(ctx: &Context, key: &FusedKey, single_buffers: bool, len: usize) -> (u8, u8) {
+    let coarsen = plan_scalar(ctx, key, len);
+    match vector_plan(ctx, key, single_buffers, len) {
+        Some(coarsen) => (coarsen, 4),
+        None => (coarsen, 1),
+    }
+}
+
+/// The groups of 4 elements per invocation of the vector variant of the launch, if it runs one.
+fn vector_plan(ctx: &Context, key: &FusedKey, single_buffers: bool, len: usize) -> Option<u8> {
+    let tuning = ctx.tuning();
+    if tuning.vector == VectorMode::Off || !single_buffers || len % 4 != 0 || len > (1 << 30) || !vectorizable(key) {
+        return None;
+    }
+    // A 16-byte access needs a 16-byte aligned binding (see `Backend::storage_offset_align`).
+    if ctx.hal().storage_offset_align() < 16 {
+        return None;
+    }
+    let units = f64::from(tuning.compute_units.max(1));
+    // Each copy of the body keeps its values live: `4 * coarsen * live` stays within `max_live`.
+    let features = Features::of(key, &ctx.cost_model());
+    if 4 * features.live.max(1) > tuning.max_live {
+        return None;
+    }
+    let waves = len as f64 / (units * RESIDENT_PER_UNIT);
+    let wanted = match tuning.coarsen {
+        Coarsen::Auto => pick(&features, waves.max(MIN_WAVES), tuning.max_live / 4),
+        Coarsen::Fixed(n) => n.clamp(1, MAX_COARSEN),
+        Coarsen::Off => 1,
+    };
+    match tuning.vector {
+        VectorMode::Force => Some(wanted),
+        _ if waves >= VECTOR_WAVES => Some(wanted),
+        _ => None,
+    }
+}
+
+/// Fewest waves of invocations (of the scalar kernel) a launch has for the vector variant: with less, the longer invocation does not
+/// hide its prologue.
+const VECTOR_WAVES: f64 = 16.0;
+
+fn plan_scalar(ctx: &Context, key: &FusedKey, len: usize) -> u8 {
     let tuning = ctx.tuning();
     if tuning.coarsen == Coarsen::Off || len > (1 << 30) || !coarsenable(key) {
         return 1;
@@ -172,7 +227,7 @@ mod tests {
     use crate::context::{Context, ContextOptions};
     use crate::jit::cost::CostModel;
     use crate::ops::{eval_all, select};
-    use crate::tuning::Coarsen;
+    use crate::tuning::{Coarsen, VectorMode};
     use crate::Df32;
 
     fn context(coarsen: Coarsen) -> Context {
@@ -394,5 +449,101 @@ mod tests {
         let y = Array::from_slice_on(&off, &values(1000, 15, -1.0, 1.0), 1000).unwrap();
         (&y + 1.0).eval().unwrap();
         assert_eq!(off.jit().stats().coarsened, 0);
+    }
+
+    fn vector_context(mode: VectorMode, coarsen: Coarsen) -> Context {
+        let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| {
+            tuning.coarsen = coarsen;
+            tuning.vector = mode;
+        })
+        .unwrap();
+        ctx.set_cost_model(CostModel::TEST);
+        ctx
+    }
+
+    /// Runs `program` on a context without the vector variant and on ones that force it with every count of groups per invocation:
+    /// the bits must be those of the scalar kernel. `expect`: whether some launch must have been vectorized.
+    fn same_bits_vector(expect: bool, program: impl Fn(&Context) -> Vec<Vec<u64>>) {
+        let scalar = vector_context(VectorMode::Off, Coarsen::Fixed(1));
+        let want = program(&scalar);
+        assert_eq!(scalar.jit().stats().vectorized, 0);
+        for count in [1u8, 2, 4] {
+            let ctx = vector_context(VectorMode::Force, Coarsen::Fixed(count));
+            let got = program(&ctx);
+            if expect {
+                assert!(ctx.jit().stats().vectorized > 0, "no launch ran the vector variant ({count} groups per invocation)");
+            } else {
+                assert_eq!(ctx.jit().stats().vectorized, 0, "an ineligible launch ran the vector variant");
+            }
+            assert_eq!(got, want, "{count} groups of 4 per invocation");
+        }
+    }
+
+    #[test]
+    fn vector_variant_is_bit_identical() {
+        for n in [4usize, 8, 64, 68, 256, 1000, 4096, 70_000] {
+            same_bits_vector(true, |ctx| {
+                let x = Array::from_slice_on(ctx, &values(n, 1, -2.0, 2.0), n).unwrap();
+                let y = Array::from_slice_on(ctx, &values(n, 2, 0.5, 3.0), n).unwrap();
+                let saxpy = &x * 2.5 + &y;
+                let chain = (&x * &y + 1.0).sqrt() - (&x * 0.5).exp() / &y;
+                let pick = select(&x.gt(0.0), &x, &(&y - 1.0));
+                let a = Array::from_slice_on(ctx, &ints(n, 9), n).unwrap();
+                let b = Array::from_slice_on(ctx, &ints(n, 10), n).unwrap();
+                let r = (&a * 3 + &b) ^ &a;
+                let u = Array::from_slice_on(ctx, &ints(n, 11).into_iter().map(|v| v as u32).collect::<Vec<_>>(), n).unwrap();
+                let w = (&u * 2654435761u32) ^ (&u + 7u32);
+                vec![
+                    f32_bits(&saxpy),
+                    f32_bits(&chain),
+                    f32_bits(&pick),
+                    r.to_vec().unwrap().into_iter().map(|v| v as u32 as u64).collect(),
+                    w.to_vec().unwrap().into_iter().map(u64::from).collect(),
+                ]
+            });
+        }
+    }
+
+    #[test]
+    fn vector_variant_writes_several_outputs_and_in_place() {
+        for n in [4usize, 12, 1000, 5000] {
+            same_bits_vector(true, |ctx| {
+                let x = Array::from_slice_on(ctx, &values(n, 7, -1.0, 1.0), n).unwrap();
+                let y = Array::from_slice_on(ctx, &values(n, 8, 0.1, 1.0), n).unwrap();
+                let common = (&x * &x + &y).sqrt();
+                let (a, b, c) = (&common * &x, &common / &y, select(&x.gt(0.0), &common, &(&y - 1.0)));
+                eval_all(&[&a, &b, &c]).unwrap();
+                let mut z = Array::from_slice_on(ctx, &values(n, 13, -1.0, 1.0), n).unwrap();
+                z += &(&y * 2.0);
+                z *= &(&y + 3.0);
+                vec![f32_bits(&a), f32_bits(&b), f32_bits(&c), f32_bits(&z)]
+            });
+        }
+    }
+
+    #[test]
+    fn vector_falls_back_when_ineligible() {
+        // A length that is not a multiple of 4.
+        for n in [1usize, 3, 7, 1001] {
+            same_bits_vector(false, |ctx| {
+                let x = Array::from_slice_on(ctx, &values(n, 1, -2.0, 2.0), n).unwrap();
+                vec![f32_bits(&(&x * 2.5 + 1.0))]
+            });
+        }
+        // A shift or a view of an input, a `bool` result, `f64` arrays.
+        let n = 1000;
+        same_bits_vector(false, |ctx| {
+            let x = Array::from_slice_on(ctx, &values(n, 3, -1.0, 1.0), n).unwrap();
+            vec![f32_bits(&(x.shift(1) + &x * 2.0))]
+        });
+        same_bits_vector(false, |ctx| {
+            let x = Array::from_slice_on(ctx, &values(n, 3, -1.0, 1.0), n).unwrap();
+            vec![x.gt(0.0).to_vec().unwrap().into_iter().map(u64::from).collect()]
+        });
+        same_bits_vector(false, |ctx| {
+            let xs: Vec<f64> = values(n, 4, 0.5, 1.5).into_iter().map(f64::from).collect();
+            let x = Array::<f64>::from_slice_on(ctx, &xs, n).unwrap();
+            vec![(&x * 0.999 + 0.01).to_vec().unwrap().into_iter().map(f64::to_bits).collect()]
+        });
     }
 }

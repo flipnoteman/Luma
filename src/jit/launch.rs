@@ -1492,7 +1492,7 @@ pub(super) fn launch_store<O: AsSeg, I: AsSeg>(
     } else if first.segment_count() == 1 && outputs.len() == 1 && shifted.is_none() && inputs.iter().all(|input| input.as_seg().segment_count() == 1) {
         // The usual launch: whole arrays in one segment each, bound from offset 0.
         let args = store_args_whole(key, first, inputs, scalars)?;
-        let groups = args.n.div_ceil(core.workgroup[0] * u32::from(key.coarsen.max(1)) * key.pack_factor());
+        let groups = args.n.div_ceil(core.workgroup[0] * key.per_invocation());
         ctx.launch(core, fold_workgroups(ctx, groups)?, [args.n, 1, 1], &args.raw())?;
     } else {
         launch_store_range(ctx, core, key, outputs, inputs, scalars, shifted, SlabRange { a: 0, n: first.len() })?;
@@ -1608,7 +1608,7 @@ pub(super) fn launch_store_slab<O: AsSeg, I: AsSeg>(
         return Err(LumaError::Gpu("a kernel with shifts or views was planned for one piece and ran over several".into()));
     }
     let mut args = store_args_slab(key, outputs, inputs, scalars, shifted, slab)?;
-    let groups = args.n.div_ceil(core.workgroup[0] * u32::from(key.coarsen.max(1)) * key.pack_factor());
+    let groups = args.n.div_ceil(core.workgroup[0] * key.per_invocation());
     ctx.launch(core, fold_workgroups(ctx, groups)?, [args.n, 1, 1], &args.raw())?;
     if !args.ghosts.is_empty() {
         // The copies and the launch are recorded: the buffers may be reused by what is recorded next.
@@ -1624,6 +1624,9 @@ pub(super) fn note_store(ctx: &crate::context::Context, key: &FusedKey) {
     ctx.jit().stats.elementwise_launches.fetch_add(1, Ordering::Relaxed);
     if key.coarsen > 1 {
         ctx.jit().stats.coarsened.fetch_add(1, Ordering::Relaxed);
+    }
+    if key.vec > 1 {
+        ctx.jit().stats.vectorized.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -1643,7 +1646,8 @@ fn origin_of(fused: &Fused) -> Option<(&'static str, &'static Location<'static>)
 fn note_coarsen(ctx: &crate::context::Context, key: &FusedKey, origin: (&'static str, &'static Location<'static>)) {
     let jit = ctx.jit();
     if jit.recording_decisions() && super::coarsen::coarsenable(key) {
-        jit.note_decision(Decision::new(origin.0, origin.1, DecisionSite::Coarsen, format!("coarsen {}", key.coarsen.max(1))));
+        let label = if key.vec > 1 { format!("coarsen {} vec{}", key.coarsen.max(1), key.vec) } else { format!("coarsen {}", key.coarsen.max(1)) };
+        jit.note_decision(Decision::new(origin.0, origin.1, DecisionSite::Coarsen, label));
     }
 }
 
@@ -1717,7 +1721,8 @@ fn run_store_planned(ctx: &crate::context::Context, len: usize, fused: Fused) ->
     if shifted.is_none() && key.staging.is_none() {
         key.tile = super::codegen::plan_tile(&key, &scalars, len, ctx.tuning());
     }
-    key.coarsen = super::coarsen::plan(ctx, &key, len);
+    let single = Storage::segment_count_of(ctx, len, ElemTy::F32.layout()) == 1 && inputs.iter().all(|input| input.as_seg().segment_count() == 1);
+    (key.coarsen, key.vec) = super::coarsen::plan(ctx, &key, single, len);
     note_coarsen(ctx, &key, origin);
     let core = ctx.jit().kernel(ctx, &mut key, &mut scalars)?;
 
@@ -1790,7 +1795,8 @@ pub(crate) fn evaluate_into(node: &Arc<Node>, target: &Arc<Storage>) -> Result<(
     if shifted.is_none() && key.staging.is_none() {
         key.tile = super::codegen::plan_tile(&key, &scalars, node.len(), ctx.tuning());
     }
-    key.coarsen = super::coarsen::plan(ctx, &key, node.len());
+    let single = target.as_seg().segment_count() == 1 && inputs.iter().all(|input| input.as_seg().segment_count() == 1);
+    (key.coarsen, key.vec) = super::coarsen::plan(ctx, &key, single, node.len());
     note_coarsen(ctx, &key, origin);
     let core = ctx.jit().kernel(ctx, &mut key, &mut scalars)?;
     if split::deferred(ctx, &key, &[&**target], &inputs) {

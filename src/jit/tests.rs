@@ -52,6 +52,7 @@ fn delta(before: StatsSnapshot, after: StatsSnapshot) -> StatsSnapshot {
         speculated: after.speculated - before.speculated,
         transposes: after.transposes - before.transposes,
         coarsened: after.coarsened - before.coarsened,
+        vectorized: after.vectorized - before.vectorized,
     }
 }
 

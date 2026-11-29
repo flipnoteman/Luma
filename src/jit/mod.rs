@@ -3328,6 +3328,8 @@ struct Stats {
     transposes: AtomicU64,
     /// Of the elementwise launches, the ones that ran several elements per invocation (see [`coarsen`]).
     coarsened: AtomicU64,
+    /// Of the elementwise launches, the ones that ran the vector variant (see [`coarsen::vectorizable`]).
+    vectorized: AtomicU64,
 }
 
 /// A snapshot of the counters of a context's [`JitState`].
@@ -3343,6 +3345,7 @@ pub(crate) struct StatsSnapshot {
     pub(crate) speculated: u64,
     pub(crate) transposes: u64,
     pub(crate) coarsened: u64,
+    pub(crate) vectorized: u64,
 }
 
 impl JitState {
@@ -4014,6 +4017,7 @@ impl JitState {
             speculated: self.stats.speculated.load(Ordering::Relaxed),
             transposes: self.stats.transposes.load(Ordering::Relaxed),
             coarsened: self.stats.coarsened.load(Ordering::Relaxed),
+            vectorized: self.stats.vectorized.load(Ordering::Relaxed),
         }
     }
 
@@ -4354,6 +4358,7 @@ impl JitState {
         let orig_tile = key.tile.clone();
         let orig_guard = key.guard;
         let orig_coarsen = key.coarsen;
+        let orig_vec = key.vec;
         let base_words = scalars.len();
 
         if key.staging.is_none() && key.tile.is_none() {
@@ -4412,6 +4417,7 @@ impl JitState {
             tile: orig_tile,
             guard: orig_guard,
             coarsen: orig_coarsen,
+            vec: orig_vec,
             hits: 0,
             respec: if respec_after > 0 && params_marker.as_ref().is_some_and(|p| p.divs) { Respec::Cold } else { Respec::Refused },
             extra_words,
@@ -4643,6 +4649,7 @@ struct FastKernel {
     tile: Option<codegen::Tile>,
     guard: Option<u32>,
     coarsen: u8,
+    vec: u8,
     /// Launches of this exact key so far, counted while `respec` is `Cold`.
     hits: u32,
     respec: Respec,
@@ -4691,6 +4698,7 @@ impl FastKernel {
             && self.tile == key.tile
             && self.guard == key.guard
             && self.coarsen == key.coarsen
+            && self.vec == key.vec
     }
 }
 
@@ -4745,5 +4753,6 @@ fn fast_key_hash(key: &program::FusedKey) -> u64 {
     key.tile.hash(&mut hasher);
     key.guard.hash(&mut hasher);
     key.coarsen.hash(&mut hasher);
+    key.vec.hash(&mut hasher);
     hasher.finish()
 }

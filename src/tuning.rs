@@ -58,6 +58,20 @@ const NATIVE_SOLVE_ENV: &str = "LUMA_NATIVE_SOLVE";
 /// backend) as compiled tile kernels, like the GPU backends (see [`Tuning::native_gemm`]).
 const NATIVE_GEMM_ENV: &str = "LUMA_NATIVE_GEMM";
 
+/// `LUMA_VECTOR=off|auto|4` sets [`Tuning::vector`] (see `jit::coarsen`).
+const VECTOR_ENV: &str = "LUMA_VECTOR";
+
+/// Whether a plain elementwise kernel over 4-byte arrays loads and stores 16 bytes at a time (see `jit::coarsen::vector_plan`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum VectorMode {
+    /// Never.
+    Off,
+    /// For the launches of the kernels that can, from the size at which it was measured to win.
+    Auto,
+    /// For every launch of a kernel that can, whatever the size.
+    Force,
+}
+
 /// How many output elements one invocation of a fused elementwise kernel computes (see `jit::coarsen`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Coarsen {
@@ -119,6 +133,8 @@ pub(crate) struct Tuning {
     /// Output elements per invocation of fused elementwise kernels (`jit::coarsen`); `LUMA_COARSEN` overrides. Automatic on the
     /// NVIDIA profile, where it was measured; off elsewhere.
     pub(crate) coarsen: Coarsen,
+    /// Whether eligible plain store kernels run `vec4` accesses (see `jit::coarsen::vector_plan`); `LUMA_VECTOR` overrides.
+    pub(crate) vector: VectorMode,
     /// Tiled 1D convolution: invocations per workgroup, and outputs per invocation at stride 1.
     pub(crate) conv_workgroup: u32,
     pub(crate) conv_per_thread: u32,
@@ -277,6 +293,7 @@ impl Tuning {
         profile: TuningProfile::Apple,
         elementwise_workgroup: 64,
         coarsen: Coarsen::Off,
+        vector: VectorMode::Off,
         conv_workgroup: 128,
         conv_per_thread: 32,
         stencil_tile_bytes: 8 * 1024,
@@ -325,6 +342,7 @@ impl Tuning {
         profile: TuningProfile::Nvidia,
         elementwise_workgroup: 256,
         coarsen: Coarsen::Auto,
+        vector: VectorMode::Off,
         conv_workgroup: 256,
         conv_per_thread: 32,
         stencil_tile_bytes: 32 * 1024,
@@ -374,6 +392,7 @@ impl Tuning {
         profile: TuningProfile::Generic,
         elementwise_workgroup: 256,
         coarsen: Coarsen::Off,
+        vector: VectorMode::Off,
         conv_workgroup: 256,
         conv_per_thread: 16,
         stencil_tile_bytes: 16 * 1024,
@@ -422,6 +441,7 @@ impl Tuning {
         profile: TuningProfile::Cpu,
         elementwise_workgroup: 64,
         coarsen: Coarsen::Off,
+        vector: VectorMode::Off,
         max_live: 256,
         max_inlined: 1024,
         line_cyclic_work: 0,
@@ -527,6 +547,12 @@ impl Tuning {
             tuning.compute_units = units.max(1);
         }
         tuning.coarsen = Coarsen::from_env(tuning.coarsen);
+        tuning.vector = match std::env::var(VECTOR_ENV).as_deref().map(str::trim) {
+            Ok("off") => VectorMode::Off,
+            Ok("auto") => VectorMode::Auto,
+            Ok("4") => VectorMode::Force,
+            _ => tuning.vector,
+        };
         tuning.staging = std::env::var(STAGING_ENV).as_deref().map(str::trim) != Ok("off");
         tuning.line_solver = match std::env::var(LINE_SOLVER_ENV).as_deref().map(str::trim) {
             Ok("thomas") => LineSolver::Thomas,
