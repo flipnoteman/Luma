@@ -334,6 +334,11 @@ impl Context {
         Ok(self.hal().transfer_in_owned(stage, dst, 0, bytes, after)?)
     }
 
+    /// [`luma_core::hal::Backend::transfers_free_stage_on_record`].
+    pub(crate) fn transfers_free_stage_on_record(&self) -> bool {
+        self.hal().transfers_free_stage_on_record()
+    }
+
     /// [`luma_core::hal::Backend::transfer_out`].
     pub(crate) fn transfer_out(&self, src: &Buffer, stage: &mut luma_core::hal::Stage, bytes: u64, after: &[luma_core::hal::Ticket]) -> Result<luma_core::hal::Ticket> {
         self.abort_recording_for("transfer")?;
