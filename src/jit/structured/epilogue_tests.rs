@@ -351,3 +351,15 @@ fn a_product_split_over_k_applies_its_epilogue_in_the_sum_kernel_with_the_bits_o
     assert_eq!(bits(&got), bits(&want));
     assert!(epilogues(&ctx).iter().any(|d| d.chosen == "absorbed 2 ops"));
 }
+
+/// A product that fits in memory keeps its absorption on a context that splits (`LUMA_SPLIT=auto`): only a product that is really split loses it.
+#[test]
+fn a_splitting_context_still_absorbs_a_product_that_fits() {
+    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false).split(crate::SplitMode::Auto), |tuning| tuning.lazy = LazyMode::Always).unwrap();
+    let (a, b) = operands(&ctx);
+    ctx.record_decisions(true);
+    let out = (&a.matmul(&b) * 0.5).abs();
+    assert!(is_lazy(&out));
+    let _ = out.to_vec().unwrap();
+    assert!(epilogues(&ctx).iter().any(|d| d.chosen.starts_with("absorbed")));
+}

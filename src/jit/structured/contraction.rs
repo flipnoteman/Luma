@@ -433,7 +433,9 @@ const fn takes_epilogue(id: StrategyId) -> bool {
 /// reduction, a longer chain). The first entry of the table that fits is the one that runs (the cost ranking reorders members of one
 /// group, and the members of a group agree on this).
 pub(crate) fn takes_epilogue_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, location: &'static Location<'static>) -> bool {
-    if attrs.half || ctx.split_mode() != crate::jit::split::SplitMode::Off {
+    // A product that is really split (an evaluated operand over several buffers or streamed) is not run by these kernels; a splitting context
+    // (`LUMA_SPLIT=auto`) whose product fits runs them as an `off` one does.
+    if attrs.half || [lhs, rhs].iter().any(|array| array.recorded_storage().is_some_and(|storage| storage.segments() > 1 || storage.is_streamed())) {
         return false;
     }
     let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
