@@ -267,7 +267,10 @@ fn pair(labels: &Labels, a: Term, b: Term, keep: u64, want: Option<Slots>, locat
         note_tier(2);
         return Ok(broadcast_product(labels, &a, &b, keep, location));
     }
-    if k.is_empty()
+    // Where the contraction is small a matrix product is slower than the one launch of the generic lowering (a copy and a second
+    // launch, or a GEMM tile that does not fill the device): the generic lowering keeps those pairs.
+    let work = [&k, &m, &n, &batch].iter().map(|group| labels.product(group) as u64).product::<u64>();
+    if (k.is_empty() || work < gemm_work_floor(a.array.context()))
         && let Some(result) = generic_pair(labels, &a, &b, &k, keep, want)?
     {
         note_tier(2);
@@ -332,6 +335,20 @@ fn generic_pair(labels: &Labels, a: &Term, b: &Term, k: &[u8], keep: u64, want: 
         return Ok(None);
     }
     Ok(Some(Term { slots: pack(&result), array: lower::build(a.array.context(), &form) }))
+}
+
+/// The number of multiply-adds from which a contraction that is not a matrix product runs as copy-then-matmul rather than as the
+/// generic lowering (measured on an RTX 3090 and an RTX 3080 Laptop, W4-R2: CUDA gains from 4M, wgpu only from about 130M, where its
+/// GEMM tiles fill the device; the CPU always).
+fn gemm_work_floor(ctx: &Context) -> u64 {
+    use luma_core::BackendKind;
+    if ctx.is_cpu() {
+        return 0;
+    }
+    match ctx.backend() {
+        BackendKind::Cuda => 1 << 22,
+        _ => 1 << 27,
+    }
 }
 
 /// The product of `a` and `b` (no contracted label) as a lazy elementwise program over views broadcast to the labels `keep` needs.
