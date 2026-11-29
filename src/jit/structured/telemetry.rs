@@ -174,10 +174,11 @@ impl Telemetry {
     /// Starts an execution of `id` on `subject`: the emitter it launches into, timed if this is one of the sampled executions.
     #[inline]
     pub(crate) fn begin<'a>(&self, ctx: &'a Context, subject: &Subject<'_>, id: StrategyId, host: bool) -> Begun<'a> {
-        let every = ctx.tuning().telemetry_every.min(self.cap.load(Ordering::Relaxed));
+        let every = ctx.tuning().telemetry_every;
         if every == 0 {
             return Begun { emit: Emit::now(ctx), timer: None };
         }
+        let every = every.min(self.cap.load(Ordering::Relaxed));
         let n = self.counters[id.family().index()][usize::from(id.1)].fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         if !sample_due(n, every) {
             return Begun { emit: Emit::now(ctx), timer: None };

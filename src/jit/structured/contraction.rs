@@ -683,21 +683,20 @@ fn fits_native_cpu(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Opt
 /// stored, windows of stored matrices in place (`native_sides`); the padded kernels first copy the operands their 16-byte copies
 /// cannot read.
 fn lower_gemm(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> Result<Lowered, Failure> {
-    let ctx = emit.ctx();
     let Some((view, params)) = lowering(subject, params) else { return Ok(Lowered::Declined) };
     if is_padded(params.by) {
-        return lower_padded(ctx, view, &params);
+        return lower_padded(emit, view, &params);
     }
-    gemm(ctx, view, &params, view.lhs, view.rhs)
+    gemm(emit, view, &params, view.lhs, view.rhs)
 }
 
 /// [`lower_gemm`] for a padded strategy: the operands its 16-byte copies cannot read are copied first.
 #[inline(never)]
-fn lower_padded(ctx: &Context, view: &ContractionView<'_>, params: &ContractionParams) -> Result<Lowered, Failure> {
+fn lower_padded(emit: &mut Emit<'_>, view: &ContractionView<'_>, params: &ContractionParams) -> Result<Lowered, Failure> {
     let copied = copies(view, params.by);
     let (lhs_copy, rhs_copy) = (copied[0].then(|| padded_copy(view.lhs)), copied[1].then(|| padded_copy(view.rhs)));
     let (lhs, rhs) = (lhs_copy.as_ref().unwrap_or(view.lhs), rhs_copy.as_ref().unwrap_or(view.rhs));
-    gemm(ctx, view, params, lhs, rhs)
+    gemm(emit, view, params, lhs, rhs)
 }
 
 /// `TriangularK`: the word of the uniform that cuts the range of K of each tile row (column) to what a triangular operand leaves
@@ -725,13 +724,14 @@ fn triangle_word(ctx: &Context, view: &ContractionView<'_>, layouts: [Layout; 2]
 
 /// The product of `lhs` and `rhs` (the view's operands, or their padded copies) as a native launch: their sides and layouts, the plan
 /// of the strategy, one launch.
-fn gemm(ctx: &Context, view: &ContractionView<'_>, params: &ContractionParams, lhs: &Array<f32>, rhs: &Array<f32>) -> Result<Lowered, Failure> {
+fn gemm(emit: &mut Emit<'_>, view: &ContractionView<'_>, params: &ContractionParams, lhs: &Array<f32>, rhs: &Array<f32>) -> Result<Lowered, Failure> {
+    let ctx = emit.ctx();
     let (sides, layouts) = native_sides(ctx, lhs, rhs)?;
     let Some(plan) = plan_or_decline(view, ctx, params, layouts.map(|layout| layout.transposed))? else { return Ok(Lowered::Declined) };
     let tri = if matches!(plan.tile, MatmulTile::Gemm { .. } | MatmulTile::GemmRagged { .. }) && (view.lhs.has_props() || view.rhs.has_props()) { triangle_word(ctx, view, layouts) } else { 0 };
     // Split over K: the hook cannot run per slice, the kernel that sums the slices applies the epilogue (W3-U4 B3).
     let sides = if view.epilogue.is_some() && plan.slices > 1 {
-        match gemm_split_epilogue(ctx, view, params, sides, layouts, &plan, tri)? {
+        match gemm_split_epilogue(emit, view, params, sides, layouts, &plan, tri)? {
             Err(sides) => sides,
             Ok(lowered) => return Ok(lowered),
         }
@@ -743,16 +743,16 @@ fn gemm(ctx: &Context, view: &ContractionView<'_>, params: &ContractionParams, l
     {
         return Ok(Lowered::Done(Output::Epilogued(smallvec::smallvec![storage])));
     }
-    done(launch(ctx, sides, plan, params.geom, Some(layouts), tri, None)?)
+    done(launch(emit, sides, plan, params.geom, Some(layouts), tri, None)?)
 }
 
 /// [`gemm`] of a product with an epilogue over a split `K` (W3-U4 B3), off the path of the plain product: the plain partial products
 /// and the kernel that sums them with the epilogue. `Err` gives the sides back: run as one product.
 #[cold]
 #[inline(never)]
-fn gemm_split_epilogue(ctx: &Context, view: &ContractionView<'_>, params: &ContractionParams, sides: [MatmulSide; 2], layouts: [Layout; 2], plan: &Plan, tri: u32) -> Result<Result<Lowered, [MatmulSide; 2]>, Failure> {
+fn gemm_split_epilogue(emit: &mut Emit<'_>, view: &ContractionView<'_>, params: &ContractionParams, sides: [MatmulSide; 2], layouts: [Layout; 2], plan: &Plan, tri: u32) -> Result<Result<Lowered, [MatmulSide; 2]>, Failure> {
     if let Some(applied) = epilogue_of(view, params.geom)? {
-        return Ok(Ok(finish(launch(ctx, sides, *plan, params.geom, Some(layouts), tri, Some(&applied))?, true)?));
+        return Ok(Ok(finish(launch(emit, sides, *plan, params.geom, Some(layouts), tri, Some(&applied))?, true)?));
     }
     Ok(Err(sides))
 }
@@ -907,15 +907,15 @@ fn lower_syrk(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> Re
     if base == StrategyId::CONTRACTION_TILED {
         let Some(plan) = plan_or_decline(view, ctx, &params, [false; 2])? else { return Ok(Lowered::Declined) };
         let sides = [side(ctx, view.lhs)?, side(view.rhs.context(), view.rhs)?];
-        return done(launch(ctx, sides, plan, params.geom, None, 0, None)?);
+        return done(launch(emit, sides, plan, params.geom, None, 0, None)?);
     }
     if is_padded(base) {
         let copied = copies(view, base);
         let (lhs_copy, rhs_copy) = (copied[0].then(|| padded_copy(view.lhs)), copied[1].then(|| padded_copy(view.rhs)));
         let (lhs, rhs) = (lhs_copy.as_ref().unwrap_or(view.lhs), rhs_copy.as_ref().unwrap_or(view.rhs));
-        return gemm(ctx, view, &params, lhs, rhs);
+        return gemm(emit, view, &params, lhs, rhs);
     }
-    gemm(ctx, view, &params, view.lhs, view.rhs)
+    gemm(emit, view, &params, view.lhs, view.rhs)
 }
 
 // -- the shader kernels --
@@ -957,7 +957,7 @@ fn lower_skinny(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> 
         }
     }
     let applied = epilogue_of(view, geom)?;
-    finish(launch(ctx, sides, plan, geom, None, 0, applied.as_ref())?, applied.is_some())
+    finish(launch(emit, sides, plan, geom, None, 0, applied.as_ref())?, applied.is_some())
 }
 
 /// The staged tiles: always (the plan fails only when the grid is too large, which `lower` reports).
@@ -977,7 +977,7 @@ fn lower_tiled(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> R
     } else {
         0
     };
-    finish(launch(ctx, sides, plan, params.geom, None, tri, applied.as_ref())?, applied.is_some())
+    finish(launch(emit, sides, plan, params.geom, None, tri, applied.as_ref())?, applied.is_some())
 }
 
 // -- epilogues --
@@ -1164,7 +1164,8 @@ fn launch_applied(ctx: &Context, sides: [MatmulSide; 2], kernel: jit::MatmulKern
 /// Records the product of `sides` into a new buffer: one launch of the kernel of `plan`, and the sum of its slices if it was split.
 /// `layouts` are the operands' leading dimensions and offsets for the backend's own kernels (which read eight words of uniform),
 /// `None` for the shader kernels.
-fn launch(ctx: &Context, sides: [MatmulSide; 2], plan: Plan, geom: Geometry, layouts: Option<[Layout; 2]>, tri: u32, epilogue: Option<&Applied>) -> Result<Arc<Storage>, Failure> {
+fn launch(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Geometry, layouts: Option<[Layout; 2]>, tri: u32, epilogue: Option<&Applied>) -> Result<Arc<Storage>, Failure> {
+    let ctx = emit.ctx();
     let Geometry { m: m32, n: n32, k: k32 } = geom;
     let len = Shape::from([n32 as usize, m32 as usize, 1, 1]).validate()?;
     let words = match layouts {
@@ -1214,7 +1215,7 @@ fn launch(ctx: &Context, sides: [MatmulSide; 2], plan: Plan, geom: Geometry, lay
             // Both operands evaluated: nothing to fuse, the kernel reads their buffers (what `jit::matmul` does for such sides).
             [MatmulSide::Ready(a, a_bytes), MatmulSide::Ready(b, b_bytes)] => {
                 let core = ctx.builtin(Builtin::matmul(plan.tile, plan.aligned, plan.split, kernel.tri), "f32")?;
-                ctx.launch(&core, plan.groups, [n32, m32, 1], &[out, RawArg::read(a.buffer(), a_bytes), RawArg::read(b.buffer(), b_bytes), RawArg::Uniform(bytemuck::cast_slice(words))])?;
+                emit.launch(&core, plan.groups, [n32, m32, 1], &[out, RawArg::read(a.buffer(), a_bytes), RawArg::read(b.buffer(), b_bytes), RawArg::Uniform(bytemuck::cast_slice(words))])?;
             }
             sides => jit::matmul(ctx, sides, kernel, words, plan.groups, out)?,
         }
@@ -1226,7 +1227,7 @@ fn launch(ctx: &Context, sides: [MatmulSide; 2], plan: Plan, geom: Geometry, lay
             None => {
                 let sum = ctx.builtin(Builtin::MatmulSum, "f32")?;
                 let slices = [plan.slices];
-                ctx.launch(&sum, sum_groups, [m32 * n32, 1, 1], &[RawArg::write(out_pin.buffer(), out_bytes), RawArg::read(partial, target_bytes), RawArg::Uniform(bytemuck::bytes_of(&slices))])?;
+                emit.launch(&sum, sum_groups, [m32 * n32, 1, 1], &[RawArg::write(out_pin.buffer(), out_bytes), RawArg::read(partial, target_bytes), RawArg::Uniform(bytemuck::bytes_of(&slices))])?;
             }
         }
     }
