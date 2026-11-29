@@ -4437,6 +4437,10 @@ impl JitState {
     fn respecialise(&self, ctx: &Context, key: &program::FusedKey, fast_hash: u64) {
         let tuning = ctx.tuning();
         let verdict = (|| {
+            if std::env::var("W4_TRACE").is_ok() {
+                let cost = ctx.cost_model();
+                eprintln!("respec trigger: weight {} balance {} bytes in {} out {}", cost::program_weight(key, &cost), cost.f32_ops_per_ns / cost.bandwidth_gbs, key.input_tys.len(), key.outputs.len());
+            }
             if !arith_bound(key, &ctx.cost_model()) {
                 return None;
             }
