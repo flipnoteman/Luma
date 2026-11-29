@@ -3180,6 +3180,8 @@ pub(crate) struct JitState {
     /// Pre-parameterized keys mapped straight to their compiled kernel and appended uniform words,
     /// so repeating a step skips lowering and rewriting `key` on every launch.
     fast_kernels: Mutex<FxMap<u64, Vec<FastKernel>>>,
+    /// Kernels re-specialised so far (see [`JitState::respecialise`]); never decreases.
+    respec_count: AtomicU32,
     /// Kernels of store programs with transposed operands (see [`transpose::plan_fused`]).
     fused: transpose::FusedCache,
     /// Time-blocked stencil kernels (see [`stencil`]) by their source.
@@ -3362,6 +3364,7 @@ impl JitState {
         JitState {
             kernels: BuildCache::default(),
             fast_kernels: Mutex::new(FxMap::default()),
+            respec_count: AtomicU32::new(0),
             fused: transpose::FusedCache::default(),
             stencils: BuildCache::default(),
             scans: BuildCache::default(),
@@ -3990,6 +3993,15 @@ impl JitState {
         self.max_nodes.store(max_nodes.clamp(1, MAX_NODES_LIMIT), Ordering::Relaxed);
     }
 
+    /// How many kernels are swapped to their variant with constants, and how many are still compiling it.
+    #[cfg(test)]
+    pub(crate) fn respec_states(&self) -> (usize, usize) {
+        let fast = lock(&self.fast_kernels);
+        let entries = fast.values().flatten();
+        let done = entries.clone().filter(|entry| matches!(entry.respec, Respec::Done)).count();
+        (done, entries.filter(|entry| matches!(entry.respec, Respec::Compiling(_))).count())
+    }
+
     #[cfg(test)]
     pub(crate) fn stats(&self) -> StatsSnapshot {
         StatsSnapshot {
@@ -4286,16 +4298,48 @@ impl JitState {
             *lock(&self.last_staging) = key.staging.clone();
         }
         let fast_hash = fast_key_hash(key);
-        if let Some(hit) = lock(&self.fast_kernels).get(&fast_hash).and_then(|list| list.iter().find(|entry| entry.matches(key))) {
-            scalars.extend_from_slice(&hit.extra_words);
-            key.params = hit.params.clone();
-            #[cfg(test)]
-            if let Some((inlined_len, branches)) = hit.inlined_stats {
-                self.last_inlined_len.store(inlined_len, Ordering::Relaxed);
-                self.last_branches.store(branches, Ordering::Relaxed);
-            }
+        let respec_after = ctx.tuning().respec_after;
+        let hit = {
+            let mut fast = lock(&self.fast_kernels);
+            fast.get_mut(&fast_hash).and_then(|list| list.iter_mut().find(|entry| entry.matches(key))).map(|entry| {
+                let mut trigger = false;
+                match &entry.respec {
+                    Respec::Cold => {
+                        entry.hits = entry.hits.saturating_add(1);
+                        if entry.hits >= respec_after && respec_after > 0 {
+                            entry.respec = Respec::Building;
+                            trigger = true;
+                        }
+                    }
+                    Respec::Compiling(core) if core.raw.is_ready() => {
+                        if core.raw.failed() {
+                            log::debug!("luma: the constant variant of a hot kernel did not compile; keeping the parameterized one");
+                            entry.respec = Respec::Refused;
+                        } else {
+                            entry.core = Arc::clone(core);
+                            entry.extra_words = Box::new([]);
+                            entry.params = None;
+                            entry.respec = Respec::Done;
+                        }
+                    }
+                    _ => {}
+                }
+                scalars.extend_from_slice(&entry.extra_words);
+                key.params = entry.params.clone();
+                #[cfg(test)]
+                if let Some((inlined_len, branches)) = entry.inlined_stats {
+                    self.last_inlined_len.store(inlined_len, Ordering::Relaxed);
+                    self.last_branches.store(branches, Ordering::Relaxed);
+                }
+                (Arc::clone(&entry.core), trigger)
+            })
+        };
+        if let Some((core, trigger)) = hit {
             self.stats.hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(Arc::clone(&hit.core));
+            if trigger {
+                self.respecialise(ctx, key, fast_hash);
+            }
+            return Ok(core);
         }
         let orig_instrs = Arc::clone(&key.instrs);
         let orig_subs = Arc::clone(&key.subs);
@@ -4328,6 +4372,7 @@ impl JitState {
             Arc::new(params::Parameterized {
                 lowered: None,
                 slots: p.slots,
+                divs: p.divs,
             })
         });
         #[cfg(test)]
@@ -4367,6 +4412,8 @@ impl JitState {
             tile: orig_tile,
             guard: orig_guard,
             coarsen: orig_coarsen,
+            hits: 0,
+            respec: if respec_after > 0 && params_marker.as_ref().is_some_and(|p| p.divs) { Respec::Cold } else { Respec::Refused },
             extra_words,
             params: params_marker,
             core: Arc::clone(&core),
@@ -4374,6 +4421,40 @@ impl JitState {
             inlined_stats,
         });
         Ok(core)
+    }
+
+    /// Re-specialises the kernel of the original key `key` (the entry of `fast_hash`, which a launch of it has just brought to
+    /// `Tuning::respec_after` hits): compiles the variant with the extents as constants in the background, which the entry
+    /// serves from the first hit after it is ready; until then the parameterized kernel runs on. A kernel that is bound by
+    /// memory, a context over its budget, and a variant that compiled on the calling thread (no worker pool: the
+    /// compile would stall the launch) stay as they are.
+    fn respecialise(&self, ctx: &Context, key: &program::FusedKey, fast_hash: u64) {
+        let tuning = ctx.tuning();
+        let verdict = (|| {
+            if !arith_bound(key, &ctx.cost_model()) {
+                return None;
+            }
+            if self.respec_count.fetch_add(1, Ordering::Relaxed) >= tuning.respec_max {
+                self.respec_count.fetch_sub(1, Ordering::Relaxed);
+                return None;
+            }
+            let mut constant = key.clone();
+            constant.params = None;
+            match self.kernels.get_or_build(&constant, || self.build_kernel(ctx, &constant)) {
+                Ok((core, _)) => Some(core),
+                Err(error) => {
+                    log::debug!("luma: re-specialising a hot kernel failed: {error}");
+                    None
+                }
+            }
+        })();
+        let mut fast = lock(&self.fast_kernels);
+        if let Some(entry) = fast.get_mut(&fast_hash).and_then(|list| list.iter_mut().find(|entry| entry.matches(key))) {
+            entry.respec = match verdict {
+                Some(core) => Respec::Compiling(core),
+                None => Respec::Refused,
+            };
+        }
     }
 
     /// Lowers `key` if it [inlines](program::FusedKey::inlines) and rewrites it by [`params::apply`].
@@ -4562,11 +4643,37 @@ struct FastKernel {
     tile: Option<codegen::Tile>,
     guard: Option<u32>,
     coarsen: u8,
+    /// Launches of this exact key so far, counted while `respec` is `Cold`.
+    hits: u32,
+    respec: Respec,
     extra_words: Box<[u32]>,
     params: Option<Arc<params::Parameterized>>,
     core: Arc<KernelCore>,
     #[cfg(test)]
     inlined_stats: Option<(usize, usize)>,
+}
+
+/// Where a parameterized kernel is in being re-specialised (see [`JitState::respecialise`]).
+#[derive(Debug)]
+enum Respec {
+    /// Counting hits towards `Tuning::respec_after`.
+    Cold,
+    /// The variant with constants is being generated by the launch that found the kernel hot.
+    Building,
+    /// Its kernel is compiling; the entry swaps to it when it is ready.
+    Compiling(Arc<KernelCore>),
+    /// Swapped.
+    Done,
+    /// Not re-specialised: no runtime division, bound by memory, over budget, or the compile failed.
+    Refused,
+}
+
+/// Whether the kernel of `key` is bound by arithmetic: its operations per byte moved are at least half the machine balance.
+fn arith_bound(key: &program::FusedKey, cost: &cost::CostModel) -> bool {
+    let bytes: f64 = key.input_tys.iter().map(|ty| ty.stride() as f64).sum::<f64>()
+        + key.outputs.iter().map(|&at| key.instrs.get(at as usize).map_or(4.0, |instr| instr.op.out_ty().stride() as f64)).sum::<f64>();
+    let balance = cost.f32_ops_per_ns / cost.bandwidth_gbs;
+    cost::program_weight(key, cost) >= 0.5 * balance * bytes
 }
 
 impl FastKernel {
