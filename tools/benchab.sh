@@ -16,6 +16,8 @@
 #   --chunk   units per alternation step (default: auto, at most 48 steps per suite; 1 = every group alternates on its own)
 #   --timeout gpuq timeout of the job (default 7200). gpuq copies out/ back only when the job ends by itself, so the
 #             job stops starting runs 300 s before the timeout and ends normally (the results so far are kept).
+# Environment: every LUMA_* variable set in the caller's environment (for example LUMA_SPLIT=auto) is passed to the job and applies
+# to both binaries alike (LUMA_BACKEND, LUMA_CACHE_DIR, LUMA_CACHE, LUMA_CALIBRATE and LUMA_BENCH_REF are set by the job itself and not passed).
 # luma-bench exits 1 when a case is skipped (its check failed) or failed; that round still has the JSON of every case
 # that ran. The runs' stdout is kept next to it (out/<label>-<backend>-<suite>-<side><n>.txt) and the job log ends with
 # a count of the SKIPPED / FAILED lines per side, backend and suite.
@@ -35,6 +37,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 PRIO=${PRIO:-5}   # gpuq priority of the job (0-9, lower runs first): 5 by default (an A/B may wait); 1 is for short test suites and per-case confirmations
 GPUQ=${GPUQ:-$HOME/Documents/bowshock/tools/gpuq/gpuq}
 
+luma_env=$(for v in $(compgen -e | grep '^LUMA_' | grep -vxE 'LUMA_(BENCH_REF|BACKEND|CACHE_DIR|CACHE|CALIBRATE)'); do printf "%s=%q " "$v" "${!v}"; done)
 label_of() { if [ -d "$1" ]; then basename "$(cd "$1" && pwd)"; else echo "${1//\//_}"; fi; }
 sha_of() { if [ -d "$1" ]; then git -C "$1" rev-parse --short HEAD 2>/dev/null || echo path; else git -C "$here" rev-parse --short "$1"; fi; }
 la=$(label_of "$base") lb=$(label_of "$new")
@@ -78,6 +81,6 @@ if [ "$host" = cpu ]; then
 fi
 cd "$snap"
 id=$("$GPUQ" submit --host "$host" --prio "$PRIO" --name "ab-$la-$lb-$host" --timeout "$timeout" -- \
-  env A='bin/a' B='bin/b' LA="$la" LB="$lb" BACKENDS="$backends" SUITES="$suites" ROUNDS="$rounds" CHUNK="$chunk" QUICK="$quick" ONLY="$only" PIN="${BENCHAB_PIN:-}" CACHE="${BENCHAB_CACHE:-}" DEADLINE=$((timeout - 300)) bash job.sh)
+  env $luma_env A='bin/a' B='bin/b' LA="$la" LB="$lb" BACKENDS="$backends" SUITES="$suites" ROUNDS="$rounds" CHUNK="$chunk" QUICK="$quick" ONLY="$only" PIN="${BENCHAB_PIN:-}" CACHE="${BENCHAB_CACHE:-}" DEADLINE=$((timeout - 300)) bash job.sh)
 echo "job: $id  (A $la vs B $lb, host $host, suites $suites, backends: $backends, rounds $rounds)"
 echo "results: ${GPUQ_DIR:-$HOME/.cache/bowshock-gpuq}/done/$id/out/ ; compare: tools/benchcmp.py --base 'OUT/$la-cuda-*' --new 'OUT/$lb-cuda-*'"
