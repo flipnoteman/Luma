@@ -141,7 +141,7 @@ pub(crate) fn product<T: HalfKind>(lhs: &Array<T>, rhs: &Array<T>, lhs_t: bool, 
 }
 
 /// The compiled kernel of `spec`, kept by the context.
-fn kernel(ctx: &Context, spec: &GemmSpec) -> Option<Arc<KernelCore>> {
+pub(crate) fn kernel(ctx: &Context, spec: &GemmSpec) -> Option<Arc<KernelCore>> {
     ctx.keyed_core(&format!("{spec:?}"), || {
         let raw = ctx.hal().compile_gemm(spec, None)?;
         let binding = |name: &str, kind| BindingInfo { name: name.into(), kind, element_stride: None, min_size: None };

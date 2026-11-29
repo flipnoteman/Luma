@@ -25,11 +25,14 @@ fn every_coop_variant_passes_its_verification() {
     let verifier = UnitVerifier::new();
     let mut count = 0;
     let mut failures = Vec::new();
-    for &(rows, cols) in backend.gemm_tiles(GemmUnit::CoopF16) {
+    for (unit, &(rows, cols)) in [GemmUnit::CoopF16, GemmUnit::CoopF16Operands].into_iter().flat_map(|unit| backend.gemm_tiles(unit).iter().map(move |tile| (unit, tile))) {
         for lanes in [GemmLanes::Vec4, GemmLanes::Vec4Tails] {
             for (lhs_t, rhs_t) in [(false, false), (true, false), (false, true), (true, true)] {
                 for out in [GemmOut::F32, GemmOut::F16] {
-                    let spec = GemmSpec::new(rows, cols, lhs_t, rhs_t, GemmUnit::CoopF16).with_lanes(lanes).with_out(out);
+                    let spec = GemmSpec::new(rows, cols, lhs_t, rhs_t, unit).with_lanes(lanes).with_out(out);
+                    if unit == GemmUnit::CoopF16Operands && out == GemmOut::F16 {
+                        continue;
+                    }
                     if out == GemmOut::F16 && lanes == GemmLanes::Vec4Tails {
                         assert!(backend.compile_gemm(&spec, None).is_none(), "a half store of a ragged product is not taken");
                         continue;

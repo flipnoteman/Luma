@@ -1506,14 +1506,14 @@ impl Backend for WgpuBackend {
 
     fn gemm_tiles(&self, unit: GemmUnit) -> &[(u32, u32)] {
         match unit {
-            GemmUnit::CoopF16 => self.coop_tiles,
+            GemmUnit::CoopF16 | GemmUnit::CoopF16Operands => self.coop_tiles,
             _ => &[],
         }
     }
 
     /// The cooperative-matrix product of `spec` (`GemmUnit::CoopF16` only): the module is parsed and built on the calling thread.
     fn compile_gemm(&self, spec: &GemmSpec, _hook: Option<&Arc<KernelModule>>) -> Option<RawKernel> {
-        if spec.unit != GemmUnit::CoopF16 || !self.coop_tiles.contains(&(spec.rows, spec.cols)) {
+        if !matches!(spec.unit, GemmUnit::CoopF16 | GemmUnit::CoopF16Operands) || !self.coop_tiles.contains(&(spec.rows, spec.cols)) {
             return None;
         }
         let source = crate::coop::source(spec)?;

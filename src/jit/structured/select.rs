@@ -23,7 +23,7 @@ use crate::context::Context;
 use crate::error::LumaError;
 use crate::gpu::hash::{FxHasher, FxMap};
 use crate::gpu::lock;
-use crate::numerics::Numerics;
+use crate::numerics::{Numerics, Reduced};
 use crate::profile::{Decision, Verdict};
 
 /// Rankings kept per context before the cache is cleared whole.
@@ -1066,6 +1066,11 @@ fn record(ctx: &Context, subject: &Subject<'_>, entries: &[Strategy], selection:
     let res = &Residencies::DEVICE;
     for (at, strategy) in entries.iter().enumerate() {
         if strategy.id == ran {
+            continue;
+        }
+        // An opt-in numerics class the context has not enabled is not a candidate: the log of a context without it is the one it
+        // always was.
+        if selection.skipped[at] == Skip::Numerics && matches!(strategy.numerics, NumClass::Reduced(bits) if bits == Reduced::F16_OPERANDS) {
             continue;
         }
         let verdict = if declined.contains(&Some(strategy.id)) {

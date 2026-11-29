@@ -24,6 +24,10 @@ pub(crate) enum UnitId {
     CudaBf16,
     /// `f16` cooperative matrices (`coop_mat16x16<f16>` through wgpu on Vulkan), `f32` accumulation.
     CoopF16,
+    /// [`UnitId::CudaF16`] on `f32` arrays whose operands are rounded to `f16` as they are staged (`F16_OPERANDS`).
+    CudaF16Operands,
+    /// [`UnitId::CoopF16`] on `f32` arrays whose operands are rounded to `f16` as they are staged (`F16_OPERANDS`).
+    CoopF16Operands,
 }
 
 /// One matrix unit.
@@ -50,7 +54,7 @@ pub(crate) struct UnitDesc {
 }
 
 /// The units, in preference order.
-pub(crate) static UNITS: [UnitDesc; 5] = [
+pub(crate) static UNITS: [UnitDesc; 7] = [
     UnitDesc {
         id: UnitId::CudaTf32,
         gemm: GemmUnit::Tf32,
@@ -116,6 +120,32 @@ pub(crate) static UNITS: [UnitDesc; 5] = [
         reduced: Reduced::MATRIX_ACCUMULATE,
         rate: 20_000.0,
     },
+    // The rounded-operand units: the arrays are `f32` (`a`, `b` are the types of the stored operands; the unit rounds them to `f16`
+    // as it stages them), the products are those of the `f16` rows. Rates are measured at 4096^3 on an RTX 3090 (see the CHANGELOG).
+    UnitDesc {
+        id: UnitId::CudaF16Operands,
+        gemm: GemmUnit::F16Operands,
+        shape: [16, 8, 16],
+        subgroup: 32,
+        a: ElemTy::F32,
+        b: ElemTy::F32,
+        acc: ElemTy::F32,
+        needs: Caps::F16_MMA,
+        reduced: Reduced::F16_OPERANDS,
+        rate: 40_000.0,
+    },
+    UnitDesc {
+        id: UnitId::CoopF16Operands,
+        gemm: GemmUnit::CoopF16Operands,
+        shape: [16, 16, 16],
+        subgroup: 32,
+        a: ElemTy::F32,
+        b: ElemTy::F32,
+        acc: ElemTy::F32,
+        needs: Caps::COOP_F16,
+        reduced: Reduced::F16_OPERANDS,
+        rate: 20_000.0,
+    },
 ];
 
 /// The unit of a `MatmulTile::Gemm*`'s `exact` flag (the flag stays in the tile: its `Debug` text is a kernel label that decisions
@@ -133,6 +163,8 @@ impl UnitDesc {
             GemmUnit::F16 => &UNITS[2],
             GemmUnit::Bf16 => &UNITS[3],
             GemmUnit::CoopF16 => &UNITS[4],
+            GemmUnit::F16Operands => &UNITS[5],
+            GemmUnit::CoopF16Operands => &UNITS[6],
             _ => &UNITS[1],
         }
     }
@@ -170,10 +202,10 @@ mod tests {
 
     #[test]
     fn each_gemm_unit_has_its_row() {
-        for unit in [GemmUnit::Fma, GemmUnit::Tf32, GemmUnit::F16, GemmUnit::Bf16, GemmUnit::CoopF16] {
+        for unit in [GemmUnit::Fma, GemmUnit::Tf32, GemmUnit::F16, GemmUnit::Bf16, GemmUnit::CoopF16, GemmUnit::F16Operands, GemmUnit::CoopF16Operands] {
             assert_eq!(UnitDesc::of(unit).gemm, unit);
         }
-        assert_eq!(UNITS.iter().map(|u| u.id).collect::<Vec<_>>(), [UnitId::CudaTf32, UnitId::Fma, UnitId::CudaF16, UnitId::CudaBf16, UnitId::CoopF16]);
+        assert_eq!(UNITS.iter().map(|u| u.id).collect::<Vec<_>>(), [UnitId::CudaTf32, UnitId::Fma, UnitId::CudaF16, UnitId::CudaBf16, UnitId::CoopF16, UnitId::CudaF16Operands, UnitId::CoopF16Operands]);
     }
 
     /// The reference verification through a context: a verified variant is accepted on its first call (with a decision recording the
