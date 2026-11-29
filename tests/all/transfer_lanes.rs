@@ -46,6 +46,36 @@ fn a_round_trip_through_a_kernel_returns_the_bytes() {
     assert_eq!(read_words(&down, n), want);
 }
 
+/// A stage of `stage_alloc_uninit` that is the backend's own memory (wgpu: a mapped upload buffer, write-combined on the host) is
+/// copied out of on the device: `transfer_in` reading it on the host into a second staging buffer made the schedules' file reads
+/// 40-100 times slower than the kernel-major path. The stage is consumed (empty) afterwards, as after `record_upload_staged`.
+#[test]
+fn transfer_in_of_a_backends_own_staging_memory_arrives_intact_without_a_host_copy() {
+    let Some(backend) = open() else { return };
+    if !backend.pinned_staging() {
+        return;
+    }
+    let n = 100_003usize;
+    let bytes = n as u64 * 4;
+    let data = words(n, 5);
+    let (a, b) = (backend.create_buffer_unordered(bytes, USAGE).unwrap(), backend.create_buffer_unordered(bytes, USAGE).unwrap());
+    let mut up = backend.stage_alloc_uninit(bytes, StageDir::ToDevice).unwrap();
+    write_words(&*backend, &mut up, &data);
+    let mut down = backend.stage_alloc(bytes, StageDir::FromDevice).unwrap();
+
+    let uploaded = backend.transfer_in(&up, &a, 0, bytes, &[]).unwrap();
+    if std::env::var("LUMA_BACKEND").as_deref() == Ok("wgpu") {
+        assert!(up.is_empty(), "the mapped stage was read on the host instead of copied out of on the device");
+    }
+    let ready = backend.barrier(std::slice::from_ref(&uploaded)).unwrap();
+    launch(&*backend, &affine_kernel(&*backend, 1), &a, &b, n as u32);
+    let computed = backend.barrier(&[ready]).unwrap();
+    let downloaded = backend.transfer_out(&b, 0, &mut down, bytes, std::slice::from_ref(&computed)).unwrap();
+    backend.ticket_wait(&downloaded, Duration::ZERO).unwrap();
+    let want: Vec<u32> = data.iter().map(|&x| affine_host(x, 1)).collect();
+    assert_eq!(read_words(&down, n), want);
+}
+
 #[test]
 fn a_transfer_waits_for_the_kernel_it_depends_on() {
     let Some(backend) = open() else { return };
