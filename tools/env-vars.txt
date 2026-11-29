@@ -63,6 +63,7 @@ LUMA_FACTOR_GRAPHS	dev	W3-U5	before-release	on (off: factorisation calls (`lu`, 
 LUMA_PLAN_CACHE	dev	W0	before-release	on
 LUMA_QR_TSQR	dev	W0	before-release	on
 LUMA_RECORD_DECISIONS	user	W1-U0a	never	off
+LUMA_RESPEC	user	W4-RESPEC	never	2048 launches (off: never; a number: launches of one kernel before its variant with constants is compiled)
 LUMA_SAMPLER_	internal	W0	never	prefix wildcard in docs (LUMA_SAMPLER_*)
 LUMA_SAMPLER_COARSEN	dev	W0	before-release	2
 LUMA_SAMPLER_TILE	dev	W0	before-release	auto
@@ -90,6 +91,7 @@ LUMA_TRSV_KC	dev	W0	before-release	8
 LUMA_TUNE	dev	W4-U7	W4-RELEASE	off (off|use|rw: the tuning file of measured strategy costs, wins and verdicts; use reads it, rw also writes what the process learned)
 LUMA_TUNING	dev	W0	before-release	auto by device
 LUMA_VARIANT_BUDGET	user	W2-U2	never	48 (kernels of non-baseline strategies a family may build per context)
+LUMA_VECTOR	user	W4-RESPEC	never	off (off | auto | 4: vec4 loads and stores of eligible plain elementwise kernels)
 LUMA_WGPU_DUMP	user	W0	never	unset
 LUMA_FAST_MATH	dev	W1-U0b	before-release	off (read with a warning until 0.6; the deprecated alias of LUMA_NUMERICS=fast / +fast-math)
 LUMA_LINALG_TF32	dev	W1-U0b	before-release	off (read with a warning until 0.6; the deprecated alias of LUMA_NUMERICS=...+tf32-linalg)

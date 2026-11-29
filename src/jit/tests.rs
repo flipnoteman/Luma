@@ -5097,7 +5097,7 @@ fn respec_budget_is_enforced() {
             assert_eq!(respec_program(x, true, 0.75), first);
         }
     }
-    run_until_swapped(&ctx, || xs.iter().map(|x| respec_program(x, true, 0.75)).flatten().collect(), 2);
+    run_until_swapped(&ctx, || xs.iter().flat_map(|x| respec_program(x, true, 0.75)).collect(), 2);
     assert_eq!(ctx.jit().respec_states().0, 2, "two swaps, the third kernel is over the budget");
 }
 
