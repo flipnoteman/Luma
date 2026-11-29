@@ -13,8 +13,11 @@
 //! 4. product and sum: a contraction whose operands carry the same labels (a dot, a batched dot) is the fused product of the two
 //!    views and one `sum_axis` per contracted label.
 //!
-//! The sum of one pair runs over its contracted labels in the order of the spec string, the first label the slowest axis of the
-//! flattened `K`: that is the exactness contract (07 §4). The operands of a pair are first reduced: a label that is in no other
+//! The sum of one pair over its contracted labels has an order that depends on its lowering. The matrix-product tiers (1 and 3)
+//! flatten the labels into one `K` axis, the first label of the spec string the slowest, and sum it as the `matmul` kernel does. The
+//! product-and-sum tier (4) sums one label at a time: the last contracted label of the spec string first (each line of it summed
+//! as `sum_axis` sums a line), then the partial sums over the label before it, and so on to the first. The generic lowering (tier 2,
+//! no contracted label) does no sum. The operands of a pair are first reduced: a label that is in no other
 //! operand and not in the output is summed out of the operand, a label repeated inside an operand takes the diagonal.
 
 use std::panic::Location;
@@ -270,7 +273,7 @@ fn pair(labels: &Labels, a: Term, b: Term, keep: u64, want: Option<Slots>, locat
     // Where the contraction is small a matrix product is slower than the one launch of the generic lowering (a copy and a second
     // launch, or a GEMM tile that does not fill the device): the generic lowering keeps those pairs.
     let work = [&k, &m, &n, &batch].iter().map(|group| labels.product(group) as u64).product::<u64>();
-    if (k.is_empty() || work < gemm_work_floor(a.array.context()))
+    if (k.is_empty() || work < gemm_work_floor(a.array.context(), labels.product(&m).min(labels.product(&n)) == 1))
         && let Some(result) = generic_pair(labels, &a, &b, &k, keep, want)?
     {
         note_tier(2);
@@ -339,14 +342,16 @@ fn generic_pair(labels: &Labels, a: &Term, b: &Term, k: &[u8], keep: u64, want: 
 
 /// The number of multiply-adds from which a contraction that is not a matrix product runs as copy-then-matmul rather than as the
 /// generic lowering (measured on an RTX 3090 and an RTX 3080 Laptop, W4-R2: CUDA gains from 4M, wgpu only from about 130M, where its
-/// GEMM tiles fill the device; the CPU always).
-fn gemm_work_floor(ctx: &Context) -> u64 {
+/// GEMM tiles fill the device, but from 4M for a matrix-vector product; the CPU always).
+fn gemm_work_floor(ctx: &Context, vector: bool) -> u64 {
     use luma_core::BackendKind;
     if ctx.is_cpu() {
         return 0;
     }
     match ctx.backend() {
+        // A matrix-vector product is bound by the matrix: it wins from 16M multiply-adds on wgpu too (`abcd,cd->ab`: 3.8x at 64^4).
         BackendKind::Cuda => 1 << 22,
+        _ if vector => 1 << 22,
         _ => 1 << 27,
     }
 }
