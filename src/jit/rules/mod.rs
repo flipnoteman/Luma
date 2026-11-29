@@ -18,6 +18,7 @@ mod measure;
 mod reform;
 mod registry;
 mod scope;
+mod stage;
 mod t1;
 mod t2;
 #[cfg(test)]
@@ -34,6 +35,7 @@ mod tests;
 pub(crate) use index::{Product, scaled_product, with_operand_props, diag_of_product, needs_t1, product as product_hook};
 pub(crate) use registry::{Rid, RuleId, hit, rules_hash};
 pub(crate) use scope::MAX_SCOPE_COMPS;
+pub(crate) use stage::stage_for_reduce;
 pub(crate) use t1::{T1_RULES, t1};
 pub(crate) use t2::{Planned, RulesState, plan, run as run_planned};
 

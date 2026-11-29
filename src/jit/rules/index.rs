@@ -244,6 +244,10 @@ pub(crate) fn diag_of_product(array: &Array<f32>, location: &'static Location<'s
     if matches!(form.origin, Origin::Api(OpTag::Matmul { tf32: Some(true) })) {
         return None;
     }
+    // Under `Numerics::algebraic`, a large product reads its right operand strided: stage the transpose (W4-R4R5c).
+    if let Some(array) = run.with_operands(|lhs, rhs| super::stage::staged_diag(lhs, rhs, location)) {
+        return Some(array);
+    }
     let form = diag_of_product_form(&t1(form, ctx))?;
     if !lower::lowers(&form) {
         return None;

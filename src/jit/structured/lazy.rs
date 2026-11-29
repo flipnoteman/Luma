@@ -483,6 +483,13 @@ impl ContractionRun {
         }
     }
 
+    /// `f` over the operands the value still holds; `None` once it was forced.
+    pub(crate) fn with_operands<R>(&self, f: impl FnOnce(&Array<f32>, &Array<f32>) -> Option<R>) -> Option<R> {
+        let operands = lock(&self.operands);
+        let [lhs, rhs] = operands.as_ref()?;
+        f(lhs, rhs)
+    }
+
     /// [`ContractionRun::form`] of the operands the value still holds; `None` once it was forced.
     pub(crate) fn build_form(&self, location: &'static Location<'static>) -> Option<Comprehension> {
         // A product with an absorbed epilogue has no form of its own yet: the rewrite engine would read it as the plain product.

@@ -1709,6 +1709,15 @@ impl<T: ScalarType> Array<T> {
             dims[axis] = 1;
         }
         let shape = Shape::from(dims);
+        // A large operand that reads an evaluated buffer through a transpose is evaluated first under `Numerics::algebraic` (W4-R4R5c).
+        if N == 1
+            && self.context().numerics_ref().reformulate
+            && ops[0].op() == ReduceOp::Sum
+            && self.pending().is_some()
+            && let Some(this) = (self as &dyn std::any::Any).downcast_ref::<Array<f32>>()
+        {
+            crate::jit::rules::stage_for_reduce(this, location);
+        }
         // Left pending where they can be, so that the reductions of one operand (or of expressions that share work) that a program makes
         // one after another are recorded in one kernel when they are used (see `jit::multireduce`).
         if (1..=MAX_REDUCTIONS).contains(&N)
