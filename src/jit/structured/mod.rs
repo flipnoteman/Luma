@@ -129,6 +129,9 @@ pub(crate) enum RunState {
         /// Set when the group this reduction was recorded in was not recorded in one kernel because that was not due or ready (see
         /// `Tuning::reduce_multi_after`): it is recorded alone, so that the others do not form other groups.
         solo: AtomicBool,
+        /// Set by a caller that reads the value more than once (`Array::mark_shared`): an epilogue absorbed into it would be a second
+        /// reduction over the operand next to this one, which is still needed.
+        shared: AtomicBool,
         /// Where the values are when they were recorded together with other reductions' (see [`PackRead`]), and the first one's index there.
         pack: OnceLock<(Arc<PackRead>, usize)>,
     },
