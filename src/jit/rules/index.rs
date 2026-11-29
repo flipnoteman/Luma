@@ -237,7 +237,7 @@ pub(crate) fn diag_of_product(array: &Array<f32>, location: &'static Location<'s
     }
     let RunState::Contraction(run) = &value.comp().run else { return None };
     let ctx = array.context();
-    if !ctx.jit().rules.t1_active {
+    if !ctx.jit().rules.t1_now() {
         return None;
     }
     let form = run.build_form(location)?;
@@ -346,7 +346,7 @@ fn contract_diag(form: &Comprehension, _: &Numerics) -> Option<Comprehension> {
 /// test of the operands' sources on every eager product cost 1.6% of the host time of `launchcost/matmul32`.
 #[inline(always)]
 pub(crate) fn needs_t1(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>) -> bool {
-    ((lhs.has_props() || rhs.has_props() || lhs.shape().dims()[0] == 1) && ctx.jit().rules.t1_active) || (ctx.jit().rules.scale_active && (scale_of(lhs).is_some() || scale_of(rhs).is_some()))
+    ((lhs.has_props() || rhs.has_props() || lhs.shape().dims()[0] == 1) && ctx.jit().rules.t1_now()) || (ctx.jit().rules.scale_active && (scale_of(lhs).is_some() || scale_of(rhs).is_some()))
 }
 
 // -- rule 12 --

@@ -124,6 +124,8 @@ pub(crate) struct RulesState {
     /// `t2_active`, or true while `Context::explain` runs (so that the normaliser also looks, for the hints of `explain`, at a
     /// context whose numerics allow no rule): what the force paths test, one load, as they did for `t2_active`.
     t2_now: std::sync::atomic::AtomicBool,
+    /// The same for `t1_active`: the creation of a form and the eager product test this one flag.
+    t1_now: std::sync::atomic::AtomicBool,
     pub(crate) memo: Memo,
 }
 
@@ -134,8 +136,15 @@ impl RulesState {
         self.t2_now.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Whether a form is looked at by the rules of tier 1 now (see [`RulesState::t1_now`]).
+    #[inline(always)]
+    pub(crate) fn t1_now(&self) -> bool {
+        self.t1_now.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Starts or ends an `explain`.
     pub(crate) fn set_explaining(&self, on: bool) {
+        self.t1_now.store(on || self.t1_active, std::sync::atomic::Ordering::Relaxed);
         self.t2_now.store(on || self.t2_active, std::sync::atomic::Ordering::Relaxed);
     }
 
@@ -149,6 +158,7 @@ impl RulesState {
             t1_active: mode >= Algebra::T1 && t1.iter().any(|rule| rule.info.allowed(numerics)),
             t2_active: mode >= Algebra::On && t2.iter().any(|rule| rule.info.allowed(numerics)),
             scale_active: mode >= Algebra::T1 && numerics.reassociate,
+            t1_now: std::sync::atomic::AtomicBool::new(mode >= Algebra::T1 && t1.iter().any(|rule| rule.info.allowed(numerics))),
             t2_now: std::sync::atomic::AtomicBool::new(mode >= Algebra::On && t2.iter().any(|rule| rule.info.allowed(numerics))),
             memo: Mutex::new(FxMap::default()),
         }
@@ -335,6 +345,16 @@ pub(super) fn plan_with(ctx: &Context, root: &Structured, rules: &[T2Rule], nume
     Planned::of(&outcome.scope, &outcome.applied).map(Arc::new)
 }
 
+/// The class of a rule as the public hint names it.
+pub(super) fn rule_class(class: super::Class) -> luma_core::RuleClass {
+    match class {
+        super::Class::Exact => luma_core::RuleClass::Exact,
+        super::Class::ExactFinite => luma_core::RuleClass::ExactFinite,
+        super::Class::Reassociating => luma_core::RuleClass::Reassociating,
+        super::Class::Reformulating => luma_core::RuleClass::Reformulating,
+    }
+}
+
 /// The recording-only shadow pass of `explain`: the first rule the numerics policy forbids that matches somewhere in `scope` is
 /// not applied, but logged as a hint with the speed-up it would give (`measure` of the scope before over after). Never mutates
 /// anything and never restarts the loop; the scope is within the engine's bounds (`MAX_SCOPE_*`), and one that was too large is
@@ -354,12 +374,7 @@ fn shadow(ctx: &Context, root: &Structured, rules: &[T2Rule], numerics: &Numeric
             if after <= 0.0 || before <= after {
                 continue;
             }
-            let class = match rule.info.class {
-                super::Class::Exact => luma_core::RuleClass::Exact,
-                super::Class::ExactFinite => luma_core::RuleClass::ExactFinite,
-                super::Class::Reassociating => luma_core::RuleClass::Reassociating,
-                super::Class::Reformulating => luma_core::RuleClass::Reformulating,
-            };
+            let class = rule_class(rule.info.class);
             let decision = Decision::new(root.name, root.location, DecisionSite::Rewrite, "none")
                 .candidate(rule.info.name, Verdict::Rejected("numerics"))
                 .estimate(before)

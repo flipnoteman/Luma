@@ -41,7 +41,7 @@ const ROUNDS: usize = 4;
 #[track_caller]
 pub(crate) fn t1(form: Comprehension, ctx: &Context) -> Comprehension {
     // The rules of the library match a form of two operands (a product) or a reduce dim of one element: nothing else pays for the loop.
-    if !ctx.jit().rules.t1_active || (form.inputs.len() != 2 && !form.space.iter().any(|dim| dim.extent == 1 && dim.is_reduce())) {
+    if !ctx.jit().rules.t1_now() || (form.inputs.len() != 2 && !form.space.iter().any(|dim| dim.extent == 1 && dim.is_reduce())) {
         return form;
     }
     run(form, ctx, T1_RULES, ctx.numerics_ref(), Location::caller())
@@ -78,6 +78,9 @@ fn first<'a>(form: &Comprehension, rules: &'a [T1Rule], numerics: &Numerics, ctx
             break;
         }
     }
+    if found.is_none() && ctx.jit().explaining() {
+        shadow(form, rules, numerics, ctx, location);
+    }
     if ctx.jit().recording_decisions() && (found.is_some() || !rejected.is_empty()) {
         let chosen = found.as_ref().map_or("none", |(rule, _)| rule.info.name);
         let mut decision = Decision::new("comprehension", location, DecisionSite::Rewrite, chosen);
@@ -87,6 +90,33 @@ fn first<'a>(form: &Comprehension, rules: &'a [T1Rule], numerics: &Numerics, ctx
         ctx.jit().note_decision(decision);
     }
     found
+}
+
+/// The recording-only shadow pass of `explain`: the first rule the numerics policy forbids that matches `form` is not applied, but
+/// logged as a hint with the speed-up it would give (the estimate of the form before over after).
+#[cold]
+#[inline(never)]
+fn shadow(form: &Comprehension, rules: &[T1Rule], numerics: &Numerics, ctx: &Context, location: &'static Location<'static>) {
+    let models = super::measure::Models::of(ctx);
+    for rule in rules {
+        if rule.info.allowed(numerics) {
+            continue;
+        }
+        let Some(new) = (rule.apply)(form, numerics) else { continue };
+        if new.validate().is_err() || !lowers(&new) {
+            continue;
+        }
+        let (before, after) = (super::measure::estimate(form, &models), super::measure::estimate(&new, &models));
+        if after <= 0.0 || before <= after {
+            continue;
+        }
+        let decision = Decision::new("comprehension", location, DecisionSite::Rewrite, "none")
+            .candidate(rule.info.name, Verdict::Rejected("numerics"))
+            .estimate(before)
+            .hint(luma_core::Hint::ForbiddenRewrite { rule: rule.info.name, class: super::t2::rule_class(rule.info.class), factor: before / after });
+        ctx.jit().note_decision(decision);
+        return;
+    }
 }
 
 /// A rewrite never changes the result type or the output shape, and never reads a source the original did not (so no new reader

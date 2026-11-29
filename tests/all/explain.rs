@@ -116,3 +116,17 @@ fn explain_prints_the_report() {
     assert!(text.contains("suggestions:") && text.contains("residency:"));
     assert!(format!("{report:#}").len() >= text.len());
 }
+
+#[test]
+fn the_tier_one_shadow_pass_changes_nothing() {
+    // `diag(a·b)` and `trace(a·b)` are exact rewrites at the default numerics (they run, they are not suggestions); explaining them
+    // runs the shadow pass of tier 1 over every form and must leave the results as they are.
+    let ctx = Context::new().unwrap();
+    let n = 128;
+    let (a, b) = (square(&ctx, n, 9), square(&ctx, n, 10));
+    let want = a.matmul(&b).diag(0).sum().item().unwrap();
+    let (got, report) = ctx.explain(|| a.matmul(&b).diag(0).sum().item()).unwrap();
+    assert_eq!(got.unwrap().to_bits(), want.to_bits());
+    assert!(report.suggestions.iter().all(|s| s.kind != SuggestionKind::ForbiddenRewrite), "{report}");
+    assert!(!report.kernels.is_empty());
+}
