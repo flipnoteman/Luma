@@ -82,6 +82,12 @@ struct WgpuBuffer(wgpu::Buffer);
 /// disk-bound phase stays there.
 const RING_BATCH_BYTES: u64 = 2 << 30;
 
+/// The default batch of a ring: [`RING_BATCH_BYTES`], at most an eighth of the device's memory (mapped staging memory is video memory
+/// with resizable BAR) and a third of the idle-buffer cap.
+fn ring_batch_default(memory: Option<u64>, cap: u64) -> u64 {
+    RING_BATCH_BYTES.min(memory.map_or(u64::MAX, |memory| memory / 8)).min(cap / 3)
+}
+
 /// The submission a transfer or barrier ticket waits for.
 #[derive(Debug)]
 struct WgpuTicket(wgpu::SubmissionIndex);
@@ -856,7 +862,7 @@ impl WgpuBackend {
             disk: Arc::clone(&gpu.0.disk),
             cost: Arc::clone(&gpu.0.cost),
             uploads: Arc::new(Mutex::new(FreeUploads::new(cap))),
-            ring_batch_bytes: std::env::var("LUMA_RING_BATCH_MIB").ok().and_then(|v| v.parse::<u64>().ok()).map_or_else(|| RING_BATCH_BYTES.min(cap / 3), |mib| mib << 20),
+            ring_batch_bytes: std::env::var("LUMA_RING_BATCH_MIB").ok().and_then(|v| v.parse::<u64>().ok()).map_or_else(|| ring_batch_default(gpu.0.memory, cap), |mib| mib << 20),
             paced: Mutex::new(None),
             mappable: Arc::new(Mutex::new(FreeUploads::new(cap))),
             readbacks: Arc::new(Mutex::new(FreeUploads::new(cap))),
@@ -1957,6 +1963,10 @@ impl Backend for WgpuBackend {
         true
     }
 
+    fn ring_batch_bytes(&self) -> u64 {
+        self.ring_batch_bytes
+    }
+
     fn ticket_done(&self, t: &Ticket) -> Result<bool, BackendError> {
         let Some(WgpuTicket(index)) = t.downcast_ref() else {
             if let Some(lazy) = t.downcast_ref::<Arc<WgpuLazy>>() {
@@ -2428,6 +2438,17 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(times.is_empty(), "{times:?}");
+    }
+
+    #[test]
+    fn the_ring_batch_follows_the_device_memory() {
+        const GIB: u64 = 1 << 30;
+        let cap = |memory: u64| memory / 5 * 4 / 2;
+        assert_eq!(ring_batch_default(Some(24 * GIB), cap(24 * GIB)), 2 * GIB);
+        assert_eq!(ring_batch_default(Some(16 * GIB), cap(16 * GIB)), 2 * GIB);
+        assert_eq!(ring_batch_default(Some(8 * GIB), cap(8 * GIB)), GIB);
+        assert_eq!(ring_batch_default(Some(4 * GIB), cap(4 * GIB)), GIB / 2);
+        assert!(ring_batch_default(None, 1 << 30) <= GIB / 3 + 1);
     }
 
     /// A lazy ticket of the ring's batch, whether it has been submitted.
