@@ -2114,8 +2114,8 @@ mod tests {
         for (at, strategy) in entries.iter().enumerate() {
             // Ids are the places of the entries as they were; `gemm-f16` (W4) has the next id and sits ahead of the TF32 kernels, where the
             // first fit runs.
-            let place = if strategy.id == StrategyId::GEMM_F16 { 1 } else { at - usize::from(at > 1) };
-            assert_eq!(usize::from(strategy.id.1), place, "{} sits at its id", strategy.name);
+            let (id, place) = if strategy.id == StrategyId::GEMM_F16 { (at, 1) } else { (usize::from(strategy.id.1), at - usize::from(at > 1)) };
+            assert_eq!(id, place, "{} sits at its id", strategy.name);
             assert_eq!(strategy.id.family(), FamilyTag::Contraction);
             assert!(strategy.lower.is_some());
             // The ragged and the padded kernels are the only ones ranked by cost, and the only ones that are not baselines.

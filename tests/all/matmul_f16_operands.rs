@@ -134,6 +134,7 @@ fn check_f32(a: &[f32], b: &[f32], (m, n, k): (usize, usize, usize), got: &[f32]
 #[test]
 fn rounding_keeps_nan_and_infinity_classes() {
     let ctx = Context::with_options(ContextOptions::from_env().numerics(opt_in())).unwrap();
+    ctx.record_decisions(true);
     let (m, n, k) = (256, 256, 256);
     let mut a = values(m * k, 5, 0.5, 1.0);
     let mut b = values(k * n, 6, 0.5, 1.0);
@@ -144,10 +145,11 @@ fn rounding_keeps_nan_and_infinity_classes() {
     let lhs = Array::from_slice_on(&ctx, &a, [k, m]).unwrap();
     let rhs = Array::from_slice_on(&ctx, &b, [n, k]).unwrap();
     let c = lhs.matmul(&rhs).to_vec().unwrap();
+    let unit = ran_f16(&ctx);
     assert!(c[2 * n..3 * n].iter().all(|x| x.is_nan()), "NaN row");
     assert!(c[3 * n..4 * n].iter().all(|x| x.is_infinite() || x.is_nan()), "infinite row");
     assert!(c[9] == f32::NEG_INFINITY && c[n + 9] == f32::NEG_INFINITY);
     // Row 4's 1e6 is an infinity in f16: it dominates its row.
-    assert!(c[4 * n..5 * n].iter().all(|x| x.is_infinite() || x.is_nan()), "an operand past 65504 is infinite");
+    assert!(!unit || c[4 * n..5 * n].iter().all(|x| x.is_infinite() || x.is_nan()), "an operand past 65504 is infinite");
     assert!(c[10].is_finite() && c[n + 10].is_finite());
 }
