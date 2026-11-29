@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! cargo run --release -p luma-bench -- [--quick] [--suite ml,cfd,...] [--only <substring>|<case>$] [--json out.jsonl] [--iters N]
-//!                                      [--list-groups] [--group suite/group,...] [--warm]
+//!                                      [--list-groups] [--group suite/group,...] [--warm] [--tune]
 //! ```
 //!
 //! `--only` picks a group by `suite/group` and a case by `suite/group/case` or `group/case` (any substring of the full name
@@ -10,6 +10,8 @@
 //! `--list-groups` prints the units (`suite/group`, or the `suite/prefix` of a case outside any group) of the selected suites,
 //! one per line, and runs nothing; `--group` runs only those units; `--warm` keeps the GPU busy for 250 ms before the context opens (so that a calibration measures a warm GPU) and 400 ms after.
 //! `tools/benchab.sh` uses them to alternate two binaries unit by unit.
+//!
+//! `--tune` runs the selected cases inside `Context::tune` (the tuning file of W4-U7 is written to the cache dir).
 //!
 //! `--iters N` times every selected case with exactly N calls (no calibration, no profile run); it is for
 //! `tools/hosttime`, which counts instructions under callgrind.
@@ -37,6 +39,7 @@ fn main() {
     let mut groups: Option<Vec<String>> = None;
     let mut list_groups = false;
     let mut warm = false;
+    let mut tune = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -47,6 +50,7 @@ fn main() {
             "--iters" => iters = Some(args.next().and_then(|v| v.parse().ok()).filter(|n| *n > 0).expect("--iters takes a positive integer")),
             "--list-groups" => list_groups = true,
             "--warm" => warm = true,
+            "--tune" => tune = true,
             "--group" => groups = args.next().map(|s| s.split(',').map(str::to_string).collect()),
             "--list" => {
                 for (name, _) in suites::ALL {
@@ -99,12 +103,28 @@ fn main() {
     if let Some(path) = decisions {
         h.log_decisions(&path);
     }
-    for (name, run) in suites::ALL {
-        if suites.as_ref().is_some_and(|s| !s.iter().any(|x| x == name)) {
-            continue;
+    let run_all = |h: &mut harness::Harness| {
+        for (name, run) in suites::ALL {
+            if suites.as_ref().is_some_and(|s| !s.iter().any(|x| x == name)) {
+                continue;
+            }
+            h.suite = name.to_string();
+            run(h);
         }
-        h.suite = name.to_string();
-        run(&mut h);
+    };
+    if tune {
+        // Every selected case runs inside `Context::tune`: rivals are verified and timed, and the tuning file is written (the numbers
+        // of this run are not measurements).
+        let ctx = h.ctx.clone();
+        match ctx.tune(|| run_all(&mut h)) {
+            Ok(((), report)) => println!("{report}"),
+            Err(error) => {
+                eprintln!("luma-bench: --tune: {error}");
+                std::process::exit(2);
+            }
+        }
+    } else {
+        run_all(&mut h);
     }
     if list_groups {
         for unit in h.listed.borrow().iter() {

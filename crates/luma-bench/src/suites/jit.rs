@@ -6,6 +6,7 @@
 mod common;
 mod compile;
 mod ext;
+mod explore;
 mod fuse;
 mod fusion;
 mod hostexec;
@@ -50,6 +51,7 @@ pub fn run(h: &mut Harness) {
         ("threads", threads::run),
         ("split", split::run),
         ("ext", ext::run),
+        ("explore", explore::run),
     ];
     let start = Instant::now();
     for &(name, group) in groups {
