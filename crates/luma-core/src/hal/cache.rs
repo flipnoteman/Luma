@@ -30,6 +30,12 @@ pub const CPU_MAGIC: [u8; 8] = *b"LUMACPU1";
 /// Magic of the calibration file (2: measured with the faster `Df32` library, so older files
 /// are not read).
 const COST: [u8; 8] = *b"LUMACOS4";
+/// Magic of the tuning file (measured strategy costs, verdicts and wins).
+const TUNE: [u8; 8] = *b"LUMATUN1";
+/// Bytes of one [`TuneRecord`] in the file.
+const TUNE_RECORD: usize = 50;
+/// Most records the file keeps (a file past it is cut: the oldest, first in the file, go).
+const TUNE_MAX_RECORDS: usize = 1024;
 /// Magic of the file with the result of the `fma` test.
 const FMA: [u8; 8] = *b"LUMAFMA ";
 /// Magic of the file noting that a calibration looked contended.
@@ -212,6 +218,72 @@ impl PipelineBlob {
     }
 }
 
+/// One thing learned about a strategy on this device (see `explore` in `luma`): what the file of [`DiskCache::load_tuning`] holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TuneRecord {
+    /// 1 Cell (median of a full telemetry cell), 2 Verdict (a verified unit variant), 3 Win, 4 Loss, 5 Fail.
+    pub kind: u8,
+    pub family: u8,
+    pub strategy: u16,
+    /// The packed shape class.
+    pub shape: u64,
+    /// Hash of the effective numerics policy.
+    pub numerics: u64,
+    pub caps: u32,
+    /// `source_revision` of the strategy's sources when the record was made.
+    pub revision: u64,
+    /// The unit variant key of a Verdict, else 0.
+    pub variant: u64,
+    pub trials: u8,
+    /// Median time of the strategy, nanoseconds.
+    pub median_ns: f32,
+    /// Median time of the strategy it was compared with.
+    pub other_ns: f32,
+    pub ok: u8,
+}
+
+impl TuneRecord {
+    fn same_subject(&self, other: &TuneRecord) -> bool {
+        (self.kind, self.family, self.strategy, self.shape, self.numerics, self.caps, self.variant)
+            == (other.kind, other.family, other.strategy, other.shape, other.numerics, other.caps, other.variant)
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.push(self.kind);
+        out.push(self.family);
+        out.extend_from_slice(&self.strategy.to_le_bytes());
+        out.extend_from_slice(&self.shape.to_le_bytes());
+        out.extend_from_slice(&self.numerics.to_le_bytes());
+        out.extend_from_slice(&self.caps.to_le_bytes());
+        out.extend_from_slice(&self.revision.to_le_bytes());
+        out.extend_from_slice(&self.variant.to_le_bytes());
+        out.push(self.trials);
+        out.push(self.ok);
+        out.extend_from_slice(&self.median_ns.to_le_bytes());
+        out.extend_from_slice(&self.other_ns.to_le_bytes());
+    }
+
+    fn decode(b: &[u8; TUNE_RECORD]) -> Option<TuneRecord> {
+        let u64_at = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().expect("8 bytes"));
+        let f32_at = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().expect("4 bytes"));
+        let record = TuneRecord {
+            kind: b[0],
+            family: b[1],
+            strategy: u16::from_le_bytes([b[2], b[3]]),
+            shape: u64_at(4),
+            numerics: u64_at(12),
+            caps: u32::from_le_bytes(b[20..24].try_into().expect("4 bytes")),
+            revision: u64_at(24),
+            variant: u64_at(32),
+            trials: b[40],
+            ok: b[41],
+            median_ns: f32_at(42),
+            other_ns: f32_at(46),
+        };
+        ((1..=5).contains(&record.kind) && record.median_ns.is_finite() && record.other_ns.is_finite()).then_some(record)
+    }
+}
+
 /// A device's view of the cache directory.
 pub struct DiskCache {
     /// The directory, `None` when caching is off.
@@ -304,6 +376,34 @@ impl DiskCache {
             Ok(()) => *lock(&self.pipelines_hash) = hash,
             Err(error) => debug!("luma: writing cache file {stem} failed: {error}"),
         }
+    }
+
+    fn tuning_stem(&self) -> String {
+        format!("tune-{}", self.key)
+    }
+
+    /// The tuning records stored for this device and driver; empty when there is no valid file (wrong magic, format or checksum).
+    pub fn load_tuning(&self) -> Vec<TuneRecord> {
+        let Some(bytes) = self.load_blob(&self.tuning_stem(), TUNE) else { return Vec::new() };
+        bytes.as_chunks::<TUNE_RECORD>().0.iter().filter_map(TuneRecord::decode).collect()
+    }
+
+    /// Merges `records` into the stored ones (a record replaces the stored one for the same kind, family, strategy, shape, numerics,
+    /// capabilities and variant) and writes the file atomically. Two processes racing lose at most one's new records.
+    pub fn store_tuning(&self, records: &[TuneRecord]) {
+        if self.dir.is_none() || records.is_empty() {
+            return;
+        }
+        let mut merged: Vec<TuneRecord> = self.load_tuning().into_iter().filter(|old| !records.iter().any(|new| new.same_subject(old))).collect();
+        merged.extend_from_slice(records);
+        if merged.len() > TUNE_MAX_RECORDS {
+            merged.drain(..merged.len() - TUNE_MAX_RECORDS);
+        }
+        let mut payload = Vec::with_capacity(merged.len() * TUNE_RECORD);
+        for record in &merged {
+            record.encode(&mut payload);
+        }
+        self.store_blob(&self.tuning_stem(), TUNE, &payload);
     }
 
     /// The cost model stored for this device and driver, if there is a valid one (see
@@ -502,6 +602,29 @@ mod tests {
         assert!(!disk.recently_contended(), "a day later it is measured again");
         assert!(!DiskCache::open(None, "test-key".into()).recently_contended(), "no directory, no note");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_tuning_file_round_trips_per_device() {
+        let dir = scratch("tune");
+        let disk = DiskCache::open(Some(dir.clone()), "test-key".into());
+        assert!(disk.load_tuning().is_empty());
+        let win = TuneRecord { kind: 3, family: 7, strategy: 4, shape: 99, numerics: 5, caps: 3, revision: 11, variant: 0, trials: 8, median_ns: 100.5, other_ns: 140.0, ok: 1 };
+        let cell = TuneRecord { kind: 1, strategy: 5, ..win };
+        disk.store_tuning(&[win, cell]);
+        assert_eq!(disk.load_tuning(), vec![win, cell]);
+        // The same subject replaces, another is added.
+        let newer = TuneRecord { revision: 12, median_ns: 90.0, ..win };
+        let verdict = TuneRecord { kind: 2, variant: 77, ..win };
+        disk.store_tuning(&[newer, verdict]);
+        assert_eq!(disk.load_tuning(), vec![cell, newer, verdict]);
+        assert_eq!(DiskCache::open(Some(dir.clone()), "test-key".into()).load_tuning().len(), 3, "a second open reads it");
+        assert!(DiskCache::open(Some(dir.clone()), "other".into()).load_tuning().is_empty(), "another device");
+        assert!(DiskCache::open(None, "test-key".into()).load_tuning().is_empty(), "no directory, no cache");
+        let file = dir.join("tune-test-key.bin");
+        write_blob(&file, *b"LUMATUN0", &[1u8; 100]).unwrap();
+        assert!(disk.load_tuning().is_empty(), "another magic is ignored");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

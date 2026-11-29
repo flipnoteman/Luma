@@ -148,7 +148,7 @@ pub(crate) struct Ranked {
 
 pub(crate) type SelectionCache = Mutex<FxMap<SelKey, Ranked>>;
 
-fn signature(subject: &Subject<'_>) -> u64 {
+pub(crate) fn signature(subject: &Subject<'_>) -> u64 {
     let mut hasher = FxHasher::default();
     match subject {
         Subject::Comp(reduced) => reduced.signature(&mut hasher),
@@ -553,7 +553,7 @@ impl Variants {
 
 /// Whether the non-baseline `strategy` may not be taken now: its kernels are still compiling, or the family is over its budget.
 /// The kernel ids come with it so the caller can count them when it takes the strategy anyway.
-fn gate(strategy: &Strategy, subject: &Subject<'_>, params: &Params, ctx: &Context) -> (Skip, Vec<u64>) {
+pub(crate) fn gate(strategy: &Strategy, subject: &Subject<'_>, params: &Params, ctx: &Context) -> (Skip, Vec<u64>) {
     let jit = ctx.jit();
     if jit.variants.has_failed(strategy.id) {
         return (Skip::Declined, Vec::new());
@@ -670,10 +670,18 @@ pub(crate) fn select_in(entries: &'static [Strategy], ctx: &Context, subject: &S
 
     // 3-5. One candidate, else the ranking.
     let mut order = [0u8; MAX_PER_FAMILY];
+    let measured = ctx.jit().explorer.mode() != super::explore::TuneCache::Off;
+    if measured {
+        // The tuning file's cells seed telemetry before the first ranking of the family.
+        ctx.jit().explorer.ensure_loaded(ctx, subject.family());
+    }
     if fitted == 1 {
         order[0] = fit_mask.trailing_zeros() as u8;
     } else {
         rank(entries, ctx, subject, res, &params, fit_mask, forced, &mut order);
+        if measured && forced.is_none() {
+            ctx.jit().explorer.reorder(ctx, subject, entries, fitted, &mut order);
+        }
     }
 
     // 6. The first candidate may not be one a call can wait for (see the module documentation).
@@ -950,7 +958,7 @@ fn execute_with<const NOTE: bool>(entries: &'static [Strategy], plain: bool, ctx
 
 #[inline(always)]
 fn execute_with_res<const NOTE: bool>(entries: &'static [Strategy], plain: bool, ctx: &Context, subject: &Subject<'_>, forced: Option<StrategyId>, res: &Residencies) -> Result<Output, Failure> {
-    if forced.is_none() && plain && !ctx.jit().recording_decisions() && ctx.tuning().explore_every == 0 {
+    if forced.is_none() && plain && !ctx.jit().recording_decisions() && ctx.jit().explorer.idle(ctx, subject.family()) {
         return execute_plain::<NOTE>(entries, ctx, subject, res);
     }
     execute_ranked::<NOTE>(entries, ctx, subject, forced, res)
@@ -970,13 +978,27 @@ fn execute_ranked<const NOTE: bool>(entries: &'static [Strategy], ctx: &Context,
             return Err(LumaError::Unsupported(format!("no {} strategy fits {}", subject.family().name(), subject.site().0)).into());
         };
         let mut first = (selection.id, selection.params);
-        let explore = ctx.tuning().explore_every;
+        // `shadow`: a rival that has not been verified yet runs after the chosen strategy, into an output of its own (W4-U7).
+        let mut shadow: Option<((StrategyId, Params), u8)> = None;
+        let explorer = &ctx.jit().explorer;
+        let explore = explorer.every();
         if explore != 0
+            && forced.is_none()
             && telemetry.explore_due(subject.family(), explore)
-            && let Some(rival) = rival(entries, ctx, subject, &selection)
+            && let Some((rival, params, tier)) = explorer.pick(ctx, subject, entries, selection.id, &selection.rest.iter().collect::<Vec<_>>())
         {
-            selection.rest.push(first);
-            first = rival;
+            let shape = ShapeClass::of(subject.dims());
+            if tier == 1 && !explorer.needs_shadow(rival, shape) {
+                // Verified by an earlier shadow trial, same bits: it takes the execution (W2-U2's behaviour).
+                selection.rest.push(first);
+                first = (rival, params);
+            } else if tier == 1 && !super::explore::can_shadow(subject) {
+                // Subjects whose lowering cannot run twice keep W2-U2's exploration: same bit class, bit-identical by definition.
+                selection.rest.push(first);
+                first = (rival, params);
+            } else if !NOTE {
+                shadow = Some(((rival, params), tier));
+            }
         }
         for (id, params) in std::iter::once(first).chain(selection.rest.iter().filter(|&(id, _)| id != first.0)) {
             if declined[..declined_len].contains(&Some(id)) {
@@ -999,6 +1021,13 @@ fn execute_ranked<const NOTE: bool>(entries: &'static [Strategy], ctx: &Context,
                     if ctx.jit().recording_decisions() {
                         record(ctx, subject, entries, &selection, id, &params, &declined[..declined_len]);
                     }
+                    if let Some((rival, tier)) = shadow
+                        && rival.0 != id
+                        && !ctx.jit().recording_decisions()
+                        && let Output::Storage(chosen_out) = &output
+                    {
+                        explorer.shadow(ctx, subject, entries, (id, params), chosen_out, rival, tier);
+                    }
                     return Ok(output);
                 }
                 Lowered::Declined => {
@@ -1018,18 +1047,6 @@ fn execute_ranked<const NOTE: bool>(entries: &'static [Strategy], ctx: &Context,
         }
         return Err(LumaError::Unsupported(format!("every {} strategy declined {}", subject.family().name(), subject.site().0)).into());
     }
-}
-
-/// A rival of the same bit class as the selected strategy that has fewer than `Tuning::telemetry_min` samples (`LUMA_EXPLORE`).
-fn rival(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, selection: &Selection) -> Option<(StrategyId, Params)> {
-    let min = ctx.tuning().telemetry_min;
-    let shape = ShapeClass::of(subject.dims());
-    let numerics = ctx.numerics();
-    let bits = entries.iter().find(|strategy| strategy.id == selection.id)?.bits;
-    selection.rest.iter().find(|&(id, _)| {
-        entries.iter().find(|strategy| strategy.id == id).is_some_and(|strategy| strategy.baseline && strategy.bits == bits)
-            && ctx.jit().telemetry.samples(&CellKey { strategy: id, shape, numerics }) < min
-    })
 }
 
 /// The Decision of an execution: the strategy that ran, and why each other entry did not.

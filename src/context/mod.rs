@@ -20,6 +20,7 @@ use crate::gpu::lock;
 use crate::gpu::pool::BufferPool;
 use luma_core::hal::size_class;
 use crate::kernel::{self, KernelBuilder, KernelCore, KernelKey};
+use crate::jit::structured::explore::{Explore, TuneCache, TuneReport};
 use crate::tuning::{Tuning, TuningProfile};
 
 mod batch;
@@ -187,6 +188,10 @@ pub(crate) fn release_finished() {
 
 impl Drop for Context {
     fn drop(&mut self) {
+        // The last handle writes what the process learned (`TuneCache::ReadWrite`), never on a launch path.
+        if Arc::strong_count(&self.inner) == 1 && self.inner.jit.explorer.mode() == TuneCache::ReadWrite {
+            self.inner.jit.explorer.flush(self);
+        }
         // A schedule this thread left open holds handles of its own (and its segments do): when they are all that keeps the context
         // alive, nothing can ask for its steps any more, so they run now (trigger 8).
         if self.inner.schedules_open.load(std::sync::atomic::Ordering::Relaxed) != 0 {
@@ -318,6 +323,12 @@ pub struct ContextOptions {
     /// power of two, within what the stage allows. For tests and reproduction. Removed before 0.6.0.
     #[doc(hidden)]
     pub slab_bytes: Option<u64>,
+    /// Runs rival strategies now and then to learn which is fastest, verified against the trusted result before they are trusted
+    /// (see [`Explore`]). `None`: what `LUMA_EXPLORE` says, off by default.
+    pub explore: Option<Explore>,
+    /// What the context does with the tuning file of measured strategy costs (see [`TuneCache`]). `None`: what `LUMA_TUNE` says,
+    /// `Off` by default.
+    pub tune_cache: Option<TuneCache>,
 }
 
 /// The value of the removed environment variable `name`, with a warning (once per variable) that
@@ -351,11 +362,25 @@ impl Default for ContextOptions {
             strategy: None,
             split: SplitMode::default(),
             slab_bytes: None,
+            explore: None,
+            tune_cache: None,
         }
     }
 }
 
 impl ContextOptions {
+    /// Sets [`ContextOptions::explore`].
+    pub fn explore(mut self, explore: Explore) -> Self {
+        self.explore = Some(explore);
+        self
+    }
+
+    /// Sets [`ContextOptions::tune_cache`].
+    pub fn tune_cache(mut self, mode: TuneCache) -> Self {
+        self.tune_cache = Some(mode);
+        self
+    }
+
     /// Turns calibration of the cost model on or off (see [`ContextOptions::calibrate`]).
     pub fn calibrate(mut self, on: bool) -> Self {
         self.calibrate = on;
@@ -544,6 +569,8 @@ impl ContextOptions {
             strategy: std::env::var("LUMA_STRATEGY").ok().filter(|text| !text.trim().is_empty()).map(intern),
             split: std::env::var("LUMA_SPLIT").ok().and_then(|text| SplitMode::parse(&text)).unwrap_or_default(),
             slab_bytes: bytes("LUMA_SLAB_BYTES").filter(|&b| b > 0),
+            explore: None,
+            tune_cache: None,
         }
     }
 }
@@ -871,6 +898,13 @@ impl Context {
         tuning.native_solve = Tuning::native_solve_for(backend.native_line_solve());
         tuning.native_gemm = Tuning::native_gemm_for(backend.native_matmul());
         tune(&mut tuning);
+        if let Some(explore) = options.explore {
+            tuning.explore_every = explore.every;
+            tuning.explore_cross = explore.cross && explore.every != 0;
+        }
+        if let Some(mode) = options.tune_cache {
+            tuning.tune_cache = mode;
+        }
         let caps = Caps::of(info, &*backend, &tuning).without(removed);
         let strategy_override = match options.strategy {
             Some(text) => StrategyOverride::parse(text)?,
@@ -924,6 +958,7 @@ impl Context {
                 backend,
             }),
         };
+        ctx.inner.jit.explorer.configure(ctx.inner.tuning.explore_every, ctx.inner.tuning.explore_cross, ctx.inner.tuning.tune_cache);
         let profile = ctx.inner.tuning.profile;
         let model = if options.calibrate {
             *ctx.inner.backend.device_cost().get_or_init(|| {
@@ -1011,7 +1046,27 @@ impl Context {
         let waited = self.hal().sync(self.inner.waits.budget())?;
         self.inner.waits.record(waited);
         self.jit().telemetry.drain_pending(self);
+        self.jit().explorer.resolve(self);
         Ok(())
+    }
+
+    /// Runs `f` while every strategy that has rivals is tried against them: the explicit tuning step of measured selection. It
+    /// explores with [`Explore`]`{ every: 1, cross: true }` and a budget of all the time, verifying each rival against the trusted result,
+    /// and writes what it learned to the tuning file (see [`TuneCache::ReadWrite`]) before it returns. Cross-class winners (`cross`)
+    /// apply only to a later context opened with `Explore::cross`; same-bit-class winners apply at once. Nothing `f` computes changes.
+    ///
+    /// Fails with [`LumaError::Profiling`] where launches cannot be timed on the device (`LUMA_TELEMETRY=off`, or a backend without
+    /// timestamps): host clocks would give false wins.
+    pub fn tune<R>(&self, f: impl FnOnce() -> R) -> Result<(R, TuneReport)> {
+        if !self.caps().contains(Caps::TELEMETRY) || self.tuning().telemetry_every == 0 {
+            return Err(LumaError::Profiling(format!("{} cannot time launches on the device; tuning needs it", self.device_name())));
+        }
+        self.sync()?;
+        let explorer = &self.jit().explorer;
+        let before = explorer.begin_tune(self);
+        let result = f();
+        let report = explorer.end_tune(self, before);
+        Ok((result, report))
     }
 
     pub(crate) fn jit(&self) -> &JitState {

@@ -40,6 +40,8 @@ const TELEMETRY_ENV: &str = "LUMA_TELEMETRY";
 const TELEMETRY_MIN_ENV: &str = "LUMA_TELEMETRY_MIN";
 /// `LUMA_EXPLORE=<m>` sets [`Tuning::explore_every`] (0 or `off`: never).
 const EXPLORE_ENV: &str = "LUMA_EXPLORE";
+/// `LUMA_TUNE=off|use|rw` sets [`Tuning::tune_cache`].
+const TUNE_ENV: &str = "LUMA_TUNE";
 /// `LUMA_VARIANT_BUDGET=<n>` sets [`Tuning::variant_budget`].
 const VARIANT_BUDGET_ENV: &str = "LUMA_VARIANT_BUDGET";
 /// `LUMA_LOOKBACK_SCAN=off|on` overrides [`Tuning::lookback_scan`] (`on` only takes effect on the
@@ -170,6 +172,10 @@ pub(crate) struct Tuning {
     /// One execution in this many runs a rival strategy of the same bit class instead of the chosen one until it has
     /// `telemetry_min` samples; 0: never. `LUMA_EXPLORE` overrides.
     pub(crate) explore_every: u32,
+    /// Also explore rivals of other bit classes, shadow only (`LUMA_EXPLORE=<m>,cross`).
+    pub(crate) explore_cross: bool,
+    /// What the context does with the tuning file (`LUMA_TUNE`).
+    pub(crate) tune_cache: crate::jit::structured::explore::TuneCache,
     /// Most kernels of non-baseline strategies a family may build per context (the wgpu pipeline cache is dropped whole above
     /// its size cap). `LUMA_VARIANT_BUDGET` overrides.
     pub(crate) variant_budget: u32,
@@ -281,6 +287,8 @@ impl Tuning {
         telemetry_every: 32,
         telemetry_min: 8,
         explore_every: 0,
+        explore_cross: false,
+        tune_cache: crate::jit::structured::explore::TuneCache::Off,
         variant_budget: 48,
         subgroups: false,
         subgroup32: false,
@@ -324,6 +332,8 @@ impl Tuning {
         telemetry_every: 32,
         telemetry_min: 8,
         explore_every: 0,
+        explore_cross: false,
+        tune_cache: crate::jit::structured::explore::TuneCache::Off,
         variant_budget: 48,
         subgroups: false,
         subgroup32: false,
@@ -369,6 +379,8 @@ impl Tuning {
         telemetry_every: 32,
         telemetry_min: 8,
         explore_every: 0,
+        explore_cross: false,
+        tune_cache: crate::jit::structured::explore::TuneCache::Off,
         variant_budget: 48,
         subgroups: false,
         subgroup32: false,
@@ -446,12 +458,24 @@ impl Tuning {
             Ok(value) => value.parse::<u32>().unwrap_or(tuning.telemetry_every),
             Err(_) => tuning.telemetry_every,
         };
-        for (name, slot) in [(TELEMETRY_MIN_ENV, &mut tuning.telemetry_min), (EXPLORE_ENV, &mut tuning.explore_every), (VARIANT_BUDGET_ENV, &mut tuning.variant_budget)] {
+        for (name, slot) in [(TELEMETRY_MIN_ENV, &mut tuning.telemetry_min), (VARIANT_BUDGET_ENV, &mut tuning.variant_budget)] {
             match std::env::var(name).as_deref().map(str::trim) {
                 Ok("off") => *slot = 0,
                 Ok(value) => *slot = value.parse::<u32>().unwrap_or(*slot),
                 Err(_) => {}
             }
+        }
+        if let Ok(value) = std::env::var(EXPLORE_ENV) {
+            let value = value.trim();
+            let (count, cross) = match value.strip_suffix(",cross") {
+                Some(count) => (count.trim(), true),
+                None => (value, false),
+            };
+            tuning.explore_every = if count == "off" { 0 } else { count.parse::<u32>().unwrap_or(tuning.explore_every) };
+            tuning.explore_cross = cross && tuning.explore_every != 0;
+        }
+        if let Ok(value) = std::env::var(TUNE_ENV) {
+            tuning.tune_cache = crate::jit::structured::explore::TuneCache::parse(value.trim()).unwrap_or(tuning.tune_cache);
         }
         tuning.reduce_multi = match std::env::var(MULTI_REDUCE_ENV).as_deref().map(str::trim) {
             Ok("off") => 1,

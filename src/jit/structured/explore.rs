@@ -1,0 +1,1177 @@
+//! Measured selection (W4-U7): the tuning file, verified exploration of rival strategies and `Context::tune`.
+//!
+//! * **Persist.** What telemetry measured (full, steady cells), and what exploration learned (`Win`, `Loss`, `Fail`), is kept in the
+//!   device's [`DiskCache`](luma_core::DiskCache) as `tune-{key}.bin`, keyed by the revision of the strategy's sources, the shape class,
+//!   the capabilities and the numerics policy. A record of another revision is ignored. Cells seed telemetry at the first selection of
+//!   a family, so selection starts measured; a tier-1 winner (same bit class: no visible change) reorders the ranking at once.
+//! * **Verify before trusting.** A rival that is not known to compute what the chosen strategy computes first runs as a *shadow trial*:
+//!   after the chosen strategy produced the user's result, the same subject lowers with the rival into an output of its own, which is
+//!   compared with the trusted one (bitwise within a bit class, within the class's bound across classes). A mismatch disqualifies the
+//!   rival until the revision of its sources changes. Cross-class rivals (`Explore::cross`) are always shadow; their winners apply
+//!   only at a later context open that asks for `cross` again, so the bits of an operation never change under the user.
+//! * **No bit leaves the user's hands.** Every comparison reads both outputs on the host at the next synchronisation (`sync`, a readback,
+//!   `Context::tune`, drop), not on the launch path.
+//!
+//! Everything here is behind `Tuning::explore_every != 0` or `Tuning::tune_cache != Off`; a context with both off pays a relaxed load
+//! per selection.
+
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use luma_core::TuneRecord;
+
+use super::select::{admit, gate, signature, Skip};
+use super::strategy::{FamilyTag, Lowered, NumClass, Output, Residencies, Strategy, StrategyId, Subject, FAMILY_COUNT};
+use super::telemetry::{CellKey, ShapeClass};
+use crate::array::Storage;
+use crate::caps::Caps;
+use crate::context::Context;
+use crate::gpu::hash::{FxHasher, FxMap, FxSet};
+use crate::gpu::lock;
+use crate::jit::structured::strategy::Params;
+
+/// What a context does with the tuning file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TuneCache {
+    /// The file is neither read nor written (the default).
+    #[default]
+    Off,
+    /// The file is read: what it holds is applied, nothing new is written ("deterministic after one tuning run").
+    Use,
+    /// The file is read, and what the process learned is written when the context closes.
+    ReadWrite,
+}
+
+impl TuneCache {
+    /// `off`, `use` or `rw` (`LUMA_TUNE`).
+    pub(crate) fn parse(text: &str) -> Option<TuneCache> {
+        match text {
+            "off" | "0" => Some(TuneCache::Off),
+            "use" => Some(TuneCache::Use),
+            "rw" => Some(TuneCache::ReadWrite),
+            _ => None,
+        }
+    }
+
+    fn from_u8(value: u8) -> TuneCache {
+        match value {
+            1 => TuneCache::Use,
+            2 => TuneCache::ReadWrite,
+            _ => TuneCache::Off,
+        }
+    }
+}
+
+/// Whether a context runs rival strategies (`LUMA_EXPLORE=<m>[,cross]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Explore {
+    /// One execution in this many of a family runs a rival; 0: never.
+    pub every: u32,
+    /// Also try rivals of other bit classes that are not less accurate. They only ever run as shadow trials; their winners apply at a
+    /// later open that also sets `cross`.
+    pub cross: bool,
+}
+
+impl Explore {
+    /// Exploration every `every` executions, across bit classes if `cross`.
+    pub const fn new(every: u32, cross: bool) -> Explore {
+        Explore { every, cross }
+    }
+}
+
+/// What a [`Context::tune`](crate::Context::tune) pass learned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TuneReport {
+    /// Shadow trials that were verified and compared.
+    pub tried: u32,
+    /// Rivals that are at least 5% faster than the strategy they were measured against.
+    pub wins: u32,
+    /// Rivals that are not.
+    pub losses: u32,
+    /// Rivals whose results differed from the trusted ones (never used again until their sources change).
+    pub failures: u32,
+}
+
+impl fmt::Display for TuneReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "tuned: {} trials, {} wins, {} losses, {} failures", self.tried, self.wins, self.losses, self.failures)
+    }
+}
+
+// -- Records --
+
+const KIND_CELL: u8 = 1;
+const KIND_WIN: u8 = 3;
+const KIND_LOSS: u8 = 4;
+const KIND_FAIL: u8 = 5;
+
+/// A rival must beat the strategy it was measured against by this factor to be a win.
+const WIN_MARGIN: f64 = 0.95;
+/// Shadow trials in flight (their outputs live until the next synchronisation).
+const MAX_PENDING: u32 = 8;
+/// A strategy that takes less than this is never explored.
+const MIN_EXPLORABLE_NS: f64 = 10_000.0;
+/// Executions of a family between two trials of one key.
+const SPACING: u32 = 64;
+/// Trials of one key beyond the samples it needs (contended or failed ones do not count).
+const SLACK_TRIALS: u8 = 2;
+/// The share of the GPU time telemetry measured that trials may take.
+const SHARE: f64 = 0.02;
+/// The factor of the tolerance across classes (`Strategy`-side data in the spec, 8 by default).
+const TOLERANCE_K: f64 = 8.0;
+
+/// `source_revision` of what decides how `family`'s strategies run. A record made under another revision is dropped.
+pub(crate) fn source_revision_of(family: FamilyTag) -> u64 {
+    static REVISIONS: OnceLock<[u64; FAMILY_COUNT]> = OnceLock::new();
+    let revisions = REVISIONS.get_or_init(|| {
+        use luma_core::hal::cache::source_revision;
+        let common = include_str!("strategy.rs");
+        let mut all = [source_revision(&[common]); FAMILY_COUNT];
+        let mut set = |family: FamilyTag, source: &str| all[family.index()] = source_revision(&[common, source]);
+        set(FamilyTag::Reduce, include_str!("../../reduce/strategies.rs"));
+        set(FamilyTag::Sort, include_str!("families/sort.rs"));
+        set(FamilyTag::Scan, include_str!("families/scan.rs"));
+        set(FamilyTag::Scatter, include_str!("families/scatter.rs"));
+        set(FamilyTag::Contraction, include_str!("contraction.rs"));
+        set(FamilyTag::LineSolve, include_str!("families/line_solve.rs"));
+        set(FamilyTag::Factor, include_str!("families/factor.rs"));
+        set(FamilyTag::Conv, include_str!("families/conv.rs"));
+        set(FamilyTag::Window, include_str!("families/window.rs"));
+        set(FamilyTag::Opaque, include_str!("families/opaque.rs"));
+        set(FamilyTag::Generic, include_str!("families/generic.rs"));
+        all
+    });
+    revisions[family.index()]
+}
+
+fn numerics_hash(ctx: &Context) -> u64 {
+    let mut hasher = FxHasher::default();
+    ctx.numerics().hash(&mut hasher);
+    hasher.finish()
+}
+
+/// What a record of a win, loss or fail is keyed by besides the shape: the numerics policy and the call's own attributes.
+fn call_hash(ctx: &Context, subject: &Subject<'_>) -> u64 {
+    numerics_hash(ctx) ^ signature(subject).rotate_left(23)
+}
+
+fn family_of(index: u8) -> Option<FamilyTag> {
+    [FamilyTag::Reduce, FamilyTag::Sort, FamilyTag::Scan, FamilyTag::Scatter, FamilyTag::Search, FamilyTag::Compact, FamilyTag::Merge, FamilyTag::Contraction, FamilyTag::LineSolve, FamilyTag::Factor, FamilyTag::Spectral, FamilyTag::Sample, FamilyTag::Conv, FamilyTag::Window, FamilyTag::Opaque, FamilyTag::Generic]
+        .into_iter()
+        .find(|family| family.index() == usize::from(index))
+}
+
+// -- Comparison --
+
+/// How a rival's output is compared with the trusted one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Bound {
+    /// Every word equal.
+    Bitwise,
+    /// `f32` words within `K * eps * sqrt(len) * scale` of the reference, `scale` the largest `|reference|`.
+    Relative { eps: f64, len: u32 },
+}
+
+/// The result of a comparison.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Compared {
+    pub(crate) mismatches: u64,
+    pub(crate) max_error: f64,
+}
+
+/// Compares `rival` with `reference` (equal lengths).
+pub(crate) fn compare(rival: &[u32], reference: &[u32], bound: Bound) -> Compared {
+    let mut mismatches = 0;
+    let mut max_error = 0.0f64;
+    match bound {
+        Bound::Bitwise => {
+            for (&c, &r) in rival.iter().zip(reference) {
+                if c != r {
+                    mismatches += 1;
+                    max_error = max_error.max((f64::from(f32::from_bits(c)) - f64::from(f32::from_bits(r))).abs());
+                }
+            }
+            if rival.len() != reference.len() {
+                mismatches += 1;
+            }
+        }
+        Bound::Relative { eps, len } => {
+            let scale = reference.iter().map(|&r| f64::from(f32::from_bits(r))).filter(|r| r.is_finite()).fold(0.0f64, |acc, r| acc.max(r.abs()));
+            let limit = TOLERANCE_K * eps * f64::from(len.max(1)).sqrt() * scale;
+            for (&c, &r) in rival.iter().zip(reference) {
+                let (c, r) = (f64::from(f32::from_bits(c)), f64::from(f32::from_bits(r)));
+                let same = (c.is_nan() && r.is_nan()) || c == r;
+                if same {
+                    continue;
+                }
+                let error = (c - r).abs();
+                if !error.is_finite() || error > limit {
+                    mismatches += 1;
+                }
+                if error.is_finite() {
+                    max_error = max_error.max(error);
+                }
+            }
+            if rival.len() != reference.len() {
+                mismatches += 1;
+            }
+        }
+    }
+    Compared { mismatches, max_error }
+}
+
+/// Unit roundoff of `f32` and of a TF32 product's operands.
+const EPS_F32: f64 = 5.96e-8;
+const EPS_TF32: f64 = 4.9e-4;
+
+/// How accurate a class is: a rival must be at least as accurate as the strategy it shadows.
+fn accuracy(class: NumClass) -> u8 {
+    match class {
+        NumClass::Exact => 2,
+        NumClass::Reassociating => 1,
+        NumClass::Reduced(_) => 0,
+    }
+}
+
+fn eps_of(class: NumClass) -> f64 {
+    match class {
+        NumClass::Reduced(_) => EPS_TF32,
+        _ => EPS_F32,
+    }
+}
+
+// -- The explorer --
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct TrackKey {
+    rival: StrategyId,
+    incumbent: StrategyId,
+    shape: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Track {
+    tier: u8,
+    call: u64,
+    revision: u64,
+    /// Shadow trials that were verified.
+    verified: bool,
+    decided: bool,
+}
+
+struct Trial {
+    key: TrackKey,
+    cmp: Bound,
+    out_rival: Arc<Storage>,
+    out_other: Arc<Storage>,
+    name: &'static str,
+}
+
+/// A winner the selection applies.
+#[derive(Clone, Copy)]
+struct Applied {
+    winner: StrategyId,
+    incumbent: StrategyId,
+    shape: u64,
+    call: u64,
+    tier: u8,
+}
+
+#[derive(Default)]
+struct State {
+    /// Winners to apply (tier 1 learned or from the file; tier 2 only from the file).
+    applied: Vec<Applied>,
+    tracks: FxMap<TrackKey, Track>,
+    /// Rivals that failed or were decided, by `(rival, shape)`: the revision of the record.
+    fails: FxMap<(StrategyId, u64), u64>,
+    /// Rivals whose first shadow trial was verified: later explorations may replace the chosen execution.
+    verified: FxSet<(StrategyId, u64)>,
+    last_trial: FxMap<(StrategyId, u64), u32>,
+    trials: FxMap<(StrategyId, u64), u8>,
+    pending: Vec<Trial>,
+    dirty: Vec<TuneRecord>,
+    report: TuneReport,
+    /// Test clock: counts every trial that resolved.
+    resolved: u32,
+}
+
+/// The context's exploration state (`JitState::explorer`).
+pub(crate) struct Explorer {
+    every: AtomicU32,
+    cross: AtomicBool,
+    mode: AtomicU8,
+    /// `Context::tune` is running: no budget, no spacing.
+    tuning: AtomicBool,
+    /// Families whose records were read.
+    loaded: AtomicU32,
+    /// Families that have something to apply.
+    applies: AtomicU32,
+    pending: AtomicU32,
+    /// Verified pairs that still wait for their cells to fill.
+    watching: AtomicU32,
+    spent_ns: AtomicU64,
+    /// Added to every revision (tests: what a changed source does).
+    salt: AtomicU64,
+    state: Mutex<State>,
+}
+
+impl fmt::Debug for Explorer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Explorer").field("every", &self.every()).field("mode", &self.mode()).finish_non_exhaustive()
+    }
+}
+
+impl Default for Explorer {
+    fn default() -> Self {
+        Explorer {
+            every: AtomicU32::new(0),
+            cross: AtomicBool::new(false),
+            mode: AtomicU8::new(0),
+            tuning: AtomicBool::new(false),
+            loaded: AtomicU32::new(0),
+            applies: AtomicU32::new(0),
+            pending: AtomicU32::new(0),
+            watching: AtomicU32::new(0),
+            spent_ns: AtomicU64::new(0),
+            salt: AtomicU64::new(0),
+            state: Mutex::new(State::default()),
+        }
+    }
+}
+
+impl Explorer {
+    /// The revision of `family`'s sources.
+    fn rev(&self, family: FamilyTag) -> u64 {
+        source_revision_of(family) ^ self.salt.load(Ordering::Relaxed)
+    }
+
+    /// Sets what the context's options say.
+    pub(crate) fn configure(&self, every: u32, cross: bool, mode: TuneCache) {
+        self.every.store(every, Ordering::Relaxed);
+        self.cross.store(cross && every != 0, Ordering::Relaxed);
+        self.mode.store(mode as u8, Ordering::Relaxed);
+    }
+
+    #[inline(always)]
+    pub(crate) fn every(&self) -> u32 {
+        self.every.load(Ordering::Relaxed)
+    }
+
+    #[inline(always)]
+    pub(crate) fn mode(&self) -> TuneCache {
+        TuneCache::from_u8(self.mode.load(Ordering::Relaxed))
+    }
+
+    /// Whether selecting for `family` is the plain priority chain: no exploration, and nothing in the tuning file to apply.
+    #[inline(always)]
+    pub(crate) fn idle(&self, ctx: &Context, family: FamilyTag) -> bool {
+        self.every() == 0 && (self.mode.load(Ordering::Relaxed) == 0 || !self.has_records(ctx, family))
+    }
+
+    #[cold]
+    fn has_records(&self, ctx: &Context, family: FamilyTag) -> bool {
+        self.ensure_loaded(ctx, family);
+        self.applies.load(Ordering::Relaxed) >> family.index() & 1 != 0
+    }
+
+    // -- Persistence --
+
+    /// Reads the tuning file for `family` once: seeds telemetry cells and notes the winners and the disqualified.
+    pub(crate) fn ensure_loaded(&self, ctx: &Context, family: FamilyTag) {
+        let bit = 1u32 << family.index();
+        if self.mode() == TuneCache::Off || self.loaded.load(Ordering::Relaxed) & bit != 0 {
+            return;
+        }
+        if self.loaded.fetch_or(bit, Ordering::AcqRel) & bit != 0 {
+            return;
+        }
+        self.apply_records(ctx, family, ctx.disk_cache().load_tuning());
+    }
+
+    /// Takes what `records` say about `family`: seeds cells, notes winners and the disqualified. Records of another revision, other
+    /// capabilities or another numerics policy are ignored.
+    pub(crate) fn apply_records(&self, ctx: &Context, family: FamilyTag, records: Vec<TuneRecord>) {
+        let bit = 1u32 << family.index();
+        let (numerics, caps) = (numerics_hash(ctx), ctx.caps().bits());
+        let min = ctx.tuning().telemetry_min;
+        let cross = self.cross.load(Ordering::Relaxed);
+        let mut state = lock(&self.state);
+        for record in records {
+            let Some(record_family) = family_of(record.family) else { continue };
+            if record_family != family || record.revision != self.rev(family) || record.caps != caps {
+                continue;
+            }
+            let id = StrategyId(family, record.strategy as u8);
+            match record.kind {
+                KIND_CELL if record.numerics == numerics => {
+                    let cell = CellKey { strategy: id, shape: ShapeClass::unpack(record.shape), numerics: ctx.numerics() };
+                    ctx.jit().telemetry.seed(min, cell, record.median_ns);
+                }
+                KIND_WIN => {
+                    let incumbent = StrategyId(family, record.variant as u8);
+                    // A tier-2 winner is applied only by a context that asks for `cross` itself.
+                    if record.ok == 1 || cross {
+                        state.applied.push(Applied { winner: id, incumbent, shape: record.shape, call: record.numerics, tier: record.ok });
+                    }
+                    if record.ok == 1 {
+                        state.verified.insert((id, record.shape));
+                    }
+                    state.fails.insert((id, record.shape), record.revision);
+                }
+                KIND_LOSS => {
+                    state.fails.insert((id, record.shape), record.revision);
+                }
+                KIND_FAIL => {
+                    state.fails.insert((id, record.shape), record.revision);
+                    state.verified.remove(&(id, record.shape));
+                }
+                _ => {}
+            }
+        }
+        if state.applied.iter().any(|applied| applied.winner.family() == family) {
+            self.applies.fetch_or(bit, Ordering::Release);
+        }
+    }
+
+    /// Writes what the process learned: the steady telemetry cells and the verdicts of exploration. Never on the launch path.
+    pub(crate) fn flush(&self, ctx: &Context) {
+        if self.mode() != TuneCache::ReadWrite {
+            return;
+        }
+        self.resolve(ctx);
+        self.decide(ctx);
+        let numerics = numerics_hash(ctx);
+        let caps = ctx.caps().bits();
+        let mut records = std::mem::take(&mut lock(&self.state).dirty);
+        for record in &mut records {
+            record.caps = caps;
+        }
+        for (cell, median, filled) in ctx.jit().telemetry.steady_cells() {
+            if cell.numerics != ctx.numerics() {
+                continue;
+            }
+            records.push(TuneRecord {
+                kind: KIND_CELL,
+                family: cell.strategy.family().index() as u8,
+                strategy: u16::from(cell.strategy.1),
+                shape: cell.shape.pack(),
+                numerics,
+                caps,
+                revision: self.rev(cell.strategy.family()),
+                variant: 0,
+                trials: filled,
+                median_ns: median,
+                other_ns: 0.0,
+                ok: 1,
+            });
+        }
+        if !records.is_empty() {
+            ctx.disk_cache().store_tuning(&records);
+        }
+    }
+
+    // -- Applying --
+
+    /// Moves the winners the file or this process learned ahead of the strategies they beat, within `order[..fitted]`.
+    pub(crate) fn reorder(&self, ctx: &Context, subject: &Subject<'_>, entries: &[Strategy], fitted: usize, order: &mut [u8]) {
+        let family = subject.family();
+        self.ensure_loaded(ctx, family);
+        if self.applies.load(Ordering::Acquire) >> family.index() & 1 == 0 {
+            return;
+        }
+        let shape = ShapeClass::of(subject.dims()).pack();
+        let call = call_hash(ctx, subject);
+        let state = lock(&self.state);
+        for applied in state.applied.iter().filter(|applied| applied.winner.family() == family && applied.shape == shape && applied.call == call) {
+            let at = |id: StrategyId| order[..fitted].iter().position(|&slot| entries[usize::from(slot)].id == id);
+            let (Some(from), Some(to)) = (at(applied.winner), at(applied.incumbent)) else { continue };
+            if from <= to {
+                continue;
+            }
+            let winner = &entries[usize::from(order[from])];
+            let incumbent = &entries[usize::from(order[to])];
+            if (applied.tier == 1 && winner.bits != incumbent.bits) || (applied.tier != 1 && !winner.baseline) {
+                continue;
+            }
+            order[to..=from].rotate_right(1);
+        }
+    }
+
+    // -- Exploring --
+
+    /// Whether the rival's first run must be a shadow trial (it has not been verified yet).
+    pub(crate) fn needs_shadow(&self, rival: StrategyId, shape: ShapeClass) -> bool {
+        !lock(&self.state).verified.contains(&(rival, shape.pack()))
+    }
+
+    /// Whether `rival` may be tried on `shape` now (not disqualified, not decided, trials left).
+    pub(crate) fn may_try(&self, rival: StrategyId, shape: ShapeClass, min_samples: u32) -> bool {
+        let state = lock(&self.state);
+        let key = (rival, shape.pack());
+        if state.fails.get(&key).is_some_and(|&revision| revision == self.rev(rival.family())) {
+            return false;
+        }
+        state.trials.get(&key).copied().unwrap_or(0) < (min_samples as u8).saturating_add(SLACK_TRIALS)
+    }
+
+    /// Runs `rival` after the chosen strategy produced `chosen_out`, into an output of its own, and queues its comparison. Nothing the
+    /// user sees changes, and a failure here is never the call's.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn shadow(&self, ctx: &Context, subject: &Subject<'_>, entries: &'static [Strategy], chosen: (StrategyId, Params), chosen_out: &Arc<Storage>, rival: (StrategyId, Params), tier: u8) {
+        if !shadowable(subject) || self.pending.load(Ordering::Relaxed) >= MAX_PENDING || ctx.is_profiling() || ctx.recording_here() {
+            return;
+        }
+        let Some(rival_entry) = entries.iter().find(|strategy| strategy.id == rival.0) else { return };
+        let Some(chosen_entry) = entries.iter().find(|strategy| strategy.id == chosen.0) else { return };
+        let Some(rival_lower) = rival_entry.lower else { return };
+        let telemetry = &ctx.jit().telemetry;
+        let min = ctx.tuning().telemetry_min;
+        let shape = ShapeClass::of(subject.dims());
+        let numerics = ctx.numerics();
+        let host = rival_entry.needs.contains(Caps::HOST_PATH);
+        // Only a rival whose time can be measured is worth the launches.
+        if !host && !ctx.caps().contains(Caps::TELEMETRY) {
+            return;
+        }
+        let incumbent_cell = CellKey { strategy: chosen.0, shape, numerics };
+        let Some(incumbent_ns) = telemetry.measured(&incumbent_cell, min) else { return };
+        if incumbent_ns < MIN_EXPLORABLE_NS {
+            return;
+        }
+        let tuning = self.tuning.load(Ordering::Relaxed);
+        if !tuning && (self.spent_ns.load(Ordering::Relaxed) as f64) >= SHARE * telemetry.timed_ns() as f64 * f64::from(ctx.tuning().telemetry_every.max(1)) {
+            return;
+        }
+        let key = (rival.0, shape.pack());
+        {
+            let state = lock(&self.state);
+            let clock = telemetry.explore_clock(subject.family());
+            if !tuning && state.last_trial.get(&key).is_some_and(|&last| clock.wrapping_sub(last) < SPACING) {
+                return;
+            }
+            if state.fails.get(&key).is_some_and(|&revision| revision == self.rev(rival.0.family())) {
+                return;
+            }
+        }
+        if !scratch_fits(ctx, chosen_out) {
+            return;
+        }
+        // Not a rival that is still compiling (a baseline never is).
+        if !rival_entry.baseline && gate(rival_entry, subject, &rival.1, ctx).0 != Skip::None {
+            return;
+        }
+        // The trusted result the rival is compared with.
+        let (bound, other): (Bound, Option<(StrategyId, Params)>) = if tier == 1 {
+            (Bound::Bitwise, None)
+        } else {
+            match reference(entries, rival_entry.numerics, subject, ctx) {
+                Some((reference, params)) if reference != rival.0 => {
+                    let bound = if rival_entry.numerics == NumClass::Exact { Bound::Bitwise } else { Bound::Relative { eps: eps_of(rival_entry.numerics), len: subject.dims()[2].max(1) } };
+                    (bound, Some((reference, params)))
+                }
+                Some(_) => {
+                    // The rival is the reference of its class: compared with what the user got, within the bound of the less accurate class.
+                    let eps = eps_of(rival_entry.numerics).max(eps_of(chosen_entry.numerics));
+                    (Bound::Relative { eps, len: subject.dims()[2].max(1) }, None)
+                }
+                None => return,
+            }
+        };
+        let family_clock = telemetry.explore_clock(subject.family());
+        {
+            let mut state = lock(&self.state);
+            state.last_trial.insert(key, family_clock);
+            *state.trials.entry(key).or_insert(0) += 1;
+        }
+        self.spent_ns.fetch_add((2.0 * incumbent_ns) as u64, Ordering::Relaxed);
+        // The rival, timed.
+        let mut begun = telemetry.begin_forced(ctx, subject, rival.0, host);
+        let result = rival_lower(subject, &rival.1, &mut begun.emit);
+        telemetry.finish(ctx, begun, matches!(result, Ok(Lowered::Done(_))));
+        let Ok(Lowered::Done(Output::Storage(out_rival))) = result else { return };
+        let out_other = match other {
+            None => chosen_out.clone(),
+            Some((id, params)) => {
+                let Some(lower) = entries.iter().find(|strategy| strategy.id == id).and_then(|strategy| strategy.lower) else { return };
+                let mut emit = super::emit::Emit::now(ctx);
+                match lower(subject, &params, &mut emit) {
+                    Ok(Lowered::Done(Output::Storage(out))) => out,
+                    _ => return,
+                }
+            }
+        };
+        let track = TrackKey { rival: rival.0, incumbent: chosen.0, shape: shape.pack() };
+        let mut state = lock(&self.state);
+        state.tracks.entry(track).or_insert(Track { tier, call: call_hash(ctx, subject), revision: self.rev(rival.0.family()), verified: false, decided: false });
+        state.pending.push(Trial { key: track, cmp: bound, out_rival, out_other, name: rival_entry.name });
+        self.pending.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Compares the queued trials (their kernels have run: the caller synchronised), and decides what the timings allow. Never
+    /// blocks beyond the readbacks of the trials' outputs.
+    pub(crate) fn resolve(&self, ctx: &Context) {
+        if self.pending.load(Ordering::Relaxed) == 0 {
+            if self.watching.load(Ordering::Relaxed) != 0 {
+                self.decide(ctx);
+            }
+            return;
+        }
+        let trials = std::mem::take(&mut lock(&self.state).pending);
+        self.pending.store(0, Ordering::Relaxed);
+        for trial in trials {
+            let (Ok(rival), Ok(other)) = (ctx.read_storage::<u32>(&trial.out_rival), ctx.read_storage::<u32>(&trial.out_other)) else { continue };
+            let compared = compare(&rival, &other, trial.cmp);
+            self.verdict(trial.key, trial.name, compared);
+        }
+        self.decide(ctx);
+    }
+
+    fn verdict(&self, key: TrackKey, name: &str, compared: Compared) {
+        let mut state = lock(&self.state);
+        state.resolved += 1;
+        let family = key.rival.family();
+        let Some(track) = state.tracks.get(&key).copied() else { return };
+        if compared.mismatches > 0 {
+            state.fails.insert((key.rival, key.shape), track.revision);
+            state.verified.remove(&(key.rival, key.shape));
+            state.tracks.remove(&key);
+            state.report.failures += 1;
+            log::warn!("luma: strategy {name} of {} differs from the trusted result on shape class {:#x} ({} elements, largest error {:e}); it is not used again until its sources change", family.name(), key.shape, compared.mismatches, compared.max_error);
+            state.dirty.push(record(KIND_FAIL, key, track.tier, track.call, track.revision, 0.0, 0.0));
+            return;
+        }
+        state.report.tried += 1;
+        if !track.verified {
+            state.tracks.get_mut(&key).expect("present").verified = true;
+            self.watching.fetch_add(1, Ordering::Relaxed);
+        }
+        state.verified.insert((key.rival, key.shape));
+    }
+
+    /// Win or loss for every verified pair whose two cells have their samples.
+    pub(crate) fn decide(&self, ctx: &Context) {
+        let min = ctx.tuning().telemetry_min;
+        let telemetry = &ctx.jit().telemetry;
+        let numerics = ctx.numerics();
+        let mut state = lock(&self.state);
+        let keys: Vec<TrackKey> = state.tracks.iter().filter(|(_, track)| track.verified && !track.decided).map(|(key, _)| *key).collect();
+        for key in keys {
+            let shape = ShapeClass::unpack(key.shape);
+            let (Some(rival), Some(incumbent)) = (
+                telemetry.measured(&CellKey { strategy: key.rival, shape, numerics }, min),
+                telemetry.measured(&CellKey { strategy: key.incumbent, shape, numerics }, min),
+            ) else {
+                continue;
+            };
+            let track = *state.tracks.get(&key).expect("listed");
+            state.tracks.get_mut(&key).expect("listed").decided = true;
+            self.watching.fetch_sub(1, Ordering::Relaxed);
+            let win = rival < incumbent * WIN_MARGIN;
+            let kind = if win { KIND_WIN } else { KIND_LOSS };
+            if win {
+                state.report.wins += 1;
+                // Same bits: nothing visible changes, so it applies at once. A cross-class winner waits for the next open.
+                if track.tier == 1 {
+                    state.applied.push(Applied { winner: key.rival, incumbent: key.incumbent, shape: key.shape, call: track.call, tier: 1 });
+                    self.applies.fetch_or(1 << key.rival.family().index(), Ordering::Release);
+                }
+            } else {
+                state.report.losses += 1;
+            }
+            state.fails.insert((key.rival, key.shape), track.revision);
+            state.dirty.push(record(kind, key, track.tier, track.call, track.revision, rival as f32, incumbent as f32));
+        }
+    }
+
+    // -- Context::tune --
+
+    pub(crate) fn begin_tune(&self, ctx: &Context) -> (u32, bool, TuneCache) {
+        let before = (self.every(), self.cross.load(Ordering::Relaxed), self.mode());
+        {
+            let mut state = lock(&self.state);
+            state.report = TuneReport::default();
+        }
+        self.every.store(1, Ordering::Relaxed);
+        self.cross.store(true, Ordering::Relaxed);
+        self.mode.store(TuneCache::ReadWrite as u8, Ordering::Relaxed);
+        self.tuning.store(true, Ordering::Relaxed);
+        ctx.jit().telemetry.cap_every(1);
+        before
+    }
+
+    pub(crate) fn end_tune(&self, ctx: &Context, before: (u32, bool, TuneCache)) -> TuneReport {
+        let _ = ctx.sync();
+        self.resolve(ctx);
+        let _ = ctx.sync();
+        self.resolve(ctx);
+        self.flush(ctx);
+        let report = lock(&self.state).report;
+        self.tuning.store(false, Ordering::Relaxed);
+        ctx.jit().telemetry.cap_every(u32::MAX);
+        self.every.store(before.0, Ordering::Relaxed);
+        self.cross.store(before.1, Ordering::Relaxed);
+        self.mode.store(before.2 as u8, Ordering::Relaxed);
+        report
+    }
+
+    pub(crate) fn cross(&self) -> bool {
+        self.cross.load(Ordering::Relaxed)
+    }
+
+    /// A rival to try for `chosen` among `rest`: first a same-bit-class strategy (tier 1), then, with `cross`, one that is no less
+    /// accurate and has a reference (tier 2).
+    pub(crate) fn pick(&self, ctx: &Context, subject: &Subject<'_>, entries: &[Strategy], chosen: StrategyId, rest: &[(StrategyId, Params)]) -> Option<(StrategyId, Params, u8)> {
+        let shape = ShapeClass::of(subject.dims());
+        let min = ctx.tuning().telemetry_min;
+        let chosen_entry = entries.iter().find(|strategy| strategy.id == chosen)?;
+        let mut candidates = rest.iter().copied().filter(|&(id, _)| entries.iter().find(|strategy| strategy.id == id).is_some_and(|strategy| strategy.baseline && strategy.lower.is_some()));
+        let numerics = ctx.numerics();
+        let tier1 = candidates.clone().find(|&(id, _)| {
+            entries.iter().find(|strategy| strategy.id == id).is_some_and(|strategy| strategy.bits == chosen_entry.bits)
+                && ctx.jit().telemetry.samples(&CellKey { strategy: id, shape, numerics }) < min
+                && self.may_try(id, shape, min)
+        });
+        if let Some((id, params)) = tier1 {
+            return Some((id, params, 1));
+        }
+        if !self.cross() {
+            return None;
+        }
+        candidates
+            .find(|&(id, _)| {
+                let strategy = entries.iter().find(|strategy| strategy.id == id).expect("listed");
+                strategy.bits != chosen_entry.bits && accuracy(strategy.numerics) >= accuracy(chosen_entry.numerics) && self.may_try(id, shape, min)
+            })
+            .map(|(id, params)| (id, params, 2))
+    }
+}
+
+fn record(kind: u8, key: TrackKey, tier: u8, call: u64, revision: u64, rival_ns: f32, incumbent_ns: f32) -> TuneRecord {
+    TuneRecord {
+        kind,
+        family: key.rival.family().index() as u8,
+        strategy: u16::from(key.rival.1),
+        shape: key.shape,
+        numerics: call,
+        caps: 0,
+        revision,
+        variant: u64::from(key.incumbent.1),
+        trials: 0,
+        median_ns: rival_ns,
+        other_ns: incumbent_ns,
+        ok: tier,
+    }
+}
+
+/// The first baseline entry of `numerics`' class that runs `subject` here: what a rival of that class is held to.
+fn reference(entries: &[Strategy], class: NumClass, subject: &Subject<'_>, ctx: &Context) -> Option<(StrategyId, Params)> {
+    entries.iter().filter(|strategy| strategy.baseline && strategy.numerics == class && strategy.lower.is_some()).find_map(|strategy| admit(strategy, subject, ctx, &Residencies::DEVICE).ok().map(|params| (strategy.id, params)))
+}
+
+/// Whether lowering `subject` twice is safe and its output a plain storage: a product without an absorbed epilogue or partners.
+pub(crate) fn can_shadow(subject: &Subject<'_>) -> bool {
+    shadowable(subject)
+}
+
+fn shadowable(subject: &Subject<'_>) -> bool {
+    match subject {
+        Subject::Contraction(view) => view.epilogue.is_none() && view.partners.is_empty() && !view.attrs.half,
+        #[cfg(test)]
+        Subject::Boundary(boundary) => boundary.op == "shadow-test",
+        _ => false,
+    }
+}
+
+/// Whether the output of a trial (and the reference's) fits next to what is resident, with room to spare: exploration never evicts.
+fn scratch_fits(ctx: &Context, like: &Storage) -> bool {
+    let need = like.byte_len().saturating_mul(3);
+    match ctx.hal().memory_now() {
+        Some(now) => now.free > need.saturating_add(256 << 20),
+        None => need <= 256 << 20,
+    }
+}
+
+impl Explorer {
+    /// The records waiting to be written (tests).
+    #[cfg(test)]
+    pub(crate) fn dirty(&self) -> Vec<TuneRecord> {
+        lock(&self.state).dirty.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn report(&self) -> TuneReport {
+        lock(&self.state).report
+    }
+
+    #[cfg(test)]
+    pub(crate) fn trials_of(&self, rival: StrategyId, shape: ShapeClass) -> u8 {
+        lock(&self.state).trials.get(&(rival, shape.pack())).copied().unwrap_or(0)
+    }
+
+    /// Forgets a disqualification (tests: what a changed revision does).
+    #[cfg(test)]
+    pub(crate) fn applied_count(&self) -> usize {
+        lock(&self.state).applied.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::array::Array;
+    use crate::context::ContextOptions;
+    use crate::jit::structured::emit::Emit;
+    use crate::jit::structured::select::execute_in;
+    use crate::jit::structured::strategy::{Boundary, BoundaryAttrs, FitsInputs, PassMode, ReduceParams, SplitClass, Warm, BitClass};
+    use luma_core::BackendKind;
+
+    fn cpu(explore: Explore) -> Context {
+        Context::with_options(ContextOptions::default().backend(BackendKind::Cpu).calibrate(false).explore(explore)).unwrap()
+    }
+
+    #[track_caller]
+    fn here() -> &'static std::panic::Location<'static> {
+        std::panic::Location::caller()
+    }
+
+    fn boundary() -> Boundary<'static> {
+        Boundary::new(FamilyTag::Reduce, "shadow-test", here(), [1 << 16, 1, 1, 1], BoundaryAttrs::None)
+    }
+
+    fn params() -> Params {
+        Params::Reduce(ReduceParams { pass: PassMode::Auto, groups: 1 })
+    }
+
+    fn fits(_: &Subject<'_>, _: &Context, _: &Residencies) -> Option<Params> {
+        Some(params())
+    }
+
+    fn no_warm(_: &Subject<'_>, _: &Params, _: &Context) -> Result<super::super::strategy::Warm, crate::array::Failure> {
+        Ok(Warm { kernels: Vec::new() })
+    }
+
+    fn split(_: &Subject<'_>, _: &Params) -> SplitClass {
+        SplitClass::Reduce
+    }
+
+    const fn entry(at: u8, name: &'static str, bits: u16, lower: super::super::strategy::LowerFn) -> Strategy {
+        Strategy {
+            id: StrategyId(FamilyTag::Reduce, at),
+            name,
+            needs: Caps::empty(),
+            numerics: NumClass::Exact,
+            bits: BitClass(bits),
+            baseline: true,
+            group: at,
+            prologue: false,
+            epilogue: false,
+            partners: false,
+            replayable: false,
+            reads: FitsInputs::NONE,
+            fits,
+            cost: None,
+            split,
+            warm: no_warm,
+            lower: Some(lower),
+        }
+    }
+
+    const N: usize = 1 << 12;
+
+    fn data(ulp_off: bool) -> Vec<f32> {
+        let mut data: Vec<f32> = (0..N).map(|i| (i as f32 * 0.37).sin() * 100.0).collect();
+        if ulp_off {
+            data[N / 2] = f32::from_bits(data[N / 2].to_bits() + 1);
+        }
+        data
+    }
+
+    fn done(emit: &mut Emit<'_>, ulp_off: bool) -> Result<Lowered, crate::array::Failure> {
+        let array = Array::<f32>::from_slice_on(emit.ctx(), &data(ulp_off), N).unwrap();
+        Ok(Lowered::Done(Output::Storage(array.storage().ok().expect("a storage").clone())))
+    }
+
+    // Per thread: the tests run in parallel, each on its own thread.
+    thread_local! {
+        static CHOSEN_RUNS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        static RIGHT_RUNS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        static WRONG_RUNS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    fn lower_chosen(_: &Subject<'_>, _: &Params, emit: &mut Emit<'_>) -> Result<Lowered, crate::array::Failure> {
+        CHOSEN_RUNS.with(|n| n.set(n.get() + 1));
+        done(emit, false)
+    }
+
+    fn lower_right(_: &Subject<'_>, _: &Params, emit: &mut Emit<'_>) -> Result<Lowered, crate::array::Failure> {
+        RIGHT_RUNS.with(|n| n.set(n.get() + 1));
+        done(emit, false)
+    }
+
+    fn lower_wrong(_: &Subject<'_>, _: &Params, emit: &mut Emit<'_>) -> Result<Lowered, crate::array::Failure> {
+        WRONG_RUNS.with(|n| n.set(n.get() + 1));
+        done(emit, true)
+    }
+
+    static RIGHT: [Strategy; 2] = [entry(0, "chosen", 1, lower_chosen), entry(1, "right", 1, lower_right)];
+    static WRONG: [Strategy; 2] = [entry(0, "chosen", 1, lower_chosen), entry(1, "wrong", 1, lower_wrong)];
+
+    /// Gives the chosen strategy a measured cost (a long one), as telemetry would have, so that exploring it is worth the launches.
+    fn measured(ctx: &Context, id: StrategyId, ns: f64) {
+        let b = boundary();
+        let cell = CellKey { strategy: id, shape: ShapeClass::of(Subject::Boundary(&b).dims()), numerics: ctx.numerics() };
+        for _ in 0..ctx.tuning().telemetry_min {
+            ctx.jit().telemetry.complete(ctx.tuning().telemetry_min, cell, ns);
+        }
+    }
+
+    fn shape() -> ShapeClass {
+        ShapeClass::of(boundary().dims)
+    }
+
+    fn run(ctx: &Context, table: &'static [Strategy]) -> Vec<f32> {
+        let b = boundary();
+        let Ok(Output::Storage(out)) = execute_in(table, ctx, &Subject::Boundary(&b), None) else { panic!("a storage") };
+        ctx.read_storage::<f32>(&out).unwrap()
+    }
+
+    #[test]
+    fn the_comparison_is_bitwise_or_within_the_class_bound() {
+        let reference: Vec<u32> = data(false).iter().map(|x| x.to_bits()).collect();
+        let off_by_one_ulp: Vec<u32> = data(true).iter().map(|x| x.to_bits()).collect();
+        assert_eq!(compare(&reference, &reference, Bound::Bitwise).mismatches, 0);
+        assert_eq!(compare(&off_by_one_ulp, &reference, Bound::Bitwise).mismatches, 1, "one ulp is a mismatch within a bit class");
+        // Across classes: within K * eps * sqrt(len) * scale passes, 1e-3 of a value does not.
+        let bound = Bound::Relative { eps: EPS_F32, len: 256 };
+        assert_eq!(compare(&off_by_one_ulp, &reference, bound).mismatches, 0, "one ulp is far inside the bound of a reassociating class");
+        let mut off = data(false);
+        off[7] += 1e-3 * off[7].abs().max(1.0);
+        let off: Vec<u32> = off.iter().map(|x| x.to_bits()).collect();
+        assert_eq!(compare(&off, &reference, bound).mismatches, 1, "an error of 1e-3 is not within the bound");
+        let nan = vec![f32::NAN.to_bits(); 4];
+        assert_eq!(compare(&nan, &nan, bound).mismatches, 0, "NaN against NaN is equal");
+        assert_eq!(compare(&[1.0f32.to_bits()], &[f32::NAN.to_bits()], bound).mismatches, 1);
+        assert_eq!(compare(&[1], &[1, 2], Bound::Bitwise).mismatches, 1, "lengths differ");
+    }
+
+    #[test]
+    fn a_wrong_rival_is_disqualified_and_retried_only_when_the_revision_changes() {
+        let ctx = cpu(Explore::new(1, false));
+        measured(&ctx, StrategyId(FamilyTag::Reduce, 0), 50_000.0);
+        let explorer = &ctx.jit().explorer;
+        explorer.tuning.store(true, Ordering::Relaxed); // no spacing, no budget
+        let want = data(false);
+        let before = WRONG_RUNS.with(|n| n.get());
+        assert_eq!(run(&ctx, &WRONG), want, "the user's result comes from the chosen strategy");
+        ctx.sync().unwrap();
+        assert_eq!(WRONG_RUNS.with(|n| n.get()) - before, 1, "one shadow trial");
+        assert_eq!(explorer.report().failures, 1);
+        assert_eq!(explorer.dirty().iter().filter(|record| record.kind == KIND_FAIL).count(), 1);
+        for _ in 0..5 {
+            assert_eq!(run(&ctx, &WRONG), want);
+        }
+        ctx.sync().unwrap();
+        assert_eq!(WRONG_RUNS.with(|n| n.get()) - before, 1, "never retried while the revision is unchanged, never takes an execution");
+        explorer.salt.store(1, Ordering::Relaxed);
+        assert_eq!(run(&ctx, &WRONG), want);
+        ctx.sync().unwrap();
+        assert_eq!(WRONG_RUNS.with(|n| n.get()) - before, 2, "tried again once its sources changed");
+    }
+
+    #[test]
+    fn a_rival_takes_over_only_after_its_shadow_trial_verified() {
+        let ctx = cpu(Explore::new(1, false));
+        measured(&ctx, StrategyId(FamilyTag::Reduce, 0), 50_000.0);
+        let explorer = &ctx.jit().explorer;
+        explorer.tuning.store(true, Ordering::Relaxed);
+        let rival = StrategyId(FamilyTag::Reduce, 1);
+        let want = data(false);
+        let (chosen_before, right_before) = (CHOSEN_RUNS.with(|n| n.get()), RIGHT_RUNS.with(|n| n.get()));
+        assert_eq!(run(&ctx, &RIGHT), want);
+        assert_eq!(RIGHT_RUNS.with(|n| n.get()) - right_before, 1, "the first run of the rival is a shadow");
+        assert_eq!(CHOSEN_RUNS.with(|n| n.get()) - chosen_before, 1, "after the chosen strategy ran");
+        assert!(explorer.needs_shadow(rival, shape()), "not verified until the comparison resolved");
+        ctx.sync().unwrap();
+        assert!(!explorer.needs_shadow(rival, shape()), "verified at the next synchronisation");
+        assert_eq!(explorer.report().tried, 1);
+        let (chosen_mid, right_mid) = (CHOSEN_RUNS.with(|n| n.get()), RIGHT_RUNS.with(|n| n.get()));
+        assert_eq!(run(&ctx, &RIGHT), want, "the bits are the chosen strategy's either way");
+        assert_eq!(RIGHT_RUNS.with(|n| n.get()) - right_mid, 1, "a verified rival replaces the execution");
+        assert_eq!(CHOSEN_RUNS.with(|n| n.get()), chosen_mid);
+    }
+
+    #[test]
+    fn exploration_never_changes_the_visible_result_of_the_call_that_explores() {
+        let explored = cpu(Explore::new(1, true));
+        measured(&explored, StrategyId(FamilyTag::Reduce, 0), 50_000.0);
+        explored.jit().explorer.tuning.store(true, Ordering::Relaxed);
+        let plain = cpu(Explore::new(0, false));
+        for _ in 0..6 {
+            assert_eq!(run(&explored, &WRONG), run(&plain, &WRONG));
+            assert_eq!(run(&explored, &RIGHT), run(&plain, &RIGHT));
+        }
+    }
+
+    #[test]
+    fn the_budget_bounds_exploration() {
+        // Nothing timed: nothing explored, however often it is due.
+        let ctx = cpu(Explore::new(1, false));
+        let b = boundary();
+        let cell = CellKey { strategy: StrategyId(FamilyTag::Reduce, 0), shape: ShapeClass::of(Subject::Boundary(&b).dims()), numerics: ctx.numerics() };
+        ctx.jit().telemetry.seed(ctx.tuning().telemetry_min, cell, 50_000.0);
+        let before = RIGHT_RUNS.with(|n| n.get());
+        for _ in 0..50 {
+            run(&ctx, &RIGHT);
+        }
+        ctx.sync().unwrap();
+        assert_eq!(ctx.jit().explorer.report().tried, 0);
+        assert_eq!(ctx.jit().explorer.trials_of(StrategyId(FamilyTag::Reduce, 1), shape()), 0);
+        let _ = before;
+        // A 1 s timed workload (as measured through one sample in telemetry_every): the trials' estimated time stays within the share.
+        let ctx = cpu(Explore::new(1, false));
+        measured(&ctx, StrategyId(FamilyTag::Reduce, 0), 125_000_000.0);
+        for _ in 0..400 {
+            run(&ctx, &RIGHT);
+        }
+        ctx.sync().unwrap();
+        let explorer = &ctx.jit().explorer;
+        let timed = ctx.jit().telemetry.timed_ns() as f64 * f64::from(ctx.tuning().telemetry_every);
+        assert!(explorer.spent_ns.load(Ordering::Relaxed) as f64 <= 0.025 * timed + 2.0 * 125_000_000.0, "spent {} of {timed}", explorer.spent_ns.load(Ordering::Relaxed));
+        assert!(explorer.trials_of(StrategyId(FamilyTag::Reduce, 1), shape()) >= 1, "some exploration happens");
+    }
+
+    fn win(strategy: u8, incumbent: u8, tier: u8, ctx: &Context) -> TuneRecord {
+        let b = boundary();
+        TuneRecord {
+            kind: KIND_WIN,
+            family: FamilyTag::Reduce.index() as u8,
+            strategy: u16::from(strategy),
+            shape: shape().pack(),
+            numerics: call_hash(ctx, &Subject::Boundary(&b)),
+            caps: ctx.caps().bits(),
+            revision: source_revision_of(FamilyTag::Reduce),
+            variant: u64::from(incumbent),
+            trials: 8,
+            median_ns: 80.0,
+            other_ns: 100.0,
+            ok: tier,
+        }
+    }
+
+    fn order_with(ctx: &Context, table: &'static [Strategy]) -> Vec<usize> {
+        let b = boundary();
+        let selection = crate::jit::structured::select::select_in(table, ctx, &Subject::Boundary(&b), &Residencies::DEVICE, None).unwrap();
+        crate::jit::structured::select::ranking(&selection)
+    }
+
+    fn with_mode(explore: Explore, mode: TuneCache) -> Context {
+        Context::with_options(ContextOptions::default().backend(BackendKind::Cpu).calibrate(false).explore(explore).tune_cache(mode)).unwrap()
+    }
+
+    #[test]
+    fn a_tier_1_winner_applies_at_once_and_a_tier_2_winner_only_with_cross() {
+        static THREE: [Strategy; 3] = [entry(0, "a", 1, lower_chosen), entry(1, "b", 1, lower_right), entry(2, "c", 2, lower_right)];
+        let ctx = with_mode(Explore::new(0, false), TuneCache::Use);
+        assert_eq!(order_with(&ctx, &THREE), vec![0, 1, 2]);
+        ctx.jit().explorer.apply_records(&ctx, FamilyTag::Reduce, vec![win(1, 0, 1, &ctx), win(2, 0, 2, &ctx)]);
+        assert_eq!(order_with(&ctx, &THREE), vec![1, 0, 2], "the same-bit-class winner goes first; the cross-class one is not applied without cross");
+        let crossing = with_mode(Explore::new(1, true), TuneCache::Use);
+        crossing.jit().explorer.apply_records(&crossing, FamilyTag::Reduce, vec![win(1, 0, 1, &crossing), win(2, 0, 2, &crossing)]);
+        assert_eq!(order_with(&crossing, &THREE), vec![1, 2, 0], "with cross at this open, the cross-class winner applies as well");
+        let off = with_mode(Explore::new(0, false), TuneCache::Off);
+        off.jit().explorer.apply_records(&off, FamilyTag::Reduce, vec![win(1, 0, 1, &off)]);
+        assert_eq!(order_with(&off, &THREE), vec![0, 1, 2], "TuneCache::Off applies nothing");
+    }
+
+    #[test]
+    fn records_with_another_revision_or_caps_are_ignored() {
+        static TWO: [Strategy; 2] = [entry(0, "a", 1, lower_chosen), entry(1, "b", 1, lower_right)];
+        let ctx = with_mode(Explore::new(0, false), TuneCache::Use);
+        let stale = TuneRecord { revision: source_revision_of(FamilyTag::Reduce) ^ 1, ..win(1, 0, 1, &ctx) };
+        let other_caps = TuneRecord { caps: ctx.caps().bits() ^ 1, ..win(1, 0, 1, &ctx) };
+        ctx.jit().explorer.apply_records(&ctx, FamilyTag::Reduce, vec![stale, other_caps]);
+        assert_eq!(ctx.jit().explorer.applied_count(), 0);
+        assert_eq!(order_with(&ctx, &TWO), vec![0, 1]);
+    }
+
+    #[test]
+    fn seeded_cells_give_a_measured_cost_at_the_first_selection() {
+        let ctx = with_mode(Explore::new(0, false), TuneCache::Use);
+        let id = StrategyId(FamilyTag::Reduce, 3);
+        let cell = TuneRecord {
+            kind: KIND_CELL,
+            family: FamilyTag::Reduce.index() as u8,
+            strategy: 3,
+            shape: shape().pack(),
+            numerics: numerics_hash(&ctx),
+            caps: ctx.caps().bits(),
+            revision: source_revision_of(FamilyTag::Reduce),
+            variant: 0,
+            trials: 16,
+            median_ns: 1234.0,
+            other_ns: 0.0,
+            ok: 1,
+        };
+        let key = CellKey { strategy: id, shape: shape(), numerics: ctx.numerics() };
+        assert_eq!(ctx.jit().telemetry.measured(&key, ctx.tuning().telemetry_min), None);
+        ctx.jit().explorer.apply_records(&ctx, FamilyTag::Reduce, vec![cell, TuneRecord { revision: 0, strategy: 4, ..cell }]);
+        assert_eq!(ctx.jit().telemetry.measured(&key, ctx.tuning().telemetry_min), Some(1234.0));
+        assert_eq!(ctx.jit().telemetry.measured(&CellKey { strategy: StrategyId(FamilyTag::Reduce, 4), ..key }, ctx.tuning().telemetry_min), None, "another revision");
+    }
+
+    #[test]
+    fn a_spread_cell_is_not_persisted() {
+        let telemetry = super::super::telemetry::Telemetry::default();
+        let b = boundary();
+        let steady = CellKey { strategy: StrategyId(FamilyTag::Reduce, 1), shape: ShapeClass::of(Subject::Boundary(&b).dims()), numerics: Default::default() };
+        let spread = CellKey { strategy: StrategyId(FamilyTag::Reduce, 2), ..steady };
+        for i in 0..16 {
+            telemetry.complete(8, steady, 100.0 + i as f64);
+            telemetry.complete(8, spread, if i == 3 { 1000.0 } else { 100.0 });
+        }
+        let cells = telemetry.steady_cells();
+        assert_eq!(cells.len(), 1, "the contended cell stays out of the file");
+        assert_eq!(cells[0].0, steady);
+    }
+
+    #[test]
+    fn the_shape_class_round_trips_through_a_word() {
+        for dims in [[1u32, 1, 1, 1], [1000, 33, 4097, 3], [1 << 20, 7, 0, 1]] {
+            let class = ShapeClass::of(dims);
+            assert_eq!(ShapeClass::unpack(class.pack()), class);
+        }
+    }
+
+    #[test]
+    fn tune_needs_a_device_that_times_launches() {
+        let options = ContextOptions::default().backend(BackendKind::Cpu).calibrate(false);
+        let ctx = Context::with_caps_removed(options, Caps::TELEMETRY).unwrap();
+        let error = ctx.tune(|| ()).expect_err("the CPU backend cannot time launches on the device");
+        assert!(matches!(error, crate::error::LumaError::Profiling(_)), "{error:?}");
+    }
+
+    #[test]
+    fn tune_reports_and_restores_the_options() {
+        let ctx = cpu(Explore::new(0, false));
+        measured(&ctx, StrategyId(FamilyTag::Reduce, 0), 50_000.0);
+        let (sum, report) = ctx.tune(|| (0..3).map(|_| run(&ctx, &RIGHT).len()).sum::<usize>()).unwrap();
+        assert_eq!(sum, 3 * N);
+        assert!(report.tried >= 1 && report.failures == 0, "{report}");
+        assert_eq!(ctx.jit().explorer.every(), 0, "the options are back");
+        assert_eq!(ctx.jit().explorer.mode(), TuneCache::Off);
+        let ctx = cpu(Explore::new(0, false));
+        measured(&ctx, StrategyId(FamilyTag::Reduce, 0), 50_000.0);
+        let (_, wrong) = ctx.tune(|| run(&ctx, &WRONG)).unwrap();
+        assert_eq!(wrong.failures, 1, "{wrong}");
+    }
+
+    #[test]
+    fn no_exploration_for_a_subject_that_cannot_run_twice() {
+        let b = Boundary::new(FamilyTag::Reduce, "other", here(), [1 << 16, 1, 1, 1], BoundaryAttrs::None);
+        assert!(!can_shadow(&Subject::Boundary(&b)));
+    }
+}
