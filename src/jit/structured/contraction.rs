@@ -725,8 +725,13 @@ fn f16_faster(view: &ContractionView<'_>, ctx: &Context, geom: Geometry, unit: G
     let (groups, bytes) = (ctx.max_workgroups_per_dimension(), ctx.segment_bytes());
     let (base_unit, base_tiles) = if tf32_here(view, ctx) { (GemmUnit::Tf32, ctx.hal().gemm_tiles(GemmUnit::Tf32)) } else { (GemmUnit::Fma, ctx.hal().gemm_tiles(GemmUnit::Fma)) };
     let Ok(base) = gemm_plan(geom.m, geom.n, geom.k, ctx.tuning(), GEMM_HALF_TILES_PER_SM, base_tiles, transposed, base_unit, groups, bytes) else { return false };
-    plan_ns(ctx, geom, &rounded, UnitDesc::of(unit).rate) < plan_ns(ctx, geom, &base, UnitDesc::of(base_unit).rate)
+    // A margin: the prediction ignores the conversion's latency, so the unit must be clearly ahead.
+    plan_ns(ctx, geom, &rounded, UnitDesc::of(unit).rate) < 0.95 * plan_ns(ctx, geom, &base, UnitDesc::of(base_unit).rate)
 }
+
+/// Smallest product (multiply-adds) and shortest K that run on the rounded-operand kernels.
+const F16_MIN_FMAS: u64 = 1 << 27;
+const F16_MIN_K: u32 = 128;
 
 /// Products on the half-precision units with `f32` operands rounded to `f16` (the numerics' `F16_OPERANDS`, which `admit` has checked):
 /// stored operands the 16-byte copies can read, products of at least [`GEMM_MIN_EXTENT`] on every side that are not skinny, and only
@@ -740,7 +745,10 @@ fn fits_gemm_f16(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Optio
     let unit = f16_unit(ctx)?;
     let geom = view.geometry()?;
     let least = geom.m.min(geom.n).min(geom.k) as usize;
-    if least < GEMM_MIN_EXTENT || !aligned_operands(view) || !gemm_operand(ctx, view.lhs) || !gemm_operand(ctx, view.rhs) {
+    // Below these the pipeline's start-up and the conversion's two barriers per stage are not made up (an RTX 3080 Laptop: 256^3 0.70x of
+    // TF32, 16384 x 64 x 64 0.63x, 512^3 1.13x, 1024^3 1.33x).
+    let fmas = u64::from(geom.m) * u64::from(geom.n) * u64::from(geom.k);
+    if least < GEMM_MIN_EXTENT || fmas < F16_MIN_FMAS || geom.k < F16_MIN_K || !aligned_operands(view) || !gemm_operand(ctx, view.lhs) || !gemm_operand(ctx, view.rhs) {
         return None;
     }
     if skinny_plan(geom.m, geom.n, geom.k, along_k(view.lhs, geom), ctx.max_workgroups_per_dimension(), ctx.segment_bytes()).is_some() || !f16_faster(view, ctx, geom, unit) {
