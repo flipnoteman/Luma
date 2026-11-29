@@ -452,3 +452,42 @@ fn a_merged_product_of_a_shared_operand_keeps_the_order_of_k_unless_the_plan_sli
     // threshold: the slices differ, the merged product would add the terms in another order.
     assert!(!keeps(64, 1 << 16, 64, 64, StrategyId::CONTRACTION_TILED) || !keeps(64, 1 << 16, 64, 4096, StrategyId::CONTRACTION_TILED));
 }
+
+/// W4-R4R5c: under `Numerics::algebraic` a large transposed read that feeds a fused reduce is staged (evaluated first); the numbers are
+/// those of the unstaged reads to rounding, and the default numerics never stage.
+#[test]
+fn staged_transposed_reads_agree_with_the_fused_ones() {
+    use super::stage::{STAGE_MIN_ELEMS, TEST_MIN_ELEMS};
+    use std::sync::atomic::Ordering;
+    if Algebra::current() < Algebra::On {
+        return;
+    }
+    let (staged_ctx, plain_ctx) = (open(LazyMode::Always, Numerics::algebraic()), open(LazyMode::Always, Numerics::default()));
+    if staged_ctx.is_cpu() {
+        return; // the rule only stages on a device
+    }
+    let n = 40;
+    let (ha, hb) = (values(n * 24, 1), values(n * 24, 2));
+    TEST_MIN_ELEMS.store(1, Ordering::Relaxed);
+    let run = |ctx: &Context| {
+        let (a, b) = (A::from_slice_on(ctx, &ha, [24, n]).unwrap(), A::from_slice_on(ctx, &hb, [n, 24]).unwrap());
+        b.eval().unwrap();
+        a.eval().unwrap();
+        ctx.record_decisions(true);
+        let diag = a.matmul_f32(&b).diag(0);
+        let trace = a.matmul_f32(&b).trace();
+        let sum = (&b.transpose() * 2.0f32).sum_axis(0);
+        let values = (diag.to_vec().unwrap(), trace.to_vec().unwrap(), sum.to_vec().unwrap());
+        (values, rewrites(ctx))
+    };
+    let ((staged, log), (plain, plain_log)) = (run(&staged_ctx), run(&plain_ctx));
+    TEST_MIN_ELEMS.store(STAGE_MIN_ELEMS, Ordering::Relaxed);
+    assert!(log.iter().filter(|name| *name == "stage_transposed_read").count() >= 3, "{log:?}");
+    assert!(!plain_log.iter().any(|name| name == "stage_transposed_read"), "{plain_log:?}");
+    for (s, p) in [(&staged.0, &plain.0), (&staged.1, &plain.1), (&staged.2, &plain.2)] {
+        assert_eq!(s.len(), p.len());
+        for (s, p) in s.iter().zip(p) {
+            assert!((s - p).abs() <= 1e-3 * (1.0 + p.abs()), "{s} vs {p}");
+        }
+    }
+}
