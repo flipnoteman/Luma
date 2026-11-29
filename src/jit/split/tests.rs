@@ -383,3 +383,29 @@ fn a_view_with_a_huge_hull_keeps_slots_or_is_refused_narrowly() {
         Err(error) => assert!(format!("{error}").contains("source segments per slab") || format!("{error}").contains("binding limit"), "{error}"),
     }
 }
+
+/// A thread that ends with a schedule open does not commit it from its thread-local destructor. The backend's thread-local state (here the
+/// CPU executor's, first used after the schedule was opened) is destroyed before the thread's list of open schedules, and the commit
+/// aborted the process ("cannot access a Thread Local Storage value during or after destruction"). Before 37db0e2a this test aborts.
+#[test]
+fn a_thread_that_ends_with_an_open_schedule_does_not_abort() {
+    let ctx = Context::with_options(ContextOptions::from_env().device(crate::DeviceKind::Cpu).chunk_bytes(1024).split(SplitMode::Auto)).expect("the CPU device is available");
+    let n = 5 * 256 + 3;
+    let x = Array::from_slice_on(&ctx, &vec![1.0f32; n], n).unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut y = x.clone();
+            for k in 0..300 {
+                y = (&y * 1.0009 + (k % 5) as f32 * 0.25).abs() - (&y * 0.001);
+            }
+            // Independent work that uses the backend's thread-local state, after the schedule was opened: that state is destroyed before the
+            // thread's list of open schedules.
+            let w = Array::from_slice_on(&ctx, &[1.0f32; 8], 8).unwrap();
+            assert_eq!((&w * 2.0).to_vec().unwrap(), vec![2.0f32; 8]);
+            assert!(super::open_here(&ctx).is_some(), "the schedule is still open when the thread ends");
+            drop(y);
+        });
+    });
+    let x = Array::from_slice_on(&ctx, &[1.0f32; 8], 8).unwrap();
+    assert_eq!((&x * 2.0).to_vec().unwrap(), vec![2.0f32; 8]);
+}
