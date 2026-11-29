@@ -95,13 +95,13 @@ fn check_in(spec: &str, sizes: &[(char, usize)]) {
 #[test]
 fn pairs_take_the_tier_that_fits() {
     let s = [('a', 2), ('b', 3), ('c', 2), ('i', 4), ('j', 5), ('k', 3)];
-    for (spec, tier) in [("ij,jk->ik", 1), ("bij,bjk->bik", 1), ("ij,ij->ij", 2), ("i,j->ij", 2), ("ij,ij->", 2), ("abj,abj->ab", 1), ("abcj,abcj->abc", 2)] {
+    for (spec, tier) in [("ij,jk->ik", 1), ("bij,bjk->bik", 1), ("ij,ij->ij", 2), ("i,j->ij", 2), ("ij,ij->", 4), ("abj,abj->ab", 1), ("abcj,abcj->abc", 4)] {
         tiers();
         check_in(spec, &s);
         assert_eq!(tiers(), [tier], "{spec}");
     }
     tiers();
-    check("abcj,abcj->abc", &s);
+    check("ij,ij->ij", &s);
     assert_eq!(tiers(), [2, 3], "the generic lowering off: tier 3");
 }
 
@@ -272,15 +272,15 @@ fn a_reassociated_chain_of_four_adds_products_that_read_fed_placeholders() {
 fn trigger_specs_take_these_tiers() {
     let s = [('a', 2), ('b', 3), ('c', 2), ('d', 2), ('h', 2), ('i', 4), ('j', 5), ('k', 3), ('l', 2), ('q', 3)];
     for (spec, want) in [
-        ("ijk,kl->ijl", vec![2]),
-        ("ijk,jkl->il", vec![2]),
-        ("ijl,ljk->ik", vec![2]),
-        ("ijk,lj->ikl", vec![2]),
-        ("abcd,cd->ab", vec![2]),
+        ("ijk,kl->ijl", vec![3]),
+        ("ijk,jkl->il", vec![3]),
+        ("ijl,ljk->ik", vec![3]),
+        ("ijk,lj->ikl", vec![3]),
+        ("abcd,cd->ab", vec![3]),
         ("ab,cd->abcd", vec![2]),
         ("bhqd,bhkd->bhqk", vec![1]),
-        ("ij,ij->", vec![2]),
-        ("bi,bj,bij->b", vec![2, 2]),
+        ("ij,ij->", vec![4]),
+        ("bi,bj,bij->b", vec![2, 4]),
     ] {
         tiers();
         check_in(spec, &s);

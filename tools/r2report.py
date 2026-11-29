@@ -18,7 +18,7 @@ for path in sys.argv[1:]:
         if parts[0] != "comprehension" or len(parts) < 3:
             continue
         side, ident = parts[-1], "/".join(parts[1:-1])
-        key = (r["backend"], ident, r["size"], side)
+        key = (r["backend"] + ":" + r.get("device", "")[:22], ident, r["size"], side)
         for m in ("median_ms", "gpu_ms", "first_ms"):
             if r.get(m) is not None:
                 rows[key][m].append(r[m])
@@ -39,9 +39,9 @@ for (backend, ident, size, side) in sorted(k for k in rows if k[3] == "einsum"):
     rw = te / th
     rg = ge / gh if gh and ge else float("nan")
     rf = fe / fh if fh and fe else float("nan")
-    print(f"{backend:8} {ident:22} {size:18} {th:9.3f} {te:9.3f} {rw:7.2f} {rg:7.2f} {rf:8.2f}")
+    print(f"{backend:30} {ident:22} {size:18} {th:9.3f} {te:9.3f} {rw:7.2f} {rg:7.2f} {rf:8.2f}")
     if th >= MIN_MS:
         classes[(backend, ident)].append(rw)
 print()
 for (backend, ident), v in sorted(classes.items()):
-    print(f"CLASS {backend:6} {ident:22} R(median wall over sizes >= {MIN_MS} ms) = {statistics.median(v):.2f} over {len(v)} sizes{'  > 3.0' if statistics.median(v) > 3 else ''}")
+    print(f"CLASS {backend:30} {ident:22} R(median wall over sizes >= {MIN_MS} ms) = {statistics.median(v):.2f} over {len(v)} sizes{'  > 3.0' if statistics.median(v) > 3 else ''}")
