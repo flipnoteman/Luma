@@ -732,7 +732,13 @@ impl Structured {
         if !self.is_unforced() || self.forcing.load(Ordering::Relaxed) || self.in_recording || self.thread != std::thread::current().id() {
             return None;
         }
-        run.chain.get_or_init(|| self.build_chain(ctx, run, absorbed)).clone()
+        run.chain.get_or_init(|| {
+            // A consumer that fuses read the value: the site's absorptions only cost it a product that is never forced and the chain
+            // above. It absorbs no more (and goes back to eager when nothing else attaches to it).
+            ctx.jit().sites.note_wasted(run.slot);
+            self.build_chain(ctx, run, absorbed)
+        })
+        .clone()
     }
 
     fn build_chain(self: &Arc<Self>, ctx: &Context, run: &ContractionRun, absorbed: &Absorbed) -> Option<Arc<Node>> {
