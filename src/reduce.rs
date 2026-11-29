@@ -405,9 +405,8 @@ impl Structured {
         let comp = self.comp();
         let RunState::Reduce { operand, layout, .. } = &comp.run else { return false };
         comp.meta.tag.is_whole_reduce()
-            && !layout.is_packed()
             && !self.ops().as_slice().iter().any(|op| op.is_arg())
-            && jit::split::reduces_in_blocks(ctx, operand.len(), comp.meta.ty.layout())
+            && jit::split::reduces_in_blocks(ctx, operand.len(), if layout.is_packed() { ElemLayout::plain(4) } else { comp.meta.ty.layout() })
     }
 
     /// Records this reduction as canonical blocks: into this thread's schedule where that is allowed, else run at once.
@@ -1285,7 +1284,6 @@ fn reduce_into<T: GpuType>(
 ) -> Result<luma_core::Buffer> {
     let count = ops.as_slice().len() as u64;
     if emit.ctx().split_mode() != jit::split::SplitMode::Off
-        && !bits
         && !ops.as_slice().iter().any(|op| op.is_arg())
         && jit::split::reduces_in_blocks(emit.ctx(), array.len(), T::LAYOUT)
     {
