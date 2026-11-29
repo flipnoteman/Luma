@@ -746,6 +746,12 @@ fn gemm(emit: &mut Emit<'_>, view: &ContractionView<'_>, params: &ContractionPar
     done(launch(emit, sides, plan, params.geom, Some(layouts), tri, None)?)
 }
 
+/// A launch through `emit` only while the execution is sampled: the plain path stays one `Context::launch`.
+#[inline(always)]
+fn timed_launch(emit: &mut Emit<'_>, ctx: &Context, core: &crate::kernel::KernelCore, groups: [u32; 3], size: [u32; 3], args: &[RawArg<'_>]) -> crate::error::Result<()> {
+    if emit.is_sampled() { emit.launch(core, groups, size, args) } else { ctx.launch(core, groups, size, args) }
+}
+
 /// [`gemm`] of a product with an epilogue over a split `K` (W3-U4 B3), off the path of the plain product: the plain partial products
 /// and the kernel that sums them with the epilogue. `Err` gives the sides back: run as one product.
 #[cold]
@@ -1215,7 +1221,7 @@ fn launch(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Geometr
             // Both operands evaluated: nothing to fuse, the kernel reads their buffers (what `jit::matmul` does for such sides).
             [MatmulSide::Ready(a, a_bytes), MatmulSide::Ready(b, b_bytes)] => {
                 let core = ctx.builtin(Builtin::matmul(plan.tile, plan.aligned, plan.split, kernel.tri), "f32")?;
-                emit.launch(&core, plan.groups, [n32, m32, 1], &[out, RawArg::read(a.buffer(), a_bytes), RawArg::read(b.buffer(), b_bytes), RawArg::Uniform(bytemuck::cast_slice(words))])?;
+                timed_launch(emit, ctx, &core, plan.groups, [n32, m32, 1], &[out, RawArg::read(a.buffer(), a_bytes), RawArg::read(b.buffer(), b_bytes), RawArg::Uniform(bytemuck::cast_slice(words))])?;
             }
             sides => jit::matmul(ctx, sides, kernel, words, plan.groups, out)?,
         }
@@ -1227,7 +1233,7 @@ fn launch(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Geometr
             None => {
                 let sum = ctx.builtin(Builtin::MatmulSum, "f32")?;
                 let slices = [plan.slices];
-                emit.launch(&sum, sum_groups, [m32 * n32, 1, 1], &[RawArg::write(out_pin.buffer(), out_bytes), RawArg::read(partial, target_bytes), RawArg::Uniform(bytemuck::bytes_of(&slices))])?;
+                timed_launch(emit, ctx, &sum, sum_groups, [m32 * n32, 1, 1], &[RawArg::write(out_pin.buffer(), out_bytes), RawArg::read(partial, target_bytes), RawArg::Uniform(bytemuck::bytes_of(&slices))])?;
             }
         }
     }
