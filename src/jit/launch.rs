@@ -1607,6 +1607,11 @@ pub(super) fn launch_store_slab<O: AsSeg, I: AsSeg>(
         debug_assert!(false, "a plain kernel with shifts or views ran over a piece of its array: {slab:?}");
         return Err(LumaError::Gpu("a kernel with shifts or views was planned for one piece and ran over several".into()));
     }
+    // The vector variant binds `vec4`s: a slab must start and end on a whole group of 4 elements (offsets that are multiples of
+    // `storage_offset_align`, at least 16 bytes, which `vector_plan` demands). An error, never a wrong value.
+    if key.vec > 1 && (!slab.a.is_multiple_of(4) || !slab.n.is_multiple_of(4)) {
+        return Err(LumaError::Gpu(format!("a vector kernel was planned for whole arrays and ran over the slab {slab:?}")));
+    }
     let mut args = store_args_slab(key, outputs, inputs, scalars, shifted, slab)?;
     let groups = args.n.div_ceil(core.workgroup[0] * key.per_invocation());
     ctx.launch(core, fold_workgroups(ctx, groups)?, [args.n, 1, 1], &args.raw())?;

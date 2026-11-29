@@ -71,27 +71,27 @@ fn vector_plan(ctx: &Context, key: &FusedKey, single_buffers: bool, len: usize) 
         return None;
     }
     let units = f64::from(tuning.compute_units.max(1));
-    // Each copy of the body keeps its values live: `4 * coarsen * live` stays within `max_live`.
-    let features = Features::of(key, &ctx.cost_model());
-    if 4 * features.live.max(1) > tuning.max_live {
-        return None;
-    }
     let waves = len as f64 / (units * RESIDENT_PER_UNIT);
-    let wanted = match tuning.coarsen {
-        Coarsen::Auto => pick(&features, waves.max(MIN_WAVES), tuning.max_live / 4),
-        Coarsen::Fixed(n) => n.clamp(1, MAX_COARSEN),
-        Coarsen::Off => 1,
-    };
-    match tuning.vector {
-        VectorMode::Force => Some(wanted),
-        _ if waves >= VECTOR_WAVES => Some(wanted),
-        _ => None,
+    if tuning.vector == VectorMode::Force {
+        let count = match tuning.coarsen {
+            Coarsen::Fixed(n) => n.clamp(1, MAX_COARSEN),
+            _ => 1,
+        };
+        return (4 * peak_live(key) * usize::from(count) <= tuning.max_live.max(4 * peak_live(key))).then_some(count);
     }
+    // Auto: the launches whose scalar kernel is latency bound rather than bandwidth bound (see `VECTOR_WAVES`), one group per invocation.
+    let (lo, hi) = vector_window();
+    (waves >= lo && waves < hi && 4 * peak_live(key) <= tuning.max_live).then_some(1)
+}
+
+fn vector_window() -> (f64, f64) {
+    let read = |name: &str, default: f64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
+    (read("W4_VMIN", VECTOR_WAVES.0), read("W4_VMAX", VECTOR_WAVES.1))
 }
 
 /// Fewest waves of invocations (of the scalar kernel) a launch has for the vector variant: with less, the longer invocation does not
 /// hide its prologue.
-const VECTOR_WAVES: f64 = 16.0;
+const VECTOR_WAVES: (f64, f64) = (8.0, BANDWIDTH_WAVES);
 
 fn plan_scalar(ctx: &Context, key: &FusedKey, len: usize) -> u8 {
     let tuning = ctx.tuning();
@@ -545,5 +545,37 @@ mod tests {
             let x = Array::<f64>::from_slice_on(ctx, &xs, n).unwrap();
             vec![(&x * 0.999 + 0.01).to_vec().unwrap().into_iter().map(f64::to_bits).collect()]
         });
+    }
+
+    #[test]
+    fn vector_respects_offsets() {
+        // Inputs that were evaluated from windows of another array (a copy bound at its own start) and results of earlier vector launches.
+        for n in [8usize, 1000, 4096] {
+            same_bits_vector(true, |ctx| {
+                let big = Array::from_slice_on(ctx, &values(n + 12, 31, -1.0, 1.0), n + 12).unwrap();
+                let window = big.slice(0, 4..n + 4).copy();
+                window.eval().unwrap();
+                let other = (&window * 2.0).copy();
+                other.eval().unwrap();
+                vec![f32_bits(&(&window + &other * 0.5))]
+            });
+        }
+    }
+
+    #[test]
+    fn vector_groups_count_matches_launch() {
+        let wg = 256usize;
+        for count in [1u8, 2, 4] {
+            let per = wg * 4 * usize::from(count);
+            for n in [per - 4, per, per + 4, 2 * per - 4, 2 * per, 2 * per + 4, 5 * per + 8] {
+                let ctx = vector_context(VectorMode::Force, Coarsen::Fixed(count));
+                let off = vector_context(VectorMode::Off, Coarsen::Off);
+                let make = |c: &Context| {
+                    let x = Array::from_slice_on(c, &values(n, 5, -1.0, 1.0), n).unwrap();
+                    f32_bits(&(&x * 3.0 - 1.0))
+                };
+                assert_eq!(make(&ctx), make(&off), "n {n}, {count} groups");
+            }
+        }
     }
 }
