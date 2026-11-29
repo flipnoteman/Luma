@@ -274,7 +274,7 @@ impl Structured {
     pub(super) fn record_contraction(&self, ctx: &Context, run: &ContractionRun) -> Result<Arc<Storage>, Arc<LumaError>> {
         // The rewrite engine plans the value first (one load and a branch while no rule of tier 2 is allowed): a chain of products in
         // another order, a reduction of a product that is never formed. The operands are taken once the plan ran.
-        if ctx.jit().rules.t2_active
+        if (ctx.jit().rules.t2_active || ctx.jit().explaining())
             && matches!(run.kind, ContractionKind::Matmul { .. })
             && lock(&run.operands).is_some()
             && let Some(planned) = {

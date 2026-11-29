@@ -127,6 +127,9 @@ struct Inner {
     max_workgroups_per_dimension: u32,
     /// Whether the device was opened with timestamp queries (see [`Context::profile`]).
     timestamps: bool,
+    /// Tests: `explain` runs as on a device without timestamp queries.
+    #[cfg(test)]
+    hide_timestamps: std::sync::atomic::AtomicBool,
     /// The device. Must stay the last field: fields drop in declaration order, and the backend
     /// hands its device to the next context, which must only happen once everything of this one
     /// (buffer pools, kernels) is gone.
@@ -923,6 +926,8 @@ impl Context {
                 max_uniform_bytes: limits.max_uniform_bytes,
                 max_workgroups_per_dimension: workgroup_limit(limits.max_workgroups_per_dim),
                 timestamps: info.features.contains(Features::TIMESTAMP_QUERY),
+                #[cfg(test)]
+                hide_timestamps: std::sync::atomic::AtomicBool::new(false),
                 zero_copy: info.zero_copy,
                 tuning,
                 cost: OnceLock::new(),
@@ -1560,6 +1565,21 @@ impl Context {
 
     // -- Profiling --
 
+    /// Tests: whether `explain` should behave as on a device without timestamp queries.
+    #[inline]
+    pub(crate) fn timestamps_hidden(&self) -> bool {
+        #[cfg(test)]
+        return self.inner.hide_timestamps.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        false
+    }
+
+    /// Makes `explain` run as on a device without timestamp queries (tests).
+    #[cfg(test)]
+    pub(crate) fn hide_timestamps(&self, hide: bool) {
+        self.inner.hide_timestamps.store(hide, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Whether the GPU supports the timestamp queries [`Context::profile`] needs.
     pub fn profiling_supported(&self) -> bool {
         self.inner.timestamps
@@ -1571,6 +1591,9 @@ impl Context {
     /// Fails with [`LumaError::Profiling`] if the device has no timestamp queries (see
     /// [`Context::profiling_supported`]).
     pub fn enable_profiling(&self) -> Result<()> {
+        if self.jit().explaining() {
+            return Err(LumaError::Profiling("profiling cannot run inside explain".into()));
+        }
         if !self.inner.timestamps {
             return Err(LumaError::Profiling(
                 "the GPU does not support timestamp queries (feature TIMESTAMP_QUERY)".into(),

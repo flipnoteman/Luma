@@ -1011,6 +1011,9 @@ fn execute_ranked<const NOTE: bool>(entries: &'static [Strategy], ctx: &Context,
                 continue;
             }
             let mut begun = telemetry.begin(ctx, subject, id, strategy.needs.contains(Caps::HOST_PATH));
+            if ctx.jit().recording_decisions() {
+                drop(crate::jit::take_hints());
+            }
             let result = lower(subject, &params, &mut begun.emit);
             telemetry.finish(ctx, begun, matches!(result, Ok(Lowered::Done(_))));
             match result? {
@@ -1053,6 +1056,12 @@ fn execute_ranked<const NOTE: bool>(entries: &'static [Strategy], ctx: &Context,
 fn record(ctx: &Context, subject: &Subject<'_>, entries: &[Strategy], selection: &Selection, ran: StrategyId, params: &Params, declined: &[Option<StrategyId>]) {
     let (op, location) = subject.site();
     let ran_name = entries.iter().find(|strategy| strategy.id == ran).map_or("?", |strategy| strategy.name);
+    let chosen_estimate = entries.iter().find(|strategy| strategy.id == ran).and_then(|strategy| {
+        let cost = strategy.cost?;
+        let estimate = cost(subject, params, ctx, &Residencies::DEVICE);
+        Some((estimate.ns, if estimate.measured { luma_core::EstSource::Telemetry } else { luma_core::EstSource::Strategy }))
+    });
+    let claimed = ctx.jit().claim_launches(op, location, chosen_estimate);
     let mut decision = Decision::new(op, location, subject.decision_site(), params.label_of(ran_name, subject, ctx));
     let res = &Residencies::DEVICE;
     for (at, strategy) in entries.iter().enumerate() {
@@ -1069,6 +1078,28 @@ fn record(ctx: &Context, subject: &Subject<'_>, entries: &[Strategy], selection:
             Verdict::Rejected("lower priority")
         };
         decision = decision.candidate(strategy.name, verdict);
+    }
+    if let Some((ns, source)) = chosen_estimate {
+        decision = decision.estimate_from(ns, source);
+    }
+    decision.hints = crate::jit::take_hints();
+    decision.launches = claimed;
+    if let Some((chosen_ns, _)) = chosen_estimate {
+        // The best strategy the numerics policy excluded, if it would have been faster.
+        let best = entries
+            .iter()
+            .enumerate()
+            .filter(|&(at, strategy)| selection.skipped[at] == Skip::Numerics && ctx.caps().contains(strategy.needs))
+            .filter_map(|(_, strategy)| {
+                let cost = strategy.cost?;
+                let found = (strategy.fits)(subject, ctx, res)?;
+                Some((strategy.name, cost(subject, &found, ctx, res).ns))
+            })
+            .filter(|&(_, ns)| ns.is_finite() && ns > 0.0 && ns < chosen_ns)
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((option, ns)) = best {
+            decision.hints.push(luma_core::Hint::PolicyBlocked { option, factor: chosen_ns / ns });
+        }
     }
     ctx.jit().note_decision(decision);
 }

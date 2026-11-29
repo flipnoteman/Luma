@@ -105,6 +105,8 @@ mod guide {
     pub mod custom_kernels {}
     #[doc = include_str!("../guide/src/performance.md")]
     pub mod performance {}
+    #[doc = include_str!("../guide/src/explain.md")]
+    pub mod explain {}
     #[doc = include_str!("../guide/src/examples.md")]
     pub mod examples {}
     #[doc = include_str!("../guide/src/images.md")]
@@ -151,6 +153,7 @@ mod erased;
 pub mod ext;
 pub use ext::{elementwise_fn, ElemFnType, ElementwiseFn};
 mod error;
+mod explain;
 mod fields;
 mod fields_macro;
 #[cfg(test)]
@@ -216,13 +219,14 @@ mod vision;
 pub use accum::{AccumCore, AccumInput, Accumulator, AccumulatorBuilder, CoMoments, CoMomentsBuilder, Covariance, Fold, Histogram, Histogram2d, NanPolicy, TopK, Wide};
 pub use array::Array;
 pub use context::{default_context, flush, Context, ContextOptions, DeviceSummary};
+pub use explain::{Bound, CutExplain, ChoiceExplain, Explain, KernelExplain, Rejected, ResidencyExplain, Suggestion, SuggestionKind};
 pub use gpu::pager::{MemoryStats, PagingStats};
 #[doc(hidden)]
 pub use jit::split::{SplitMode, StreamStats};
 pub use jit::structured::explore::{Explore, TuneCache, TuneReport};
 pub use numerics::{Numerics, Reduced};
 #[allow(deprecated)]
-pub use luma_core::{BackendKind, BindingInfo, BindingKind, CostModel, Decision, DecisionSite, DeviceKind, MemoryModel, TransferModel, Features, FusionSplit, KernelTiming, Profile, SplitReason, TuningProfile, Verdict};
+pub use luma_core::{BackendKind, BindingInfo, BindingKind, CostModel, Decision, DecisionSite, EstSource, Hint, LaunchTiming, RuleClass, LaunchWork, DeviceKind, MemoryModel, TransferModel, Features, FusionSplit, KernelTiming, Profile, SplitReason, TuningProfile, Verdict};
 pub use luma_core::hal::HostBytes;
 pub use error::{LumaError, Result};
 pub use fields::Fields;
