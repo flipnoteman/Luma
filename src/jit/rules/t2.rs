@@ -121,10 +121,24 @@ pub(crate) struct RulesState {
     /// Whether the scalar factors of a product's operands may move out of it (rule 12, `Reassociating`): the eager path's pre-filter
     /// reads this one flag, so a context that does not reassociate pays a load and a branch.
     pub(crate) scale_active: bool,
+    /// `t2_active`, or true while `Context::explain` runs (so that the normaliser also looks, for the hints of `explain`, at a
+    /// context whose numerics allow no rule): what the force paths test, one load, as they did for `t2_active`.
+    t2_now: std::sync::atomic::AtomicBool,
     pub(crate) memo: Memo,
 }
 
 impl RulesState {
+    /// Whether a force should plan its value with the normaliser (see [`RulesState::t2_now`]).
+    #[inline(always)]
+    pub(crate) fn plans_now(&self) -> bool {
+        self.t2_now.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Starts or ends an `explain`.
+    pub(crate) fn set_explaining(&self, on: bool) {
+        self.t2_now.store(on || self.t2_active, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub(crate) fn new(numerics: &Numerics) -> RulesState {
         RulesState::with(numerics, Algebra::current(), super::T1_RULES, T2_RULES)
     }
@@ -135,6 +149,7 @@ impl RulesState {
             t1_active: mode >= Algebra::T1 && t1.iter().any(|rule| rule.info.allowed(numerics)),
             t2_active: mode >= Algebra::On && t2.iter().any(|rule| rule.info.allowed(numerics)),
             scale_active: mode >= Algebra::T1 && numerics.reassociate,
+            t2_now: std::sync::atomic::AtomicBool::new(mode >= Algebra::On && t2.iter().any(|rule| rule.info.allowed(numerics))),
             memo: Mutex::new(FxMap::default()),
         }
     }
