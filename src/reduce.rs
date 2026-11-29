@@ -750,7 +750,7 @@ impl<T: ScalarType> Array<T> {
                 Family::Comprehension(Comp {
                     form: Mutex::new(None),
                     meta: Meta { ty, len, tag, geom: None, launch: Launch::Now },
-                    run: RunState::Reduce { operand: reader, wgsl, elem, layout: T::LAYOUT, buffer, epi: None, solo: AtomicBool::new(false), pack: OnceLock::new() },
+                    run: RunState::Reduce { operand: reader, wgsl, elem, layout: T::LAYOUT, buffer, epi: None, solo: AtomicBool::new(false), shared: AtomicBool::new(false), pack: OnceLock::new() },
                 }),
                 ctx.recording_here(),
                 name,
@@ -801,7 +801,7 @@ impl<T: ScalarType> Array<T> {
                 let comp = Comp {
                     form: Mutex::new(None),
                     meta: Meta { ty: ElemTy::F32, len: reader.len(), tag: OpTag::ReduceAxis(ops), geom: Some(geom), launch: Launch::Now },
-                    run: RunState::Reduce { operand: Arc::clone(&reader), wgsl: "f32", elem: 4, layout: T::LAYOUT, buffer: false, epi: None, solo: AtomicBool::new(false), pack: OnceLock::new() },
+                    run: RunState::Reduce { operand: Arc::clone(&reader), wgsl: "f32", elem: 4, layout: T::LAYOUT, buffer: false, epi: None, solo: AtomicBool::new(false), shared: AtomicBool::new(false), pack: OnceLock::new() },
                 };
                 let reduced = Arc::new(Structured::new(Family::Comprehension(comp), false, name, location));
                 ctx.jit().register_reduction(&reduced);
@@ -851,7 +851,7 @@ impl<T: ScalarType> Array<T> {
         let derived = Comp {
             form: Mutex::new(None),
             meta: Meta { ty: comp.meta.ty, len: comp.meta.len, tag: comp.meta.tag.clone(), geom: None, launch: Launch::Now },
-            run: RunState::Reduce { operand: Arc::clone(node), wgsl, elem: *elem, layout: *layout, buffer: *buffer, epi: Some(Arc::new(program)), solo: AtomicBool::new(false), pack: OnceLock::new() },
+            run: RunState::Reduce { operand: Arc::clone(node), wgsl, elem: *elem, layout: *layout, buffer: *buffer, epi: Some(Arc::new(program)), solo: AtomicBool::new(false), shared: AtomicBool::new(false), pack: OnceLock::new() },
         };
         let derived = Arc::new(Structured::new(Family::Comprehension(derived), self.context().recording_here(), reduced.name, reduced.location));
         self.context().jit().register_reduction(&derived);
@@ -869,6 +869,18 @@ pub(crate) enum AxisRhs<'a, T: GpuType> {
     Array(&'a Array<T>),
 }
 
+impl<T: GpuType> Array<T> {
+    /// Says that this array, if it is a reduction that waits, is read more than once: no epilogue is absorbed into it (a derived
+    /// reduction would run over the operand again while this one is still needed).
+    pub(crate) fn mark_shared(&self) {
+        if let Some(reduced) = self.structured()
+            && let RunState::Reduce { shared, .. } = &reduced.comp().run
+        {
+            shared.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
 impl<T: ScalarType> Array<T> {
     /// `self op rhs` where `self` is an axis reduction that has not been recorded (and `acc_left` says it is the left operand), as an
     /// array of `O`: a derived reduction whose last pass applies the operation as it stores each line's value (W3-U4 D1, the
@@ -879,8 +891,9 @@ impl<T: ScalarType> Array<T> {
     pub(crate) fn absorb_axis<O: ScalarType>(&self, reduced: &Arc<Structured>, kind: OpKind, acc_left: bool, rhs: AxisRhs<'_, T>) -> Option<Array<O>> {
         let ctx = self.context();
         let comp = reduced.comp();
-        let RunState::Reduce { operand, wgsl, elem, layout, buffer, epi, .. } = &comp.run else { return None };
+        let RunState::Reduce { operand, wgsl, elem, layout, buffer, epi, shared, .. } = &comp.run else { return None };
         if *wgsl != "f32"
+            || shared.load(std::sync::atomic::Ordering::Relaxed)
             || comp.meta.ty != ElemTy::F32
             || !reduced.is_unforced()
             || reduced.failure().is_some()
@@ -966,7 +979,7 @@ impl<T: ScalarType> Array<T> {
                 layout: *layout,
                 buffer: *buffer,
                 epi: Some(Arc::new(program)),
-                solo: AtomicBool::new(false),
+                solo: AtomicBool::new(false), shared: AtomicBool::new(false),
                 pack: OnceLock::new(),
             },
         };

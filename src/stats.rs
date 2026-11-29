@@ -201,6 +201,8 @@ macro_rules! float_stats {
                     None => {
                         let n = self.count_over(axis) as $t;
                         let (s1, s2) = shifted.two_moments(axis);
+                        // The sum is read by the mean and by the variance: a division absorbed into it would be a second reduction.
+                        s1.mark_shared();
                         let mean = &shift + &(&s1 / n);
                         let var = &(&s2 - &(&(&s1 * &s1) / n)) / (n - ddof);
                         (mean, clamp_at_zero!(var))
