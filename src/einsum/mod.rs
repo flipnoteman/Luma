@@ -5,10 +5,13 @@
 //! (or in the order [`path`] finds under `numerics.reassociate`). One pair takes the first of three lowerings that applies:
 //!
 //! 1. `matmul` / `matmul_batched`, for one contracted label, at most one `M` and one `N` label and at most two batch labels;
-//! 2. the generic lowering of a comprehension with an `Origin::Api(Einsum)` form, for any other pair (Hadamard and outer products,
-//!    several free or contracted labels, three or more batch labels) that the generic strategies can run;
+//! 2. the generic lowering of a comprehension with an `Origin::Api(Einsum)` form, for a pair with no contracted label (Hadamard
+//!    and outer products) that the generic strategies can run;
 //! 3. copy-then-matmul: the labels of each group merged into one axis (a reshape, which evaluates what is not a view), one
-//!    `matmul_batched`, and a reshape back. It always exists, so no valid spec is refused.
+//!    `matmul_batched`, and a reshape back. It always exists, so no valid spec is refused. Every other contraction takes it (several
+//!    free, contracted or batch labels), at the speed of `matmul` plus the copy a non-adjacent merge needs;
+//! 4. product and sum: a contraction whose operands carry the same labels (a dot, a batched dot) is the fused product of the two
+//!    views and one `sum_axis` per contracted label.
 //!
 //! The sum of one pair runs over its contracted labels in the order of the spec string, the first label the slowest axis of the
 //! flattened `K`: that is the exactness contract (07 §4). The operands of a pair are first reduced: a label that is in no other
@@ -249,9 +252,20 @@ fn pair(labels: &Labels, a: Term, b: Term, keep: u64, want: Option<Slots>, locat
         let slots = want.unwrap_or(result.slots);
         return Ok(result.arranged(&slots, location));
     }
-    if let Some(result) = generic_pair(labels, &a, &b, &k, keep, want)? {
-        note_tier(2);
-        return Ok(result);
+    // A contraction with a free label on a side is a matrix product after merging the labels of each group: the copy-then-matmul
+    // tier runs it at the speed of `matmul` (measured 3-8x faster than the generic lowering on the same pair, W4-R2). A pair with
+    // no free label at all is a product and a sum (the generic lowering reduces such a form in one workgroup).
+    if !k.is_empty() && m.is_empty() && n.is_empty() {
+        note_tier(4);
+        let result = product_sum(&a, &b, &k, &batch, location);
+        let slots = want.unwrap_or(result.slots);
+        return Ok(result.arranged(&slots, location));
+    }
+    if k.is_empty() {
+        if let Some(result) = generic_pair(labels, &a, &b, &k, keep, want)? {
+            note_tier(2);
+            return Ok(result);
+        }
     }
     note_tier(3);
     let result = copy_then_matmul(labels, &a, &b, &k, &m, &n, &batch, location);
@@ -312,6 +326,21 @@ fn generic_pair(labels: &Labels, a: &Term, b: &Term, k: &[u8], keep: u64, want: 
         return Ok(None);
     }
     Ok(Some(Term { slots: pack(&result), array: lower::build(a.array.context(), &form) }))
+}
+
+/// Tier 4: the pair has the same labels on both sides (the contracted ones `k` and the `batch` ones): the product of the two views
+/// summed over the axes of `k`, as one fused program and a reduction. The result has the labels of `batch`.
+#[track_caller]
+fn product_sum(a: &Term, b: &Term, k: &[u8], batch: &[u8], location: &'static Location<'static>) -> Term {
+    let want = pack(&[k, batch].concat());
+    let product = &a.permuted(&want, location) * &b.permuted(&want, location);
+    let mut sums = product;
+    for axis in 0..k.len() {
+        sums = sums.sum_axis(axis);
+    }
+    let slots = pack(batch);
+    let dims = [slots[0].map_or(1, |_| sums.shape().dims()[k.len()]), slots[1].map_or(1, |_| sums.shape().dims()[k.len() + 1]), slots[2].map_or(1, |_| sums.shape().dims()[k.len() + 2]), 1];
+    Term { slots, array: sums.reshape(dims) }
 }
 
 /// Tier 1: the pair is one `matmul` or `matmul_batched` of views.
