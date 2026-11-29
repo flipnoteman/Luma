@@ -327,6 +327,12 @@ impl Context {
         Ok(self.hal().transfer_in(stage, dst, 0, bytes, after)?)
     }
 
+    /// [`luma_core::hal::Backend::transfer_in_owned`]: the stage is given up (it may be empty afterwards).
+    pub(crate) fn transfer_in_owned(&self, stage: &mut luma_core::hal::Stage, dst: &Buffer, bytes: u64, after: &[luma_core::hal::Ticket]) -> Result<luma_core::hal::Ticket> {
+        self.abort_recording_for("transfer")?;
+        Ok(self.hal().transfer_in_owned(stage, dst, 0, bytes, after)?)
+    }
+
     /// [`luma_core::hal::Backend::transfer_out`].
     pub(crate) fn transfer_out(&self, src: &Buffer, stage: &mut luma_core::hal::Stage, bytes: u64, after: &[luma_core::hal::Ticket]) -> Result<luma_core::hal::Ticket> {
         self.abort_recording_for("transfer")?;

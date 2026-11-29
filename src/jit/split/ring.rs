@@ -236,8 +236,8 @@ pub(super) fn run_slabs<'t>(ctx: &Context, open: &Open, stage: &Stage, choice: &
                     StreamRead::Moved => return Err(LumaError::Gpu("a streamed input segment moved while its stage ran".into())),
                     StreamRead::Copied => ctx.transfer_in(&ring.hosts[slot_q], &ring.bufs[slot_q], bytes, &after)?,
                     // The read of a file segment landed in a stage of the stage cache: upload from it, no copy into the ring's host memory.
-                    StreamRead::Staged(stage) => {
-                        let ticket = ctx.transfer_in(&stage, &ring.bufs[slot_q], bytes, &after)?;
+                    StreamRead::Staged(mut stage) => {
+                        let ticket = ctx.transfer_in_owned(&mut stage, &ring.bufs[slot_q], bytes, &after)?;
                         segment.ring_put(stage, ticket.clone());
                         ticket
                     }

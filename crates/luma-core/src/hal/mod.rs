@@ -1641,6 +1641,12 @@ pub trait Backend: fmt::Debug + Send + Sync + 'static {
         self.flush_batch()?;
         Ok(Ticket::flushed())
     }
+    /// [`Backend::transfer_in`] of a stage the caller gives up: a backend may keep the stage's memory (wgpu copies out of its mapped
+    /// upload buffer on the device and leaves the stage empty), so the stage must not be used for another transfer afterwards. The
+    /// default is `transfer_in`.
+    fn transfer_in_owned(&self, stage: &mut Stage, dst: &Buffer, dst_offset: u64, bytes: u64, after: &[Ticket]) -> Result<Ticket, BackendError> {
+        self.transfer_in(stage, dst, dst_offset, bytes, after)
+    }
     /// Copies `bytes` bytes of `src` from `src_offset` into the start of `stage` once every
     /// ticket of `after` has completed. The default reads back synchronously, so the ticket is
     /// done on return.
