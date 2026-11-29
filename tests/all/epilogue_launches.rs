@@ -46,3 +46,55 @@ fn a_consumer_of_an_f32_product_keeps_its_fusion_into_the_next_kernel() {
         assert_eq!(plain.1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), forced.1.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
     }
 }
+
+/// A product with an absorbed scale that a reduction fuses and that is also read directly runs once (W4): the launches and the bits
+/// are those of the product forced first, never more (a second product for the chain would add a launch of the whole GEMM).
+#[test]
+fn a_product_read_by_a_fusing_consumer_and_directly_is_computed_once() {
+    let ctx = Context::with_options(ContextOptions::default().numerics(Numerics::strict())).unwrap();
+    let (m, k, n) = (256usize, 256usize, 256usize);
+    let x = Array::from_slice_on(&ctx, &ints(k * m, 4), [k, m]).unwrap();
+    let w = Array::from_slice_on(&ctx, &ints(n * k, 5), [n, k]).unwrap();
+    for array in [&x, &w] {
+        array.eval().unwrap();
+    }
+    ctx.sync().unwrap();
+    let both = |first: bool| -> Option<(u32, Vec<u32>)> {
+        if !ctx.profiling_supported() {
+            return None;
+        }
+        let (bits, profile) = ctx
+            .profile(|| {
+                let z = &x.matmul(&w) * 0.5;
+                let (direct, sums) = if first { (z.to_vec().unwrap(), z.sum_axis(0).to_vec().unwrap()) } else { (Vec::new(), z.sum_axis(0).to_vec().unwrap()) };
+                let direct = if first { direct } else { z.to_vec().unwrap() };
+                ctx.sync().unwrap();
+                direct.iter().chain(&sums).map(|v| v.to_bits()).collect::<Vec<u32>>()
+            })
+            .unwrap();
+        Some((profile.launches(), bits))
+    };
+    let reference = || -> Option<(u32, Vec<u32>)> {
+        if !ctx.profiling_supported() {
+            return None;
+        }
+        let (bits, profile) = ctx
+            .profile(|| {
+                let p = x.matmul(&w);
+                p.eval().unwrap();
+                let z = &p * 0.5;
+                let direct = z.to_vec().unwrap();
+                let sums = z.sum_axis(0).to_vec().unwrap();
+                ctx.sync().unwrap();
+                direct.iter().chain(&sums).map(|v| v.to_bits()).collect::<Vec<u32>>()
+            })
+            .unwrap();
+        Some((profile.launches(), bits))
+    };
+    if let (Some(reference), Some(direct_first), Some(consumer_first)) = (reference(), both(true), both(false)) {
+        assert_eq!(direct_first.1, reference.1);
+        assert_eq!(consumer_first.1, reference.1);
+        assert!(direct_first.0 <= reference.0, "forced directly first: {} launches against {}", direct_first.0, reference.0);
+        assert!(consumer_first.0 <= reference.0, "read by a reduction first: {} launches against {}", consumer_first.0, reference.0);
+    }
+}
