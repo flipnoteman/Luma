@@ -134,7 +134,7 @@ fn a_matmul_in_a_recording_runs_the_tile_family_the_eager_step_does() {
     ctx.record_decisions(true);
     let (loss, _) = mlp_step(&x, &w, &b);
     loss.eval().unwrap();
-    let eager: Vec<String> = ctx.take_decisions().into_iter().filter(|d| d.op == "matmul").map(|d| d.chosen.into_owned()).collect();
+    let eager: Vec<String> = ctx.take_decisions().into_iter().filter(|d| d.op == "matmul" && d.site != DecisionSite::Launch).map(|d| d.chosen.into_owned()).collect();
     ctx.record_decisions(false);
     assert_eq!(eager.len(), 1, "{eager:?}");
     if eager[0] == "host" {
@@ -876,7 +876,8 @@ fn a_trace_makes_the_decisions_of_the_eager_run() {
         ctx.record_decisions(true);
         run();
         ctx.sync().unwrap();
-        let mut decisions: Vec<String> = ctx.take_decisions().iter().map(|d| format!("{:?} {} {}", d.site, d.op, d.chosen)).collect();
+        // A replayed launch makes no `Launch` note: the planner's decisions are what a trace repeats.
+        let mut decisions: Vec<String> = ctx.take_decisions().iter().filter(|d| d.site != DecisionSite::Launch).map(|d| format!("{:?} {} {}", d.site, d.op, d.chosen)).collect();
         ctx.record_decisions(false);
         decisions.sort();
         decisions
