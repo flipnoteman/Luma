@@ -38,13 +38,15 @@ fn flit(s: ScalarTy, v: f64) -> Op {
 }
 
 fn from_half(fb: &mut Fb, a: &Op) -> Op {
-    fb.declare("declare float @llvm.convert.from.fp16.f32(i16)");
-    fb.def(&format!("call float @llvm.convert.from.fp16.f32(i16 {a})"))
+    // `fpext`, not the `llvm.convert` intrinsic: the optimizer may speculate it, so the NaN `select` around a
+    // conversion stays a `selp` and not a branch (a 64M-element f16 sum took 27% longer with the branch).
+    let h = fb.def(&format!("bitcast i16 {a} to half"));
+    fb.def(&format!("fpext half {h} to float"))
 }
 
 fn to_half(fb: &mut Fb, a: &Op) -> Op {
-    fb.declare("declare i16 @llvm.convert.to.fp16.f32(float)");
-    fb.def(&format!("call i16 @llvm.convert.to.fp16.f32(float {a})"))
+    let h = fb.def(&format!("fptrunc float {a} to half"));
+    fb.def(&format!("bitcast half {h} to i16"))
 }
 
 /// libdevice name: `__nv_{base}f` for F32, `__nv_{base}` for F64.
