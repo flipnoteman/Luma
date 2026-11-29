@@ -318,6 +318,9 @@ pub(crate) struct Explorer {
     spent_ns: AtomicU64,
     /// Added to every revision (tests: what a changed source does).
     salt: AtomicU64,
+    /// Tests: the tuning file is neither read nor written.
+    #[cfg(test)]
+    offline: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -341,6 +344,8 @@ impl Default for Explorer {
             watching: AtomicU32::new(0),
             spent_ns: AtomicU64::new(0),
             salt: AtomicU64::new(0),
+            #[cfg(test)]
+            offline: AtomicBool::new(false),
             state: Mutex::new(State::default()),
         }
     }
@@ -401,6 +406,10 @@ impl Explorer {
             return;
         }
         if self.loaded.fetch_or(bit, Ordering::AcqRel) & bit != 0 {
+            return;
+        }
+        #[cfg(test)]
+        if self.offline.load(Ordering::Relaxed) {
             return;
         }
         self.apply_records(ctx, family, ctx.disk_cache().load_tuning());
@@ -482,6 +491,10 @@ impl Explorer {
                 other_ns: 0.0,
                 ok: 1,
             });
+        }
+        #[cfg(test)]
+        if self.offline.load(Ordering::Relaxed) {
+            return;
         }
         if !records.is_empty() {
             ctx.disk_cache().store_tuning(&records);
@@ -1176,6 +1189,7 @@ mod tests {
     #[test]
     fn tune_reports_and_restores_the_options() {
         let ctx = cpu(Explore::new(0, false));
+        ctx.jit().explorer.offline.store(true, Ordering::Relaxed);
         measured(&ctx, StrategyId(FamilyTag::Reduce, 0), 50_000.0);
         let (sum, report) = ctx.tune(|| (0..3).map(|_| run(&ctx, &RIGHT).len()).sum::<usize>()).unwrap();
         assert_eq!(sum, 3 * N);
@@ -1183,6 +1197,7 @@ mod tests {
         assert_eq!(ctx.jit().explorer.every(), 0, "the options are back");
         assert_eq!(ctx.jit().explorer.mode(), TuneCache::Off);
         let ctx = cpu(Explore::new(0, false));
+        ctx.jit().explorer.offline.store(true, Ordering::Relaxed);
         measured(&ctx, StrategyId(FamilyTag::Reduce, 0), 50_000.0);
         let (_, wrong) = ctx.tune(|| run(&ctx, &WRONG)).unwrap();
         assert_eq!(wrong.failures, 1, "{wrong}");
