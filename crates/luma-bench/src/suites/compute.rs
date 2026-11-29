@@ -26,6 +26,7 @@
 mod bandwidth;
 mod boundary;
 mod boundary_conv;
+mod comprehension;
 mod imageops;
 mod visionops;
 mod crypto;
@@ -102,6 +103,7 @@ pub fn run(h: &mut Harness) {
     special::run(h);
     structure::run(h);
     props::run(h);
+    comprehension::run(h);
     dense::run(h);
     dense_svd::run(h);
 }
