@@ -381,9 +381,12 @@ fn a_scalar_factor_of_an_operand_is_the_epilogue_of_the_product_under_reassociat
         close(&c.to_vec().unwrap(), &scaled, 1e-4);
         let log = ctx.take_decisions();
         let fired = log.iter().filter(|d| d.site == DecisionSite::Rewrite && d.chosen == "scale_through").count();
-        let absorbed = log.iter().filter(|d| d.site == DecisionSite::Epilogue && d.chosen.to_string().starts_with("absorbed")).count();
+        // The factors are steps of the product's epilogue: absorbed where the product's strategy applies it (the CPU's native product), and
+        // else (the exact `f32` kernels of the GPU backends) refused as `separate: no epilogue kernel`, the product then having the factor as
+        // an elementwise node over it (it keeps its fusion into the next kernel).
+        let absorbed = log.iter().filter(|d| d.site == DecisionSite::Epilogue && (d.chosen.to_string().starts_with("absorbed") || d.chosen == "separate: no epilogue kernel")).count();
         assert_eq!(fired > 0, rewritten, "{numerics}: {log:?}");
-        assert_eq!(absorbed > 0, rewritten, "{numerics}: the factors are steps of the product's epilogue");
+        assert_eq!(absorbed > 0, rewritten, "{numerics}: the factors are steps of the product's epilogue, or refused by it");
     }
 }
 

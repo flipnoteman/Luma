@@ -99,8 +99,18 @@ impl State {
         self.byte(Self::CALLS)
     }
 
+    /// The lone forces so far (the low seven bits of the byte; the top bit is [`State::WASTED`]).
     const fn alone(self) -> u8 {
-        self.byte(Self::ALONE)
+        self.byte(Self::ALONE) & 0x7f
+    }
+
+    /// Set in the byte of `alone` when an absorbed chain of the site was computed from a value that was still alive (a separate pass over
+    /// its buffer): the consumers lost the fusion they would have had into the next kernel and gained nothing. The site absorbs no more
+    /// (and goes back to eager once nothing else attaches to it); the flag clears with the other counters at [`ALONE_LIMIT`].
+    const WASTED: u8 = 0x80;
+
+    const fn wasted(self) -> bool {
+        self.byte(Self::ALONE) & Self::WASTED != 0
     }
 
     /// Whether the site fused an epilogue or took a partner before: a lazy value has something to attach to there.
@@ -186,13 +196,26 @@ impl Sites {
         let Some(cell) = self.slots.get(usize::from(slot.0)) else { return };
         let state = State(cell.load(Ordering::Relaxed));
         let alone = state.alone().saturating_add(1);
-        let next = if alone >= ALONE_LIMIT { state.with(State::ALONE, 0).with(State::ABSORBED, 0).with(State::PARTNERED, 0) } else { state.with(State::ALONE, alone) };
+        let next = if alone >= ALONE_LIMIT { state.with(State::ALONE, 0).with(State::ABSORBED, 0).with(State::PARTNERED, 0) } else { state.with(State::ALONE, alone | (state.byte(State::ALONE) & State::WASTED)) };
         cell.store(next.0, Ordering::Relaxed);
     }
 
     /// A lazy value of `slot` had an epilogue absorbed into it (W3-U4): the site stays lazy.
     pub(crate) fn note_absorbed(&self, slot: SiteSlot) {
         self.bump(slot, State::ABSORBED);
+    }
+
+    /// An absorbed chain of `slot` was computed from a value that was still alive (see [`State::WASTED`]): the site stops absorbing and, with
+    /// nothing absorbed, goes back to eager.
+    pub(crate) fn note_wasted(&self, slot: SiteSlot) {
+        let Some(cell) = self.slots.get(usize::from(slot.0)) else { return };
+        let state = State(cell.load(Ordering::Relaxed));
+        cell.store(state.with(State::ALONE, state.byte(State::ALONE) | State::WASTED).with(State::ABSORBED, 0).0, Ordering::Relaxed);
+    }
+
+    /// Whether `slot` learned that absorbing into its products does not pay ([`Sites::note_wasted`]).
+    pub(crate) fn is_wasted(&self, slot: SiteSlot) -> bool {
+        self.slots.get(usize::from(slot.0)).is_some_and(|cell| State(cell.load(Ordering::Relaxed)).wasted())
     }
 
     /// A lazy value of `slot` took part in a partner group (W3-U4): the site stays lazy.
@@ -205,7 +228,7 @@ impl Sites {
         let Some(cell) = self.slots.get(usize::from(slot.0)) else { return };
         let state = State(cell.load(Ordering::Relaxed));
         // The slot may belong to another site by now: a wrong answer costs speed, never correctness.
-        cell.store(state.with(at, state.byte(at).saturating_add(1)).with(State::ALONE, 0).0, Ordering::Relaxed);
+        cell.store(state.with(at, state.byte(at).saturating_add(1)).with(State::ALONE, state.byte(State::ALONE) & State::WASTED).0, Ordering::Relaxed);
     }
 
     /// Marks the slot of `key` as one that absorbed `absorbed` epilogues and took `partnered` partners (what W3-U4 and R4 write).
