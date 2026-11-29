@@ -11,7 +11,7 @@
 //! late), never a wrong result.
 
 use std::panic::Location;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::numerics::Numerics;
 use crate::tuning::Tuning;
@@ -139,6 +139,8 @@ impl SiteKey {
 /// The per-site table of one context.
 pub(crate) struct Sites {
     slots: [AtomicU64; SLOTS],
+    /// `Context::explain` is running: every call that asks is lazy.
+    explaining: AtomicBool,
 }
 
 impl std::fmt::Debug for Sites {
@@ -149,11 +151,16 @@ impl std::fmt::Debug for Sites {
 
 impl Default for Sites {
     fn default() -> Self {
-        Sites { slots: std::array::from_fn(|_| AtomicU64::new(0)) }
+        Sites { slots: std::array::from_fn(|_| AtomicU64::new(0)), explaining: AtomicBool::new(false) }
     }
 }
 
 impl Sites {
+    /// Starts or ends an `explain` (see `Sites::decide`).
+    pub(crate) fn set_explaining(&self, on: bool) {
+        self.explaining.store(on, Ordering::Relaxed);
+    }
+
     /// Whether the call at `location` launches now or when its value is used, and the slot to tell [`Sites::note_forced_alone`] about.
     ///
     /// A recording is always eager: a launch made for a loop body is part of the loop, and a lazy one would be recorded wherever it is
@@ -170,7 +177,8 @@ impl Sites {
             return (Laziness::Eager, SiteSlot::NONE);
         }
         // The numerics of tier 2 want every product unforced, whatever the mode and the site say.
-        if wants_unforced(numerics) || tuning.lazy == LazyMode::Always {
+        // While `Context::explain` runs, products stay unforced so that the rules of tier 2 see them (a recording-only effect).
+        if wants_unforced(numerics) || tuning.lazy == LazyMode::Always || self.explaining.load(Ordering::Relaxed) {
             return (Laziness::Lazy, SiteSlot::NONE);
         }
         match tuning.lazy {

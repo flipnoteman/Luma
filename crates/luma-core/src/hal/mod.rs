@@ -488,6 +488,10 @@ pub enum DecisionSite {
     /// A matrix-unit variant was selected or disqualified (W3-R7): `chosen` is `<unit> <tile> <edge>`; a variant whose reference
     /// verification failed is recorded as `Rejected("verification failed")`, and one that waited for its verification notes the wait.
     Unit,
+    /// A kernel was launched while decisions were recorded (W4-EXPLAIN): `chosen` is the kernel label, `op` and `location` the
+    /// operation of the user that caused it (`op` is `"?"` where no site claimed the launch), `estimate_ns` the estimate and `work`
+    /// what it moves and computes. Everything recorded between two `Launch` entries belongs to the second one.
+    Launch,
 }
 
 /// What became of a candidate that was not chosen.
@@ -520,18 +524,150 @@ pub struct Decision {
     pub candidates: Vec<(Cow<'static, str>, Verdict)>,
     /// The choice came from a memo (judgement cache, recipes).
     pub cached: bool,
+    /// The estimated nanoseconds of the chosen alternative, where the site has one.
+    pub estimate_ns: Option<f64>,
+    /// What a [`DecisionSite::Launch`] moves and computes.
+    pub work: Option<LaunchWork>,
+    /// What `explain` may suggest because of this decision (empty: no allocation).
+    pub hints: Vec<Hint>,
+    /// Where `estimate_ns` came from (`None`: the roofline of the cost model).
+    pub est_source: Option<EstSource>,
+    /// How many `Launch` entries immediately before this decision are its own (a strategy records its choice after it lowered,
+    /// so its launches precede it); 0 for a decision made before the launch it leads to.
+    pub launches: u32,
+}
+
+/// Where an estimate of a kernel or a choice came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EstSource {
+    /// The roofline of the cost model (`launch + max(bytes/bandwidth, ops/rate)`).
+    Roofline,
+    /// The mean of measured launches of the same strategy and shape class.
+    Telemetry,
+    /// The strategy's own cost function.
+    Strategy,
+}
+
+/// What one kernel launch moves and computes, as far as the planner knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LaunchWork {
+    /// Bytes of the buffers the launch binds (read and written).
+    pub bytes: u64,
+    /// Floating-point operations, where the strategy knows them (0: unknown).
+    pub flops: u64,
+    /// Invocations of the kernel.
+    pub invocations: u64,
+}
+
+impl LaunchWork {
+    /// A launch of `invocations` invocations moving `bytes` and computing `flops`.
+    pub fn new(bytes: u64, flops: u64, invocations: u64) -> LaunchWork {
+        LaunchWork { bytes, flops, invocations }
+    }
+}
+
+/// How far a rewrite rule's result may differ from the original (the class of the rule engine).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RuleClass {
+    /// Bit-equal on every input.
+    Exact,
+    /// Bit-equal on every finite input.
+    ExactFinite,
+    /// Equal on the reals; the rounding differs.
+    Reassociating,
+    /// Equal on the reals except at guarded points.
+    Reformulating,
+}
+
+/// Something `explain` can suggest, noted by the planner while decisions are recorded.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Hint {
+    /// An operand was copied before a product because a lazily transposed expression cannot be read in place.
+    TransposeCopy {
+        /// Bytes of the copy.
+        bytes: u64,
+        /// The operation that consumed it.
+        consumer: &'static str,
+    },
+    /// A rewrite the numerics policy forbids would have applied.
+    ForbiddenRewrite {
+        /// The rule.
+        rule: &'static str,
+        /// Its class.
+        class: RuleClass,
+        /// Estimated speed-up (time before over time after).
+        factor: f64,
+    },
+    /// The best candidate was excluded by the numerics policy.
+    PolicyBlocked {
+        /// What was excluded.
+        option: &'static str,
+        /// Estimated speed-up the excluded candidate had over the chosen one.
+        factor: f64,
+    },
+    /// A dimension is not a multiple the fast kernels need.
+    ShapeCliff {
+        /// Which dimension.
+        dim: &'static str,
+        /// Its value.
+        value: u32,
+        /// The nearest size that avoids the cliff.
+        pad_to: u32,
+        /// Bytes the padding copies move (read and written).
+        copy_bytes: u64,
+    },
 }
 
 impl Decision {
     /// A decision with no candidates, not cached.
     pub fn new(op: &'static str, location: &'static Location<'static>, site: DecisionSite, chosen: impl Into<Cow<'static, str>>) -> Decision {
-        Decision { op, location, site, chosen: chosen.into(), candidates: Vec::new(), cached: false }
+        Decision { op, location, site, chosen: chosen.into(), candidates: Vec::new(), cached: false, estimate_ns: None, work: None, hints: Vec::new(), est_source: None, launches: 0 }
     }
 
     /// Adds a rejected alternative.
     #[must_use]
     pub fn candidate(mut self, label: impl Into<Cow<'static, str>>, verdict: Verdict) -> Decision {
         self.candidates.push((label.into(), verdict));
+        self
+    }
+
+    /// Sets the estimate of the chosen alternative.
+    #[must_use]
+    pub fn estimate(mut self, ns: f64) -> Decision {
+        self.estimate_ns = Some(ns);
+        self
+    }
+
+    /// Sets the estimate of the chosen alternative and where it came from.
+    #[must_use]
+    pub fn estimate_from(mut self, ns: f64, source: EstSource) -> Decision {
+        self.estimate_ns = Some(ns);
+        self.est_source = Some(source);
+        self
+    }
+
+    /// Sets how many launches right before this decision belong to it.
+    #[must_use]
+    pub fn launches(mut self, launches: u32) -> Decision {
+        self.launches = launches;
+        self
+    }
+
+    /// Sets the work of a launch.
+    #[must_use]
+    pub fn work(mut self, work: LaunchWork) -> Decision {
+        self.work = Some(work);
+        self
+    }
+
+    /// Adds a hint for `explain`.
+    #[must_use]
+    pub fn hint(mut self, hint: Hint) -> Decision {
+        self.hints.push(hint);
         self
     }
 
@@ -613,6 +749,18 @@ pub struct Profile {
     /// happened (see [`SplitReason`]). Read them with [`Profile::cuts`].
     #[deprecated(since = "0.5.2", note = "use `Profile::cuts()` (or `Context::take_decisions()`); removed in 0.6")]
     pub splits: Vec<FusionSplit>,
+    /// Every measured launch in submission order (the per-kernel totals of `kernels` lose the order).
+    pub timeline: Vec<LaunchTiming>,
+}
+
+/// The GPU time of one launch of a [`Profile::timeline`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LaunchTiming {
+    /// The kernel label.
+    pub label: Arc<str>,
+    /// Its duration.
+    pub duration: Duration,
 }
 
 impl Profile {
@@ -642,6 +790,7 @@ impl Profile {
     /// there) and sorts the kernels by total time.
     pub fn add_samples(&mut self, samples: impl IntoIterator<Item = (Arc<str>, Duration)>) {
         for (label, duration) in samples {
+            self.timeline.push(LaunchTiming { label: Arc::clone(&label), duration });
             match self.kernels.iter_mut().find(|k| k.label == *label) {
                 Some(k) => {
                     k.launches += 1;

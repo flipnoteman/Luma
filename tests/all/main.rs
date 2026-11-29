@@ -44,6 +44,7 @@ mod file;
 mod fields_generic;
 mod fft;
 mod filter;
+mod explain;
 mod fusion;
 mod generators;
 mod group;

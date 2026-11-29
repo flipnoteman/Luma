@@ -280,6 +280,9 @@ fn flatten_bounded(node: &Arc<Node>, mut args: Args, tail: Tail) -> Result<(Fuse
             continue;
         }
         // The nodes hold their operands, which a dying input must not be held by (see `run_store`).
+        if jit.recording_decisions() {
+            super::set_origin(node.name, node.location);
+        }
         fused.instr_nodes = Vec::new();
         fused.sub_roots = Vec::new();
         return Ok((fused, args));
@@ -1626,6 +1629,10 @@ pub(super) fn note_store(ctx: &crate::context::Context, key: &FusedKey) {
 
 /// The operation and location of the first output of `fused`, for the decision log (`None` for
 /// traced steps, which keep no nodes).
+fn unknown_origin() -> &'static Location<'static> {
+    crate::explain::unknown_location()
+}
+
 fn origin_of(fused: &Fused) -> Option<(&'static str, &'static Location<'static>)> {
     let node = fused.instr_nodes.get(*fused.key.outputs.first()? as usize)?.as_ref()?;
     Some((node.name, node.location))
@@ -1666,10 +1673,8 @@ pub(super) fn run_store(ctx: &crate::context::Context, len: usize, fused: Fused)
 /// [`run_store`] without the plan cache's recording.
 fn run_store_planned(ctx: &crate::context::Context, len: usize, fused: Fused) -> Result<Vec<Storage>, Failure> {
     fused.mark_fused();
-    let origin = (ctx.jit().recording_decisions() || ctx.split_mode() != split::SplitMode::Off)
-        .then(|| origin_of(&fused))
-        .flatten()
-        .unwrap_or(("elementwise", Location::caller()));
+    let known = (ctx.jit().recording_decisions() || ctx.split_mode() != split::SplitMode::Off).then(|| origin_of(&fused)).flatten();
+    let origin = known.unwrap_or(("elementwise", Location::caller()));
     let Fused { mut key, mut inputs, mut scalars, fused_nodes, instr_nodes, sub_roots } = fused;
     // The fused nodes hold their operands; a dying input is only uniquely owned without them.
     drop((fused_nodes, instr_nodes, sub_roots));
@@ -1740,6 +1745,12 @@ fn run_store_planned(ctx: &crate::context::Context, len: usize, fused: Fused) ->
         return Ok(outputs);
     }
     launch_store(ctx, &core, &key, &refs, &inputs, &scalars, shifted.as_ref())?;
+    if ctx.jit().recording_decisions() {
+        let (op, location) = known.or_else(super::take_origin).unwrap_or(("?", unknown_origin()));
+        if op != "?" {
+            ctx.jit().claim_launches(op, location, None);
+        }
+    }
     if !taken_over && count == 1 && shifted.is_none() && super::lineage::wanted(ctx, &key, &outputs[0], &inputs) {
         let lineage = super::lineage::Lineage::new(core, key, scalars, len, &inputs);
         outputs[0].only_segment().set_lineage(lineage, &inputs);

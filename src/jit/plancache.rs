@@ -523,10 +523,15 @@ pub(super) fn stamp(jit: &JitState, ctx: &Context) -> u64 {
     stamp
 }
 
+/// `JitState::plan_cache`: the cache is on.
+pub(super) const PLAN_CACHE_ON: u8 = 1;
+/// `JitState::plan_cache`: `Context::explain` is running; the cache is not used, and its plans stay.
+pub(super) const EXPLAINING: u8 = 2;
+
 /// Whether evaluations of `ctx` may use the cache now (the cheapest checks first: this runs for
 /// every `eval`).
 pub(super) fn usable(jit: &JitState, ctx: &Context) -> bool {
-    jit.plan_cache.load(Ordering::Relaxed)
+    jit.plan_cache.load(Ordering::Relaxed) == PLAN_CACHE_ON
         && !recording_has(WALKING)
         && !ctx.check_finite()
         && !ctx.recording_here()

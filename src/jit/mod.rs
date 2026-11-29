@@ -267,6 +267,47 @@ const MAX_INPUTS_ENV: &str = "LUMA_FUSION_MAX_INPUTS";
 const SPECULATE_ENV: &str = "LUMA_SPECULATE";
 
 thread_local! {
+    /// Floating-point operations the next launch computes, where the strategy that makes it knows them (read by `note_launch`).
+    static LAUNCH_FLOPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+thread_local! {
+    /// The operation and location of the node whose expression was flattened last, for `explain` to claim its launch with (the
+    /// nodes of a flattened program are dropped before it launches). Set only while decisions are recorded.
+    static ORIGIN: std::cell::Cell<Option<(&'static str, &'static Location<'static>)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Remembers the operation whose expression was flattened (recording only).
+pub(crate) fn set_origin(op: &'static str, location: &'static Location<'static>) {
+    ORIGIN.set(Some((op, location)));
+}
+
+/// The operation set by [`set_origin`], once.
+pub(crate) fn take_origin() -> Option<(&'static str, &'static Location<'static>)> {
+    ORIGIN.take()
+}
+
+thread_local! {
+    /// Hints the strategy being lowered noted for `explain`, taken by the decision that records its choice (see `select::record`).
+    static HINTS: std::cell::RefCell<Vec<luma_core::Hint>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Notes something `explain` may suggest about the strategy being lowered. Call it only where decisions are recorded.
+pub(crate) fn push_hint(hint: luma_core::Hint) {
+    HINTS.with_borrow_mut(|hints| hints.push(hint));
+}
+
+/// The hints noted since the last call (and drops the earlier ones when `discard`).
+pub(crate) fn take_hints() -> Vec<luma_core::Hint> {
+    HINTS.with_borrow_mut(std::mem::take)
+}
+
+/// Tells the decision log how many floating-point operations the next launch computes. Call it only where decisions are recorded.
+pub(crate) fn note_flops(flops: u64) {
+    LAUNCH_FLOPS.set(flops);
+}
+
+thread_local! {
     /// The node limit [`fusion_limit`] set on this thread.
     static FUSION_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
@@ -3241,8 +3282,9 @@ pub(crate) struct JitState {
     reruns: Mutex<rerun::Cache>,
     /// The plans of the evaluations `eval` made (see [`plancache`]).
     plans: Mutex<plancache::Table>,
-    /// Whether evaluations use [`JitState::plans`] (`LUMA_PLAN_CACHE=off` switches it off).
-    plan_cache: AtomicBool,
+    /// Whether evaluations use [`JitState::plans`] (`LUMA_PLAN_CACHE=off` switches it off): `PLAN_CACHE_ON`, plus `EXPLAINING` while
+    /// `Context::explain` runs, which makes `plancache::usable` (which tests `== PLAN_CACHE_ON`) refuse at no cost of its own.
+    plan_cache: AtomicU8,
     /// Changes whenever a setting that decides how graphs are planned does: part of every key of
     /// [`JitState::plans`].
     plan_epoch: AtomicU64,
@@ -3376,7 +3418,7 @@ impl JitState {
             )),
             reruns: Mutex::new(rerun::Cache::default()),
             plans: Mutex::new(plancache::Table::default()),
-            plan_cache: AtomicBool::new(plancache::enabled_by(std::env::var(plancache::ENV).ok().as_deref())),
+            plan_cache: AtomicU8::new(u8::from(plancache::enabled_by(std::env::var(plancache::ENV).ok().as_deref()))),
             plan_epoch: AtomicU64::new(0),
             plan_stats: plancache::Stats::default(),
             factor_plans: crate::dense::graph::FactorPlans::default(),
@@ -3627,6 +3669,66 @@ impl JitState {
         LIVE.with_borrow_mut(|slots| f(slots.of(self)))
     }
 
+    /// Whether `Context::explain` is running: every selection must be seen, so the plan cache and trace following sit out and
+    /// products and reductions stay unforced (see `explain.rs`).
+    #[inline]
+    pub(crate) fn explaining(&self) -> bool {
+        self.plan_cache.load(Ordering::Relaxed) & plancache::EXPLAINING != 0
+    }
+
+    /// Starts or ends an `explain`: the plan cache refuses evaluations while it runs (its plans are kept), and the sites of lazy
+    /// products stay lazy.
+    pub(crate) fn set_explaining(&self, on: bool) {
+        if on {
+            self.plan_cache.fetch_or(plancache::EXPLAINING, Ordering::Relaxed);
+        } else {
+            self.plan_cache.fetch_and(!plancache::EXPLAINING, Ordering::Relaxed);
+        }
+        self.sites.set_explaining(on);
+    }
+
+    /// Records the launch of `kernel` as a [`DecisionSite::Launch`] (the op is `"?"` until a site claims it, see
+    /// [`JitState::claim_launches`]). Recording only.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn note_launch(&self, ctx: &crate::context::Context, kernel: &crate::kernel::KernelCore, size: [u32; 3], args: &[luma_core::RawArg<'_>]) {
+        let bytes: u64 = args.iter().map(|arg| if let luma_core::RawArg::Storage { bytes, .. } = arg { *bytes } else { 0 }).sum();
+        let invocations = u64::from(size[0]) * u64::from(size[1]) * u64::from(size[2]);
+        let flops = LAUNCH_FLOPS.replace(0);
+        let cost = ctx.cost_model();
+        let ns = cost::kernel_ns_on(&cost, bytes as f64, flops as f64, invocations as f64);
+        let mut decision = Decision::new("?", crate::explain::unknown_location(), DecisionSite::Launch, kernel.label.to_string()).work(luma_core::LaunchWork::new(bytes, flops, invocations));
+        decision.estimate_ns = Some(ns);
+        self.note_decision(decision);
+    }
+
+    /// Gives the launches recorded since the last decision of any other kind (the ones nobody claimed yet) the operation and
+    /// location of the user's call, and the estimate of the strategy when it made one for exactly one launch. Recording only.
+    pub(crate) fn claim_launches(&self, op: &'static str, location: &'static Location<'static>, estimate: Option<(f64, luma_core::EstSource)>) -> u32 {
+        let mut list = lock(&self.decisions);
+        let Some(list) = list.as_mut() else { return 0 };
+        let mut claimed = Vec::new();
+        for (at, decision) in list.iter().enumerate().rev() {
+            if decision.site != DecisionSite::Launch {
+                break;
+            }
+            if decision.op == "?" {
+                claimed.push(at);
+            } else {
+                break;
+            }
+        }
+        for &at in &claimed {
+            list[at].op = op;
+            list[at].location = location;
+        }
+        if let ([at], Some((ns, source))) = (claimed.as_slice(), estimate) {
+            list[*at].estimate_ns = Some(ns);
+            list[*at].est_source = Some(source);
+        }
+        claimed.len() as u32
+    }
+
     /// Starts recording decisions (see [`Decision`]); an earlier list is kept.
     pub(crate) fn start_decisions(&self) {
         lock(&self.decisions).get_or_insert_with(Vec::new);
@@ -3822,7 +3924,8 @@ impl JitState {
 
     /// Switches the plan cache on or off (see [`plancache`]); dropping every plan.
     pub(crate) fn set_plan_cache(&self, on: bool) {
-        self.plan_cache.store(on, Ordering::Relaxed);
+        let explaining = self.plan_cache.load(Ordering::Relaxed) & plancache::EXPLAINING;
+        self.plan_cache.store(u8::from(on) | explaining, Ordering::Relaxed);
         self.plan_skip.store(0, Ordering::Relaxed);
         // The tapes of trace following carry the plans they replay: they are stamped with the epoch.
         self.plan_epoch.fetch_add(1, Ordering::Relaxed);

@@ -368,6 +368,8 @@ pub(crate) struct Pager {
     spilled_bytes: AtomicU64,
     /// Bytes of segments brought back from host memory to the device.
     uploaded_bytes: AtomicU64,
+    /// Bytes of segments that were evicted by recompute and are on the device again (their expression ran again).
+    recomputed_bytes: AtomicU64,
     /// Bytes of host memory the context may use for host copies of device data.
     host_budget: u64,
     /// Bytes of array data in [`State::Host`] now (the only copy of it).
@@ -526,6 +528,7 @@ impl Pager {
             budget,
             spilled_bytes: AtomicU64::new(0),
             uploaded_bytes: AtomicU64::new(0),
+            recomputed_bytes: AtomicU64::new(0),
             host_budget,
             host_state_bytes: AtomicU64::new(0),
             host_copy_bytes: AtomicU64::new(0),
@@ -1244,6 +1247,7 @@ impl Segment {
                     }
                 }
                 if was_evicted_by_lineage {
+                    pager.recomputed_bytes.fetch_add(self.bytes, Ordering::Relaxed);
                     self.release_lineage_inputs();
                 }
             }
@@ -2017,6 +2021,7 @@ impl Context {
             lineage_pinned_bytes: pager.lineage_pinned_bytes.load(Ordering::Relaxed),
             io_read_bytes: pager.io_read_bytes.load(Ordering::Relaxed),
             uploaded_bytes: pager.uploaded_bytes.load(Ordering::Relaxed),
+            recomputed_bytes: pager.recomputed_bytes.load(Ordering::Relaxed),
             io_written_bytes: pager.io_written_bytes.load(Ordering::Relaxed),
             home_drops: pager.home_drops.load(Ordering::Relaxed),
             home_writebacks: pager.home_writebacks.load(Ordering::Relaxed),
@@ -2081,6 +2086,8 @@ pub struct PagingStats {
     pub io_read_bytes: u64,
     /// Bytes of segments brought back from host memory to the device (arrays that were moved off it to make room and used again).
     pub uploaded_bytes: u64,
+    /// Bytes of segments evicted by recompute that are on the device again (their expression ran again).
+    pub recomputed_bytes: u64,
     /// Bytes written back to files, at eviction, `flush` and drop.
     pub io_written_bytes: u64,
     /// Buffers of file-backed segments dropped because the file holds their data: evictions of

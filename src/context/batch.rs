@@ -199,6 +199,9 @@ impl Context {
         if self.capture(kernel, workgroups, size, args) {
             return Ok(());
         }
+        if self.jit().recording_decisions() {
+            self.jit().note_launch(self, kernel, size, args);
+        }
         if let Some(tag) = tag {
             self.hal().time_next_launch(tag);
         }
@@ -227,6 +230,9 @@ impl Context {
         kernel.check_count(raw.len())?;
         kernel.check_kinds(raw)?;
 
+        if self.jit().recording_decisions() {
+            self.jit().note_launch(self, kernel, size, raw);
+        }
         let dispatch = Dispatch::Indirect { buffer: args, offset, max_workgroups };
         let pending = self.hal().record_launch(kernel, dispatch, size, raw)?;
         if pending >= BATCH_LIMIT {

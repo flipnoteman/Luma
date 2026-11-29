@@ -296,6 +296,9 @@ pub(super) fn plan_with(ctx: &Context, root: &Structured, rules: &[T2Rule], nume
         }
     }
     let outcome = outcome?;
+    if ctx.jit().explaining() && !outcome.too_large {
+        shadow(ctx, root, rules, numerics, &outcome.scope, &models);
+    }
     if outcome.too_large {
         if ctx.jit().recording_decisions() {
             ctx.jit().note_decision(Decision::new(root.name, root.location, DecisionSite::Rewrite, "none").candidate("scope", Verdict::Rejected("scope too large")));
@@ -315,6 +318,41 @@ pub(super) fn plan_with(ctx: &Context, root: &Structured, rules: &[T2Rule], nume
         }
     }
     Planned::of(&outcome.scope, &outcome.applied).map(Arc::new)
+}
+
+/// The recording-only shadow pass of `explain`: the first rule the numerics policy forbids that matches somewhere in `scope` is
+/// not applied, but logged as a hint with the speed-up it would give (`measure` of the scope before over after). Never mutates
+/// anything and never restarts the loop; the scope is within the engine's bounds (`MAX_SCOPE_*`), and one that was too large is
+/// not looked at.
+#[cold]
+#[inline(never)]
+fn shadow(ctx: &Context, root: &Structured, rules: &[T2Rule], numerics: &Numerics, scope: &Scope, models: &Models) {
+    let single = scope.comps.len() == 1 && scope.edges.is_empty();
+    for rule in rules {
+        if rule.info.allowed(numerics) || (single && !rule.single) {
+            continue;
+        }
+        for site in scope.sites(rule.sites) {
+            let Some(rewrite) = (rule.apply)(scope, site, numerics) else { continue };
+            let Ok(next) = scope.checked(&rewrite) else { continue };
+            let (before, after) = (measure_with(scope, models).nanoseconds(), measure_with(&next, models).nanoseconds());
+            if after <= 0.0 || before <= after {
+                continue;
+            }
+            let class = match rule.info.class {
+                super::Class::Exact => luma_core::RuleClass::Exact,
+                super::Class::ExactFinite => luma_core::RuleClass::ExactFinite,
+                super::Class::Reassociating => luma_core::RuleClass::Reassociating,
+                super::Class::Reformulating => luma_core::RuleClass::Reformulating,
+            };
+            let decision = Decision::new(root.name, root.location, DecisionSite::Rewrite, "none")
+                .candidate(rule.info.name, Verdict::Rejected("numerics"))
+                .estimate(before)
+                .hint(luma_core::Hint::ForbiddenRewrite { rule: rule.info.name, class, factor: before / after });
+            ctx.jit().note_decision(decision);
+            return;
+        }
+    }
 }
 
 /// What of the cost model an estimate depends on: a recalibration that changes it must not replay a decision.

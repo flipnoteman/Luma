@@ -694,6 +694,15 @@ fn lower_gemm(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> Re
 #[inline(never)]
 fn lower_padded(emit: &mut Emit<'_>, view: &ContractionView<'_>, params: &ContractionParams) -> Result<Lowered, Failure> {
     let copied = copies(view, params.by);
+    if ctx.jit().recording_decisions() {
+        let Geometry { m, n, k } = params.geom;
+        for (dim, value) in [("m", m), ("n", n), ("k", k)] {
+            if !value.is_multiple_of(4) {
+                let elems: u64 = copied.iter().zip([u64::from(m) * u64::from(k), u64::from(n) * u64::from(k)]).filter(|&(&c, _)| c).map(|(_, e)| e).sum();
+                jit::push_hint(luma_core::Hint::ShapeCliff { dim, value, pad_to: value.next_multiple_of(4), copy_bytes: 8 * elems });
+            }
+        }
+    }
     let (lhs_copy, rhs_copy) = (copied[0].then(|| padded_copy(view.lhs)), copied[1].then(|| padded_copy(view.rhs)));
     let (lhs, rhs) = (lhs_copy.as_ref().unwrap_or(view.lhs), rhs_copy.as_ref().unwrap_or(view.rhs));
     gemm(emit, view, params, lhs, rhs)
@@ -726,8 +735,16 @@ fn triangle_word(ctx: &Context, view: &ContractionView<'_>, layouts: [Layout; 2]
 /// of the strategy, one launch.
 fn gemm(emit: &mut Emit<'_>, view: &ContractionView<'_>, params: &ContractionParams, lhs: &Array<f32>, rhs: &Array<f32>) -> Result<Lowered, Failure> {
     let ctx = emit.ctx();
+    if ctx.jit().recording_decisions() {
+        note_gemm_hints(view);
+    }
     let (sides, layouts) = native_sides(ctx, lhs, rhs)?;
     let Some(plan) = plan_or_decline(view, ctx, params, layouts.map(|layout| layout.transposed))? else { return Ok(Lowered::Declined) };
+    if ctx.jit().recording_decisions() {
+        // The launch that follows the evaluation of the operands is the product: the flops are its.
+        let Geometry { m, n, k } = params.geom;
+        jit::note_flops(2 * u64::from(m) * u64::from(n) * u64::from(k));
+    }
     let tri = if matches!(plan.tile, MatmulTile::Gemm { .. } | MatmulTile::GemmRagged { .. }) && (view.lhs.has_props() || view.rhs.has_props()) { triangle_word(ctx, view, layouts) } else { 0 };
     // Split over K: the hook cannot run per slice, the kernel that sums the slices applies the epilogue (W3-U4 B3).
     let sides = if view.epilogue.is_some() && plan.slices > 1 {
@@ -752,6 +769,20 @@ fn timed_launch(emit: &mut Emit<'_>, ctx: &Context, core: &crate::kernel::Kernel
     // Timing a product's launch costs a timestamp query (several microseconds on wgpu): only while exploration runs, as no cost ranks products
     // by telemetry otherwise.
     if emit.is_sampled() && ctx.jit().explorer.every() != 0 { emit.launch(core, groups, size, args) } else { ctx.launch(core, groups, size, args) }
+}
+
+/// What `explain` may say about a native product (recording only): the work of its launch, and the operands that are transposed
+/// expressions a window cannot read in place, which the product evaluates first (`matmul_nt` reads a stored operand as it is).
+#[cold]
+#[inline(never)]
+fn note_gemm_hints(view: &ContractionView<'_>) {
+    for array in [view.lhs, view.rhs] {
+        let Some(node) = array.pending() else { continue };
+        let OpKind::Shift(ShiftKind::View { map, .. }) = node.op().kind else { continue };
+        if matrix_window(array).is_none() && map.axes[0].from == 1 && map.axes[1].from == 0 {
+            jit::push_hint(luma_core::Hint::TransposeCopy { bytes: node.len() as u64 * 4, consumer: "matmul" });
+        }
+    }
 }
 
 /// [`gemm`] of a product with an epilogue over a split `K` (W3-U4 B3), off the path of the plain product: the plain partial products
