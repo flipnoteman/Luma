@@ -35,18 +35,80 @@ fn operand_halves(edge: u32, along_rows: bool) -> u32 {
     if along_rows { 32 * (edge + 8) } else { edge * 40 }
 }
 
+const F16_OPERANDS: &str = r#"// The word `w` of two halves keeping `left` of them (the low one first).
+fn keep(w: u32, left: u32) -> u32 {
+    if (left >= 2u) { return w; }
+    if (left == 1u) { return w & 0xFFFFu; }
+    return 0u;
+}
+fn clip(v: vec4<u32>, valid: u32) -> vec4<u32> {
+    return vec4<u32>(keep(v.x, valid), keep(v.y, select(0u, valid - 2u, valid > 2u)), keep(v.z, select(0u, valid - 4u, valid > 4u)), keep(v.w, select(0u, valid - 6u, valid > 6u)));
+}
+// Chunk `i` (eight halves) of an operand with its first `valid` halves kept, the others zero; nothing is read where none is kept.
+fn chunk_a(e: u32, valid: u32) -> vec4<u32> {
+    if (valid == 0u) { return vec4<u32>(0u); }
+    let i = e / 8u;
+    return select(clip(a[i], valid), a[i], valid >= 8u);
+}
+fn chunk_b(e: u32, valid: u32) -> vec4<u32> {
+    if (valid == 0u) { return vec4<u32>(0u); }
+    let i = e / 8u;
+    return select(clip(b[i], valid), b[i], valid >= 8u);
+}
+fn store_a(at: u32, v: vec4<u32>) {
+    let h0 = unpack2x16float(v.x); let h1 = unpack2x16float(v.y); let h2 = unpack2x16float(v.z); let h3 = unpack2x16float(v.w);
+    sa[at] = f16(h0.x); sa[at + 1u] = f16(h0.y); sa[at + 2u] = f16(h1.x); sa[at + 3u] = f16(h1.y); sa[at + 4u] = f16(h2.x); sa[at + 5u] = f16(h2.y); sa[at + 6u] = f16(h3.x); sa[at + 7u] = f16(h3.y);
+}
+fn store_b(at: u32, v: vec4<u32>) {
+    let h0 = unpack2x16float(v.x); let h1 = unpack2x16float(v.y); let h2 = unpack2x16float(v.z); let h3 = unpack2x16float(v.w);
+    sb[at] = f16(h0.x); sb[at + 1u] = f16(h0.y); sb[at + 2u] = f16(h1.x); sb[at + 3u] = f16(h1.y); sb[at + 4u] = f16(h2.x); sb[at + 5u] = f16(h2.y); sb[at + 6u] = f16(h3.x); sb[at + 7u] = f16(h3.y);
+}
+"#;
+
+/// The functions of a kernel on `f32` operands: a chunk is eight consecutive elements (two `vec4<f32>`, the elements past `valid`
+/// zero), `e` the element offset in the buffer (a multiple of 4), and the store to workgroup memory rounds each to `f16` (the
+/// conversion of the device: nearest even where the hardware has the instruction).
+const F32_OPERANDS: &str = r#"struct Chunk { lo: vec4<f32>, hi: vec4<f32> }
+fn clip4(v: vec4<f32>, n: u32) -> vec4<f32> {
+    return vec4<f32>(select(0.0, v.x, n > 0u), select(0.0, v.y, n > 1u), select(0.0, v.z, n > 2u), select(0.0, v.w, n > 3u));
+}
+fn chunk_a(e: u32, valid: u32) -> Chunk {
+    var r = Chunk(vec4<f32>(0.0), vec4<f32>(0.0));
+    if (valid == 0u) { return r; }
+    r.lo = clip4(a[e / 4u], min(valid, 4u));
+    if (valid > 4u) { r.hi = clip4(a[e / 4u + 1u], valid - 4u); }
+    return r;
+}
+fn chunk_b(e: u32, valid: u32) -> Chunk {
+    var r = Chunk(vec4<f32>(0.0), vec4<f32>(0.0));
+    if (valid == 0u) { return r; }
+    r.lo = clip4(b[e / 4u], min(valid, 4u));
+    if (valid > 4u) { r.hi = clip4(b[e / 4u + 1u], valid - 4u); }
+    return r;
+}
+fn store_a(at: u32, v: Chunk) {
+    sa[at] = f16(v.lo.x); sa[at + 1u] = f16(v.lo.y); sa[at + 2u] = f16(v.lo.z); sa[at + 3u] = f16(v.lo.w);
+    sa[at + 4u] = f16(v.hi.x); sa[at + 5u] = f16(v.hi.y); sa[at + 6u] = f16(v.hi.z); sa[at + 7u] = f16(v.hi.w);
+}
+fn store_b(at: u32, v: Chunk) {
+    sb[at] = f16(v.lo.x); sb[at + 1u] = f16(v.lo.y); sb[at + 2u] = f16(v.lo.z); sb[at + 3u] = f16(v.lo.w);
+    sb[at + 4u] = f16(v.hi.x); sb[at + 5u] = f16(v.hi.y); sb[at + 6u] = f16(v.hi.z); sb[at + 7u] = f16(v.hi.w);
+}
+"#;
+
 /// The source of the kernel of `spec`, `None` for a spec this generator does not take.
 pub(crate) fn source(spec: &GemmSpec) -> Option<String> {
     let (bm, bn) = (spec.rows, spec.cols);
     let tile_ok = TILES.contains(&(bm, bn));
     let lanes_ok = matches!(spec.lanes, GemmLanes::Vec4 | GemmLanes::Vec4Tails);
     // A half store packs two columns of a row into a word: only where `n` is even, which `Vec4` guarantees.
+    let f32_in = spec.unit == GemmUnit::CoopF16Operands;
     let out_ok = match spec.out {
         GemmOut::F32 => true,
-        GemmOut::F16 => spec.lanes == GemmLanes::Vec4,
+        GemmOut::F16 => spec.lanes == GemmLanes::Vec4 && !f32_in,
         _ => false,
     };
-    if spec.unit != GemmUnit::CoopF16 || !tile_ok || !lanes_ok || !out_ok || spec.half || spec.hook.is_some() {
+    if !matches!(spec.unit, GemmUnit::CoopF16 | GemmUnit::CoopF16Operands) || !tile_ok || !lanes_ok || !out_ok || spec.half || spec.hook.is_some() {
         return None;
     }
     let (fi, fj) = (bm / 32, bn / 32);
@@ -69,7 +131,7 @@ pub(crate) fn source(spec: &GemmSpec) -> Option<String> {
             fetch_a += &format!(
                 "    {{ let kk = @K@ + {q} / {per_row}u; let mg = row0 + ({q} % {per_row}u) * 8u;
       let valid = select(0u, min(8u, p.m - min(mg, p.m)), kk < ke && mg < p.m);
-      ra{i} = chunk_a((p.a_off + kk * p.lda + mg) / 8u, valid); }}\n"
+      ra{i} = chunk_a(p.a_off + kk * p.lda + mg, valid); }}\n"
             );
             commit_a += &format!("    store_a(@BUF@ * {sa_half}u + ({q} / {per_row}u) * {a_stride}u + ({q} % {per_row}u) * 8u, ra{i});\n");
         } else {
@@ -77,7 +139,7 @@ pub(crate) fn source(spec: &GemmSpec) -> Option<String> {
             fetch_a += &format!(
                 "    {{ let r = row0 + {q} / 4u; let kg = @K@ + ({q} % 4u) * 8u;
       let valid = select(0u, min(8u, ke - min(kg, ke)), r < p.m && kg < ke);
-      ra{i} = chunk_a((p.a_off + r * p.lda + kg) / 8u, valid); }}\n"
+      ra{i} = chunk_a(p.a_off + r * p.lda + kg, valid); }}\n"
             );
             commit_a += &format!("    store_a(@BUF@ * {sa_half}u + ({q} / 4u) * 40u + ({q} % 4u) * 8u, ra{i});\n");
         }
@@ -91,7 +153,7 @@ pub(crate) fn source(spec: &GemmSpec) -> Option<String> {
             fetch_b += &format!(
                 "    {{ let r = col0 + {q} / 4u; let kg = @K@ + ({q} % 4u) * 8u;
       let valid = select(0u, min(8u, ke - min(kg, ke)), r < p.n && kg < ke);
-      rb{i} = chunk_b((p.b_off + r * p.ldb + kg) / 8u, valid); }}\n"
+      rb{i} = chunk_b(p.b_off + r * p.ldb + kg, valid); }}\n"
             );
             commit_b += &format!("    store_b(@BUF@ * {sb_half}u + ({q} / 4u) * 40u + ({q} % 4u) * 8u, rb{i});\n");
         } else {
@@ -100,12 +162,13 @@ pub(crate) fn source(spec: &GemmSpec) -> Option<String> {
             fetch_b += &format!(
                 "    {{ let kk = @K@ + {q} / {per_row}u; let ng = col0 + ({q} % {per_row}u) * 8u;
       let valid = select(0u, min(8u, p.n - min(ng, p.n)), kk < ke && ng < p.n);
-      rb{i} = chunk_b((p.b_off + kk * p.ldb + ng) / 8u, valid); }}\n"
+      rb{i} = chunk_b(p.b_off + kk * p.ldb + ng, valid); }}\n"
             );
             commit_b += &format!("    store_b(@BUF@ * {sb_half}u + ({q} / {per_row}u) * {b_stride}u + ({q} % {per_row}u) * 8u, rb{i});\n");
         }
     }
-    let regs: String = (0..a_chunks).map(|i| format!("    var ra{i} = vec4<u32>(0u);\n")).chain((0..b_chunks).map(|i| format!("    var rb{i} = vec4<u32>(0u);\n"))).collect();
+    let zero = if f32_in { "Chunk(vec4<f32>(0.0), vec4<f32>(0.0))" } else { "vec4<u32>(0u)" };
+    let regs: String = (0..a_chunks).map(|i| format!("    var ra{i} = {zero};\n")).chain((0..b_chunks).map(|i| format!("    var rb{i} = {zero};\n"))).collect();
     let fetch = |k: &str| format!("{}{}", fetch_a.replace("@K@", k), fetch_b.replace("@K@", k));
     let commit = |buf: &str| format!("{}{}", commit_a.replace("@BUF@", buf), commit_b.replace("@BUF@", buf));
 
@@ -176,6 +239,8 @@ pub(crate) fn source(spec: &GemmSpec) -> Option<String> {
         }
     }
 
+    let in_ty = if f32_in { "vec4<f32>" } else { "vec4<u32>" };
+    let operand_fns = if f32_in { F32_OPERANDS } else { F16_OPERANDS };
     let out_ty = if half_out { "u32" } else { "f32" };
     let (first_fetch, first_commit) = (fetch("kb"), commit("0u"));
     let (next_fetch, next_commit) = (fetch("(k0 + 32u)"), commit("(1u - cur)"));
@@ -184,39 +249,14 @@ pub(crate) fn source(spec: &GemmSpec) -> Option<String> {
 enable wgpu_cooperative_matrix;
 struct Params {{ m: u32, n: u32, k: u32, kc: u32, lda: u32, ldb: u32, a_off: u32, b_off: u32 }}
 @group(1) @binding(0) var<storage, read_write> c: array<{out_ty}>;
-@group(1) @binding(1) var<storage, read> a: array<vec4<u32>>;
-@group(1) @binding(2) var<storage, read> b: array<vec4<u32>>;
+@group(1) @binding(1) var<storage, read> a: array<{in_ty}>;
+@group(1) @binding(2) var<storage, read> b: array<{in_ty}>;
 @group(1) @binding(3) var<uniform> p: Params;
 var<workgroup> sa: array<f16, {sa_size}>;
 var<workgroup> sb: array<f16, {sb_size}>;
 var<workgroup> stage: array<f32, 1024>;
 
-// The word `w` of two halves keeping `left` of them (the low one first).
-fn keep(w: u32, left: u32) -> u32 {{
-    if (left >= 2u) {{ return w; }}
-    if (left == 1u) {{ return w & 0xFFFFu; }}
-    return 0u;
-}}
-fn clip(v: vec4<u32>, valid: u32) -> vec4<u32> {{
-    return vec4<u32>(keep(v.x, valid), keep(v.y, select(0u, valid - 2u, valid > 2u)), keep(v.z, select(0u, valid - 4u, valid > 4u)), keep(v.w, select(0u, valid - 6u, valid > 6u)));
-}}
-// Chunk `i` (eight halves) of an operand with its first `valid` halves kept, the others zero; nothing is read where none is kept.
-fn chunk_a(i: u32, valid: u32) -> vec4<u32> {{
-    if (valid == 0u) {{ return vec4<u32>(0u); }}
-    return select(clip(a[i], valid), a[i], valid >= 8u);
-}}
-fn chunk_b(i: u32, valid: u32) -> vec4<u32> {{
-    if (valid == 0u) {{ return vec4<u32>(0u); }}
-    return select(clip(b[i], valid), b[i], valid >= 8u);
-}}
-fn store_a(at: u32, v: vec4<u32>) {{
-    let h0 = unpack2x16float(v.x); let h1 = unpack2x16float(v.y); let h2 = unpack2x16float(v.z); let h3 = unpack2x16float(v.w);
-    sa[at] = f16(h0.x); sa[at + 1u] = f16(h0.y); sa[at + 2u] = f16(h1.x); sa[at + 3u] = f16(h1.y); sa[at + 4u] = f16(h2.x); sa[at + 5u] = f16(h2.y); sa[at + 6u] = f16(h3.x); sa[at + 7u] = f16(h3.y);
-}}
-fn store_b(at: u32, v: vec4<u32>) {{
-    let h0 = unpack2x16float(v.x); let h1 = unpack2x16float(v.y); let h2 = unpack2x16float(v.z); let h3 = unpack2x16float(v.w);
-    sb[at] = f16(h0.x); sb[at + 1u] = f16(h0.y); sb[at + 2u] = f16(h1.x); sb[at + 3u] = f16(h1.y); sb[at + 4u] = f16(h2.x); sb[at + 5u] = f16(h2.y); sb[at + 6u] = f16(h3.x); sb[at + 7u] = f16(h3.y);
-}}
+{operand_fns}
 // `x` as f16 bits, to nearest even (an overflow gives an infinity, a NaN the canonical quiet NaN).
 fn f16_bits(x: f32) -> u32 {{
     let bits = bitcast<u32>(x);
@@ -292,6 +332,16 @@ mod tests {
                         assert_eq!(text.is_some(), !(out == GemmOut::F16 && lanes == GemmLanes::Vec4Tails), "{spec:?}");
                         assert!(workgroup_bytes(&spec) <= 48 * 1024, "{spec:?}: {}", workgroup_bytes(&spec));
                     }
+                }
+            }
+        }
+        for &(rows, cols) in &TILES {
+            for lanes in [GemmLanes::Vec4, GemmLanes::Vec4Tails] {
+                for (lhs_t, rhs_t) in [(false, false), (true, false), (false, true), (true, true)] {
+                    let spec = GemmSpec::new(rows, cols, lhs_t, rhs_t, GemmUnit::CoopF16Operands).with_lanes(lanes);
+                    let text = source(&spec).expect("f32 operands");
+                    assert!(text.contains("array<vec4<f32>>") && text.contains("struct Chunk"), "{spec:?}");
+                    assert!(source(&spec.with_out(GemmOut::F16)).is_none());
                 }
             }
         }

@@ -1552,6 +1552,12 @@ pub enum GemmUnit {
     /// fragments. `Vec4` and `Vec4Tails` lanes (leading dimensions and offsets multiples of 8); a half output (`GemmOut::F16`)
     /// needs `Vec4` lanes (an even `n`).
     CoopF16,
+    /// [`GemmUnit::F16`] on `f32` arrays whose operands are rounded to `f16` (`Numerics` `F16_OPERANDS`): the operands are `f32`
+    /// elements (as `GemmUnit::Tf32` and `Fma` read them: `Vec4` and `Vec4Tails` lanes take multiples of 4), copied by `cp.async` and
+    /// rounded to nearest even to `f16` as they are staged for the fragments; the output is `f32`.
+    F16Operands,
+    /// [`GemmUnit::CoopF16`] on `f32` operands rounded to `f16` as they are staged (the lanes and output of [`GemmUnit::F16Operands`]).
+    CoopF16Operands,
 }
 
 /// What a [`GemmSpec`] kernel stores.
