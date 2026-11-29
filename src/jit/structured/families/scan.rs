@@ -48,15 +48,15 @@ fn single(a: &ScanAttrs) -> bool {
     a.operand != ScanOperand::Buffer
 }
 
-/// The lookback scan computes a pending operand that is worth storing in its kernel only where the traffic of the kernel that would
-/// write it (and the scan read it back) is more than the launch it saves: the factorize of 10 000 keys ran 6 us slower fused than
+/// The lookback scan computes a pending operand in its kernel only from a line long enough for the traffic of the kernel that would
+/// write it (and the scan read it back) to be more than the launch it saves: the factorize of 10 000 keys ran 6 us slower fused than
 /// as two kernels, one fewer launch notwithstanding (`datasci/factorize/u32_10k_d100`, +10% against 0.5.2).
 fn lookback_fused(a: &ScanAttrs, n: usize) -> bool {
-    a.operand == ScanOperand::Cheap || (a.operand == ScanOperand::Costly && n >= LOOKBACK_FUSED_COSTLY)
+    a.operand != ScanOperand::Buffer && n >= LOOKBACK_FUSED_FROM
 }
 
-/// Elements of a line from which the lookback scan fuses an operand that is worth storing.
-const LOOKBACK_FUSED_COSTLY: usize = 1 << 20;
+/// Elements of a line from which the lookback scan fuses a pending operand.
+const LOOKBACK_FUSED_FROM: usize = 1 << 20;
 
 /// ... and in the kernels of a strategy that reads it twice (fold, then scan) only where recomputing it is cheaper than storing it.
 fn twice(a: &ScanAttrs) -> bool {
