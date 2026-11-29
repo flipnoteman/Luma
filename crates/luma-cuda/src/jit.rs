@@ -63,6 +63,11 @@ pub(crate) fn load(ctx: &Arc<CudaContext>, image: &[u8], entry: &str) -> Result<
     ctx.bind_to_thread()?;
     // SAFETY: `image` is a complete cubin and outlives the call (the driver copies what it keeps).
     let module = unsafe { result::module::load_data(image.as_ptr().cast()) }?;
+    function_of(ctx, module, entry)
+}
+
+/// `entry` of the freshly loaded `module`, which is unloaded if the lookup fails.
+fn function_of(ctx: &Arc<CudaContext>, module: sys::CUmodule, entry: &str) -> Result<LoadedFunction, DriverError> {
     let name = CString::new(entry).expect("entry names have no NUL");
     // SAFETY: `module` was just loaded.
     match unsafe { result::module::get_function(module, name) } {
@@ -73,6 +78,17 @@ pub(crate) fn load(ctx: &Arc<CudaContext>, image: &[u8], entry: &str) -> Result<
             Err(e)
         }
     }
+}
+
+/// The NUL-terminated PTX `image` as a module (the driver's JIT, without its own cache) with `entry` looked up in it.
+pub(crate) fn load_ptx(ctx: &Arc<CudaContext>, image: &[u8], entry: &str) -> Result<LoadedFunction, DriverError> {
+    ctx.bind_to_thread()?;
+    let mut module: sys::CUmodule = std::ptr::null_mut();
+    let mut options = [sys::CUjit_option::CU_JIT_CACHE_MODE];
+    let mut values = [sys::CUjit_cacheMode::CU_JIT_CACHE_OPTION_NONE as usize as *mut c_void];
+    // SAFETY: `image` is NUL-terminated PTX and outlives the call; the option arrays hold one entry each.
+    unsafe { sys::cuModuleLoadDataEx(&mut module, image.as_ptr().cast(), 1, options.as_mut_ptr(), values.as_mut_ptr()) }.result()?;
+    function_of(ctx, module, entry)
 }
 
 /// The cubin of the NUL-terminated PTX `ptx` for the device of `ctx` (the JIT's work, done by `cuLink` so that its result can be kept).
