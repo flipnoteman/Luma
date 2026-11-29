@@ -355,9 +355,61 @@ struct Em<'a> {
     jumps: Vec<Jump>,
     /// The subgroup operations every lane of the warp reaches (see [`conv`]).
     conv: conv::Convergence,
+    /// Loop increments (`i += c` of a counter the loop tests against a bound) that cannot wrap: emitted `add nuw`.
+    nuw: BTreeSet<usize>,
 }
 
 // ----- small value helpers ---------------------------------------------------------------
+
+/// The increments `i += c` (`c` a literal of 2 or more, `i` a `u32` local) of a loop that tests `i` against a bound (in `break_if`
+/// or in an `if` of its body that breaks): such a counter stays far below 2^32 (the bound is an element count), so the addition
+/// never wraps, and the optimizer can compute the trip count and unroll (a stride-128 loop of loads was not, and ran a third as
+/// fast as the unrolled one the Vulkan compiler makes of it). `let x = i` snapshots of the counter count as the counter.
+fn mark_counted_increments(body: &[Stmt], continuing: &[Stmt], break_if: Option<&Expr>, out: &mut BTreeSet<usize>) {
+    let mut alias: Vec<(LocalId, LocalId)> = Vec::new();
+    for s in body.iter().chain(continuing) {
+        if let Stmt::Let { local, init: Expr::Local(v) } = s {
+            alias.push((*local, *v));
+        }
+    }
+    let root = |l: LocalId| alias.iter().find(|(x, _)| *x == l).map_or(l, |(_, v)| *v);
+    let mut tested: Vec<LocalId> = Vec::new();
+    let mut note = |e: &Expr| {
+        e.walk(&mut |x| {
+            if let Expr::Binary { op: IrBinOp::Lt | IrBinOp::Le | IrBinOp::Gt | IrBinOp::Ge, lhs, rhs, .. } = x {
+                for side in [lhs, rhs] {
+                    if let Expr::Local(l) = &**side {
+                        tested.push(root(*l));
+                    }
+                }
+            }
+        })
+    };
+    if let Some(b) = break_if {
+        note(b);
+    }
+    for s in body {
+        if let Stmt::If { cond, then_body, else_body } = s
+            && (matches!(then_body.as_slice(), [Stmt::Break]) || matches!(else_body.as_slice(), [Stmt::Break]))
+        {
+            note(cond);
+        }
+    }
+    for s in continuing {
+        if let Stmt::Assign { dst: LValue::Local(l), val } = s
+            && tested.contains(l)
+            && let Expr::Binary { op: IrBinOp::Add, lhs, rhs, ty: KirType::Scalar(ScalarTy::U32) } = val
+        {
+            let step = match (&**lhs, &**rhs) {
+                (Expr::Local(x), Expr::LitU32(c)) | (Expr::LitU32(c), Expr::Local(x)) if root(*x) == *l => Some(*c),
+                _ => None,
+            };
+            if step.is_some_and(|c| (2..=1 << 16).contains(&c)) {
+                out.insert(val as *const Expr as usize);
+            }
+        }
+    }
+}
 
 fn invariant(msg: impl std::fmt::Display) -> ! {
     panic!("luma-cuda codegen invariant: {msg}")
@@ -914,6 +966,9 @@ impl<'a> Em<'a> {
                 let b = self.expr(fb, rhs, cx);
                 let (ls, ao) = lanes_of(&a);
                 let (rs, bo) = lanes_of(&b);
+                if *op == IrBinOp::Add && ls == ScalarTy::U32 && ao.len() == 1 && bo.len() == 1 && self.nuw.contains(&(e as *const Expr as usize)) {
+                    return scalar_val(ScalarTy::U32, fb.def(&format!("add nuw i32 {}, {}", ao[0], bo[0])));
+                }
                 let n = ao.len().max(bo.len());
                 let mut rt = ls;
                 let mut out = Vec::with_capacity(n);
@@ -1283,6 +1338,7 @@ impl<'a> Em<'a> {
                 fb.start(&merge);
             }
             Stmt::Loop { body, continuing, break_if } => {
+                mark_counted_increments(body, continuing, break_if.as_ref(), &mut self.nuw);
                 let head = fb.label();
                 let cont = fb.label();
                 let exit = fb.label();
@@ -1615,8 +1671,18 @@ impl<'a> Em<'a> {
             cx.shared.insert(i as u32, p.clone());
             if self.init_shared {
                 any_init = true;
+                // Cleared with the widest aligned stores the size allows: a byte store per thread and byte made the
+                // zeroing of a 16 KiB workgroup array the longest part of a small batched solve.
+                let w: u32 = if bytes.is_multiple_of(16) && self.shared_align(i as u32) >= 16 {
+                    16
+                } else if bytes.is_multiple_of(4) {
+                    4
+                } else {
+                    1
+                };
                 let zp = fb.alloca(4, 4);
-                fb.store(&zp, 0, ScalarTy::U32, &linear, false);
+                let start = if w == 1 { linear.clone() } else { fb.def(&format!("mul i32 {linear}, {w}")) };
+                fb.store(&zp, 0, ScalarTy::U32, &start, false);
                 let (head, body, exit) = (fb.label(), fb.label(), fb.label());
                 fb.start(&head);
                 let z = fb.load(&zp, 0, ScalarTy::U32, false);
@@ -1625,8 +1691,18 @@ impl<'a> Em<'a> {
                 fb.start(&body);
                 let z64 = fb.def(&format!("zext i32 {z} to i64"));
                 let q = fb.gep(&p, &z64);
-                fb.ins(&format!("store i8 0, i8* {q}"));
-                let zn = fb.def(&format!("add i32 {z}, {total}"));
+                match w {
+                    16 => {
+                        let qv = fb.def(&format!("bitcast i8* {q} to <4 x i32>*"));
+                        fb.ins(&format!("store <4 x i32> zeroinitializer, <4 x i32>* {qv}, align 16"));
+                    }
+                    4 => {
+                        let qv = fb.def(&format!("bitcast i8* {q} to i32*"));
+                        fb.ins(&format!("store i32 0, i32* {qv}, align 4"));
+                    }
+                    _ => fb.ins(&format!("store i8 0, i8* {q}")),
+                }
+                let zn = fb.def(&format!("add i32 {z}, {}", total * w));
                 fb.store(&zp, 0, ScalarTy::U32, &zn, false);
                 fb.br(&head);
                 fb.start(&exit);
@@ -1697,6 +1773,12 @@ impl<'a> Em<'a> {
     }
 
     /// Bytes of the global behind shared variable `i`.
+    /// The alignment the global of shared variable `i` is declared with: 16 where the zeroing stores 16 bytes at a time.
+    fn shared_align(&self, i: u32) -> u32 {
+        let a = align_of(&self.m.shared[i as usize].elem_ty, &self.m.structs);
+        if self.init_shared && self.shared_bytes(i).is_multiple_of(16) { a.max(16) } else { a }
+    }
+
     fn shared_bytes(&self, i: u32) -> u32 {
         let d = &self.m.shared[i as usize];
         match d.len {
@@ -1751,7 +1833,7 @@ impl<'a> Em<'a> {
         src.push_str("%LumaGrid = type { [3 x i32], i32 }\n");
         for i in 0..m.shared.len() {
             let n = self.shared_bytes(i as u32).max(1);
-            let a = align_of(&m.shared[i].elem_ty, &m.structs);
+            let a = self.shared_align(i as u32);
             src.push_str(&format!("@sh{i} = internal addrspace(3) global [{n} x i8] undef, align {a}\n"));
         }
         for h in self.helpers.values() {
@@ -1862,6 +1944,7 @@ pub fn emit_hook(module: &KernelModule) -> Result<String, String> {
         helpers: BTreeMap::new(),
         jumps: Vec::new(),
         conv: conv::analyse(module),
+        nuw: BTreeSet::new(),
     }
     .run_hook()
 }
@@ -1899,6 +1982,7 @@ pub fn emit_with_options(module: &KernelModule, used: Option<&[bool]>, initializ
         helpers: BTreeMap::new(),
         jumps: Vec::new(),
         conv: conv::analyse(module),
+        nuw: BTreeSet::new(),
     }
     .run()
 }
