@@ -93,7 +93,9 @@ fn an_operand_of_another_shape_is_separate() {
 }
 
 #[test]
-fn more_than_sixteen_ops_stop_absorbing() {
+fn ops_past_what_the_kernels_apply_stop_absorbing() {
+    // The shader kernels apply at most six instructions at their stores (`SHADER_EPILOGUE_INSTRS`); the seventh consumer stays an
+    // elementwise node over the value (it used to be absorbed up to 16 and run as one separate pass after the product).
     let ctx = context(LazyMode::Always);
     let (a, b) = operands(&ctx);
     ctx.record_decisions(true);
@@ -103,7 +105,7 @@ fn more_than_sixteen_ops_stop_absorbing() {
         let (a, b) = operands(&eager);
         a.matmul(&b).to_vec().unwrap()
     };
-    for _ in 0..17 {
+    for _ in 0..8 {
         c = -&c;
         for v in &mut want {
             *v = -*v;
@@ -111,8 +113,30 @@ fn more_than_sixteen_ops_stop_absorbing() {
     }
     assert_eq!(c.to_vec().unwrap(), want);
     let log = epilogues(&ctx);
-    assert!(log.iter().any(|d| d.chosen == "absorbed 16 ops"), "{log:?}");
-    assert!(log.iter().any(|d| d.chosen == "separate: limit"), "{log:?}");
+    assert!(log.iter().any(|d| d.chosen == "absorbed 6 ops"), "{log:?}");
+    assert!(log.iter().any(|d| d.chosen == "separate: no epilogue kernel"), "{log:?}");
+}
+
+/// A product whose strategy does not apply an epilogue at its stores (the exact `f32` kernels of the backend's own tiles) takes no
+/// consumer: absorbing it would only add a separate pass and cost the consumer its fusion into the next kernel.
+#[test]
+fn a_product_of_a_strategy_without_an_epilogue_kernel_absorbs_nothing() {
+    use crate::numerics::Numerics;
+    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false).numerics(Numerics::strict()), |tuning| tuning.lazy = LazyMode::Always).unwrap();
+    if !ctx.caps().contains(crate::caps::Caps::GEMM_TILES) {
+        return;
+    }
+    let (k, m, n) = (128, 128, 128);
+    let (a, b) = (A::from_slice_on(&ctx, &ints(k * m, 1), [k, m]).unwrap(), A::from_slice_on(&ctx, &ints(n * k, 2), [n, k]).unwrap());
+    ctx.record_decisions(true);
+    let out = &a.matmul(&b) * 0.5;
+    assert!(!is_lazy(&out), "the consumer was absorbed");
+    let eager = context(LazyMode::Never);
+    let (a, b) = (A::from_slice_on(&eager, &ints(k * m, 1), [k, m]).unwrap(), A::from_slice_on(&eager, &ints(n * k, 2), [n, k]).unwrap());
+    let want = (&a.matmul(&b) * 0.5).to_vec().unwrap();
+    assert_eq!(out.to_vec().unwrap().iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    let log = epilogues(&ctx);
+    assert!(log.iter().all(|d| d.chosen.starts_with("separate")), "{log:?}");
 }
 
 #[test]

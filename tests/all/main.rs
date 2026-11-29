@@ -32,6 +32,7 @@ mod df32_library;
 mod elementwise_math;
 mod erased;
 mod epilogue_axis;
+mod epilogue_launches;
 mod errors;
 mod ext_fn;
 mod ext_op;
