@@ -78,6 +78,43 @@ pub(crate) struct Absorbed {
     /// The last step over the parent's value (`Ref::Acc`), with its input array if it has one.
     delta: Arc<EpiProgram>,
     delta_arrays: SmallVec<[Array<f32>; 1]>,
+    /// The steps before the last one, oldest first, each with the value it was applied to: the chain this value was derived through.
+    /// Its links are the ancestors that may be alive when the parent is not (a gelu reads its product several times: each reader is a
+    /// chain of steps whose intermediate values are gone, and the product that is still held further up must not be run again).
+    earlier: SmallVec<[Link; 3]>,
+}
+
+/// The steps of a chain, each with the arrays it reads.
+type Steps<'a> = SmallVec<[(&'a EpiProgram, &'a [Array<f32>]); 4]>;
+
+/// One step of an absorbed chain: the value it was applied to (if it is alive), the step and the arrays it reads.
+struct Link {
+    from: Weak<Structured>,
+    delta: Arc<EpiProgram>,
+    arrays: SmallVec<[Array<f32>; 1]>,
+}
+
+impl Absorbed {
+    /// Whether a value this one was derived through, however far up, is alive.
+    fn has_live_ancestor(&self) -> bool {
+        self.parent.strong_count() > 0 || self.earlier.iter().any(|link| link.from.strong_count() > 0)
+    }
+
+    /// The nearest ancestor that is alive, and the steps that take its value to this one's (the last of them is `delta`).
+    fn nearest_alive(&self) -> Option<(Arc<Structured>, Steps<'_>)> {
+        let mut steps = Steps::new();
+        steps.push((&*self.delta, &self.delta_arrays));
+        if let Some(parent) = self.parent.upgrade() {
+            return Some((parent, steps));
+        }
+        for link in self.earlier.iter().rev() {
+            steps.insert(0, (&*link.delta, &link.arrays));
+            if let Some(from) = link.from.upgrade() {
+                return Some((from, steps));
+            }
+        }
+        None
+    }
 }
 
 /// The longest chain of unrecorded products. A longer one records the products it would read when it is made: recording and
@@ -341,7 +378,7 @@ impl Structured {
                 // An absorbed epilogue: its structure, and what it reads (the arrays, as they are read, and the scalars, as classes).
                 if let Some(absorbed) = &run.epilogue {
                     // A value derived from one that is alive is computed with it (one product for both): not a plan of its own.
-                    if absorbed.parent.strong_count() > 0 || absorbed.program.outputs.len() != 1 || absorbed.arrays.len() != absorbed.program.inputs.len() {
+                    if absorbed.has_live_ancestor() || absorbed.program.outputs.len() != 1 || absorbed.arrays.len() != absorbed.program.inputs.len() {
                         return None;
                     }
                     absorbed.program.instrs.hash(hasher);
@@ -477,13 +514,36 @@ impl Structured {
     fn run_product(&self, ctx: &Context, [lhs, rhs]: [&Array<f32>; 2], attrs: ContractionAttrs, run: &ContractionRun) -> Result<Arc<Storage>, Failure> {
         let absorbed = run.epilogue.as_ref();
         if let Some(absorbed) = absorbed
-            && let Some(parent) = absorbed.parent.upgrade()
+            && let Some((ancestor, steps)) = absorbed.nearest_alive()
         {
-            let acc = match parent.force(ctx) {
+            let acc = match ancestor.force(ctx) {
                 Ok(storage) => Arc::clone(storage),
                 Err(error) => return Err(Failure::Inherited(Arc::clone(error))),
             };
-            return apply_separately(ctx, &absorbed.delta, &absorbed.delta_arrays, Src::Buffer(acc), absorbed.shape, self.location);
+            // The steps after the ancestor: one pass when they compose, else one per step.
+            let mut program = steps[0].0.clone();
+            let mut arrays: SmallVec<[Array<f32>; 3]> = steps[0].1.iter().cloned().collect();
+            let mut composed = true;
+            for (delta, more) in &steps[1..] {
+                match program.then(delta) {
+                    Some(next) => {
+                        program = next;
+                        arrays.extend(more.iter().cloned());
+                    }
+                    None => {
+                        composed = false;
+                        break;
+                    }
+                }
+            }
+            if composed {
+                return apply_separately(ctx, &program, &arrays, Src::Buffer(acc), absorbed.shape, self.location);
+            }
+            let mut acc = acc;
+            for (delta, arrays) in steps {
+                acc = apply_separately(ctx, delta, arrays, Src::Buffer(acc), absorbed.shape, self.location)?;
+            }
+            return Ok(acc);
         }
         let candidates = if contraction::TAKES_PARTNERS { self.partner_candidates(ctx, lhs, attrs, absorbed) } else { SmallVec::new() };
         let partners: SmallVec<[Partner; 3]> = candidates.iter().map(|candidate| candidate.partner.clone()).collect();
@@ -545,7 +605,7 @@ impl Structured {
             }
             let same_epilogue = match (&run.epilogue, absorbed) {
                 (None, None) => true,
-                (Some(theirs), Some(mine)) => theirs.parent.strong_count() == 0 && theirs.program.instrs == mine.program.instrs && theirs.program.outputs == mine.program.outputs,
+                (Some(theirs), Some(mine)) => !theirs.has_live_ancestor() && theirs.program.instrs == mine.program.instrs && theirs.program.outputs == mine.program.outputs,
                 _ => false,
             };
             if !same_epilogue {
@@ -746,6 +806,10 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, base: &Arc<Structured>, op
     for array in operands.iter().chain(&all) {
         array.record_for_reader();
     }
+    let earlier: SmallVec<[Link; 3]> = match &run.epilogue {
+        Some(parent) => parent.earlier.iter().map(|link| Link { from: link.from.clone(), delta: Arc::clone(&link.delta), arrays: link.arrays.clone() }).chain([Link { from: parent.parent.clone(), delta: Arc::clone(&parent.delta), arrays: parent.delta_arrays.clone() }]).collect(),
+        None => SmallVec::new(),
+    };
     let derived = ContractionRun {
         operands: Mutex::new(Some([operands[0].hold(), operands[1].hold()])),
         kind: ContractionKind::Matmul { attrs: *attrs },
@@ -753,7 +817,7 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, base: &Arc<Structured>, op
         inherited: OnceLock::new(),
         leaf_id: AtomicU64::new(0),
         depth: run.depth,
-        epilogue: Some(Absorbed { program: Arc::new(program), arrays: all.clone(), shape, parent: Arc::downgrade(base), delta, delta_arrays: arrays }),
+        epilogue: Some(Absorbed { program: Arc::new(program), arrays: all.clone(), shape, parent: Arc::downgrade(base), delta, delta_arrays: arrays, earlier }),
         absorbed_from: AtomicBool::new(false),
     };
     let comp = Comp { form: Mutex::new(None), meta: Meta { ty: ElemTy::F32, len: base.comp().meta.len, tag: base.comp().meta.tag.clone(), geom: None, launch: Launch::AtForce }, run: RunState::Contraction(Box::new(derived)) };

@@ -128,6 +128,26 @@ fn base_and_derived_both_used_compute_the_product_once() {
     assert_eq!(plans, 1, "one product for both");
 }
 
+/// A gelu reads its product three times, through chains whose intermediate values are gone when it is forced and whose first
+/// product is dropped before any of them is: the product was run once per chain (3x the time of the unfused code).
+#[test]
+fn chains_derived_from_a_product_that_is_gone_compute_it_once() {
+    let gelu = |z: A| {
+        let u = &z * (&z * &z * 0.25 + 1.0) * 0.5;
+        (u.tanh() + 1.0) * &z * 0.5
+    };
+    let eager = context(LazyMode::Never);
+    let (a, b) = operands(&eager);
+    let want = gelu(a.matmul(&b)).to_vec().unwrap();
+    let ctx = context(LazyMode::Always);
+    let (a, b) = operands(&ctx);
+    ctx.record_decisions(true);
+    let got = gelu(a.matmul(&b)).to_vec().unwrap();
+    assert_eq!(got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    let plans = ctx.take_decisions().into_iter().filter(|d| d.site == DecisionSite::MatmulPlan).count();
+    assert_eq!(plans, 1, "one product for every chain");
+}
+
 #[test]
 fn a_write_to_a_bias_after_creation_does_not_change_the_product() {
     let ctx = context(LazyMode::Always);
