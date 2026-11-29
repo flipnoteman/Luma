@@ -132,8 +132,6 @@ pub fn run(h: &mut Harness) {
             for (label, mode) in [("off", SplitMode::Off), ("auto", SplitMode::Auto)] {
                 let Some(ctx) = context(budget << 20, (array_mib << 20) / 16, mode) else { continue };
                 let (x, y) = (A::from_slice_on(&ctx, &xs, n).unwrap(), A::from_slice_on(&ctx, &ys, n).unwrap());
-                let mask = x.gt(&y);
-                mask.eval().unwrap();
                 ctx.sync().unwrap();
                 let before = snapshot(&ctx);
                 let start = Instant::now();
@@ -153,15 +151,19 @@ pub fn run(h: &mut Harness) {
                     calls += 1;
                 });
                 print_stats("bool_any_gt_2x", label, calls, start, &before, &ctx);
-                let before = snapshot(&ctx);
+                // An evaluated mask of 16 segments (its own context: the segments of a mask are 32 times as long as an array's).
+                let Some(mctx) = context(budget << 20, (n as u64 / 8).div_ceil(16).next_power_of_two(), mode) else { continue };
+                let mask = Array::<bool>::from_slice_on(&mctx, &(0..n).map(|i| i % 7 < 3).collect::<Vec<_>>(), n).unwrap();
+                mctx.sync().unwrap();
+                let before = snapshot(&mctx);
                 let start = Instant::now();
                 let mut calls = 0u64;
                 let mut masked = 0u32;
-                h.transfer_case(&format!("split/bool_mask_count_2x_{label}"), &format!("{n}/{budget}M"), Work::Bytes((n / 8) as f64), &mut || {
+                h.transfer_case(&format!("split/bool_mask_count_2x_{label}"), &format!("{n}/16 segments"), Work::Bytes((n / 8) as f64), &mut || {
                     masked = mask.count().item().unwrap();
                     calls += 1;
                 });
-                print_stats("bool_mask_count_2x", label, calls, start, &before, &ctx);
+                print_stats("bool_mask_count_2x", label, calls, start, &before, &mctx);
                 counts.push((last, any, masked));
             }
             if let [off, auto] = &counts[..] {
