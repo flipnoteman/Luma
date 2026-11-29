@@ -1164,7 +1164,7 @@ fn lower_skinny(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> 
     let Some((view, params)) = lowering(subject, params) else { return Ok(Lowered::Declined) };
     let Some(plan) = plan_or_decline(view, ctx, &params, [false; 2])? else { return Ok(Lowered::Declined) };
     let geom = params.geom;
-    let mut sides = [side(ctx, view.lhs)?, side(view.rhs.context(), view.rhs)?];
+    let mut sides = [side_fusing(ctx, view.lhs, geom.n <= ONE_TILE)?, side_fusing(view.rhs.context(), view.rhs, geom.m <= ONE_TILE)?];
     if let MatmulTile::Skinny { rows, cols, .. } = plan.tile {
         let reads = [geom.n.div_ceil(u32::from(cols)), geom.m.div_ceil(u32::from(rows))];
         let mut evaluated = false;
@@ -1181,6 +1181,9 @@ fn lower_skinny(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> 
     finish(launch(emit, sides, plan, geom, None, 0, applied.as_ref())?, applied.is_some())
 }
 
+/// Columns (or rows) of the other side of a product up to which a kernel reads an operand once.
+const ONE_TILE: u32 = 32;
+
 /// The staged tiles: always (the plan fails only when the grid is too large, which `lower` reports).
 fn fits_tiled(subject: &Subject<'_>, _: &Context, _: &Residencies) -> Option<Params> {
     let view = view(subject)?;
@@ -1191,7 +1194,7 @@ fn lower_tiled(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> R
     let ctx = emit.ctx();
     let Some((view, params)) = lowering(subject, params) else { return Ok(Lowered::Declined) };
     let Some(plan) = plan_or_decline(view, ctx, &params, [false; 2])? else { return Ok(Lowered::Declined) };
-    let sides = [side(ctx, view.lhs)?, side(view.rhs.context(), view.rhs)?];
+    let sides = [side_fusing(ctx, view.lhs, params.geom.n <= ONE_TILE)?, side_fusing(view.rhs.context(), view.rhs, params.geom.m <= ONE_TILE)?];
     let applied = epilogue_of(view, params.geom)?;
     let tri = if matches!(plan.tile, MatmulTile::T128 | MatmulTile::T128x32 | MatmulTile::T32x128 | MatmulTile::T32) && (view.lhs.has_props() || view.rhs.has_props()) {
         triangle_word(ctx, view, [layout(view.lhs), layout(view.rhs)])
@@ -1910,8 +1913,14 @@ fn native_side(array: &Array<f32>, window: Option<MatrixWindow>) -> Outcome<(Mat
 /// The side of the product `array` stands for: its expression if it is pending (so it may be
 /// fused), else its buffer.
 fn side(ctx: &Context, array: &Array<f32>) -> Outcome<MatmulSide> {
-    // A product with an absorbed epilogue that this kernel fuses into its loads, as it would the expression it was.
-    if let Some(chain) = array.fused_chain() {
+    side_fusing(ctx, array, false)
+}
+
+/// [`side`], where a product with an absorbed epilogue (`fuse`) is the expression it was, fused into the loads of the kernel: for an
+/// operand the kernel reads once (the other side of the product is one tile wide), where recomputing it costs nothing and its buffer
+/// would only be written and read back. A kernel that reads it many times takes the buffer the epilogue was applied into.
+fn side_fusing(ctx: &Context, array: &Array<f32>, fuse: bool) -> Outcome<MatmulSide> {
+    if fuse && let Some(chain) = array.fused_chain() {
         if chain.len() as u64 * 4 > ctx.segment_bytes() {
             return Err(LumaError::Chunked("a matrix product of an array split over several buffers").into());
         }
