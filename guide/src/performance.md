@@ -4,7 +4,11 @@ Luma is fast when expressions fuse, the host does not wait on the GPU, and trans
 chapter shows how to see what Luma did, how it decides between plans, what cuts a kernel, what is
 cached, and a checklist for slow programs.
 
-## See what happened: `Profile`
+## See what happened: `Profile` and `explain()`
+
+For the kernels together with how luma chose them (strategies and their rejected candidates, cuts, memory movement, estimates
+against measurements and suggestions) use [`Context::explain`](https://docs.rs/luma/latest/luma/struct.Context.html#method.explain)
+or `array.explain()`: see [Explaining a computation](explain.md). `Profile` is the lower-level form below.
 
 [`Context::profile`](https://docs.rs/luma/latest/luma/struct.Context.html#method.profile) runs a
 closure and returns the GPU time of every kernel launched in it, by label, and the places where an
@@ -30,7 +34,7 @@ if ctx.profiling_supported() {
 
 A [`Profile`](https://docs.rs/luma/latest/luma/struct.Profile.html) has `kernels` (one
 [`KernelTiming`](https://docs.rs/luma/latest/luma/struct.KernelTiming.html) per label, the most
-expensive first: label, launches, total, min, max, and a `mean()` method), `decisions`, `cuts()`, `launches()` and `total()`.
+expensive first: label, launches, total, min, max, and a `mean()` method), `cuts()`, `timeline` (every launch in submission order), `launches()` and `total()`.
 Fused kernels are labelled by what they hold (`Fused(Mul, Add, Sqrt) f32`, `FusedReduce(Sum: Mul)
 f32`); your own kernels by `.label(..)` or their entry point.
 
