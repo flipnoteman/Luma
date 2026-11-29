@@ -48,6 +48,16 @@ fn single(a: &ScanAttrs) -> bool {
     a.operand != ScanOperand::Buffer
 }
 
+/// The lookback scan computes a pending operand that is worth storing in its kernel only where the traffic of the kernel that would
+/// write it (and the scan read it back) is more than the launch it saves: the factorize of 10 000 keys ran 6 us slower fused than
+/// as two kernels, one fewer launch notwithstanding (`datasci/factorize/u32_10k_d100`, +10% against 0.5.2).
+fn lookback_fused(a: &ScanAttrs, n: usize) -> bool {
+    a.operand == ScanOperand::Cheap || (a.operand == ScanOperand::Costly && n >= LOOKBACK_FUSED_COSTLY)
+}
+
+/// Elements of a line from which the lookback scan fuses an operand that is worth storing.
+const LOOKBACK_FUSED_COSTLY: usize = 1 << 20;
+
 /// ... and in the kernels of a strategy that reads it twice (fold, then scan) only where recomputing it is cheaper than storing it.
 fn twice(a: &ScanAttrs) -> bool {
     a.operand == ScanOperand::Cheap
@@ -71,7 +81,7 @@ fn fits_warp(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Pa
 /// `stride == 1 && lookback_scan && n > 4096 && grouping_free`.
 fn fits_lookback(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let (n, stride, _, a) = shape(subject);
-    (!a.by_key && stride == 1 && ctx.tuning().lookback_scan && n > LOOKBACK_CHUNK && a.grouping_free).then(|| Params::Scan(ScanParams { vec: 0, nb: n.div_ceil(LOOKBACK_CHUNK), k: 0, fused: single(&a) }))
+    (!a.by_key && stride == 1 && ctx.tuning().lookback_scan && n > LOOKBACK_CHUNK && a.grouping_free).then(|| Params::Scan(ScanParams { vec: 0, nb: n.div_ceil(LOOKBACK_CHUNK), k: 0, fused: lookback_fused(&a, n as usize) }))
 }
 
 /// `stride == 1`, one chunk of 1024 cells.
