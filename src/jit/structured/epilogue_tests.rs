@@ -208,6 +208,47 @@ fn an_absorbing_site_stays_lazy() {
     assert_eq!(lazy, 4, "every call is a probe here, and the site absorbed");
 }
 
+#[test]
+fn a_consumer_that_reads_its_own_product_is_not_absorbed() {
+    let ctx = context(LazyMode::Always);
+    let (a, b) = operands(&ctx);
+    ctx.record_decisions(true);
+    let c = a.matmul(&b);
+    let out = &c * &c;
+    let got = out.to_vec().unwrap();
+    let eager = context(LazyMode::Never);
+    let (a, b) = operands(&eager);
+    let c = a.matmul(&b);
+    assert_eq!(got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), (&c * &c).to_vec().unwrap().iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    let log = epilogues(&ctx);
+    assert!(log.iter().any(|d| d.chosen == "separate: reads its own product"), "{log:?}");
+}
+
+/// A chain absorbed from a product whose value is still in use is a separate pass over that value: the site learns it and absorbs no more
+/// (the consumers then fuse into the next kernel, as without absorption).
+#[test]
+fn a_site_whose_product_stays_alive_stops_absorbing() {
+    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| {
+        tuning.lazy = LazyMode::Site;
+        tuning.lazy_probe_every = 1;
+    })
+    .unwrap();
+    let (a, b) = operands(&ctx);
+    ctx.record_decisions(true);
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let c = a.matmul(&b);
+        let scaled = &c * 2.0;
+        // The product is read after the consumer: the chain is computed from it.
+        let both = (&scaled + &c.sum_axis(0)).to_vec().unwrap();
+        seen.push(both);
+    }
+    assert!(seen.windows(2).all(|w| w[0] == w[1]));
+    let log = epilogues(&ctx);
+    assert!(log.iter().any(|d| d.chosen == "absorbed 1 ops"), "{log:?}");
+    assert!(log.iter().any(|d| d.chosen == "separate: the product is alive"), "{log:?}");
+}
+
 // -- partners (A2) --
 
 mod partners {

@@ -519,6 +519,9 @@ impl Structured {
         if let Some(absorbed) = absorbed
             && let Some((ancestor, steps)) = absorbed.nearest_alive()
         {
+            // The consumers were absorbed for nothing: the product ran for the live value and the chain is a separate pass over it, where
+            // the plain consumers would have fused into the next kernel. The site stops absorbing.
+            ctx.jit().sites.note_wasted(run.slot);
             let acc = match ancestor.force(ctx) {
                 Ok(storage) => Arc::clone(storage),
                 Err(error) => return Err(Failure::Inherited(Arc::clone(error))),
@@ -802,6 +805,16 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, base: &Arc<Structured>, op
         note("separate: limit".to_owned());
         return None;
     };
+    // A site that learned that its chains run over a live value absorbs no more; and a consumer that reads its own product through the
+    // other operand (`z * z`) would be computed from it, never in the kernel.
+    if ctx.jit().sites.is_wasted(run.slot) {
+        note("separate: the product is alive".to_owned());
+        return None;
+    }
+    if other.is_some_and(|other| other.as_f32_array().and_then(|array| array.structured().map(|value| Arc::ptr_eq(value, base))).unwrap_or(false)) {
+        note("separate: reads its own product".to_owned());
+        return None;
+    }
     let operands = lock(&run.operands).as_ref().map(|[lhs, rhs]| [lhs.hold(), rhs.hold()])?;
     // Only a product whose strategy applies the program at its stores takes a consumer: otherwise it is a separate pass over the product
     // and the consumer loses the fusion it would have had into the next kernel (a prologue, a reduction's input).
