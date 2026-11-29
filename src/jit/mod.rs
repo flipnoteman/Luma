@@ -3685,6 +3685,7 @@ impl JitState {
             self.plan_cache.fetch_and(!plancache::EXPLAINING, Ordering::Relaxed);
         }
         self.sites.set_explaining(on);
+        self.rules.set_explaining(on);
     }
 
     /// Records the launch of `kernel` as a [`DecisionSite::Launch`] (the op is `"?"` until a site claims it, see

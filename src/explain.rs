@@ -357,6 +357,8 @@ pub(crate) fn collect(decisions: Vec<Decision>, profile: Option<Profile>, cost: 
             seq_of_note[at] = seq as u32;
         }
         let (op, location) = note.filter(|n| n.op != "?" && !is_unknown(n.location)).map_or(("?", None), |n| (n.op, Some(n.location)));
+        // The passes of a reduction that several reductions share are launched where no site can claim them: the label says what they are.
+        let op = if op == "?" && ["Reduce", "FusedReduce", "FusedAxisReduce"].iter().any(|prefix| slot.label.starts_with(prefix)) { "reduce" } else { op };
         let work = note.and_then(|n| n.work);
         let bytes = work.map(|w| w.bytes).filter(|&b| b > 0);
         let flops = work.map(|w| w.flops).filter(|&f| f > 0);

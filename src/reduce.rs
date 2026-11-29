@@ -378,15 +378,12 @@ impl Structured {
     pub(crate) fn record_reduce(&self, ctx: &Context) -> std::result::Result<Arc<Storage>, Arc<LumaError>> {
         self.forcing.store(true, Ordering::Relaxed);
         // The rewrite engine plans the value first (one load and a branch while no rule of tier 2 is allowed).
-        let planned = if ctx.jit().rules.t2_active || ctx.jit().explaining() { rules::plan(ctx, self) } else { None };
+        let planned = if ctx.jit().rules.plans_now() { rules::plan(ctx, self) } else { None };
         let result = match planned {
             Some(planned) => rules::run_planned(ctx, self, &planned),
             None => select::execute(ctx, &Subject::Comp(self)).map(Output::into_storage).map_err(|failure| Arc::new(failure.into_error())),
         };
         self.forcing.store(false, Ordering::Relaxed);
-        if ctx.jit().recording_decisions() {
-            ctx.jit().claim_launches(self.name, self.location, None);
-        }
         result
     }
 
@@ -518,7 +515,7 @@ impl Structured {
         }
         // A value the rewrite engine planned (a sum of a product that is never formed) is forced through its plan, not read by the
         // routes below, which know nothing of it.
-        if (ctx.jit().rules.t2_active || ctx.jit().explaining()) && self.is_unforced() && rules::plan(ctx, self).is_some() {
+        if ctx.jit().rules.plans_now() && self.is_unforced() && rules::plan(ctx, self).is_some() {
             let storage = self.force(ctx).as_ref().map_err(|error| LumaError::clone(error))?;
             return Ok(T::from_repr(ctx.read_storage::<T::Repr>(storage)?, self.ops().as_slice().len()));
         }
