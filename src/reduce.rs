@@ -719,8 +719,8 @@ impl<T: ScalarType> Array<T> {
         Some((self.src().ok()?, false))
     }
 
-    /// The reduction `op` of the whole array, recorded now (a pending operand is computed inside its first pass): one value, split over
-    /// the device. Unlike [`Array::sum`] it is not left pending to group with other reductions.
+    /// The reduction `op` of the whole, evaluated array, recorded now: one value, split over the device. Unlike [`Array::sum`] it is not
+    /// left pending to group with other reductions. (A pending operand must be evaluated first: it is not computed inside the first pass.)
     pub(crate) fn reduce_now(&self, op: ReduceOp) -> std::result::Result<Array<T>, Failure> {
         let ctx = self.context();
         let shape = Shape::from(1usize);
