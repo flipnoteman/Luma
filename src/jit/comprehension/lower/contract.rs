@@ -44,6 +44,13 @@ pub(crate) struct Prepared {
     instrs: std::sync::Arc<Vec<Instr>>,
 }
 
+impl Prepared {
+    /// The number of independent products of the form.
+    pub(crate) fn batch(&self) -> u64 {
+        self.batch
+    }
+}
+
 /// Whether `instr` computes elementwise from its operands (what a multiply-add may be made of).
 fn elementwise(instr: &Instr) -> bool {
     matches!(instr.op.kind, OpKind::Unary(_) | OpKind::Binary(_) | OpKind::Compare(_) | OpKind::Select | OpKind::Cast(_) | OpKind::Clamp | OpKind::Classify(_) | OpKind::Powf | OpKind::Part(_) | OpKind::Make)
