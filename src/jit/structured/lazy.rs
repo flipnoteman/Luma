@@ -64,8 +64,6 @@ pub(crate) struct ContractionRun {
     /// Whether the strategy that runs this product applies an epilogue in its kernel (decided at the first absorption, then inherited by
     /// the values derived from it).
     in_kernel: OnceLock<bool>,
-    /// Whether that strategy applies it through the hook of a native kernel (see [`contraction::hooks_epilogue_here`]); inherited alike.
-    hooked: OnceLock<bool>,
     /// The value as an expression (W4): the plain product, or the value this one was derived from, with the absorbed steps applied
     /// as elementwise nodes, made when a consumer that fuses reads it (an elementwise or reduction expression, a shader product's
     /// operand). That consumer would have fused the steps into its own kernel: reading this value's buffer instead loses that. Once
@@ -259,7 +257,7 @@ impl Structured {
             ContractionKind::Matmul { attrs, .. } => ("matmul", OpTag::Matmul { tf32: attrs.tf32.request() }),
             ContractionKind::Batched { .. } => ("matmul_batched", OpTag::MatmulBatched),
         };
-        let run = ContractionRun { operands: Mutex::new(Some([lhs.held_clone(), rhs.held_clone()])), kind, slot, inherited: OnceLock::new(), leaf_id: AtomicU64::new(0), depth, epilogue: None, absorbed_from: AtomicBool::new(false), in_kernel: OnceLock::new(), hooked: OnceLock::new(), chain: OnceLock::new() };
+        let run = ContractionRun { operands: Mutex::new(Some([lhs.held_clone(), rhs.held_clone()])), kind, slot, inherited: OnceLock::new(), leaf_id: AtomicU64::new(0), depth, epilogue: None, absorbed_from: AtomicBool::new(false), in_kernel: OnceLock::new(), chain: OnceLock::new() };
         debug_assert!(run.form(lhs, rhs, location).is_none_or(|form| form.validate().is_ok()), "the form of an API product is well formed");
         let comp = Comp { form: Mutex::new(None), meta: Meta { ty: ElemTy::F32, len, tag, geom: None, launch: Launch::AtForce }, run: RunState::Contraction(Box::new(run)) };
         let value = Arc::new(Structured::new(Family::Comprehension(comp), false, name, location));
@@ -728,22 +726,22 @@ pub(crate) fn separate_node(ctx: &Context, program: &EpiProgram, arrays: &[Array
 impl Structured {
     /// The expression a fusing consumer reads for this value, if it is a product with an absorbed epilogue that is not forced yet
     /// (see [`ContractionRun::chain`]); `None` for any other value, or where the consumer reads the value itself.
-    pub(crate) fn fused_chain(self: &Arc<Self>, ctx: &Context, needs_hook: bool) -> Option<Arc<Node>> {
+    pub(crate) fn fused_chain(self: &Arc<Self>, ctx: &Context) -> Option<Arc<Node>> {
         let RunState::Contraction(run) = &self.comp().run else { return None };
         let absorbed = run.epilogue.as_ref()?;
-        if (needs_hook && !run.hooked.get().copied().unwrap_or(false)) || !self.is_unforced() || self.forcing.load(Ordering::Relaxed) || self.in_recording || self.thread != std::thread::current().id() {
+        if !self.is_unforced() || self.forcing.load(Ordering::Relaxed) || self.in_recording || self.thread != std::thread::current().id() {
             return None;
         }
         run.chain.get_or_init(|| {
             // A consumer that fuses read the value: the site's absorptions only cost it a product that is never forced and the chain
             // above. It absorbs no more (and goes back to eager when nothing else attaches to it).
             ctx.jit().sites.note_wasted(run.slot);
-            self.build_chain(ctx, run, absorbed, needs_hook)
+            self.build_chain(ctx, run, absorbed)
         })
         .clone()
     }
 
-    fn build_chain(self: &Arc<Self>, ctx: &Context, run: &ContractionRun, absorbed: &Absorbed, needs_hook: bool) -> Option<Arc<Node>> {
+    fn build_chain(self: &Arc<Self>, ctx: &Context, run: &ContractionRun, absorbed: &Absorbed) -> Option<Arc<Node>> {
         let ContractionKind::Matmul { attrs } = &run.kind else { return None };
         let len = self.comp().meta.len;
         // Over the value this one was derived from while it is alive (its product is computed once for both), else over a plain
@@ -753,7 +751,7 @@ impl Structured {
                 let src = match parent.result_if_recorded() {
                     Some(Ok(storage)) => Src::Buffer(Arc::clone(storage)),
                     Some(Err(_)) => return None,
-                    None => match parent.fused_chain(ctx, needs_hook) {
+                    None => match parent.fused_chain(ctx) {
                         Some(node) => Src::Node(node),
                         None => Src::Node(parent.leaf(ctx, len)),
                     },
@@ -888,7 +886,6 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, base: &Arc<Structured>, op
     // Only a product whose strategy applies the program at its stores takes a consumer: otherwise it is a separate pass over the product
     // and the consumer loses the fusion it would have had into the next kernel (a prologue, a reduction's input).
     let in_kernel = *run.in_kernel.get_or_init(|| contraction::takes_epilogue_here(ctx, &operands[0], &operands[1], *attrs, base.location));
-    let hooked = *run.hooked.get_or_init(|| contraction::hooks_epilogue_here(ctx, &operands[0], &operands[1], *attrs, base.location));
     if !in_kernel || !contraction::epilogue_fits(&program) {
         note("separate: no epilogue kernel".to_owned());
         return None;
@@ -913,7 +910,6 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, base: &Arc<Structured>, op
         epilogue: Some(Absorbed { program: Arc::new(program), arrays: all.clone(), shape, parent: Arc::downgrade(base), delta, delta_arrays: arrays, earlier }),
         absorbed_from: AtomicBool::new(false),
         in_kernel: OnceLock::from(in_kernel),
-        hooked: OnceLock::from(hooked),
         chain: OnceLock::new(),
     };
     let comp = Comp { form: Mutex::new(None), meta: Meta { ty: ElemTy::F32, len: base.comp().meta.len, tag: base.comp().meta.tag.clone(), geom: None, launch: Launch::AtForce }, run: RunState::Contraction(Box::new(derived)) };
