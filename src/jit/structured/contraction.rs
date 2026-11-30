@@ -694,7 +694,7 @@ fn lower_gemm(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> Re
 #[inline(never)]
 fn lower_padded(emit: &mut Emit<'_>, view: &ContractionView<'_>, params: &ContractionParams) -> Result<Lowered, Failure> {
     let copied = copies(view, params.by);
-    if ctx.jit().recording_decisions() {
+    if emit.ctx().jit().recording_decisions() {
         let Geometry { m, n, k } = params.geom;
         for (dim, value) in [("m", m), ("n", n), ("k", k)] {
             if !value.is_multiple_of(4) {
