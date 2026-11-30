@@ -95,11 +95,21 @@ pub(crate) fn load_ptx(ctx: &Arc<CudaContext>, image: &[u8], entry: &str) -> Res
 pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8]) -> Result<Vec<u8>, DriverError> {
     ctx.bind_to_thread()?;
     // The driver's own cache is skipped: luma keeps the cubins, and the driver's lookup and write cost 2-3 ms per kernel.
-    let mut options = [sys::CUjit_option::CU_JIT_CACHE_MODE];
-    let mut values = [sys::CUjit_cacheMode::CU_JIT_CACHE_OPTION_NONE as usize as *mut c_void];
+    // Option numbers of the driver API (`CU_JIT_CACHE_MODE`, `CU_JIT_MIN_CTA_PER_SM`: the bindings of an older toolkit lack the second).
+    const CACHE_MODE: u32 = 14;
+    const MIN_CTA_PER_SM: u32 = 31;
+    let mut options: Vec<u32> = vec![CACHE_MODE];
+    let mut values = vec![sys::CUjit_cacheMode::CU_JIT_CACHE_OPTION_NONE as usize as *mut c_void];
+    // The module load of PTX allocates registers for the occupancy the block size allows (the 256-thread tiled GEMM kernels get 40 registers,
+    // 6 blocks of an SM of 1536 threads), where `cuLink` gives the same PTX 63 to 96 and fewer resident blocks (`classic/logreg` N1M: the
+    // forward products took 124 us against 115). One block less than that fills is asked of the link as a minimum of blocks per SM (48 registers for the 256-thread kernels: the exact fill, 40, was 7 % slower on `classic/logreg` N262144, whose forward product applies an epilogue at its stores).
+    if let Some(blocks) = occupancy_blocks(ctx, ptx) {
+        options.push(MIN_CTA_PER_SM);
+        values.push(blocks as usize as *mut c_void);
+    }
     let mut state: sys::CUlinkState = std::ptr::null_mut();
-    // SAFETY: the option arrays hold one entry each; `state` is destroyed below on every path after it exists.
-    unsafe { sys::cuLinkCreate_v2(1, options.as_mut_ptr(), values.as_mut_ptr(), &mut state) }.result()?;
+    // SAFETY: the option arrays hold the same number of entries; `state` is destroyed below on every path after it exists.
+    unsafe { sys::cuLinkCreate_v2(options.len() as u32, options.as_mut_ptr().cast::<sys::CUjit_option>(), values.as_mut_ptr(), &mut state) }.result()?;
     let out = (|| {
         // SAFETY: `ptx` outlives the link (the driver copies what it keeps); the cubin it returns belongs to `state` and is copied before the destroy.
         unsafe {
@@ -113,4 +123,15 @@ pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8]) -> Result<Vec<u8
     // SAFETY: created above.
     unsafe { sys::cuLinkDestroy(state) };
     out
+}
+
+/// The blocks per SM that the block size of the kernel in `ptx` (its `.maxntid`) fills the SM with, less one: the threads of an SM over the
+/// threads of a block, at most the blocks an SM holds. `None` for a kernel without a `.maxntid`.
+fn occupancy_blocks(ctx: &Arc<CudaContext>, ptx: &[u8]) -> Option<u32> {
+    let text = std::str::from_utf8(ptx).ok()?;
+    let line = text.lines().find_map(|line| line.strip_prefix(".maxntid "))?;
+    let threads = line.split(',').map(|part| part.trim().parse::<u32>().ok()).try_fold(1u32, |acc, part| part.map(|part| acc.saturating_mul(part)))?;
+    let per_sm = u32::try_from(ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR).ok()?).ok()?;
+    let blocks = u32::try_from(ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_BLOCKS_PER_MULTIPROCESSOR).ok()?).ok()?;
+    (threads > 0).then(|| (per_sm / threads).clamp(1, blocks.max(1)).saturating_sub(1).max(1))
 }
