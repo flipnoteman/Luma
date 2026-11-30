@@ -111,9 +111,15 @@ fn main(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3
     let pitch = p.n | 1u;
     let base = first * p.n;
     let cells = cnt * p.n;
-{cin}    for (var j = t; j < cells; j += {width}u) {{
-        let row = j / p.n;
-        tile[row * pitch + (j - row * p.n)] = {};
+{cin}    let rs = {width}u / p.n;
+    let cs = {width}u - rs * p.n;
+    var lr = t / p.n;
+    var lc = t - lr * p.n;
+    for (var j = t; j < cells; j += {width}u) {{
+        tile[lr * pitch + lc] = {};
+        lr += rs;
+        lc += cs;
+        if (lc >= p.n) {{ lc -= p.n; lr += 1u; }}
     }}
     workgroupBarrier();
     if (t < cnt) {{
