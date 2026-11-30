@@ -470,7 +470,12 @@ pub(crate) fn first_fit_live(ctx: &Context, subject: &Subject<'_>, entries: &'st
     }
     // A boundary's table has no `lower` (the op runs the strategy it is given); a chain's entries without one are skipped.
     let lowered = !matches!(subject, Subject::Boundary(_));
-    entries.iter().filter(|strategy| !lowered || strategy.lower.is_some()).find_map(|strategy| admit(strategy, subject, ctx, res).ok().map(|params| (strategy.id, params)))
+    let first = entries.iter().filter(|strategy| !lowered || strategy.lower.is_some()).find_map(|strategy| admit(strategy, subject, ctx, res).ok().map(|params| (strategy.id, params)));
+    // A same-bits winner that measured selection learned (or the tuning file holds) takes the first place of a boundary op.
+    if let (Subject::Boundary(boundary), Some((id, _)), true) = (subject, first, ctx.jit().explorer.measuring() || ctx.jit().explorer.every() != 0) {
+        return ctx.jit().explorer.boundary_winner(ctx, subject, boundary, entries, id).or(first);
+    }
+    first
 }
 
 /// Whether this hit runs the full `fits` too (debug builds: 1 hit in 16).

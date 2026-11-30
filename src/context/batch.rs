@@ -202,6 +202,10 @@ impl Context {
         if self.jit().recording_decisions() {
             self.jit().note_launch(self, kernel, size, args);
         }
+        let tag = match tag {
+            None if self.jit().telemetry.is_armed() => self.jit().telemetry.armed_tag(),
+            tag => tag,
+        };
         if let Some(tag) = tag {
             self.hal().time_next_launch(tag);
         }

@@ -9,8 +9,8 @@ use crate::error::Result;
 use crate::kernel::KernelCore;
 use luma_core::Buffer;
 
-/// Most launches of one execution that are timed; a ninth disarms the sample and discards it.
-pub(crate) const MAX_TIMED_LAUNCHES: u8 = 8;
+/// Most launches of one execution that are timed; one more disarms the sample and discards it.
+pub(crate) const MAX_TIMED_LAUNCHES: u8 = 32;
 
 /// Where a lowered strategy sends its launches.
 #[derive(Clone)]
@@ -102,6 +102,16 @@ impl<'a> Emit<'a> {
     pub(crate) fn absorb(&mut self, other: &Emit<'_>) {
         self.sample = other.sample;
         self.launches = other.launches;
+    }
+
+    /// The sample this execution is timed under, if it is one of the sampled ones.
+    pub(crate) fn tag(&self) -> Option<SampleTag> {
+        self.sample
+    }
+
+    /// Gives this emitter the launches a body made through `Context::launch` while armed (see `Telemetry::arm`).
+    pub(crate) fn set_launches(&mut self, launches: u8) {
+        self.launches = launches;
     }
 
     /// Whether the execution is one of the sampled ones.

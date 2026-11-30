@@ -63,6 +63,7 @@ use std::sync::Arc;
 use luma_core::Buffer;
 
 use crate::jit::structured::boundary::{dim, SortAttrs, SortParams, SortPayload, SortStage};
+use crate::jit::structured::explore::Elem;
 use crate::jit::structured::strategy::{admit_one, first_candidate, has_caps_for, note, Boundary, BoundaryAttrs, FamilyTag, Params, StrategyId};
 use crate::array::{Array, Failure, Storage};
 use crate::builtin::Builtin;
@@ -870,6 +871,7 @@ pub(crate) struct Spec {
 }
 
 /// The payload that travels with the keys.
+#[derive(Clone, Copy)]
 pub(crate) enum Payload<'a> {
     None,
     /// The flat index of every key.
@@ -949,6 +951,27 @@ pub(crate) fn radix_sort(ctx: &Context, keys: Keys<'_>, payload: Payload<'_>, sp
     );
     let (chosen, params) = first_candidate(ctx, &boundary).expect("the count/scan/scatter radix sort always fits");
     note(ctx, &boundary, chosen, &params, &[]);
+    let explorer = &ctx.jit().explorer;
+    let Some(run) = explorer.boundary(ctx, &boundary, chosen, Elem::Words) else { return radix_body(ctx, keys, payload, spec, n32, chosen, params) };
+    // Measured selection (W4-U7): the body is timed, and one execution in a few runs a rival after it into outputs of its own. Every
+    // strategy of the stage computes the same words (a stable sort), so the comparison is bitwise.
+    let sorted = radix_body(ctx, keys, payload, spec, n32, chosen, params);
+    let words = |sorted: &Sorted| [sorted.keys.clone(), sorted.payload.clone()].into_iter().flatten().collect::<Vec<_>>();
+    explorer.finish_boundary(
+        ctx,
+        &boundary,
+        run,
+        chosen,
+        sorted.is_ok(),
+        || sorted.as_ref().ok().map(words),
+        |id, params| radix_body(ctx, keys, payload, spec, n32, id, params).ok().as_ref().map(words),
+    );
+    sorted
+}
+
+/// The body of [`radix_sort`] for the strategy `chosen`.
+fn radix_body(ctx: &Context, keys: Keys<'_>, payload: Payload<'_>, spec: Spec, n32: u32, chosen: StrategyId, params: Params) -> Outcome<Sorted> {
+    let n = n32 as usize;
     let Params::Sort(params) = params else { unreachable!("a sort strategy runs with sort parameters") };
     if chosen == StrategyId::SORT_RADIX_SWEEP {
         return radix_sweep(ctx, keys, payload, spec, n32, params);
