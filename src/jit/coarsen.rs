@@ -80,18 +80,19 @@ fn vector_plan(ctx: &Context, key: &FusedKey, single_buffers: bool, len: usize) 
         return (4 * peak_live(key) * usize::from(count) <= tuning.max_live.max(4 * peak_live(key))).then_some(count);
     }
     // Auto: the launches whose scalar kernel is latency bound rather than bandwidth bound (see `VECTOR_WAVES`), one group per invocation.
-    // Only short programs: the body is emitted four times, and chains of 128 and 512 operations over a million elements ran 6 and
+    // A pure copy (one instruction) stays scalar: its vector kernel gained 3 to 6 % but its first call took 0.2 ms longer on the wgpu
+    // driver of an RTX 3080 Laptop. Only short programs otherwise: the body is emitted four times, and chains of 128 and 512 operations over a million elements ran 6 and
     // 17 % slower (and compiled 30 % later) on an RTX 3090, where a chain of 32 gained 5 %.
-    (waves >= VECTOR_WAVES.0 && waves < VECTOR_WAVES.1 && key.instrs.len() <= VECTOR_AUTO_OPS && 4 * peak_live(key) <= tuning.max_live).then_some(1)
+    (waves >= VECTOR_WAVES.0 && waves < VECTOR_WAVES.1 && (2..=VECTOR_AUTO_OPS).contains(&key.instrs.len()) && 4 * peak_live(key) <= tuning.max_live).then_some(1)
 }
 
 /// Most instructions of the program of a launch that runs the vector variant in `Auto`.
 const VECTOR_AUTO_OPS: usize = 48;
 
 /// The launches (in waves of invocations of the scalar kernel, see `RESIDENT_PER_UNIT`) that run the vector variant in `Auto`.
-/// With fewer waves the longer invocation does not hide its prologue (`ew/copy` and `ew/saxpy` at 4096 elements ran up to 5 % slower);
+/// With fewer waves the longer invocation does not hide its prologue (`ew/saxpy` at 4096 elements ran up to 5 % slower);
 /// from `BANDWIDTH_WAVES` the scalar kernel already moves the bytes at the pace of the memory (the curves are flat to within 0.5 %).
-/// Between, `ew/copy` gained 1 to 6 % and `ew/saxpy` 0 to 3.5 % on an RTX 3080 Laptop, cuda and wgpu.
+/// Between, `ew/saxpy` gained 0 to 3.5 % on an RTX 3080 Laptop, cuda and wgpu.
 const VECTOR_WAVES: (f64, f64) = (8.0, BANDWIDTH_WAVES);
 
 fn plan_scalar(ctx: &Context, key: &FusedKey, len: usize) -> u8 {
