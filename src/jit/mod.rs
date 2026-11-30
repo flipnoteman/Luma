@@ -3180,6 +3180,9 @@ pub(crate) struct JitState {
     /// Pre-parameterized keys mapped straight to their compiled kernel and appended uniform words,
     /// so repeating a step skips lowering and rewriting `key` on every launch.
     fast_kernels: Mutex<FxMap<u64, Vec<FastKernel>>>,
+    /// Kernels being built on the compile pool for a call that runs another route meanwhile (see [`JitState::kernel_ahead`]), by
+    /// the fast hash of their key.
+    ahead: Mutex<FxMap<u64, Ahead>>,
     /// Kernels of store programs with transposed operands (see [`transpose::plan_fused`]).
     fused: transpose::FusedCache,
     /// Time-blocked stencil kernels (see [`stencil`]) by their source.
@@ -3365,6 +3368,7 @@ impl JitState {
         JitState {
             kernels: BuildCache::default(),
             fast_kernels: Mutex::new(FxMap::default()),
+            ahead: Mutex::new(FxMap::default()),
             fused: transpose::FusedCache::default(),
             stencils: BuildCache::default(),
             scans: BuildCache::default(),
@@ -4284,6 +4288,50 @@ impl JitState {
     /// those only are one kernel. Compiling takes no lock of the cache: threads that need other
     /// kernels carry on meanwhile (see [`BuildCache`]).
     pub(crate) fn kernel(&self, ctx: &Context, key: &mut program::FusedKey, scalars: &mut Vec<u32>) -> Result<Arc<KernelCore>> {
+        self.kernel_gated(ctx, key, scalars, false).map(|core| core.expect("a kernel that is not gated is built"))
+    }
+
+    /// [`JitState::kernel`] for a call that has another route to take while the kernel is not built (W4): a kernel that is not
+    /// known is built on the compile pool (source generation, parse and compile) and `None` is returned, with `key` and `scalars`
+    /// untouched; the call that finds it built gets it, and every call after it. Sites switch once and never back: the kernel is
+    /// a function of the key. The first call of a site then costs what its other route costs (a kernel built on the calling
+    /// thread was 1.4 to 2.9 ms on a first call that 0.5.2 made in 0.27 ms).
+    pub(crate) fn kernel_ahead(&self, ctx: &Context, key: &mut program::FusedKey, scalars: &mut Vec<u32>) -> Result<Option<Arc<KernelCore>>> {
+        self.kernel_gated(ctx, key, scalars, true)
+    }
+
+    /// Whether the kernel of the (not yet parameterized) `key` is built: starts its build on the pool on the first ask.
+    fn ahead_ready(&self, ctx: &Context, hash: u64, key: &program::FusedKey, scalars: &[u32]) -> bool {
+        let mut ahead = lock(&self.ahead);
+        match ahead.get(&hash) {
+            Some(Ahead::Built) => return true,
+            Some(Ahead::Building(job)) => {
+                if !job.is_done() {
+                    return false;
+                }
+                ahead.insert(hash, Ahead::Built);
+                return true;
+            }
+            None => {}
+        }
+        if ahead.len() >= 4096 {
+            ahead.clear();
+        }
+        let (ctx, mut key, mut scalars) = (ctx.clone(), key.clone(), scalars.to_vec());
+        let job = luma_core::PoolJob::spawn(move || {
+            // Done means usable: the backend's own compile may still run behind the core.
+            if let Ok(core) = ctx.jit().kernel(&ctx, &mut key, &mut scalars) {
+                let _ = core.raw.resolve_any();
+            }
+        });
+        // A pool that is off runs the job here: the kernel is built already.
+        let done = job.is_done();
+        ahead.insert(hash, if done { Ahead::Built } else { Ahead::Building(job) });
+        done
+    }
+
+    #[inline]
+    fn kernel_gated(&self, ctx: &Context, key: &mut program::FusedKey, scalars: &mut Vec<u32>, ahead: bool) -> Result<Option<Arc<KernelCore>>> {
         #[cfg(test)]
         {
             self.last_program_len.store(key.instrs.len(), Ordering::Relaxed);
@@ -4299,7 +4347,10 @@ impl JitState {
                 self.last_branches.store(branches, Ordering::Relaxed);
             }
             self.stats.hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(Arc::clone(&hit.core));
+            return Ok(Some(Arc::clone(&hit.core)));
+        }
+        if ahead && !self.ahead_ready(ctx, fast_hash, key, scalars) {
+            return Ok(None);
         }
         let orig_instrs = Arc::clone(&key.instrs);
         let orig_subs = Arc::clone(&key.subs);
@@ -4379,7 +4430,7 @@ impl JitState {
             #[cfg(test)]
             inlined_stats,
         });
-        Ok(core)
+        Ok(Some(core))
     }
 
     /// Lowers `key` if it [inlines](program::FusedKey::inlines) and rewrites it by [`params::apply`].
@@ -4550,6 +4601,13 @@ impl JitState {
         }
         Ok(core)
     }
+}
+
+/// A kernel built ahead of its first use (see [`JitState::kernel_ahead`]).
+#[derive(Debug)]
+enum Ahead {
+    Building(luma_core::PoolJob),
+    Built,
 }
 
 /// Pre-parameterized lookup entry for [`JitState::fast_kernels`].

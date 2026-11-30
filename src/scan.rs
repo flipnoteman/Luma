@@ -944,6 +944,8 @@ pub(crate) struct Lines<'a> {
     emit: Emit<'a>,
     /// What the last pass of an axis reduction applies to its values (see [`Lines::reduce`]).
     epi: Option<AxisEpilogue>,
+    /// The first pass of a planned reduction was not launched: its kernel is not built yet (see [`jit::axis_reduce_planned`]).
+    deferred: bool,
 }
 
 /// The epilogues of the ops of an axis reduction (W3-U4 D1) as the last pass launches them: the structure the kernel is made for,
@@ -1067,7 +1069,8 @@ pub(crate) fn reduce_axis_node(emit: &mut Emit<'_>, node: &Arc<Node>, geom: crat
 /// Reduces the lines `geom` of the operands of `plan` in the passes of [`Array::reduce_axis`]: op `j` of `ops` reduces its own
 /// operand (see [`jit::AxisPlan::roots`]) into `outs[j]`, every op combining the cells of its lines in the order a reduction
 /// of that operand alone does, so the values are the same bits. One kernel computes the operands together (once what they share).
-pub(crate) fn reduce_axis_planned(emit: &mut Emit<'_>, plan: &jit::AxisPlan, geom: crate::reduce::AxisGeom, ops: &[ReduceOp], outs: &[Bound<'_>], epi: Option<AxisEpilogue>) -> Outcome<()> {
+/// `false`, having launched nothing, if that kernel is not built yet (it is being built, see [`jit::axis_reduce_planned`]).
+pub(crate) fn reduce_axis_planned(emit: &mut Emit<'_>, plan: &jit::AxisPlan, geom: crate::reduce::AxisGeom, ops: &[ReduceOp], outs: &[Bound<'_>], epi: Option<AxisEpilogue>) -> Outcome<bool> {
     let operator = no_operator();
     let mut run = Lines::new(emit.ctx(), &operator, "f32");
     run.emit = emit.clone();
@@ -1075,7 +1078,7 @@ pub(crate) fn reduce_axis_planned(emit: &mut Emit<'_>, plan: &jit::AxisPlan, geo
     let list = ReduceList::merged(ops, plan.roots(), &vec![crate::jit::structured::epilogue::EpiId::default(); ops.len()]);
     let result = run.reduce(Input::Plan(plan), Cells { n: geom.n, stride: geom.stride, lines: geom.lines }, list, false, outs);
     emit.absorb(&run.emit);
-    result
+    result.map(|()| !run.deferred)
 }
 
 /// Chunks a workgroup of [`Pass::ChunkLookback`] reads the status of at a time, one per
@@ -1102,7 +1105,7 @@ pub(crate) fn add_operator(ctx: &Context) -> Outcome<&'static Operator> {
 
 impl<'a> Lines<'a> {
     fn new(ctx: &'a Context, op: &'a Operator, ty: &'static str) -> Self {
-        Lines { ctx, op, scratch: Scratch::new(ctx), cores: Vec::new(), reduce_cores: Vec::new(), ty, shared: false, emit: Emit::now(ctx), epi: None }
+        Lines { ctx, op, scratch: Scratch::new(ctx), cores: Vec::new(), reduce_cores: Vec::new(), ty, shared: false, emit: Emit::now(ctx), epi: None, deferred: false }
     }
 
     /// The scan kernels of `op`, which must be [`add_operator`].
@@ -1263,7 +1266,7 @@ impl<'a> Lines<'a> {
         let input = match input {
             Input::Buffer(input) => input,
             Input::Plan(plan) => {
-                jit::axis_reduce_planned(&mut self.emit, plan, pass, geometry, workgroups, size, &writes, &reads, words)?;
+                self.deferred = !jit::axis_reduce_planned(&mut self.emit, plan, pass, geometry, workgroups, size, &writes, &reads, words)?;
                 return Ok(());
             }
             Input::Pending(node) => {
@@ -1374,6 +1377,9 @@ impl<'a> Lines<'a> {
         let (totals, bytes) = self.temp(u64::from(lines) * u64::from(nb) * ops.cell_words() as u64)?;
         let totals = Bound { buffer: &totals, bytes };
         self.launch_reduce(pass, ops, partial, geometry, &[totals], input, false)?;
+        if self.deferred {
+            return Ok(());
+        }
         // The partial results of contiguous lines (and line-major ones) are lines of `nb` cells,
         // those of strided ones `nb` rows of `lines` cells.
         let next = if line_major(pass, nb) {
