@@ -741,7 +741,9 @@ fn f16_faster(view: &ContractionView<'_>, ctx: &Context, geom: Geometry, unit: G
     let base_ns = if base_tiles.is_empty() {
         // The shader kernels (wgpu without tiles of its own): 128 x 128 tiles at the rate measured at 4096^3 on an RTX 3090.
         let model = ctx.cost_model();
-        let rate = SHADER_F32_RATE * model.f32_ops_per_ns / CostModel::NVIDIA.f32_ops_per_ns;
+        let tiles = f64::from(geom.m.div_ceil(128)) * f64::from(geom.n.div_ceil(128));
+        let useful = f64::from(geom.m) * f64::from(geom.n) / (tiles * 128.0 * 128.0);
+        let rate = SHADER_F32_RATE * f32_tile_rate((128, 128), tiles as u32, ctx.tuning().compute_units, useful) * model.f32_ops_per_ns / CostModel::NVIDIA.f32_ops_per_ns;
         model.launch_us * 1e3 + 2.0 * f64::from(geom.m) * f64::from(geom.n) * f64::from(geom.k) / rate
     } else {
         let Ok(base) = gemm_plan(geom.m, geom.n, geom.k, ctx.tuning(), GEMM_HALF_TILES_PER_SM, base_tiles, transposed, base_unit, groups, bytes) else { return false };
