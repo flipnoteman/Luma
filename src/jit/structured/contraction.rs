@@ -480,7 +480,8 @@ pub(crate) fn takes_epilogue_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f
 /// `T128x32` 37 us over the plain product's 266, on an RTX 3080 Laptop). A consumer that recomputes the value fewer times than that
 /// (`Structured::fused_chain`) fuses the expression instead and the product stays plain.
 pub(crate) fn store_waste_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, location: &'static Location<'static>) -> u32 {
-    if attrs.half || ctx.strategy_override(FamilyTag::Contraction).is_some() {
+    // Measured on cuda only: on wgpu the consumer's fused kernel is built at the first call (logreg N1M first_ms 27 -> 62 ms) for a 6% median.
+    if attrs.half || ctx.backend() != luma_core::BackendKind::Cuda || ctx.strategy_override(FamilyTag::Contraction).is_some() {
         return 1;
     }
     let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
