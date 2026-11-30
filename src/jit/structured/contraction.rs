@@ -746,10 +746,12 @@ fn gemm(emit: &mut Emit<'_>, view: &ContractionView<'_>, params: &ContractionPar
     done(launch(emit, sides, plan, params.geom, Some(layouts), tri, None)?)
 }
 
-/// A launch through `emit` only while the execution is sampled: the plain path stays one `Context::launch`.
+/// A launch through `emit` only while the execution is sampled and exploration runs: the plain path stays one `Context::launch`.
 #[inline(always)]
 fn timed_launch(emit: &mut Emit<'_>, ctx: &Context, core: &crate::kernel::KernelCore, groups: [u32; 3], size: [u32; 3], args: &[RawArg<'_>]) -> crate::error::Result<()> {
-    if emit.is_sampled() { emit.launch(core, groups, size, args) } else { ctx.launch(core, groups, size, args) }
+    // Timing a product's launch costs a timestamp query (several microseconds on wgpu): only while exploration runs, as no cost ranks products
+    // by telemetry otherwise.
+    if emit.is_sampled() && ctx.jit().explorer.every() != 0 { emit.launch(core, groups, size, args) } else { ctx.launch(core, groups, size, args) }
 }
 
 /// [`gemm`] of a product with an epilogue over a split `K` (W3-U4 B3), off the path of the plain product: the plain partial products
