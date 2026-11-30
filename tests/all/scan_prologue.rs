@@ -20,6 +20,9 @@ fn scan_labels(ctx: &Context, run: impl FnOnce()) -> Vec<String> {
     decisions.iter().filter(|d| d.site == DecisionSite::ScanPlan).map(|d| d.chosen.to_string()).collect()
 }
 
+/// `LOOKBACK_FUSED_FROM` in `src/jit/structured/families/scan.rs`.
+const LOOKBACK_FUSED_FROM: usize = 1 << 20;
+
 /// (shape, axis): a short line, one chunk, several chunks, long lines (a warp or look-back where the device has them), and strided
 /// lines with and without blocks.
 const SHAPES: [([usize; 2], usize); 7] = [([100, 3], 0), ([700, 1], 0), ([5000, 1], 0), ([4096, 130], 0), ([1 << 20, 1], 0), ([20, 200], 1), ([4, 1500], 1)];
@@ -65,7 +68,10 @@ fn scan_of_a_pending_expression_does_not_materialise_it() {
         let labels = scan_labels(&ctx, || {
             again.cumsum(axis).eval().unwrap();
         });
-        assert!(labels.iter().any(|label| label.ends_with("prologue=fused")), "{dims:?} axis {axis}: {labels:?}");
+        // The lookback scan fuses a pending operand only from `LOOKBACK_FUSED_FROM` elements (a perf choice: below it the two-kernel form
+        // is faster); every other strategy fuses whatever the size.
+        let unfused_lookback = n < LOOKBACK_FUSED_FROM && labels.iter().any(|label| label.contains("lookback"));
+        assert!(unfused_lookback || labels.iter().any(|label| label.ends_with("prologue=fused")), "{dims:?} axis {axis}: {labels:?}");
         // An evaluated operand is read as it is.
         let evaluated = u2.gt(1000u32).to_u32();
         evaluated.eval().unwrap();
@@ -85,6 +91,13 @@ fn check<T: Numeric + Copy + std::fmt::Debug>(ctx: &Context, name: &str, dims: [
         got = operand.cumsum(axis).to_vec().unwrap();
     });
     assert_eq!(bits(&got, &to_bits), bits(want, &to_bits), "{name} {dims:?} axis {axis}");
+    // Below the lookback threshold the lookback scan reads the operand from a buffer: the one elementwise kernel that writes it.
+    let n = dims[0] * dims[1];
+    let lookback_below = n < LOOKBACK_FUSED_FROM && launched.iter().any(|label| label == "ScanLookback");
+    if lookback_below {
+        assert_eq!(launched.iter().filter(|label| label.starts_with("Fused(")).count(), 1, "{name} {dims:?} axis {axis}: {launched:?}");
+        return;
+    }
     assert!(launched.iter().all(|label| label.starts_with("Scan") || label.starts_with("FusedAxisReduce") || label.starts_with("Fill")), "{name} {dims:?} axis {axis}: {launched:?}");
     assert!(launched.iter().any(|label| label.starts_with("FusedAxisReduce")), "{name} {dims:?} axis {axis}: {launched:?}");
 }
