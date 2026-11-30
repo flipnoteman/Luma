@@ -60,6 +60,7 @@ mod lazy_products;
 mod lazy_scalars;
 mod matmul;
 mod matmul_ragged;
+mod matmul_small_tile;
 mod matmul_half;
 mod matmul_f16_operands;
 mod matmul_tf32;
