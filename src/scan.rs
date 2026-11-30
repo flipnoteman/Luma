@@ -1520,7 +1520,7 @@ impl<'a> Lines<'a> {
             return Ok(true);
         }
         let workgroup = self.ctx.tuning().elementwise_workgroup;
-        let Some(core) = self.ctx.jit().stencil_ahead(self.ctx, reduce_source(pass, self.ty, workgroup), pass.label())? else { return Ok(false) };
+        let Some(core) = self.ctx.jit().reduce_kernel_ahead(self.ctx, pass, self.ty, workgroup, pass.label(), || reduce_source(pass, self.ty, workgroup))? else { return Ok(false) };
         self.reduce_cores.push((pass, core));
         Ok(true)
     }

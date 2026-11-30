@@ -4389,6 +4389,10 @@ impl JitState {
         }
         let fast_hash = fast_key_hash(key);
         if let Some(hit) = lock(&self.fast_kernels).get(&fast_hash).and_then(|list| list.iter().find(|entry| entry.matches(key))) {
+            // The entry is made as soon as the build starts: a call that has another route does not launch a kernel it would wait for.
+            if ahead && !hit.core.raw.is_ready() {
+                return Ok(None);
+            }
             scalars.extend_from_slice(&hit.extra_words);
             key.params = hit.params.clone();
             #[cfg(test)]
@@ -4645,6 +4649,26 @@ impl JitState {
         let core = self.stencil_kernel(ctx, source(), label)?;
         lock(&self.reduce_kernels).insert(key, Arc::clone(&core));
         Ok(core)
+    }
+
+    /// [`JitState::reduce_kernel`] for a call that has another route while the kernel is not built (see [`JitState::stencil_ahead`]):
+    /// a kernel found built by its key costs a lookup, with no WGSL generated (a pass of a merged reduction asks on every call).
+    pub(crate) fn reduce_kernel_ahead(
+        &self,
+        ctx: &Context,
+        pass: crate::scan::AxisPass,
+        ty: &'static str,
+        workgroup: u32,
+        label: &str,
+        source: impl FnOnce() -> String,
+    ) -> Result<Option<Arc<KernelCore>>> {
+        let key = (pass, ty, workgroup);
+        if let Some(core) = lock(&self.reduce_kernels).get(&key).filter(|core| core.raw.is_ready()) {
+            return Ok(Some(Arc::clone(core)));
+        }
+        let Some(core) = self.stencil_ahead(ctx, source(), label)? else { return Ok(None) };
+        lock(&self.reduce_kernels).insert(key, Arc::clone(&core));
+        Ok(Some(core))
     }
 
     /// The kernel built as Kernel IR by `build`, compiled on first use; `key` names what the
