@@ -6,8 +6,15 @@
 //! `(c·Xᵀ).sum_axis(0)`, and a loss at 1024². This is the one exception to "never re-orient an evaluated buffer": the planner
 //! stages, a consumer never chooses the orientation of a stored value.
 //!
-//! The rule only fires at [`STAGE_MIN_ELEMS`] elements or more, and only where the numerics reformulate (the staged sum may group its
-//! terms differently from the fused one), so default numerics are untouched.
+//! The rule only fires where the numerics reformulate (the staged sum may group its terms differently from the fused one), so default
+//! numerics are untouched, and above a size that was measured on the RTX 3090 and the RTX 3080 Laptop, cuda and wgpu (median ms):
+//!
+//! * `diag(a·b)` / `trace(a·b)` ([`DIAG_MIN_ELEMS`]): without staging a large product under `algebraic` still runs as the whole
+//!   product (3080 cuda 1.12 / 2.41 / 4.22 / 9.43 / 16.6 ms at 1024² / 1536² / 2048² / 3072² / 4096²), the staged form takes
+//!   0.054 / 0.115 / 0.195 / 0.427 / 0.745: it wins at every measured size.
+//! * `(c·Xᵀ).sum_axis(0)` ([`SUM_MIN_ELEMS`]): staging loses up to 3072² (3080 cuda 0.316 against 0.326 ms at 3072², the 3090 and wgpu
+//!   lose at 2048² and below) and wins at 4096² everywhere (3090 cuda 0.484 / 0.250, wgpu 0.652 / 0.299; 3080 cuda 0.631 / 0.566, wgpu
+//!   0.975 / 0.690), so only 4096² and larger is staged.
 
 use std::panic::Location;
 use std::sync::Arc;
@@ -17,26 +24,33 @@ use crate::context::Context;
 use crate::jit::{Node, OpKind, ShiftKind, Src};
 use crate::profile::{Decision, DecisionSite};
 
-/// Fewest elements of the staged operand: staging loses below it (1024² on both devices) and wins above.
-pub(crate) const STAGE_MIN_ELEMS: usize = 4096 * 4096;
+/// Fewest elements of the matrix a staged `diag` / `trace` reads (the staged form wins from 1024² up; smaller ones are launch-bound
+/// and keep the existing path).
+pub(crate) const DIAG_MIN_ELEMS: usize = 1024 * 1024;
 
-/// The threshold the tests run with (they stage small operands).
+/// Fewest elements of an operand a staged axis sum reads.
+pub(crate) const SUM_MIN_ELEMS: usize = 4096 * 4096;
+
+/// When set, the threshold the tests run with instead of the constants (they stage small operands).
 #[cfg(test)]
-pub(crate) static TEST_MIN_ELEMS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(STAGE_MIN_ELEMS);
+pub(crate) static TEST_MIN_ELEMS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
 
 #[cfg(test)]
-fn min_elems() -> usize {
-    TEST_MIN_ELEMS.load(std::sync::atomic::Ordering::Relaxed)
+fn min_elems(wanted: usize) -> usize {
+    match TEST_MIN_ELEMS.load(std::sync::atomic::Ordering::Relaxed) {
+        usize::MAX => wanted,
+        test => test,
+    }
 }
 
 #[cfg(not(test))]
-const fn min_elems() -> usize {
-    STAGE_MIN_ELEMS
+const fn min_elems(wanted: usize) -> usize {
+    wanted
 }
 
 /// Whether the context lets a transposed read be staged for an operand of `elems` elements.
-pub(crate) fn enabled(ctx: &Context, elems: usize) -> bool {
-    elems >= min_elems() && ctx.numerics_ref().reformulate && !ctx.is_cpu()
+pub(crate) fn enabled(ctx: &Context, elems: usize, min: usize) -> bool {
+    elems >= min_elems(min) && ctx.numerics_ref().reformulate && !ctx.is_cpu()
 }
 
 /// Whether `src` is a value that exists (a buffer, or a node that ran).
@@ -70,7 +84,7 @@ fn note(ctx: &Context, location: &'static Location<'static>, name: &'static str)
 /// large enough, evaluates it first (the fused transpose kernel), so that the reduction reads contiguous memory. Returns whether it did.
 pub(crate) fn stage_for_reduce(array: &Array<f32>, location: &'static Location<'static>) -> bool {
     let ctx = array.context();
-    if !enabled(ctx, array.shape().len()) {
+    if !enabled(ctx, array.shape().len(), SUM_MIN_ELEMS) {
         return false;
     }
     let Some(node) = array.pending() else { return false };
@@ -86,7 +100,7 @@ pub(crate) fn stage_for_reduce(array: &Array<f32>, location: &'static Location<'
 /// plain evaluated matrix and the product is large enough. Terms are summed in the order of a reduction, not of a product.
 pub(crate) fn staged_diag(lhs: &Array<f32>, rhs: &Array<f32>, location: &'static Location<'static>) -> Option<Array<f32>> {
     let ctx = rhs.context();
-    if !enabled(ctx, rhs.shape().len()) || rhs.is_read_view() || lhs.shape().dims() != [rhs.shape().dims()[1], rhs.shape().dims()[0], 1, 1] || rhs.shape().dims()[2..] != [1, 1] || !evaluated(&rhs.src().ok()?) {
+    if !enabled(ctx, rhs.shape().len(), DIAG_MIN_ELEMS) || rhs.is_read_view() || lhs.shape().dims() != [rhs.shape().dims()[1], rhs.shape().dims()[0], 1, 1] || rhs.shape().dims()[2..] != [1, 1] || !evaluated(&rhs.src().ok()?) {
         return None;
     }
     note(ctx, location, "stage_transposed_read");

@@ -457,7 +457,7 @@ fn a_merged_product_of_a_shared_operand_keeps_the_order_of_k_unless_the_plan_sli
 /// those of the unstaged reads to rounding, and the default numerics never stage.
 #[test]
 fn staged_transposed_reads_agree_with_the_fused_ones() {
-    use super::stage::{STAGE_MIN_ELEMS, TEST_MIN_ELEMS};
+    use super::stage::TEST_MIN_ELEMS;
     use std::sync::atomic::Ordering;
     if Algebra::current() < Algebra::On {
         return;
@@ -481,7 +481,7 @@ fn staged_transposed_reads_agree_with_the_fused_ones() {
         (values, rewrites(ctx))
     };
     let ((staged, log), (plain, plain_log)) = (run(&staged_ctx), run(&plain_ctx));
-    TEST_MIN_ELEMS.store(STAGE_MIN_ELEMS, Ordering::Relaxed);
+    TEST_MIN_ELEMS.store(usize::MAX, Ordering::Relaxed);
     assert!(log.iter().filter(|name| *name == "stage_transposed_read").count() >= 3, "{log:?}");
     assert!(!plain_log.iter().any(|name| name == "stage_transposed_read"), "{plain_log:?}");
     for (s, p) in [(&staged.0, &plain.0), (&staged.1, &plain.1), (&staged.2, &plain.2)] {
