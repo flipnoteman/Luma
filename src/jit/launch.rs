@@ -2613,18 +2613,7 @@ pub(crate) fn evaluate_for_reuse(node: &Arc<Node>) -> Result<bool, Failure> {
 /// matrices in their buffers (see `GemmSpec`).
 /// Operands that are lazy expressions are fused into the kernel when they can be (see
 /// [`fusable`]); otherwise they are evaluated and the kernel reads their buffers.
-pub(crate) fn matmul(
-    ctx: &crate::context::Context,
-    sides: [MatmulSide; 2],
-    kernel: MatmulKernel,
-    words: &[u32],
-    groups: [u32; 3],
-    out: RawArg<'_>,
-) -> Result<(), Failure> {
-    matmul_with(ctx, sides, kernel, words, &[], groups, out)
-}
-
-/// [`matmul`] with `extra` uniform words after `words`: the batch strides of a generic contraction (`nb, sa, sb, sc`).
+/// `extra` are uniform words after `words`: the batch strides of a generic contraction (`nb, sa, sb, sc`).
 pub(crate) fn matmul_with(
     ctx: &crate::context::Context,
     sides: [MatmulSide; 2],
@@ -2640,7 +2629,7 @@ pub(crate) fn matmul_with(
 /// [`matmul_with`] for a kernel that applies an epilogue (`kernel.form` has one): `epilogue_inputs` are its inputs, bound after the
 /// operands in order, and `scalars` its scalars, the last words of the uniform.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn matmul_epilogue(
+fn matmul_epilogue(
     ctx: &crate::context::Context,
     sides: [MatmulSide; 2],
     kernel: MatmulKernel,
@@ -2651,6 +2640,25 @@ pub(crate) fn matmul_epilogue(
     epilogue_inputs: &[RawArg<'_>],
     epilogue_scalars: &[u32],
 ) -> Result<(), Failure> {
+    matmul_ready(ctx, sides, kernel, words, extra, groups, out, epilogue_inputs, epilogue_scalars, false).map(drop)
+}
+
+/// [`matmul_epilogue`] that, with `gate`, launches nothing and gives the operands back (`Some`) when the kernel is still compiling (or did
+/// not build): the caller runs a kernel that is ready meanwhile, and the compile it started is ready for a later product. Operands that
+/// had to be evaluated to fuse come back as evaluated sides.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn matmul_ready(
+    ctx: &crate::context::Context,
+    sides: [MatmulSide; 2],
+    kernel: MatmulKernel,
+    words: &[u32],
+    extra: &[u32],
+    groups: [u32; 3],
+    out: RawArg<'_>,
+    epilogue_inputs: &[RawArg<'_>],
+    epilogue_scalars: &[u32],
+    gate: bool,
+) -> Result<Option<[MatmulSide; 2]>, Failure> {
     let mut slots: [Option<Arc<Node>>; 2] = [None, None];
     let mut ready: [Option<(Pin, u64)>; 2] = [None, None];
     for (s, side) in sides.into_iter().enumerate() {
@@ -2674,6 +2682,9 @@ pub(crate) fn matmul_epilogue(
         };
         if form.epilogue.is_some() {
             let core = ctx.builtin(Builtin::matmul_epilogue(kernel.tile, kernel.aligned, kernel.split, kernel.tri, kernel.form), "f32")?;
+            if gate && !(core.raw.is_ready() && !core.raw.failed()) {
+                return Ok(Some(give_back(slots, ready)));
+            }
             let mut uniform = Vec::with_capacity(words.len() + epilogue_scalars.len());
             uniform.extend_from_slice(words);
             uniform.extend_from_slice(epilogue_scalars);
@@ -2682,16 +2693,22 @@ pub(crate) fn matmul_epilogue(
             raw.extend_from_slice(epilogue_inputs);
             raw.push(RawArg::Uniform(bytemuck::cast_slice(&uniform)));
             ctx.launch(&core, groups, size, &raw)?;
-            return Ok(());
+            return Ok(None);
         }
         let core = ctx.builtin(Builtin::matmul(kernel.tile, kernel.aligned, kernel.split, kernel.tri), "f32")?;
+        if gate && !(core.raw.is_ready() && !core.raw.failed()) {
+            return Ok(Some(give_back(slots, ready)));
+        }
         ctx.launch(&core, groups, size, &[out, RawArg::read(a.buffer(), *a_bytes), RawArg::read(b.buffer(), *b_bytes), RawArg::Uniform(bytemuck::cast_slice(words))])?;
-        return Ok(());
+        return Ok(None);
     };
     fused.mark_fused();
     let Fused { mut key, inputs, mut scalars, fused_nodes, instr_nodes, sub_roots } = fused;
     drop((fused_nodes, instr_nodes, sub_roots));
     let core = ctx.jit().kernel(ctx, &mut key, &mut scalars)?;
+    if gate && !(core.raw.is_ready() && !core.raw.failed()) {
+        return Ok(Some(give_back(slots, ready)));
+    }
     let pins = pin_inputs(&key, &inputs, None, 0, 0)?;
     let mut uniform = Vec::with_capacity(words.len() + extra.len() + scalars.len() + epilogue_scalars.len());
     uniform.extend_from_slice(words);
@@ -2705,7 +2722,16 @@ pub(crate) fn matmul_epilogue(
     raw.extend_from_slice(epilogue_inputs);
     raw.push(RawArg::Uniform(bytemuck::cast_slice(&uniform)));
     ctx.launch(&core, groups, size, &raw)?;
-    Ok(())
+    Ok(None)
+}
+
+/// The operands of [`matmul_ready`] as sides again: an evaluated one as it is, a pending one as the expression it still is.
+fn give_back(mut slots: [Option<Arc<Node>>; 2], mut ready: [Option<(Pin, u64)>; 2]) -> [MatmulSide; 2] {
+    [0, 1].map(|s| match (ready[s].take(), slots[s].take()) {
+        (Some((pin, bytes)), _) => MatmulSide::Ready(pin, bytes),
+        (None, Some(node)) => MatmulSide::Pending(node),
+        (None, None) => unreachable!("an operand of a product is evaluated or pending"),
+    })
 }
 
 /// Runs the reducing pass `pass` over the cells of the expression behind `node`, computed

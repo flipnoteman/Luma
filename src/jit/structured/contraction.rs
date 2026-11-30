@@ -1462,17 +1462,36 @@ fn launch_sum_applied(ctx: &Context, groups: [u32; 3], [m, n, slices]: [u32; 3],
 
 /// The kernel of a product that applies `epilogue` at its stores, recorded: its inputs stay pinned while it is.
 #[inline(never)]
-fn launch_applied(ctx: &Context, sides: [MatmulSide; 2], kernel: jit::MatmulKernel, words: &[u32], plan: &Plan, out: RawArg<'_>, applied: &Applied) -> Result<(), Failure> {
+fn launch_applied(ctx: &Context, sides: [MatmulSide; 2], kernel: jit::MatmulKernel, words: &[u32], plan: &Plan, out: RawArg<'_>, applied: &Applied, gate: bool) -> Result<Option<[MatmulSide; 2]>, Failure> {
     let input_pins = applied.inputs.iter().map(|input| input.pin_single_read().map(|pin| (pin, input.byte_len()))).collect::<Result<Vec<_>, _>>()?;
     let inputs: Vec<RawArg<'_>> = input_pins.iter().map(|(pin, bytes)| RawArg::read(pin.buffer(), *bytes)).collect();
-    jit::matmul_epilogue(ctx, sides, kernel, words, &[], plan.groups, out, &inputs, &applied.scalars)?;
-    Ok(())
+    jit::matmul_ready(ctx, sides, kernel, words, &[], plan.groups, out, &inputs, &applied.scalars, gate)
 }
 
 /// Records the product of `sides` into a new buffer: one launch of the kernel of `plan`, and the sum of its slices if it was split.
 /// `layouts` are the operands' leading dimensions and offsets for the backend's own kernels (which read eight words of uniform),
 /// `None` for the shader kernels.
 fn launch(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Geometry, layouts: Option<[Layout; 2]>, tri: u32, epilogue: Option<&Applied>) -> Result<Arc<Storage>, Failure> {
+    let ctx = emit.ctx();
+    // A 64x64 kernel (bit for bit the 128x128 one's results) that is still compiling is not waited for: the 128x128 kernel runs this
+    // product, and the 64x64 one is used from the product after it is ready (a first call costs what it did before the tile).
+    if plan.tile == MatmulTile::T64 {
+        return match launch_once(emit, sides, plan, geom, layouts, tri, epilogue, true)? {
+            Ok(storage) => Ok(storage),
+            Err(sides) => {
+                let Geometry { m, n, k } = geom;
+                let plan = tiled_plan_with(ctx.tuning(), m, n, k, ctx.max_workgroups_per_dimension(), ctx.segment_bytes(), false)?;
+                debug_assert_eq!(plan.tile, MatmulTile::T128);
+                Ok(launch_once(emit, sides, plan, geom, layouts, tri, epilogue, false)?.unwrap_or_else(|_| unreachable!("an ungated launch runs")))
+            }
+        };
+    }
+    Ok(launch_once(emit, sides, plan, geom, layouts, tri, epilogue, false)?.unwrap_or_else(|_| unreachable!("an ungated launch runs")))
+}
+
+/// [`launch`] of `plan`; with `gate`, `Err(sides)` (nothing launched) if the kernel is not ready.
+#[allow(clippy::too_many_arguments)]
+fn launch_once(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Geometry, layouts: Option<[Layout; 2]>, tri: u32, epilogue: Option<&Applied>, gate: bool) -> Result<Result<Arc<Storage>, [MatmulSide; 2]>, Failure> {
     let ctx = emit.ctx();
     let Geometry { m: m32, n: n32, k: k32 } = geom;
     let len = Shape::from([n32 as usize, m32 as usize, 1, 1]).validate()?;
@@ -1517,15 +1536,24 @@ fn launch(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Geometr
     let out = RawArg::write(target, target_bytes);
     // Split over K, the slices are plain partial products and the epilogue runs in the kernel that sums them.
     if let Some(applied) = epilogue.filter(|_| plan.slices == 1) {
-        launch_applied(ctx, sides, kernel, words, &plan, out, applied)?;
+        if let Some(sides) = launch_applied(ctx, sides, kernel, words, &plan, out, applied, gate)? {
+            return Ok(Err(sides));
+        }
     } else {
         match sides {
             // Both operands evaluated: nothing to fuse, the kernel reads their buffers (what `jit::matmul` does for such sides).
             [MatmulSide::Ready(a, a_bytes), MatmulSide::Ready(b, b_bytes)] => {
                 let core = ctx.builtin(Builtin::matmul(plan.tile, plan.aligned, plan.split, kernel.tri), "f32")?;
+                if gate && !(core.raw.is_ready() && !core.raw.failed()) {
+                    return Ok(Err([MatmulSide::Ready(a, a_bytes), MatmulSide::Ready(b, b_bytes)]));
+                }
                 timed_launch(emit, ctx, &core, plan.groups, [n32, m32, 1], &[out, RawArg::read(a.buffer(), a_bytes), RawArg::read(b.buffer(), b_bytes), RawArg::Uniform(bytemuck::cast_slice(words))])?;
             }
-            sides => jit::matmul(ctx, sides, kernel, words, plan.groups, out)?,
+            sides => {
+                if let Some(sides) = jit::matmul_ready(ctx, sides, kernel, words, &[], plan.groups, out, &[], &[], gate)? {
+                    return Ok(Err(sides));
+                }
+            }
         }
     }
     if let Some(partial) = &partial {
@@ -1541,7 +1569,7 @@ fn launch(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Geometr
     }
     drop(scratch);
     jit::check_finite(ctx, &out_storage, jit::ElemTy::F32)?;
-    Ok(out_storage)
+    Ok(Ok(out_storage))
 }
 
 // -- plans --
@@ -1707,10 +1735,15 @@ fn plan(tuning: &Tuning, m: u32, n: u32, k: u32, along_k: bool, max_groups: u32,
 
 /// [`plan`] with the staged tiles (never a skinny kernel).
 fn tiled_plan(tuning: &Tuning, m: u32, n: u32, k: u32, max_groups: u32, max_bytes: u64) -> Result<Plan, LumaError> {
+    tiled_plan_with(tuning, m, n, k, max_groups, max_bytes, true)
+}
+
+/// [`tiled_plan`], without the 64x64 tile if `small` is false (what runs while that kernel compiles, see `launch`).
+fn tiled_plan_with(tuning: &Tuning, m: u32, n: u32, k: u32, max_groups: u32, max_bytes: u64, small: bool) -> Result<Plan, LumaError> {
     let big = (m >= 128 && n >= 128).then(|| m.div_ceil(128).saturating_mul(n.div_ceil(128)));
     let tile = match (m >= 128, n >= 128) {
         // Fewer 128x128 tiles than the device has multiprocessors: 64x64 ones fill it (same fma chain per output, so the same bits).
-        (true, true) if big.is_some_and(|tiles| tiles * T64_MAX_TILES_DIVISOR < tuning.compute_units.max(1)) => MatmulTile::T64,
+        (true, true) if small && big.is_some_and(|tiles| tiles * T64_MAX_TILES_DIVISOR < tuning.compute_units.max(1)) => MatmulTile::T64,
         (true, true) => MatmulTile::T128,
         (true, false) => MatmulTile::T128x32,
         (false, true) => MatmulTile::T32x128,
