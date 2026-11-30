@@ -105,6 +105,9 @@ struct RingState {
     last: Option<Instant>,
     /// Bytes per second the host wrote into the mapped staging memory at the last stage allocation after a pause.
     host_rate: Option<f64>,
+    /// A batch of the dense mode completed: the next stage allocation measures the host's write rate again, and a rate above
+    /// `SLOW_BYTES_PER_SEC` (the burst raised the GPU) ends the dense mode.
+    reprobe: bool,
 }
 
 /// The submission a transfer or barrier ticket waits for.
@@ -1270,8 +1273,26 @@ impl WgpuBackend {
             let due = state.last.is_none_or(|last| now.duration_since(last) > PROBE_GAP);
             state.last = Some(now);
             if !due {
+                if state.dense {
+                    if let Some(rate) = state.host_rate.take() {
+                        state.dense = rate < SLOW_BYTES_PER_SEC;
+                        if std::env::var_os("LUMA_RING_TRACE").is_some() {
+                            eprintln!("ring reprobe: host {:.2} GB/s -> {}", rate / 1e9, if state.dense { "dense" } else { "per transfer" });
+                        }
+                    } else if !state.reprobe {
+                        // The first batch of the burst has completed: measure the host's writes again.
+                        let paced = lock(&self.paced).clone();
+                        if let Some(index) = paced {
+                            drop(state);
+                            let done = self.index_done(&index)?;
+                            state = lock(&self.ring);
+                            state.reprobe = done;
+                        }
+                    }
+                }
                 return Ok(state.dense);
             }
+            state.reprobe = false;
             state.host_rate.take()
         };
         // Probe: submit what is pending alone and time it.
@@ -1959,8 +1980,9 @@ impl Backend for WgpuBackend {
         };
         if len >= PROBE_MIN_BYTES && !self.ring_forced && self.ring_batch_bytes > 0 {
             let due = {
-                let state = lock(&self.ring);
-                state.host_rate.is_none() && state.last.is_none_or(|last| last.elapsed() > PROBE_GAP)
+                let mut state = lock(&self.ring);
+                let again = state.dense && std::mem::take(&mut state.reprobe);
+                state.host_rate.is_none() && (again || state.last.is_none_or(|last| last.elapsed() > PROBE_GAP))
             };
             if due {
                 // The ring overwrites it: time a write of the first 8 MiB into the mapped memory.
