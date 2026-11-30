@@ -66,7 +66,7 @@ pub(crate) struct ContractionRun {
     in_kernel: OnceLock<bool>,
     /// Whether that strategy applies it through the hook of a native kernel (see [`contraction::hooks_epilogue_here`]); inherited alike.
     hooked: OnceLock<bool>,
-    /// Whether the product is narrow: one side at most [`contraction::ONE_TILE`] wide, a matrix-vector product (inherited alike). Its
+    /// Whether the product is narrow: a side under [`contraction::narrow_product`]'s limit (inherited alike). Its
     /// consumers keep the buffer the epilogue was applied into, which a kernel that reads the value many times (the next product's
     /// operand) takes for free; the wide product of attention is read by the expression, which costs no kernel to build (W4).
     narrow: OnceLock<bool>,
