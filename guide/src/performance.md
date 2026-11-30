@@ -301,6 +301,38 @@ other targets keep the lanewise `libm` calls), and the line solves (`solve_tridi
 thread, and idle workers poll for 200 microseconds before they sleep (`LUMA_CPU_SPIN_US`, `0` to sleep at
 once). Its kernels compile on a pool of threads (`LUMA_COMPILE_THREADS`, shared with the CUDA backend).
 
+## Measured selection
+
+luma ranks its strategies for an operation (the several kernels a matrix product, a sort or a scan can run) by static rules
+and, where it has timed them, by what they cost on your device. Measured selection lets a program learn which strategy is
+fastest *here*. It is **off by default**; nothing in this section changes a program that does not turn it on.
+
+* **`Context::tune(|| ...)`** runs the closure with every operation also run by its rivals. A rival runs after the
+  operation's own strategy has produced the result, into an output of its own, and is compared with the trusted result
+  (bitwise within a bit class, within a bound across classes); a rival that differs is disqualified and logged. The pass
+  fails with `LumaError::Profiling` on a device that cannot time launches.
+* **A winner must earn it.** A rival counts as a win only if it is at least 5 % faster than the strategy it was measured against,
+  over samples that agree with each other (a slow window or a contended run spreads them and decides nothing), and a second
+  round of fresh samples, taken while the two strategies alternate, confirms it. Anything less is recorded as a loss.
+* **`LUMA_TUNE=use|rw`** (`ContextOptions::tune_cache`) keeps what was learned in `tune-<device key>.bin` in the cache
+  directory, per device, driver and version of the strategy sources. `use` reads it; `rw` also writes it when the context
+  closes. A winner of the same bit class changes no bit and applies at once; a winner of another bit class applies only to a
+  later context opened with `LUMA_EXPLORE=<m>,cross`.
+* **A stored winner is measured again.** The file was written by another process, maybe in a slow moment of the device, so the
+  first operations of a process leave a stored winner alone, then run it and its incumbent timed side by side
+  until each has `LUMA_TELEMETRY_MIN` samples. The winner is kept only if it is at least 3 % ahead; otherwise it is dropped for
+  this process (one `log::info!` line) and the static choice runs. A tuned program is therefore never slower than an untuned
+  one by more than the handful of executions that measure.
+* **`LUMA_EXPLORE=<m>`** (`ContextOptions::explore`) does the same while the program runs, one execution in `m`, within a
+  budget of a few percent of the device time it measures.
+
+What it covers today: matrix products (tile variants), radix sorts and axis scans (`u32`, `i32`; `f32` with `,cross`).
+By-key scans and the other families read the file but are not explored.
+
+On the RTX 3090 and RTX 3080 Laptop (cuda and wgpu) no rival won by the margin on the benchmark rows (`luma-bench --suite jit
+--only jit/explore`, the sort and scan groups), so the default stays off; `luma-bench --tune` runs a group inside
+`Context::tune` and prints what was tried and why trials did not run.
+
 ## Transfers
 
 The GPU is fast, the way to it is not. Data crosses it at `Array::from_slice` (upload),

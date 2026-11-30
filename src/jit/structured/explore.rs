@@ -168,7 +168,7 @@ pub(crate) struct Env<'a> {
 }
 
 /// What a record of a win, loss or fail is keyed by besides the shape: the numerics policy and the call's own attributes.
-fn call_hash(ctx: &Context, subject: &Subject<'_>) -> u64 {
+pub(crate) fn call_hash(ctx: &Context, subject: &Subject<'_>) -> u64 {
     numerics_hash(ctx) ^ signature(subject).rotate_left(23)
 }
 
@@ -274,6 +274,10 @@ struct Track {
     /// Shadow trials that were verified.
     verified: bool,
     decided: bool,
+    /// Decisions that found the rival ahead and started over with fresh samples to confirm it.
+    confirms: u8,
+    /// Decisions that found the samples spread (a slow window, a contended run) and started over.
+    retries: u8,
 }
 
 struct Trial {
@@ -283,6 +287,28 @@ struct Trial {
     pairs: Vec<(Arc<Storage>, Arc<Storage>)>,
     name: &'static str,
 }
+
+/// A stored winner that is measured against its incumbent once per process before it is trusted (see [`Explorer::decide_rechecks`]).
+#[derive(Clone, Copy)]
+struct Recheck {
+    winner: StrategyId,
+    incumbent: StrategyId,
+    shape: u64,
+    call: u64,
+    /// Executions of the winner's op seen (the first few are left alone: they are what `first_ms` measures).
+    seen: u8,
+    /// Executions that ran both strategies timed.
+    runs: u8,
+    retries: u8,
+    started: bool,
+}
+
+/// What the tier of a trial says when the trial is a recheck of a stored winner.
+pub(crate) const RECHECK: u8 = 9;
+/// Executions of an op left alone before its stored winner is rechecked.
+const RECHECK_AFTER: u8 = 3;
+/// A stored winner is kept only if it is at least this much faster than its incumbent when measured again.
+const KEEP_MARGIN: f64 = 0.97;
 
 /// A winner the selection applies.
 #[derive(Clone, Copy)]
@@ -306,6 +332,8 @@ struct State {
     last_trial: FxMap<(StrategyId, u64), u32>,
     trials: FxMap<(StrategyId, u64), u8>,
     pending: Vec<Trial>,
+    /// Winners the tuning file holds that have not been measured against their incumbent in this process yet.
+    rechecks: Vec<Recheck>,
     dirty: Vec<TuneRecord>,
     report: TuneReport,
     /// Test clock: counts every trial that resolved.
@@ -471,6 +499,9 @@ impl Explorer {
                     // A tier-2 winner is applied only by a context that asks for `cross` itself.
                     if record.ok == 1 || cross {
                         state.applied.push(Applied { winner: id, incumbent, shape: record.shape, call: record.numerics, tier: record.ok });
+                        // What the file says was measured in another process, maybe in a slow window: it is measured again, against its
+                        // incumbent, before this process trusts it.
+                        state.rechecks.push(Recheck { winner: id, incumbent, shape: record.shape, call: record.numerics, seen: 0, runs: 0, retries: 0, started: false });
                     }
                     if record.ok == 1 {
                         state.verified.insert((id, record.shape));
@@ -590,6 +621,9 @@ impl Explorer {
     /// user sees changes, and a failure here is never the call's.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn shadow(&self, ctx: &Context, subject: &Subject<'_>, entries: &'static [Strategy], chosen: (StrategyId, Params), chosen_out: &Arc<Storage>, rival: (StrategyId, Params), tier: u8) {
+        if tier == RECHECK {
+            return self.shadow_recheck(ctx, subject, entries, chosen.0, chosen_out, rival);
+        }
         if !shadowable(subject) || self.pending.load(Ordering::Relaxed) >= MAX_PENDING || ctx.is_profiling() || ctx.recording_here() {
             self.skip("contraction:3"); return;
         }
@@ -677,9 +711,30 @@ impl Explorer {
         };
         let track = TrackKey { rival: rival.0, incumbent: chosen.0, shape: shape.pack() };
         let mut state = lock(&self.state);
-        state.tracks.entry(track).or_insert(Track { tier, call: call_hash(ctx, subject), revision: self.rev(rival.0.family()), verified: false, decided: false });
+        state.tracks.entry(track).or_insert(Track { tier, call: call_hash(ctx, subject), revision: self.rev(rival.0.family()), verified: false, decided: false, confirms: 0, retries: 0 });
         state.pending.push(Trial { key: track, cmp: bound, pairs: vec![(out_rival, out_other)], name: rival_entry.name });
         self.pending.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// [`Explorer::shadow`] of a stored winner's incumbent: timed against the winner (which ran as the call's own execution), nothing
+    /// compared (the file's verdict was verified when it was learned).
+    fn shadow_recheck(&self, ctx: &Context, subject: &Subject<'_>, entries: &'static [Strategy], winner: StrategyId, winner_out: &Arc<Storage>, incumbent: (StrategyId, Params)) {
+        if !shadowable(subject) || self.pending.load(Ordering::Relaxed) >= MAX_PENDING || ctx.is_profiling() || ctx.recording_here() || !scratch_fits(ctx, winner_out) {
+            return;
+        }
+        let Some(entry) = entries.iter().find(|strategy| strategy.id == incumbent.0) else { return };
+        let Some(lower) = entry.lower else { return };
+        if !entry.baseline && gate(entry, subject, &incumbent.1, ctx).0 != Skip::None {
+            return;
+        }
+        let telemetry = &ctx.jit().telemetry;
+        let mut begun = telemetry.begin_forced(ctx, subject, incumbent.0, entry.needs.contains(Caps::HOST_PATH));
+        let result = lower(subject, &incumbent.1, &mut begun.emit);
+        let done = matches!(result, Ok(Lowered::Done(_)));
+        telemetry.finish(ctx, begun, done);
+        if done {
+            self.rechecked(winner, incumbent.0, ShapeClass::of(subject.dims()).pack());
+        }
     }
 
     /// Compares the queued trials (their kernels have run: the caller synchronised), and decides what the timings allow. Never
@@ -741,6 +796,7 @@ impl Explorer {
         if self.decide_with(&ctx.jit().telemetry, ctx.tuning().telemetry_min, ctx.numerics()) {
             ctx.jit().selcache.bump();
         }
+        self.decide_rechecks(ctx);
     }
 
     /// Whether a winner that selection applies was found.
@@ -750,16 +806,37 @@ impl Explorer {
         let keys: Vec<TrackKey> = state.tracks.iter().filter(|(_, track)| track.verified && !track.decided).map(|(key, _)| *key).collect();
         for key in keys {
             let shape = ShapeClass::unpack(key.shape);
-            let (Some(rival), Some(incumbent)) = (
-                telemetry.measured(&CellKey { strategy: key.rival, shape, numerics }, min),
-                telemetry.measured(&CellKey { strategy: key.incumbent, shape, numerics }, min),
-            ) else {
+            let (rival_cell, incumbent_cell) = (CellKey { strategy: key.rival, shape, numerics }, CellKey { strategy: key.incumbent, shape, numerics });
+            let (Some(_), Some(_)) = (telemetry.measured(&rival_cell, min), telemetry.measured(&incumbent_cell, min)) else { continue };
+            let track = *state.tracks.get(&key).expect("listed");
+            // Samples that spread (a slow window of the device, a contended run) decide nothing: again with fresh ones, once.
+            let (Some(rival), Some(incumbent)) = (telemetry.steady(&rival_cell, min), telemetry.steady(&incumbent_cell, min)) else {
+                telemetry.reset(&rival_cell);
+                telemetry.reset(&incumbent_cell);
+                let entry = state.tracks.get_mut(&key).expect("listed");
+                entry.retries += 1;
+                if entry.retries <= 1 {
+                    state.trials.remove(&(key.rival, key.shape));
+                    continue;
+                }
+                // Twice unsteady: nothing is learned (and nothing applied), the rival is not tried again until its sources change.
+                entry.decided = true;
+                self.watching.fetch_sub(1, Ordering::Relaxed);
+                state.fails.insert((key.rival, key.shape), track.revision);
                 continue;
             };
-            let track = *state.tracks.get(&key).expect("listed");
+            let win = rival < incumbent * WIN_MARGIN;
+            // A win is confirmed by a second decision over fresh samples (the two strategies sampled alternately in the meantime): the
+            // first one may have caught a slow window of the device that only slowed the incumbent.
+            if win && track.confirms == 0 {
+                telemetry.reset(&rival_cell);
+                telemetry.reset(&incumbent_cell);
+                state.tracks.get_mut(&key).expect("listed").confirms = 1;
+                state.trials.remove(&(key.rival, key.shape));
+                continue;
+            }
             state.tracks.get_mut(&key).expect("listed").decided = true;
             self.watching.fetch_sub(1, Ordering::Relaxed);
-            let win = rival < incumbent * WIN_MARGIN;
             let kind = if win { KIND_WIN } else { KIND_LOSS };
             if win {
                 state.report.wins += 1;
@@ -776,6 +853,84 @@ impl Explorer {
             state.dirty.push(record(kind, key, track.tier, track.call, track.revision, rival as f32, incumbent as f32));
         }
         applies
+    }
+
+    // -- Rechecking stored winners --
+
+    /// The incumbent a stored winner is to be measured against on this execution, if `winner` has a recheck pending for `shape`: the
+    /// first executions are left alone, then both strategies run timed until the cells have their samples.
+    pub(crate) fn recheck_incumbent(&self, ctx: &Context, family: FamilyTag, shape: ShapeClass, call: u64, winner: StrategyId) -> Option<StrategyId> {
+        let min = ctx.tuning().telemetry_min;
+        let mut state = lock(&self.state);
+        let at = state.rechecks.iter().position(|recheck| recheck.winner == winner && recheck.shape == shape.pack() && recheck.call == call && recheck.runs < (min as u8).saturating_add(1))?;
+        let recheck = &mut state.rechecks[at];
+        if recheck.seen < RECHECK_AFTER {
+            recheck.seen += 1;
+            return None;
+        }
+        let incumbent = recheck.incumbent;
+        if !recheck.started {
+            recheck.started = true;
+            let numerics = ctx.numerics();
+            ctx.jit().telemetry.reset(&CellKey { strategy: winner, shape, numerics });
+            ctx.jit().telemetry.reset(&CellKey { strategy: incumbent, shape, numerics });
+            self.watching.fetch_add(1, Ordering::Relaxed);
+        }
+        let _ = family;
+        Some(incumbent)
+    }
+
+    /// Notes that an execution ran `winner` and its incumbent, both timed.
+    fn rechecked(&self, winner: StrategyId, incumbent: StrategyId, shape: u64) {
+        if let Some(recheck) = lock(&self.state).rechecks.iter_mut().find(|recheck| recheck.winner == winner && recheck.incumbent == incumbent && recheck.shape == shape) {
+            recheck.runs = recheck.runs.saturating_add(1);
+        }
+    }
+
+    /// Keeps the stored winners that are measured faster than their incumbents by [`KEEP_MARGIN`] and drops the others: what the
+    /// file said was measured elsewhere, so a winner that does not hold here never slows the process down.
+    fn decide_rechecks(&self, ctx: &Context) {
+        let min = ctx.tuning().telemetry_min;
+        let telemetry = &ctx.jit().telemetry;
+        let numerics = ctx.numerics();
+        let mut state = lock(&self.state);
+        let mut changed = false;
+        let mut at = 0;
+        while at < state.rechecks.len() {
+            let recheck = state.rechecks[at];
+            let shape = ShapeClass::unpack(recheck.shape);
+            let (winner_cell, incumbent_cell) = (CellKey { strategy: recheck.winner, shape, numerics }, CellKey { strategy: recheck.incumbent, shape, numerics });
+            if !recheck.started || telemetry.samples(&winner_cell) < min || telemetry.samples(&incumbent_cell) < min {
+                at += 1;
+                continue;
+            }
+            let keep = match (telemetry.steady(&winner_cell, min), telemetry.steady(&incumbent_cell, min)) {
+                (Some(winner), Some(incumbent)) => Some(winner <= incumbent * KEEP_MARGIN),
+                _ if recheck.retries == 0 => None,
+                _ => Some(false),
+            };
+            let Some(keep) = keep else {
+                // Spread samples: once more with fresh ones.
+                telemetry.reset(&winner_cell);
+                telemetry.reset(&incumbent_cell);
+                let entry = &mut state.rechecks[at];
+                entry.retries += 1;
+                entry.runs = 0;
+                at += 1;
+                continue;
+            };
+            state.rechecks.remove(at);
+            self.watching.fetch_sub(1, Ordering::Relaxed);
+            if !keep {
+                state.applied.retain(|applied| !(applied.winner == recheck.winner && applied.incumbent == recheck.incumbent && applied.shape == recheck.shape));
+                log::info!("luma: the stored winner {:?} of {} does not beat {:?} on this run (shape class {:#x}); it is not used", recheck.winner, recheck.winner.family().name(), recheck.incumbent, recheck.shape);
+                changed = true;
+            }
+        }
+        drop(state);
+        if changed {
+            ctx.jit().selcache.bump();
+        }
     }
 
     // -- Context::tune --
@@ -911,7 +1066,7 @@ impl Explorer {
     /// one in `every` also runs a rival into outputs of its own after the body ([`Explorer::finish_boundary`]).
     #[inline(always)]
     pub(crate) fn boundary<'a>(&self, ctx: &'a Context, boundary: &Boundary<'_>, chosen: StrategyId, elem: Elem) -> Option<BoundaryRun<'a>> {
-        if self.every() == 0 {
+        if !self.busy.load(Ordering::Relaxed) {
             return None;
         }
         self.begin_boundary(ctx, boundary, chosen, elem)
@@ -925,6 +1080,19 @@ impl Explorer {
             return None;
         }
         let subject = Subject::Boundary(boundary);
+        // A winner the tuning file stored is measured against its incumbent first (both timed), before this process trusts it.
+        let shape = ShapeClass::of(boundary.dims);
+        if self.applies.load(Ordering::Acquire) >> boundary.family.index() & 1 != 0
+            && let Some(incumbent) = self.recheck_incumbent(ctx, boundary.family, shape, call_hash(ctx, &subject), chosen)
+            && let Some(strategy) = super::strategy::table(boundary.family).iter().find(|strategy| strategy.id == incumbent)
+            && let Ok(params) = admit(strategy, &subject, ctx, &Residencies::DEVICE)
+        {
+            let timed = telemetry.begin_armed(ctx, &subject, chosen, true);
+            return Some(BoundaryRun { timed, rival: Some((incumbent, params, RECHECK)) });
+        }
+        if self.every() == 0 {
+            return None;
+        }
         let timed = telemetry.begin_armed(ctx, &subject, chosen, false);
         let rival = if telemetry.explore_due(boundary.family, self.every()) { self.pick_boundary(ctx, &subject, boundary, chosen, elem) } else { None };
         self.skip(match (timed.is_some(), rival.is_some()) {
@@ -978,6 +1146,25 @@ impl Explorer {
             telemetry.finish_armed(ctx, begun, done);
         }
         let Some((rival, params, tier)) = run.rival else { self.skip("boundary:109"); return };
+        if tier == RECHECK {
+            // The stored winner `chosen` ran timed; the incumbent runs timed too, into outputs nobody reads.
+            let shape = ShapeClass::of(boundary.dims);
+            if !done || self.pending.load(Ordering::Relaxed) >= MAX_PENDING {
+                return;
+            }
+            let Some(trusted) = outputs().filter(|outs| !outs.is_empty()) else { return };
+            if !scratch_fits(ctx, &trusted[0]) {
+                return;
+            }
+            let subject = Subject::Boundary(boundary);
+            let Some(begun) = telemetry.begin_armed(ctx, &subject, rival, true) else { return };
+            let result = rerun(rival, params);
+            telemetry.finish_armed(ctx, begun, result.is_some());
+            if result.is_some() {
+                self.rechecked(chosen, rival, shape.pack());
+            }
+            return;
+        }
         if !done || self.pending.load(Ordering::Relaxed) >= MAX_PENDING {
             self.skip("boundary:111"); return;
         }
@@ -1023,7 +1210,7 @@ impl Explorer {
         let name = super::strategy::table(boundary.family).iter().find(|strategy| strategy.id == rival).map_or("?", |strategy| strategy.name);
         let track = TrackKey { rival, incumbent: chosen, shape: shape.pack() };
         let mut state = lock(&self.state);
-        state.tracks.entry(track).or_insert(Track { tier, call: call_hash(ctx, &subject), revision: self.rev(boundary.family), verified: false, decided: false });
+        state.tracks.entry(track).or_insert(Track { tier, call: call_hash(ctx, &subject), revision: self.rev(boundary.family), verified: false, decided: false, confirms: 0, retries: 0 });
         state.pending.push(Trial { key: track, cmp: bound, pairs: rivals.into_iter().zip(trusted).collect(), name });
         self.pending.fetch_add(1, Ordering::Relaxed);
     }
@@ -1336,6 +1523,32 @@ mod tests {
         let off = with_mode(Explore::new(0, false), TuneCache::Off);
         off.jit().explorer.apply_records(&off, FamilyTag::Reduce, vec![win(1, 0, 1, &off)]);
         assert_eq!(order_with(&off, &THREE), vec![0, 1, 2], "TuneCache::Off applies nothing");
+    }
+
+    /// A stored winner is measured against its incumbent once per process: kept only if it is clearly ahead, dropped otherwise, and
+    /// measured again if the samples spread.
+    #[test]
+    fn a_stored_winner_is_rechecked_and_dropped_when_it_does_not_hold() {
+        static TWO: [Strategy; 2] = [entry(0, "a", 1, lower_chosen), entry(1, "b", 1, lower_right)];
+        let min = |ctx: &Context| ctx.tuning().telemetry_min;
+        for (winner_ns, incumbent_ns, kept) in [(50.0, 100.0, true), (99.0, 100.0, false), (150.0, 100.0, false)] {
+            let ctx = with_mode(Explore::new(0, false), TuneCache::Use);
+            ctx.jit().explorer.apply_records(&ctx, FamilyTag::Reduce, vec![win(1, 0, 1, &ctx)]);
+            assert_eq!(order_with(&ctx, &TWO), vec![1, 0]);
+            let (b, shape_class) = (boundary(), shape());
+            let call = call_hash(&ctx, &Subject::Boundary(&b));
+            let explorer = &ctx.jit().explorer;
+            // The first executions are left alone, then both strategies run timed.
+            for _ in 0..RECHECK_AFTER {
+                assert!(explorer.recheck_incumbent(&ctx, FamilyTag::Reduce, shape_class, call, StrategyId(FamilyTag::Reduce, 1)).is_none());
+            }
+            assert_eq!(explorer.recheck_incumbent(&ctx, FamilyTag::Reduce, shape_class, call, StrategyId(FamilyTag::Reduce, 1)), Some(StrategyId(FamilyTag::Reduce, 0)));
+            measured(&ctx, StrategyId(FamilyTag::Reduce, 1), winner_ns);
+            measured(&ctx, StrategyId(FamilyTag::Reduce, 0), incumbent_ns);
+            explorer.decide(&ctx);
+            assert_eq!(order_with(&ctx, &TWO) == vec![1, 0], kept, "winner {winner_ns} ns against {incumbent_ns} ns");
+            let _ = min(&ctx);
+        }
     }
 
     #[test]
