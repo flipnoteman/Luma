@@ -49,8 +49,9 @@ pub(crate) enum FamilyTag {
 /// How many families have a table.
 pub(crate) const FAMILY_COUNT: usize = 16;
 
-/// Most entries one family's table may have (the ranking cache keeps them in a `u32` mask and an array).
-pub(crate) const MAX_PER_FAMILY: usize = 12;
+/// Most entries one family's table may have, and one more than the highest id of its strategies (the telemetry counters are indexed by id;
+/// the ranking cache keeps the fitting entries in a `u32` mask and an array).
+pub(crate) const MAX_PER_FAMILY: usize = 13;
 
 impl FamilyTag {
     #[inline(always)]
