@@ -899,7 +899,7 @@ impl CudaShared {
         if let Some(mut image) = self.disk.load_blob(&ptx_stem, PTX_MAGIC).filter(|bytes| !bytes.contains(&0)) {
             image.push(0);
             let started = Instant::now();
-            if let Ok(cubin) = crate::jit::compile_cubin(&self.ctx, &image)
+            if let Ok(cubin) = crate::jit::compile_cubin(&self.ctx, &image, entry)
                 && let Ok(func) = crate::jit::load(&self.ctx, &cubin, entry)
             {
                 self.disk.store_blob(stem, CUBIN_MAGIC, &cubin);
@@ -922,7 +922,7 @@ impl CudaShared {
             self.disk.store_blob(&ptx_stem, PTX_MAGIC, &image[..ptx_bytes]);
             func
         } else {
-            let cubin = crate::jit::compile_cubin(&self.ctx, &image).map_err(gpu)?;
+            let cubin = crate::jit::compile_cubin(&self.ctx, &image, entry).map_err(gpu)?;
             let func = crate::jit::load(&self.ctx, &cubin, entry).map_err(gpu)?;
             self.disk.store_blob(stem, CUBIN_MAGIC, &cubin);
             func
