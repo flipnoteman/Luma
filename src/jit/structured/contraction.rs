@@ -1462,6 +1462,7 @@ fn launch_sum_applied(ctx: &Context, groups: [u32; 3], [m, n, slices]: [u32; 3],
 
 /// The kernel of a product that applies `epilogue` at its stores, recorded: its inputs stay pinned while it is.
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn launch_applied(ctx: &Context, sides: [MatmulSide; 2], kernel: jit::MatmulKernel, words: &[u32], plan: &Plan, out: RawArg<'_>, applied: &Applied, gate: bool) -> Result<Option<[MatmulSide; 2]>, Failure> {
     let input_pins = applied.inputs.iter().map(|input| input.pin_single_read().map(|pin| (pin, input.byte_len()))).collect::<Result<Vec<_>, _>>()?;
     let inputs: Vec<RawArg<'_>> = input_pins.iter().map(|(pin, bytes)| RawArg::read(pin.buffer(), *bytes)).collect();
