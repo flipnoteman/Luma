@@ -18,7 +18,7 @@ use crate::jit::{Node, OpKind, ShiftKind, Src};
 use crate::profile::{Decision, DecisionSite};
 
 /// Fewest elements of the staged operand: staging loses below it (1024² on both devices) and wins above.
-pub(crate) const STAGE_MIN_ELEMS: usize = 2048 * 2048;
+pub(crate) const STAGE_MIN_ELEMS: usize = 4096 * 4096;
 
 /// The threshold the tests run with (they stage small operands).
 #[cfg(test)]
