@@ -23,7 +23,7 @@ use crate::context::Context;
 use crate::error::LumaError;
 use crate::gpu::hash::{FxHasher, FxMap};
 use crate::gpu::lock;
-use crate::numerics::{Numerics, Reduced};
+use crate::numerics::Numerics;
 use crate::profile::{Decision, Verdict};
 
 /// Rankings kept per context before the cache is cleared whole.
@@ -829,6 +829,12 @@ pub(crate) fn execute(ctx: &Context, subject: &Subject<'_>) -> Result<Output, Fa
     {
         return done;
     }
+    if family == FamilyTag::Contraction
+        && ctx.caps().contains(Caps::F16_ROUNDED)
+        && let Some(done) = execute_f16::<false>(ctx, subject, forced)
+    {
+        return done;
+    }
     // Where the operand spans several segments and the context splits, the one strategy for it (see `crate::jit::split`).
     if ctx.split_mode() != crate::jit::split::SplitMode::Off
         && let Some(done) = execute_streamed(ctx, subject)
@@ -863,6 +869,12 @@ fn execute_planned(ctx: &Context, subject: &Subject<'_>, plain: bool, forced: Op
     {
         return done;
     }
+    if family == FamilyTag::Contraction
+        && ctx.caps().contains(Caps::F16_ROUNDED)
+        && let Some(done) = execute_f16::<true>(ctx, subject, forced)
+    {
+        return done;
+    }
     if ctx.split_mode() != crate::jit::split::SplitMode::Off
         && let Some(done) = execute_streamed(ctx, subject)
     {
@@ -889,6 +901,38 @@ fn execute_half(ctx: &Context, subject: &Subject<'_>, forced: Option<StrategyId>
         return None;
     }
     Some(execute_ranked::<false>(entries, ctx, subject, forced, &Residencies::DEVICE))
+}
+
+/// A product on a device with the rounded-operand unit: the opt-in strategy (`CONTRACTION_F16`) where the context's numerics allow it and
+/// its `fits` finds the unit faster. `None` leaves the product to the main table (also where it declined).
+#[cold]
+#[inline(never)]
+fn execute_f16<const NOTE: bool>(ctx: &Context, subject: &Subject<'_>, forced: Option<StrategyId>) -> Option<Result<Output, Failure>> {
+    use super::strategy::Lowered;
+    let strategy = &super::contraction::CONTRACTION_F16[0];
+    if forced.is_some_and(|forced| forced != strategy.id) {
+        return None;
+    }
+    let params = admit(strategy, subject, ctx, &Residencies::DEVICE).ok()?;
+    let lower = strategy.lower?;
+    let telemetry = &ctx.jit().telemetry;
+    let mut begun = telemetry.begin(ctx, subject, strategy.id, false);
+    let result = lower(subject, &params, &mut begun.emit);
+    telemetry.finish(ctx, begun, matches!(result, Ok(Lowered::Done(_))));
+    match result {
+        Ok(Lowered::Done(output)) => {
+            if NOTE {
+                crate::jit::plancache::note_chosen(strategy.id, &params);
+            }
+            if ctx.jit().recording_decisions() {
+                let (op, location) = subject.site();
+                ctx.jit().note_decision(Decision::new(op, location, subject.decision_site(), params.label_of(strategy.name, subject, ctx)));
+            }
+            Some(Ok(output))
+        }
+        Ok(Lowered::Declined) => None,
+        Err(error) => Some(Err(error)),
+    }
 }
 
 /// [`plain_without_tiles`] of every family's table, worked out once.
@@ -1066,11 +1110,6 @@ fn record(ctx: &Context, subject: &Subject<'_>, entries: &[Strategy], selection:
     let res = &Residencies::DEVICE;
     for (at, strategy) in entries.iter().enumerate() {
         if strategy.id == ran {
-            continue;
-        }
-        // An opt-in numerics class the context has not enabled is not a candidate: the log of a context without it is the one it
-        // always was.
-        if matches!(selection.skipped[at], Skip::Numerics | Skip::Caps) && matches!(strategy.numerics, NumClass::Reduced(bits) if bits == Reduced::F16_OPERANDS) {
             continue;
         }
         let verdict = if declined.contains(&Some(strategy.id)) {

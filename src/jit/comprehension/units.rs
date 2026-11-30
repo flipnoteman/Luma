@@ -144,7 +144,7 @@ pub(crate) static UNITS: [UnitDesc; 7] = [
         acc: ElemTy::F32,
         needs: Caps::COOP_F16,
         reduced: Reduced::F16_OPERANDS,
-        rate: 20_000.0,
+        rate: 26_000.0,
     },
 ];
 
