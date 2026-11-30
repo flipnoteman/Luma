@@ -221,7 +221,7 @@ use looped::LoopPlan;
 pub(crate) use program::{AtomicOp, Instr, Ref};
 
 pub(crate) use codegen::{epilogue_bindings, epilogue_fields, epilogue_function};
-pub(crate) use launch::{axis_plan, axis_reduce, axis_reduce_planned, AxisPlan, check_finite, evaluate, evaluate_for_reuse, is_recomputed, evaluate_group, evaluate_into, force_group, matmul_ready, matmul_with, radix_pass, reduce_blocks_source, reduce_first_pass, reduce_many, run_loop, solve, stored_along_k, ManyMode, MatmulKernel, MatmulSide, Member, PartSide};
+pub(crate) use launch::{axis_plan, axis_reduce, axis_reduce_planned, AxisPlan, check_finite, evaluate, evaluate_for_reuse, is_recomputed, evaluate_group, evaluate_into, force_group, matmul, matmul_built, matmul_epilogue, matmul_with, radix_pass, reduce_blocks_source, reduce_first_pass, reduce_many, run_loop, solve, stored_along_k, ManyMode, MatmulKernel, MatmulSide, Member, PartSide};
 pub(crate) use multireduce::unresolved_leaves;
 pub(crate) use operator::{operator_source, Operator};
 pub(crate) use readers::Readers;
@@ -4395,19 +4395,21 @@ impl JitState {
         Ok(done.then(|| ready(self, &source)).flatten())
     }
 
-    /// [`Context::builtin`] for a call that has another route while the kernel is not built (W4): a kernel that is not built is
-    /// made (source, parse and compile) on the compile pool and `None` is returned, until a call finds it built.
-    pub(crate) fn builtin_ahead(&self, ctx: &Context, op: crate::builtin::Builtin, ty: &'static str) -> Result<Option<Arc<KernelCore>>> {
+    /// The product kernel `Builtin::matmul(tile, aligned, split, tri)` for a call that has another route while the kernel is not built (W4):
+    /// a kernel that is not built is made (source, parse and compile) on the compile pool and `None` is returned, until a call finds it
+    /// built. (Keyed by its parts, not the `Builtin`: the kernel cache hashes that, and a second caller of its `hash` keeps it from being
+    /// inlined into the cache's lookup, a cost per product.)
+    pub(crate) fn matmul_ahead(&self, ctx: &Context, tile: crate::matmul::MatmulTile, aligned: bool, split: bool, tri: bool) -> Result<Option<Arc<KernelCore>>> {
         let hash = {
             use std::hash::{Hash, Hasher};
             let mut hasher = FxHasher::default();
-            (op, ty).hash(&mut hasher);
+            (tile, aligned, split, tri).hash(&mut hasher);
             hasher.finish()
         };
         let done = self.ahead_done(hash, || {
             let ctx = ctx.clone();
             luma_core::PoolJob::spawn(move || {
-                if let Ok(core) = ctx.builtin(op, ty) {
+                if let Ok(core) = ctx.builtin(crate::builtin::Builtin::matmul(tile, aligned, split, tri), "f32") {
                     let _ = core.raw.resolve_any();
                 }
             })
@@ -4415,7 +4417,7 @@ impl JitState {
         if !done {
             return Ok(None);
         }
-        Ok(ctx.builtin(op, ty).ok().filter(|core| core.raw.is_ready() && !core.raw.failed()))
+        Ok(ctx.builtin(crate::builtin::Builtin::matmul(tile, aligned, split, tri), "f32").ok().filter(|core| core.raw.is_ready() && !core.raw.failed()))
     }
 
     #[inline]

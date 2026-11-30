@@ -41,7 +41,7 @@ use crate::jit::structured::contraction::{ContractionAttrs, Tf32Request};
 use crate::jit::structured::lazy;
 
 /// Output tile of the kernel.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MatmulTile {
     /// 128x128, each of the 16x16 invocations computes 8x8.
     T128,
@@ -80,6 +80,36 @@ pub(crate) enum MatmulTile {
     /// the same outputs take the `k` in turn. With `along_k` neighbouring invocations take
     /// neighbouring `k` (the left operand is stored along `K`), else neighbouring output tiles.
     Skinny { rows: u8, cols: u8, groups: u8, width: u16, along_k: bool },
+}
+
+impl std::hash::Hash for MatmulTile {
+    /// One word (the kernel cache hashes the tile of every product it launches): equal tiles hash alike, and unequal ones alike only
+    /// by chance (the fields past 16 bits fold).
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let flags = |a: bool, b: bool, c: bool| u64::from(a) | u64::from(b) << 1 | u64::from(c) << 2;
+        let word = match *self {
+            MatmulTile::T128 => 1,
+            MatmulTile::T128x32 => 2,
+            MatmulTile::T32x128 => 3,
+            MatmulTile::T32 => 4,
+            MatmulTile::T128Half => 5,
+            MatmulTile::T64 => 6,
+            MatmulTile::Native { edge, lhs_t, rhs_t } => 7 | u64::from(edge) << 8 | flags(lhs_t, rhs_t, false) << 40,
+            MatmulTile::NativeHalf { edge, lhs_t, rhs_t } => 8 | u64::from(edge) << 8 | flags(lhs_t, rhs_t, false) << 40,
+            MatmulTile::Gemm { rows, cols, lhs_t, rhs_t, exact } => 9 | u64::from(rows & 0xffff) << 8 | u64::from(cols & 0xffff) << 24 | flags(lhs_t, rhs_t, exact) << 40,
+            MatmulTile::GemmRagged { rows, cols, lhs_t, rhs_t, exact, lanes } => {
+                10 | u64::from(rows & 0xffff) << 8 | u64::from(cols & 0xffff) << 24 | flags(lhs_t, rhs_t, exact) << 40 | (lanes as u64) << 44
+            }
+            MatmulTile::GemmHalf { rows, cols, lhs_t, rhs_t, exact, lanes } => {
+                11 | u64::from(rows & 0xffff) << 8 | u64::from(cols & 0xffff) << 24 | flags(lhs_t, rhs_t, exact) << 40 | (lanes as u64) << 44
+            }
+            MatmulTile::Skinny { rows, cols, groups, width, along_k } => {
+                12 | u64::from(rows) << 8 | u64::from(cols) << 16 | u64::from(groups) << 24 | u64::from(width) << 32 | u64::from(along_k) << 48
+            }
+        };
+        state.write_u64(word);
+    }
 }
 
 impl MatmulTile {
