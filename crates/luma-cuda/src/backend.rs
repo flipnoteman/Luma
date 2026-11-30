@@ -2272,6 +2272,7 @@ fn cuda_code_revision() -> u64 {
             include_str!("codegen/conv.rs"),
             include_str!("nvvm.rs"),
             include_str!("ptx.rs"),
+            include_str!("jit.rs"),
             include_str!("backend.rs"),
         ])
     })
