@@ -4318,6 +4318,13 @@ impl JitState {
             ahead.clear();
         }
         let job = spawn();
+        // The unit tests want a kernel built at the first call (see `WAIT_FOR_AHEAD_BUILDS`).
+        #[cfg(test)]
+        if WAIT_FOR_AHEAD_BUILDS.load(Ordering::Relaxed) {
+            while !job.is_done() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
         // A pool that is off runs the job here: the kernel is built already.
         let done = job.is_done();
         ahead.insert(hash, if done { Ahead::Built } else { Ahead::Building(job) });
@@ -4633,6 +4640,11 @@ impl JitState {
         Ok(core)
     }
 }
+
+/// Tests only: whether the kernels built ahead (see [`JitState::kernel_ahead`]) are waited for at the first ask (the default of the
+/// unit tests, which check the route a built kernel takes) or not, as everywhere else.
+#[cfg(test)]
+pub(crate) static WAIT_FOR_AHEAD_BUILDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// A kernel built ahead of its first use (see [`JitState::kernel_ahead`]).
 #[derive(Debug)]
