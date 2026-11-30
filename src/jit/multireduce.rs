@@ -216,8 +216,9 @@ impl JitState {
 const TUNE_WINDOW: usize = 12;
 /// Iterations at the start of a window that are dropped (the one that switches route pays for the switch).
 const TUNE_SKIP: usize = 2;
-/// How much faster than the plain route the merged one has to measure to be kept (rounds that agree: two).
-const TUNE_MARGIN: f64 = 0.995;
+/// How much faster than the merged route the plain one has to measure to replace it (in both of two rounds). The windows' medians
+/// differ by a few percent at random, and a merged route that is a little ahead is worth keeping (`ml/train/sgd_small` on an RTX 3090: 2.5 %).
+const TUNE_MARGIN: f64 = 0.98;
 /// Iterations of a settled loop after which it is measured again.
 const TUNE_RECHECK: u32 = 4096;
 /// Iterations after which a loop whose merged route never ran (nothing to merge, or its kernels never ready) is settled merged.
@@ -236,6 +237,7 @@ pub(crate) struct LoopTune {
     merged: Vec<f64>,
     alone: Vec<f64>,
     want_plain: bool,
+    /// Rounds so far in which the plain route measured ahead.
     wins: u8,
     round: u8,
     state: Tuned,
@@ -281,7 +283,7 @@ impl JitState {
 
     /// `eval_all` is called at `site`: the time since its last call is a sample of the route that iteration ran, and the route of the
     /// next one is chosen. Merged axis reductions are measured against plain ones (the reductions made when the call is made, as
-    /// 0.5.2 did) and kept where they measure ahead (`TUNE_MARGIN`, two rounds that agree); plain is the incumbent.
+    /// 0.5.2 did); plain replaces them where it measures ahead (`TUNE_MARGIN`, in both of two rounds).
     pub(crate) fn loop_tune(&self, place: &'static std::panic::Location<'static>) {
         let site = {
             use std::hash::{Hash, Hasher};
@@ -321,13 +323,13 @@ impl JitState {
                 }
                 if tune.want_plain && full(&tune.alone) {
                     let (m, a) = (median(&tune.merged[TUNE_SKIP..]), median(&tune.alone[TUNE_SKIP..]));
-                    tune.wins += u8::from(m < a * TUNE_MARGIN);
+                    tune.wins += u8::from(a < m * TUNE_MARGIN);
                     tune.round += 1;
                     tune.merged.clear();
                     tune.alone.clear();
                     tune.want_plain = false;
                     if tune.round == 2 {
-                        tune.state = if tune.wins == 2 { Tuned::Merged } else { Tuned::Plain };
+                        tune.state = if tune.wins == 2 { Tuned::Plain } else { Tuned::Merged };
                         tune.iterations = 0;
                     }
                 } else if tune.iterations > TUNE_GIVE_UP && tune.merged.is_empty() && tune.round == 0 {
