@@ -116,7 +116,7 @@ pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8], entry: &str) -> 
         attributes(&load_ptx(ctx, &image, entry).ok()?)
     })();
     let Some((direct_regs, direct_local)) = direct else { return Ok(plain) };
-    if regs <= direct_regs + RELINK_SLACK || direct_local > local {
+    if regs * RELINK_RATIO.1 < direct_regs * RELINK_RATIO.0 || direct_local > local {
         return Ok(plain);
     }
     let per_sm = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR).ok().and_then(|v| u32::try_from(v).ok()).unwrap_or(65536);
@@ -133,8 +133,10 @@ const RELINK_MIN_REGS: i32 = 34;
 /// The fewest registers a relinked kernel is held to: the module load's 40 of the tiled GEMM kernels is 4 to 7 % slower than 48 on the
 /// dense products that do not wait for memory (`dense/relu` 1024^3), and 48 is as fast as 40 where they do (`classic/logreg`).
 const RELINK_FLOOR_REGS: i32 = 48;
-/// Registers the link may use more than the module load before the kernel is linked again.
-const RELINK_SLACK: i32 = 3;
+/// How many times the module load's registers the link must have used before the kernel is linked again (7/4): the kernels that gain from
+/// the load's occupancy are the ones the link gave twice as many (the tiled kernels of `classic/logreg`: 96 against 40), where the ones
+/// the link gave a little more are compute-bound and lose (`dense/relu` 1024^3: 89 against 78, 5 % slower relinked).
+const RELINK_RATIO: (i32, i32) = (7, 4);
 
 /// One `cuLink` of `ptx`, with `min_blocks` blocks per SM as a lower bound for the register allocation if given.
 fn link_cubin(ctx: &Arc<CudaContext>, ptx: &[u8], min_blocks: Option<u32>) -> Result<Vec<u8>, DriverError> {
