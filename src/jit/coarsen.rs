@@ -80,8 +80,13 @@ fn vector_plan(ctx: &Context, key: &FusedKey, single_buffers: bool, len: usize) 
         return (4 * peak_live(key) * usize::from(count) <= tuning.max_live.max(4 * peak_live(key))).then_some(count);
     }
     // Auto: the launches whose scalar kernel is latency bound rather than bandwidth bound (see `VECTOR_WAVES`), one group per invocation.
-    (waves >= VECTOR_WAVES.0 && waves < VECTOR_WAVES.1 && 4 * peak_live(key) <= tuning.max_live).then_some(1)
+    // Only short programs: the body is emitted four times, and chains of 128 and 512 operations over a million elements ran 6 and
+    // 17 % slower (and compiled 30 % later) on an RTX 3090, where a chain of 32 gained 5 %.
+    (waves >= VECTOR_WAVES.0 && waves < VECTOR_WAVES.1 && key.instrs.len() <= VECTOR_AUTO_OPS && 4 * peak_live(key) <= tuning.max_live).then_some(1)
 }
+
+/// Most instructions of the program of a launch that runs the vector variant in `Auto`.
+const VECTOR_AUTO_OPS: usize = 48;
 
 /// The launches (in waves of invocations of the scalar kernel, see `RESIDENT_PER_UNIT`) that run the vector variant in `Auto`.
 /// With fewer waves the longer invocation does not hide its prologue (`ew/copy` and `ew/saxpy` at 4096 elements ran up to 5 % slower);
