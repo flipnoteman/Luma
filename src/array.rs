@@ -959,6 +959,14 @@ impl<T: GpuType> Array<T> {
         }
     }
 
+    /// [`Array::fused_chain`] that changes nothing (see `Structured::fused_chain_of`).
+    pub(crate) fn fused_chain_preview(&self, hooked_ok: bool, reads: u32) -> Option<Arc<Node>> {
+        match &self.repr {
+            Repr::Structured(value, _) => value.fused_chain_of(&self.ctx, hooked_ok, reads, NeedsHook::Always, false),
+            _ => None,
+        }
+    }
+
     /// This array marked as writing through to what `view` reads (see [`ViewMut`]).
     pub(crate) fn with_view(mut self, view: ViewOf) -> Self {
         self.view = Some(Arc::new(view));
