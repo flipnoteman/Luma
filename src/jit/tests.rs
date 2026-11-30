@@ -418,6 +418,49 @@ fn a_merged_group_runs_solo_until_its_kernel_is_ready() {
 }
 
 #[test]
+fn a_merged_axis_group_runs_on_its_members_kernels_until_its_own_are_built() {
+    // The kernels of the merged group are built on the compile pool, and a call that finds one not built runs the members alone (W4): the
+    // values are the same bits, and a later call (never switching back) records the group in one kernel.
+    struct Waits;
+    impl Drop for Waits {
+        fn drop(&mut self) {
+            crate::jit::WAIT_FOR_AHEAD_BUILDS.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    crate::jit::WAIT_FOR_AHEAD_BUILDS.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _waits = Waits;
+    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| {
+        tuning.axis_defer_weight = 0;
+        tuning.axis_defer_cells = 0;
+    })
+    .unwrap();
+    ctx.set_cost_model(CostModel::TEST);
+    let alone_ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| tuning.reduce_multi = 1).unwrap();
+    alone_ctx.set_cost_model(CostModel::TEST);
+    let bits = |values: Vec<f32>| values.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+    let (dims, axis): (&[usize], usize) = (&[4, 70_000], 1);
+    let want: Vec<Vec<u32>> = axis_siblings(&alone_ctx, dims, axis).iter().map(|array| bits(array.to_vec().unwrap())).collect();
+    let mut merged = false;
+    for _ in 0..2000 {
+        let arrays = axis_siblings(&ctx, dims, axis);
+        let before = ctx.jit().stats();
+        let got = bits(arrays[0].to_vec().unwrap());
+        let d = delta(before, ctx.jit().stats());
+        if ctx.is_cpu() {
+            assert_eq!(got, want[0], "{d:?}");
+        } else {
+            assert_close(&got.iter().map(|&b| f32::from_bits(b)).collect::<Vec<_>>(), &want[0].iter().map(|&b| f32::from_bits(b)).collect::<Vec<_>>(), 1e-4, 1e-4);
+        }
+        if d.reduce_launches <= 2 {
+            merged = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(merged, "the merged kernels were never used");
+}
+
+#[test]
 fn consumers_of_pending_reductions_record_them_as_a_group() {
     use crate::view::{concat_slice, stack_slice};
     let ctx = ctx();
