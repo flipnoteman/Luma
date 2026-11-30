@@ -1477,7 +1477,16 @@ fn launch(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Geometr
     // A 64x64 kernel (bit for bit the 128x128 one's results) that is still compiling is not waited for: the 128x128 kernel runs this
     // product, and the 64x64 one is used from the product after it is ready (a first call costs what it did before the tile).
     if plan.tile == MatmulTile::T64 {
-        return match launch_once(emit, sides, plan, geom, layouts, tri, epilogue, true)? {
+        // The first product of a kernel variant runs the 128x128 kernel without a word to the 64x64 one: a product that is run once
+        // (what a first call measures) compiles nothing more than before. The kernel of the second starts compiling.
+        let variant = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (plan.aligned, plan.split, tri, epilogue.map(|applied| applied.form), layouts.is_some()).hash(&mut hasher);
+            hasher.finish()
+        };
+        let again = ctx.asked_before(variant);
+        return match if again { launch_once(emit, sides, plan, geom, layouts, tri, epilogue, true)? } else { Err(sides) } {
             Ok(storage) => Ok(storage),
             Err(sides) => {
                 let Geometry { m, n, k } = geom;
