@@ -63,7 +63,6 @@ LUMA_FACTOR_GRAPHS	dev	W3-U5	before-release	on (off: factorisation calls (`lu`, 
 LUMA_PLAN_CACHE	dev	W0	before-release	on
 LUMA_QR_TSQR	dev	W0	before-release	on
 LUMA_RECORD_DECISIONS	user	W1-U0a	never	off
-LUMA_RESPEC	user	W4-RESPEC	never	0 = off until the gate decides (off: never; a number: launches of one kernel before its variant with constants is compiled)
 LUMA_SAMPLER_	internal	W0	never	prefix wildcard in docs (LUMA_SAMPLER_*)
 LUMA_SAMPLER_COARSEN	dev	W0	before-release	2
 LUMA_SAMPLER_TILE	dev	W0	before-release	auto

@@ -4974,7 +4974,6 @@ fn an_expression_on_another_shape_is_the_same_kernel() {
     // smaller GPU a bigger shape takes another factor and is another kernel by design.
     let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| {
         tuning.reduce_multi_after = 0;
-        tuning.respec_after = 0;
         tuning.coarsen = crate::tuning::Coarsen::Off;
     })
     .unwrap();
@@ -5000,119 +4999,6 @@ fn an_expression_on_another_shape_is_the_same_kernel() {
     shape_program(&ctx, 9973);
     assert_eq!(ctx.jit().stats().built, flat, "kernels built for two more 1-D shapes");
     shape_program(&ctx, 777);
-}
-
-/// A context that re-specialises a kernel after `after` launches, at most `max` kernels.
-fn respec_ctx(after: u32, max: u32) -> Context {
-    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| {
-        tuning.reduce_multi_after = 0;
-        tuning.respec_after = after;
-        tuning.respec_max = max;
-        tuning.coarsen = crate::tuning::Coarsen::Off;
-    })
-    .unwrap();
-    ctx.set_cost_model(CostModel::TEST);
-    ctx
-}
-
-/// A 2-D program with circular shifts over non power of two extents: its kernel reads the extents from the uniform. `heavy`:
-/// a long chain of transcendental functions on top (bound by arithmetic); otherwise a few additions (bound by memory).
-fn respec_program(x: &Array<f32>, heavy: bool, scale: f32) -> Vec<u32> {
-    let mut e = x.shift([1isize, 2, 0, 0]) * scale + x.shift([-1isize, 0, 0, 0]);
-    if heavy {
-        for _ in 0..24 {
-            e = (e.tanh() + 0.5).sin() * 1.5;
-        }
-    }
-    e.to_vec().unwrap().into_iter().map(f32::to_bits).collect()
-}
-
-fn respec_input(ctx: &Context, shape: [usize; 2]) -> Array<f32> {
-    Array::from_slice_on(ctx, &values(shape[0] * shape[1], 7, -1.0, 1.0), shape).unwrap()
-}
-
-/// Launches `program` until the context has swapped `swaps` kernels (or gives up), returning every result.
-fn run_until_swapped(ctx: &Context, mut program: impl FnMut() -> Vec<u32>, swaps: usize) -> Vec<Vec<u32>> {
-    let mut results = Vec::new();
-    for round in 0..4000 {
-        results.push(program());
-        if ctx.jit().respec_states().0 >= swaps && round > 20 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-    results
-}
-
-#[test]
-fn a_hot_kernel_is_respecialised_and_gives_the_same_bits() {
-    let ctx = respec_ctx(8, 16);
-    let x = respec_input(&ctx, [211, 67]);
-    let first = respec_program(&x, true, 0.75);
-    let built = ctx.jit().stats().built;
-    let results = run_until_swapped(&ctx, || respec_program(&x, true, 0.75), 1);
-    assert_eq!(ctx.jit().respec_states().0, 1, "the hot kernel was not swapped");
-    assert_eq!(ctx.jit().stats().built, built + 1, "one kernel more for the variant with constants");
-    assert!(results.iter().all(|r| *r == first), "the bits changed across the swap");
-    // Still the same kernel afterwards.
-    assert_eq!(respec_program(&x, true, 0.75), first);
-    assert_eq!(ctx.jit().stats().built, built + 1);
-}
-
-#[test]
-fn a_sweep_of_shapes_builds_no_extra_kernel() {
-    let ctx = respec_ctx(64, 16);
-    respec_program(&respec_input(&ctx, [211, 67]), true, 1.0);
-    let first = ctx.jit().stats().built;
-    for shape in [[97, 51], [101, 53], [89, 71], [131, 41], [199, 33], [61, 43], [73, 79], [103, 37], [149, 29], [113, 31]] {
-        let x = respec_input(&ctx, shape);
-        for _ in 0..10 {
-            respec_program(&x, true, 1.0);
-        }
-    }
-    assert_eq!(ctx.jit().stats().built, first, "kernels built for a sweep of shapes");
-    assert_eq!(ctx.jit().respec_states(), (0, 0));
-}
-
-#[test]
-fn bandwidth_bound_kernels_are_not_respecialised() {
-    let ctx = respec_ctx(4, 16);
-    let x = respec_input(&ctx, [211, 67]);
-    let first = respec_program(&x, false, 0.75);
-    let built = ctx.jit().stats().built;
-    for _ in 0..40 {
-        assert_eq!(respec_program(&x, false, 0.75), first);
-    }
-    assert_eq!(ctx.jit().stats().built, built);
-    assert_eq!(ctx.jit().respec_states(), (0, 0));
-}
-
-#[test]
-fn respec_budget_is_enforced() {
-    let ctx = respec_ctx(4, 2);
-    let xs: Vec<Array<f32>> = [[211, 67], [199, 71], [97, 101]].iter().map(|&shape| respec_input(&ctx, shape)).collect();
-    for x in &xs {
-        let first = respec_program(x, true, 0.75);
-        for _ in 0..8 {
-            assert_eq!(respec_program(x, true, 0.75), first);
-        }
-    }
-    run_until_swapped(&ctx, || xs.iter().flat_map(|x| respec_program(x, true, 0.75)).collect(), 2);
-    assert_eq!(ctx.jit().respec_states().0, 2, "two swaps, the third kernel is over the budget");
-}
-
-#[test]
-fn respec_off_restores_today() {
-    let ctx = respec_ctx(0, 16);
-    let x = respec_input(&ctx, [211, 67]);
-    let first = respec_program(&x, true, 0.75);
-    let built = ctx.jit().stats().built;
-    for _ in 0..3000 {
-        respec_program(&x, true, 0.75);
-    }
-    assert_eq!(ctx.jit().stats().built, built);
-    assert_eq!(ctx.jit().respec_states(), (0, 0));
-    assert_eq!(respec_program(&x, true, 0.75), first);
 }
 
 #[test]

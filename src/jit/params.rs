@@ -205,9 +205,6 @@ pub(crate) struct Parameterized {
     pub(crate) lowered: Option<Lowered>,
     /// Whether the uniform has slots the rewrite added.
     pub(crate) slots: bool,
-    /// Whether the generated code divides by an extent it reads from the uniform (a distinct non power of two divisor, or a
-    /// tile or staging extent): what a kernel with constants (see `JitState::respecialise`) saves.
-    pub(crate) divs: bool,
 }
 
 const UNUSED_AXIS: AxisSpec = AxisSpec {
@@ -678,7 +675,6 @@ pub(super) fn apply(key: &mut FusedKey, lowered: Option<&Inlined>, scalars: &mut
     })();
     let Some((instrs, subs, tail, inlined)) = rewritten else { return };
     let slots = builder.tys.len() > key.scalar_tys.len();
-    let divs = !builder.divisors.is_empty();
     key.shape = shape_of(&instrs, &subs);
     key.instrs = Arc::new(instrs);
     key.subs = Arc::new(subs);
@@ -688,7 +684,6 @@ pub(super) fn apply(key: &mut FusedKey, lowered: Option<&Inlined>, scalars: &mut
     key.params = Some(Arc::new(Parameterized {
         lowered: inlined.map(Lowered::Plain),
         slots,
-        divs,
     }));
 }
 
@@ -727,7 +722,6 @@ pub(super) fn apply_tile(key: &mut FusedKey, scalars: &mut Vec<u32>) {
     key.params = Some(Arc::new(Parameterized {
         lowered: None,
         slots: true,
-        divs: true,
     }));
 }
 
@@ -810,7 +804,6 @@ pub(super) fn apply_staging(ctx: &Context, key: &mut FusedKey, scalars: &mut Vec
     key.params = Some(Arc::new(Parameterized {
         lowered: Some(Lowered::Staged(programs)),
         slots: true,
-        divs: true,
     }));
 }
 
