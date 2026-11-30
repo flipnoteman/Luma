@@ -277,7 +277,8 @@ impl Context {
     pub(crate) fn read_spill(&self, buffer: &Buffer, bytes: u64) -> Result<HostBytes> {
         self.abort_recording_for("readback")?;
         let len = usize::try_from(bytes).map_err(|_| LumaError::InvalidShape(format!("{bytes} bytes do not fit in host memory")))?;
-        HostBytes::filled_by::<LumaError>(len, |dst| {
+        // Staged through pinned memory (CUDA): faulting the copy's destination in huge pages stalls in direct compaction (jit/split/chain8_2x_off).
+        HostBytes::filled_by_pages::<LumaError>(len, !self.hal().pinned_staging(), |dst| {
             self.notify_released();
             self.hal().read_into(buffer, dst, true, self.inner.waits.budget())?;
             Ok(())
