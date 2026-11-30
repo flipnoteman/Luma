@@ -462,9 +462,13 @@ impl Structured {
         let pins = storages.iter().map(|storage| storage.pin(0)).collect::<Result<Vec<_>>>()?;
         let outs: Vec<crate::scan::Bound<'_>> = pins.iter().map(|pin| crate::scan::Bound { buffer: pin.buffer(), bytes }).collect();
         let ops: Vec<ReduceOp> = all.iter().map(|reduced| reduced.ops().as_slice()[0]).collect();
-        crate::scan::reduce_axis_planned(emit, &plan, geom, &ops, &outs, epi)?;
+        // The merged kernel is built on the pool on the first call, which takes the members' own routes (W4).
+        let launched = crate::scan::reduce_axis_planned(emit, &plan, geom, &ops, &outs, epi)?;
         drop(outs);
         drop(pins);
+        if !launched {
+            return Ok(None);
+        }
         for (reduced, storage) in all.iter().zip(&storages).skip(1) {
             reduced.adopt(Arc::clone(storage));
         }

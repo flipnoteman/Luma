@@ -2831,7 +2831,9 @@ pub(crate) fn axis_plan(ctx: &crate::context::Context, operands: &[&Arc<Node>], 
 }
 
 /// Runs the reducing pass `pass` (its ops reduce the roots of `plan`, see [`ReduceList::merged`]) over the cells of the
-/// planned program, as [`axis_reduce`] does for one expression.
+/// planned program, as [`axis_reduce`] does for one expression. `false`, having launched nothing, if the program's kernel is not
+/// built yet: it is built on the compile pool (see [`crate::jit::JitState::kernel_ahead`]) and the caller takes another route
+/// until a call finds it built.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn axis_reduce_planned(
     emit: &mut Emit<'_>,
@@ -2843,17 +2845,19 @@ pub(crate) fn axis_reduce_planned(
     outs: &[RawArg<'_>],
     reads: &[RawArg<'_>],
     words: &[u32],
-) -> Result<(), Failure> {
+) -> Result<bool, Failure> {
     let ctx = emit.ctx();
     let Some(fused) = plan.fused.borrow_mut().take() else {
         return Err(Failure::New(LumaError::Gpu("an axis reduction was planned once and launched twice".into())));
     };
-    fused.mark_fused();
     let Fused { mut key, inputs, mut scalars, fused_nodes, instr_nodes, sub_roots } = fused;
-    drop((fused_nodes, instr_nodes, sub_roots));
     key.outputs.clone_from(&plan.outputs);
     key.tail = Tail::AxisReduce(pass);
-    let core = ctx.jit().kernel(ctx, &mut key, &mut scalars)?;
+    let Some(core) = ctx.jit().kernel_ahead(ctx, &mut key, &mut scalars)? else { return Ok(false) };
+    for node in &fused_nodes {
+        node.fused.store(true, Ordering::Relaxed);
+    }
+    drop((fused_nodes, instr_nodes, sub_roots));
     let pins = pin_inputs(&key, &inputs, None, 0, 0)?;
     let mut uniform = Vec::with_capacity(geometry.len() + scalars.len() + words.len());
     uniform.extend_from_slice(&geometry);
@@ -2866,7 +2870,7 @@ pub(crate) fn axis_reduce_planned(
     raw.push(RawArg::Uniform(bytemuck::cast_slice(&uniform)));
     emit.launch(&core, workgroups, size, &raw)?;
     ctx.jit().stats.reduce_launches.fetch_add(1, Ordering::Relaxed);
-    Ok(())
+    Ok(true)
 }
 
 /// Records one kernel of the first radix sort pass over the expression behind `node`, computing

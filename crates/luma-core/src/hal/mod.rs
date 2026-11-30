@@ -1127,6 +1127,31 @@ impl RawKernel {
     }
 }
 
+/// The marker a [`PoolJob`] fills its slot with.
+#[derive(Debug)]
+struct JobDone;
+impl NativeKernel for JobDone {}
+
+/// A job started on the compile pool (see [`RawKernel::spawn`]) that produces nothing a caller waits for: the caller asks
+/// [`PoolJob::is_done`] and goes on with another route until it is. It builds a fused kernel off the calling thread: host source
+/// generation and the parse of it cost milliseconds that a first call would otherwise pay (W4).
+#[derive(Debug)]
+pub struct PoolJob(RawKernel);
+
+impl PoolJob {
+    /// Starts `job` on a worker (on the calling thread when the pool is off, see `LUMA_COMPILE_THREADS`).
+    pub fn spawn(job: impl FnOnce() + Send + 'static) -> Self {
+        PoolJob(RawKernel::spawn(move || {
+            job();
+            Ok(JobDone)
+        }))
+    }
+    /// Whether the job has finished.
+    pub fn is_done(&self) -> bool {
+        self.0.is_ready()
+    }
+}
+
 /// Everything about a built kernel that does not depend on the caller.
 #[derive(Clone, Debug)]
 pub struct CompiledKernel {
