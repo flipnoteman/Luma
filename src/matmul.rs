@@ -45,6 +45,9 @@ use crate::jit::structured::lazy;
 pub(crate) enum MatmulTile {
     /// 128x128, each of the 16x16 invocations computes 8x8.
     T128,
+    /// 64x64, each of the 16x16 invocations computes 4x4: the tile of a product whose 128x128 tiles would leave most of the
+    /// device idle (see `tiled_plan`). The same fma chain over ascending `K` as every tile.
+    T64,
     /// 128 rows by 32 columns, each of the 16x16 invocations computes 8x2.
     T128x32,
     /// 32 rows by 128 columns, each of the 16x16 invocations computes 2x8.
@@ -84,6 +87,7 @@ impl MatmulTile {
     pub(crate) fn edges(self) -> (u32, u32) {
         match self {
             MatmulTile::T128 | MatmulTile::T128Half => (128, 128),
+            MatmulTile::T64 => (64, 64),
             MatmulTile::T128x32 => (128, 32),
             MatmulTile::T32x128 => (32, 128),
             MatmulTile::T32 => (32, 32),
@@ -450,14 +454,14 @@ enum Lanes {
 
 impl Lanes {
     /// The `k` of the slice slot `e` is, and its row group (one row for `T32`, four for `T128`).
-    fn split(self) -> (&'static str, &'static str) {
+    fn split(self, groups: u32) -> (String, String) {
         match self {
-            Lanes::AlongK => ("e % 16u", "e / 16u"),
-            Lanes::AlongRows => ("e / 32u", "e % 32u"),
+            Lanes::AlongK => ("e % 16u".to_owned(), "e / 16u".to_owned()),
+            Lanes::AlongRows => (format!("e / {groups}u"), format!("e % {groups}u")),
         }
     }
 
-    /// Where slot `e` is in workgroup memory: k-major, `k * 32 + group`.
+    /// Where slot `e` is in workgroup memory: k-major, `k * groups + group`.
     fn stored(self, e: &str) -> String {
         match self {
             Lanes::AlongK => format!("k_major({e})"),
@@ -498,6 +502,7 @@ pub(crate) fn body(tile: MatmulTile, aligned: bool, split: bool, tri: bool, lhs:
     match tile {
         MatmulTile::T128 => t128(aligned, split, tri, &loads, false, epi),
         MatmulTile::T128Half => t128(aligned, split, tri, &loads, true, epi),
+        MatmulTile::T64 => t64(aligned, split, tri, &loads, epi),
         MatmulTile::T128x32 => t128x32(aligned, split, tri, &loads, epi),
         MatmulTile::T32x128 => t32x128(aligned, split, tri, &loads, epi),
         MatmulTile::T32 | MatmulTile::Native { .. } | MatmulTile::NativeHalf { .. } | MatmulTile::Gemm { .. } | MatmulTile::GemmRagged { .. } | MatmulTile::GemmHalf { .. } => t32(aligned, split, tri, &loads, form),
@@ -614,8 +619,8 @@ fn range(aligned: bool, split: bool, cut: Option<(u32, u32)>) -> Range {
 /// The load of the 4-row (column) group of slot `e` of a slice of `T128`: `fn load_a(row0, k0, e)`
 /// for the left operand (`rows` is `p.m`, the matrix `M x K`), `load_b` for the right one
 /// (`p.n`, `K x N`).
-fn t128_load(left: bool, aligned: bool, lanes: Lanes, load: &dyn Fn(&str) -> String) -> String {
-    let (k, group) = lanes.split();
+fn t128_load(left: bool, aligned: bool, lanes: Lanes, groups: u32, load: &dyn Fn(&str) -> String) -> String {
+    let (k, group) = lanes.split(groups);
     let (name, base, rows) = if left { ("load_a", "row0", "p.m") } else { ("load_b", "col0", "p.n") };
     let values: Vec<String> = if aligned {
         // Row `r + j` of A starts `p.k` further on; column `c + j` of B is the next element.
@@ -654,8 +659,8 @@ fn t128_load(left: bool, aligned: bool, lanes: Lanes, load: &dyn Fn(&str) -> Str
 
 fn t128(aligned: bool, split: bool, tri: bool, loads: &Loads, half: bool, epi: bool) -> String {
     const LANES: [&str; 4] = ["x", "y", "z", "w"];
-    let load_a = t128_load(true, aligned, loads.lhs.lanes, &|index| loads.lhs(index));
-    let load_b = t128_load(false, aligned, loads.rhs.lanes, &|index| loads.rhs(index));
+    let load_a = t128_load(true, aligned, loads.lhs.lanes, 32, &|index| loads.lhs(index));
+    let load_b = t128_load(false, aligned, loads.rhs.lanes, 32, &|index| loads.rhs(index));
     let Range { declare, k_begin, k_end, out } = range(aligned, split, (tri && !half).then_some((128, 128)));
     let end = if aligned { "" } else { ", ke" };
     // Accumulator `c{2 i + h}` holds row `i` (of 8), columns half `h`. The loops are unrolled
@@ -746,9 +751,74 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec
     )
 }
 
+/// `MatmulTile::T64`: the scheme of `T128` on a 64x64 tile: a 16-wide slice of `A` and of `B` is 256 vec4s of four rows (columns), one
+/// slot per invocation, and each invocation owns one group of 4 rows and one of 4 columns (16 accumulators). Four times the
+/// workgroups of `T128` for the same output, for the products that have fewer 128x128 tiles than the device has multiprocessors.
+fn t64(aligned: bool, split: bool, tri: bool, loads: &Loads, epi: bool) -> String {
+    const LANES: [&str; 4] = ["x", "y", "z", "w"];
+    let load_a = t128_load(true, aligned, loads.lhs.lanes, 16, &|index| loads.lhs(index));
+    let load_b = t128_load(false, aligned, loads.rhs.lanes, 16, &|index| loads.rhs(index));
+    let Range { declare, k_begin, k_end, out } = range(aligned, split, tri.then_some((64, 64)));
+    let end = if aligned { "" } else { ", ke" };
+    let mut decl = String::new();
+    let mut update = String::new();
+    let mut store = String::new();
+    for i in 0..4 {
+        decl += &format!("var c{i} = vec4<f32>(0.0);\n    ");
+        store += &store_vec4(aligned, out, &format!("{i} + lid.y * 4u"), "lid.x * 4u", &format!("c{i}"), epi);
+    }
+    for u in 0..2 {
+        update += &format!(
+            "{{
+                let o = (kk + {u}u) * 16u;
+                let a0 = at[o + lid.y];
+                let b0 = bt[o + lid.x];
+                "
+        );
+        for (i, lane) in LANES.iter().enumerate() {
+            update += &format!("c{i} = fma(vec4<f32>(a0.{lane}), b0, c{i});\n                ");
+        }
+        update += "}\n            ";
+    }
+    let stage = format!(
+        "at[{}] = load_a(row0, k0, t{end});\n        bt[{}] = load_b(col0, k0, t{end});",
+        loads.lhs.lanes.stored("t"),
+        loads.rhs.lanes.stored("t")
+    );
+    format!(
+        "var<workgroup> at: array<vec4<f32>, 256>;
+var<workgroup> bt: array<vec4<f32>, 256>;
+
+// Slot `e` of a slice stored k-major: k `e % 16`, row groups `e / 16`.
+fn k_major(e: u32) -> u32 {{ return (e % 16u) * 16u + e / 16u; }}
+{load_a}
+{load_b}
+
+@compute @workgroup_size(16, 16)
+fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {{
+    // The output tiles are numbered along the folded grid (see `plan`).
+    let columns = (p.n + 63u) / 64u;
+    let tile = wid.x + wid.y * nwg.x;
+    if (tile >= columns * ((p.m + 63u) / 64u)) {{ return; }}
+    let row0 = (tile / columns) * 64u;
+    let col0 = (tile % columns) * 64u;
+    let t = lid.y * 16u + lid.x;
+{declare}    {decl}
+    for (var k0 = {k_begin}; k0 < {k_end}; k0 = k0 + 16u) {{
+        {stage}
+        workgroupBarrier();
+        for (var kk = 0u; kk < 16u; kk = kk + 2u) {{
+            {update}}}
+        workgroupBarrier();
+    }}
+    {store}}}
+"
+    )
+}
+
 /// `fn load_a` / `fn load_b` of `T32`: slot `e` of a slice holds one row (column) of one `k`.
 fn t32_load(left: bool, aligned: bool, lanes: Lanes, load: &dyn Fn(&str) -> String) -> String {
-    let (k, group) = lanes.split();
+    let (k, group) = lanes.split(32);
     let (name, base) = if left { ("load_a", "row0") } else { ("load_b", "col0") };
     if aligned {
         let index = if left { "r * p.k + k" } else { "k * p.n + r" };
@@ -871,7 +941,7 @@ fn store_vec4(aligned: bool, out: &str, row: &str, col: &str, acc: &str, epi: bo
 /// `lid.x + 16`.
 fn t128x32(aligned: bool, split: bool, tri: bool, loads: &Loads, epi: bool) -> String {
     const LANES: [&str; 4] = ["x", "y", "z", "w"];
-    let load_a = t128_load(true, aligned, loads.lhs.lanes, &|index| loads.lhs(index));
+    let load_a = t128_load(true, aligned, loads.lhs.lanes, 32, &|index| loads.lhs(index));
     let load_b = t32_load(false, aligned, loads.rhs.lanes, &|index| loads.rhs(index));
     let Range { declare, k_begin, k_end, out } = range(aligned, split, tri.then_some((128, 32)));
     let end = if aligned { "" } else { ", ke" };
@@ -945,7 +1015,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec
 /// as in `T128`; each invocation owns rows `lid.y` and `lid.y + 16`, two groups of 4 columns.
 fn t32x128(aligned: bool, split: bool, tri: bool, loads: &Loads, epi: bool) -> String {
     let load_a = t32_load(true, aligned, loads.lhs.lanes, &|index| loads.lhs(index));
-    let load_b = t128_load(false, aligned, loads.rhs.lanes, &|index| loads.rhs(index));
+    let load_b = t128_load(false, aligned, loads.rhs.lanes, 32, &|index| loads.rhs(index));
     let Range { declare, k_begin, k_end, out } = range(aligned, split, tri.then_some((32, 128)));
     let end = if aligned { "" } else { ", ke" };
     let mut decl = String::new();
@@ -1142,7 +1212,7 @@ mod tests {
 
     #[test]
     fn the_triangular_kernels_cut_the_range_of_k() {
-        for tile in [MatmulTile::T128, MatmulTile::T128x32, MatmulTile::T32x128, MatmulTile::T32] {
+        for tile in [MatmulTile::T128, MatmulTile::T64, MatmulTile::T128x32, MatmulTile::T32x128, MatmulTile::T32] {
             for (aligned, split) in [(false, false), (true, false), (false, true), (true, true)] {
                 let text = builtin_source(tile, aligned, split, true);
                 assert!(text.contains("kc: u32, tri: u32") && text.contains("p.tri == 4u"), "{tile:?} {aligned} {split}");
