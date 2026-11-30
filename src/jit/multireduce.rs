@@ -219,7 +219,7 @@ const TUNE_SKIP: usize = 2;
 /// How much faster than the plain route the merged one has to measure to be kept (rounds that agree: two).
 const TUNE_MARGIN: f64 = 0.985;
 /// Iterations of a settled loop after which it is measured again.
-const TUNE_RECHECK: u32 = 1024;
+const TUNE_RECHECK: u32 = 4096;
 /// Iterations after which a loop whose merged route never ran (nothing to merge, or its kernels never ready) is settled merged.
 const TUNE_GIVE_UP: u32 = 400;
 /// Longest time between two `eval_all` calls that is one iteration of a loop (a longer one is a pause, not a sample).
