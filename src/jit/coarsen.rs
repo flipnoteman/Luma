@@ -382,6 +382,8 @@ mod tests {
     fn auto_context() -> Context {
         let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| {
             tuning.coarsen = Coarsen::Auto;
+            // The counts of coarsened launches are pinned here: the vector variant of a light launch is not one of them.
+            tuning.vector = VectorMode::Off;
             tuning.compute_units = 1;
         })
         .unwrap();
