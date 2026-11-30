@@ -1196,8 +1196,9 @@ fn lower_skinny(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> 
     finish(launch(emit, sides, plan, geom, None, 0, applied.as_ref())?, applied.is_some())
 }
 
-/// Columns (or rows) of the other side of a product up to which a kernel reads an operand once.
-const ONE_TILE: u32 = 32;
+/// Columns (or rows) of the other side of a product up to which an operand is a matrix-vector product's: read once, in a kernel whose
+/// loads cost the same fused or not. A wider side keeps the buffer the epilogue was applied into (the kernel stores it for free).
+const ONE_TILE: u32 = 4;
 
 /// The staged tiles: always (the plan fails only when the grid is too large, which `lower` reports).
 fn fits_tiled(subject: &Subject<'_>, _: &Context, _: &Residencies) -> Option<Params> {

@@ -728,22 +728,22 @@ pub(crate) fn separate_node(ctx: &Context, program: &EpiProgram, arrays: &[Array
 impl Structured {
     /// The expression a fusing consumer reads for this value, if it is a product with an absorbed epilogue that is not forced yet
     /// (see [`ContractionRun::chain`]); `None` for any other value, or where the consumer reads the value itself.
-    pub(crate) fn fused_chain(self: &Arc<Self>, ctx: &Context) -> Option<Arc<Node>> {
+    pub(crate) fn fused_chain(self: &Arc<Self>, ctx: &Context, needs_hook: bool) -> Option<Arc<Node>> {
         let RunState::Contraction(run) = &self.comp().run else { return None };
         let absorbed = run.epilogue.as_ref()?;
-        if !run.hooked.get().copied().unwrap_or(false) || !self.is_unforced() || self.forcing.load(Ordering::Relaxed) || self.in_recording || self.thread != std::thread::current().id() {
+        if (needs_hook && !run.hooked.get().copied().unwrap_or(false)) || !self.is_unforced() || self.forcing.load(Ordering::Relaxed) || self.in_recording || self.thread != std::thread::current().id() {
             return None;
         }
         run.chain.get_or_init(|| {
             // A consumer that fuses read the value: the site's absorptions only cost it a product that is never forced and the chain
             // above. It absorbs no more (and goes back to eager when nothing else attaches to it).
             ctx.jit().sites.note_wasted(run.slot);
-            self.build_chain(ctx, run, absorbed)
+            self.build_chain(ctx, run, absorbed, needs_hook)
         })
         .clone()
     }
 
-    fn build_chain(self: &Arc<Self>, ctx: &Context, run: &ContractionRun, absorbed: &Absorbed) -> Option<Arc<Node>> {
+    fn build_chain(self: &Arc<Self>, ctx: &Context, run: &ContractionRun, absorbed: &Absorbed, needs_hook: bool) -> Option<Arc<Node>> {
         let ContractionKind::Matmul { attrs } = &run.kind else { return None };
         let len = self.comp().meta.len;
         // Over the value this one was derived from while it is alive (its product is computed once for both), else over a plain
@@ -753,7 +753,7 @@ impl Structured {
                 let src = match parent.result_if_recorded() {
                     Some(Ok(storage)) => Src::Buffer(Arc::clone(storage)),
                     Some(Err(_)) => return None,
-                    None => match parent.fused_chain(ctx) {
+                    None => match parent.fused_chain(ctx, needs_hook) {
                         Some(node) => Src::Node(node),
                         None => Src::Node(parent.leaf(ctx, len)),
                     },
