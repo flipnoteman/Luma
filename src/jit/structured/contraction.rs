@@ -1559,8 +1559,9 @@ const SPLIT_MIN_K: u32 = 4096;
 const SPLIT_GROUPS: u32 = 1024;
 /// Smallest K a slice of a split product covers.
 const SPLIT_MIN_SLICE: u32 = 1024;
-/// A product with fewer 128x128 output tiles than this many per compute unit runs on 64x64 tiles ([`MatmulTile::T64`]).
-const T64_BELOW_TILES_PER_UNIT: u32 = 1;
+/// A product whose 128x128 output tiles number under half the compute units runs on 64x64 tiles ([`MatmulTile::T64`]): on an RTX 3090
+/// (82) 512^3 (16 tiles) takes 0.067 ms against 0.107 and a 128x2048x2048 layer 0.70x, but 1024^3 (64 tiles) 0.241 against 0.194.
+const T64_MAX_TILES_DIVISOR: u32 = 2;
 
 /// Most outputs of a product that runs as a skinny kernel when its `K` is at least
 /// [`SKINNY_LONG_K`]: a 96x96 Gram matrix over 65536 samples takes 0.29 ms on an RTX 3090 against
@@ -1709,7 +1710,7 @@ fn tiled_plan(tuning: &Tuning, m: u32, n: u32, k: u32, max_groups: u32, max_byte
     let big = (m >= 128 && n >= 128).then(|| m.div_ceil(128).saturating_mul(n.div_ceil(128)));
     let tile = match (m >= 128, n >= 128) {
         // Fewer 128x128 tiles than the device has multiprocessors: 64x64 ones fill it (same fma chain per output, so the same bits).
-        (true, true) if big.is_some_and(|tiles| tiles < T64_BELOW_TILES_PER_UNIT * tuning.compute_units.max(1)) => MatmulTile::T64,
+        (true, true) if big.is_some_and(|tiles| tiles * T64_MAX_TILES_DIVISOR < tuning.compute_units.max(1)) => MatmulTile::T64,
         (true, true) => MatmulTile::T128,
         (true, false) => MatmulTile::T128x32,
         (false, true) => MatmulTile::T32x128,
@@ -2096,6 +2097,11 @@ mod tests {
         assert_eq!((p.tile, p.aligned, p.slices, p.groups), (MatmulTile::T128, true, 1, [16, 8, 1]));
         let p = plan(&t, 1000, 1000, 1000, false, 65535, u64::MAX).unwrap();
         assert_eq!((p.tile, p.aligned, p.groups), (MatmulTile::T128, false, [8, 8, 1]));
+        // Few 128x128 tiles for the device: 64x64 ones.
+        let p = plan(&t, 128, 2048, 2048, false, 65535, u64::MAX).unwrap();
+        assert_eq!((p.tile, p.aligned, p.slices, p.groups), (MatmulTile::T64, true, 1, [32, 2, 1]));
+        let p = plan(&t, 1024, 1024, 1024, false, 65535, u64::MAX).unwrap();
+        assert_eq!(p.tile, MatmulTile::T128);
         let p = plan(&t, 64, 64, 1024, false, 65535, u64::MAX).unwrap();
         assert_eq!((p.tile, p.aligned, p.slices, p.groups), (MatmulTile::T32, true, 1, [2, 2, 1]));
         // Tall products stay on the rectangular tile; the grid folds once row tiles exceed it.
