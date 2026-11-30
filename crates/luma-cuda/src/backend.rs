@@ -1842,7 +1842,28 @@ impl Backend for CudaBackend {
 
     fn gpu_busy(&self) -> bool {
         let mut st = lock(&self.state);
-        self.reap(&mut st).is_ok() && !st.submitted.is_empty()
+        // The stream runs in order: the newest batch's event tells whether any is still running, in one query (a batch
+        // that completed is released without asking for its event again; the fusion-limit cuts of a loop ask this every time).
+        if st.submitted.is_empty() || self.bind().is_err() {
+            return false;
+        }
+        let Some((newest, _)) = st.submitted.back() else { return false };
+        match newest.try_is_complete() {
+            Ok(false) => true,
+            Ok(true) => {
+                while let Some((event, held)) = st.submitted.pop_front() {
+                    Self::release(&mut st, held);
+                    if let Ok(event) = Arc::try_unwrap(event)
+                        && st.free_events.len() < 64
+                    {
+                        st.free_events.push(event);
+                    }
+                }
+                let _ = self.reap_staging(&mut st);
+                false
+            }
+            Err(_) => false,
+        }
     }
 
     fn notify_released(&self, _buffers: &[Buffer]) {
