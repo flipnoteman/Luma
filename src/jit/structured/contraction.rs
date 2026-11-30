@@ -1869,6 +1869,7 @@ pub(crate) fn matrix_window(array: &Array<f32>) -> Option<MatrixWindow> {
 /// The operands of a product that is multiplied natively, with how each sits in its buffer: the native product reads buffers, so
 /// the operands that are expressions (or the expressions a window reads) are evaluated first, together, sharing what they read; a
 /// window of a stored matrix is read where it is, through its leading dimension and offset.
+#[inline(always)]
 fn native_sides(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>) -> Outcome<([MatmulSide; 2], [Layout; 2])> {
     // A poisoned operand reports its own error.
     let windows = [matrix_window(lhs), matrix_window(rhs)];
