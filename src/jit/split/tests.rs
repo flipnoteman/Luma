@@ -389,7 +389,7 @@ fn a_view_with_a_huge_hull_keeps_slots_or_is_refused_narrowly() {
 /// aborted the process ("cannot access a Thread Local Storage value during or after destruction"). Before 37db0e2a this test aborts.
 #[test]
 fn a_thread_that_ends_with_an_open_schedule_does_not_abort() {
-    let ctx = Context::with_options(ContextOptions::from_env().device(crate::DeviceKind::Cpu).chunk_bytes(1024).split(SplitMode::Auto)).expect("the CPU device is available");
+    let ctx = Context::with_options(ContextOptions::from_env().backend(crate::BackendKind::Cpu).device(crate::DeviceKind::Cpu).chunk_bytes(1024).split(SplitMode::Auto)).expect("the CPU device is available");
     let n = 5 * 256 + 3;
     let x = Array::from_slice_on(&ctx, &vec![1.0f32; n], n).unwrap();
     std::thread::scope(|scope| {
