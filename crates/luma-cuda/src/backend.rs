@@ -329,11 +329,16 @@ fn compile_native(shared: &CudaShared, module: &KernelModule, used: Option<&[boo
     // `with_bounds_checks` already guards every workgroup-array index it cannot prove in range,
     // so the emitter's own clamp (a `min` per access) would only repeat it.
     let translated = codegen::emit_with_options(&optimized, used, trust.zero_workgroup_memory(), false);
+    // A kernel with counted loops exists in two builds; the one that uses more registers is the one NVVM unrolled more.
+    let plain = translated.counted.then(|| codegen::emit_counted(&optimized, used, trust.zero_workgroup_memory(), false, false));
     let codegen_time = started.elapsed();
     let strides: Vec<u32> = translated.array_lengths.iter().map(|&b| optimized.bindings.get(b as usize).and_then(|d| d.element_stride).unwrap_or(1)).collect();
 
     shared.ctx.bind_to_thread().map_err(gpu)?;
-    let (func, phases) = shared.build_function(&translated.source, label)?;
+    let (func, phases) = match &plain {
+        Some(plain) => shared.build_best(&translated.source, &plain.source, label)?,
+        None => shared.build_function(&translated.source, label)?,
+    };
     log::debug!(
         "luma-cuda: kernel `{label}`: codegen {:.1} ms ({} bytes of IR), {}",
         codegen_time.as_secs_f64() * 1e3,
@@ -923,6 +928,30 @@ impl CudaShared {
             func
         };
         Ok((func, Phases { nvvm: Some(nvvm), load: started.elapsed(), ptx_bytes }))
+    }
+
+    /// The faster of two builds of one kernel: `counted` (loop increments marked `add nuw`, so NVVM can unroll them) and `plain`.
+    /// Unrolling pays where it is the only thing that gives a loop several loads in flight (a staging loop of a broadcast reduction
+    /// 3x faster) and costs where NVVM unrolled the plain build as well (the prologue and remainder of the counted one: argmax 7%
+    /// slower), and the registers tell them apart: the counted build uses more of them exactly when it unrolled more. The builds
+    /// are compiled at once, on this thread and one more.
+    fn build_best(&self, counted: &str, plain: &str, label: &str) -> Result<(crate::jit::LoadedFunction, Phases), BackendError> {
+        let (second, first) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                self.ctx.bind_to_thread().map_err(gpu)?;
+                self.build_function(plain, label)
+            });
+            let first = self.build_function(counted, label);
+            (other.join().unwrap_or_else(|_| Err(BackendError::ShaderCompile(format!("kernel `{label}`: the second build panicked")))), first)
+        });
+        self.ctx.bind_to_thread().map_err(gpu)?;
+        let regs = |f: &crate::jit::LoadedFunction| f.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_NUM_REGS).unwrap_or(0);
+        match (first, second) {
+            (Ok(c), Ok(p)) => Ok(if regs(&c.0) > regs(&p.0) { c } else { p }),
+            (Ok(c), Err(_)) => Ok(c),
+            (Err(_), Ok(p)) => Ok(p),
+            (Err(e), Err(_)) => Err(e),
+        }
     }
 
     /// The kernel compiled from NVVM IR `source`, through the disk cache.
