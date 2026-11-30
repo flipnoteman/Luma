@@ -328,30 +328,33 @@ fn main(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wid: vec
     for (var j0 = 0u; j0 < p.nt; j0 += 256u) {{
         let j = j0 + t;
         if (t == 0u) {{ atomicStore(&npass, 0u); }}
+        bk[t] = 0xffffffffu;
+        bi[t] = 0xffffffffu;
         workgroupBarrier();
-        var key = 0xffffffffu;
-        var id = 0xffffffffu;
         if (j < p.nt) {{
             let kk = {key};
-            if (lt(kk, j, ak[{last}u], ai[{last}u])) {{ key = kk; id = j; atomicAdd(&npass, 1u); }}
+            if (lt(kk, j, ak[{last}u], ai[{last}u])) {{ let q = atomicAdd(&npass, 1u); bk[q] = kk; bi[q] = j; }}
         }}
-        bk[t] = key;
-        bi[t] = id;
         workgroupBarrier();
         if (t == 0u) {{ go = atomicLoad(&npass); }}
         workgroupBarrier();
-        if (workgroupUniformLoad(&go) == 0u) {{ continue; }}
+        let m = workgroupUniformLoad(&go);
+        if (m == 0u) {{ continue; }}
+        // Only the candidates that beat the list are sorted: `m` of them, padded to a power of two.
+        let sz = max(2u, 1u << (32u - countLeadingZeros(m - 1u)));
         for (var kk = 2u; kk <= 256u; kk = kk << 1u) {{
-            for (var jj = kk >> 1u; jj > 0u; jj = jj >> 1u) {{
-                let ix = t ^ jj;
-                if (ix > t) {{
-                    let k1 = bk[t]; let i1 = bi[t]; let k2 = bk[ix]; let i2 = bi[ix];
-                    let asc = (t & kk) == 0u;
-                    if ((asc && lt(k2, i2, k1, i1)) || (!asc && lt(k1, i1, k2, i2))) {{
-                        bk[t] = k2; bi[t] = i2; bk[ix] = k1; bi[ix] = i1;
+            if (kk <= sz) {{
+                for (var jj = kk >> 1u; jj > 0u; jj = jj >> 1u) {{
+                    let ix = t ^ jj;
+                    if (t < sz && ix > t) {{
+                        let k1 = bk[t]; let i1 = bi[t]; let k2 = bk[ix]; let i2 = bi[ix];
+                        let asc = (t & kk) == 0u;
+                        if ((asc && lt(k2, i2, k1, i1)) || (!asc && lt(k1, i1, k2, i2))) {{
+                            bk[t] = k2; bi[t] = i2; bk[ix] = k1; bi[ix] = i1;
+                        }}
                     }}
+                    workgroupBarrier();
                 }}
-                workgroupBarrier();
             }}
         }}
         var ck = 0u;
