@@ -335,6 +335,8 @@ pub(crate) struct Explorer {
     #[cfg(test)]
     offline: AtomicBool,
     state: Mutex<State>,
+    /// Why trials did not run, by site (`Explorer::summary`).
+    skips: Mutex<std::collections::BTreeMap<&'static str, u32>>,
 }
 
 impl fmt::Debug for Explorer {
@@ -360,6 +362,7 @@ impl Default for Explorer {
             #[cfg(test)]
             offline: AtomicBool::new(false),
             state: Mutex::new(State::default()),
+            skips: Mutex::new(Default::default()),
         }
     }
 }
@@ -368,6 +371,22 @@ impl Explorer {
     /// The revision of `family`'s sources.
     fn rev(&self, family: FamilyTag) -> u64 {
         source_revision_of(family) ^ self.salt.load(Ordering::Relaxed)
+    }
+
+    /// Notes that a trial did not run at `site` (cold: only while exploring).
+    fn skip(&self, site: &'static str) {
+        *lock(&self.skips).entry(site).or_insert(0) += 1;
+    }
+
+    /// What exploration did and why trials did not run, per site: for `luma-bench --tune` and bug reports.
+    pub(crate) fn summary(&self) -> String {
+        let state = lock(&self.state);
+        let mut text = format!("trials started {}, resolved {}, pending {}", state.trials.values().map(|&t| u32::from(t)).sum::<u32>(), state.resolved, self.pending.load(Ordering::Relaxed));
+        drop(state);
+        for (site, count) in lock(&self.skips).iter() {
+            text.push_str(&format!("; {site} x{count}"));
+        }
+        text
     }
 
     /// Sets what the context's options say.
@@ -572,11 +591,11 @@ impl Explorer {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn shadow(&self, ctx: &Context, subject: &Subject<'_>, entries: &'static [Strategy], chosen: (StrategyId, Params), chosen_out: &Arc<Storage>, rival: (StrategyId, Params), tier: u8) {
         if !shadowable(subject) || self.pending.load(Ordering::Relaxed) >= MAX_PENDING || ctx.is_profiling() || ctx.recording_here() {
-            return;
+            self.skip("contraction:3"); return;
         }
-        let Some(rival_entry) = entries.iter().find(|strategy| strategy.id == rival.0) else { return };
-        let Some(chosen_entry) = entries.iter().find(|strategy| strategy.id == chosen.0) else { return };
-        let Some(rival_lower) = rival_entry.lower else { return };
+        let Some(rival_entry) = entries.iter().find(|strategy| strategy.id == rival.0) else { self.skip("contraction:5"); return };
+        let Some(chosen_entry) = entries.iter().find(|strategy| strategy.id == chosen.0) else { self.skip("contraction:6"); return };
+        let Some(rival_lower) = rival_entry.lower else { self.skip("contraction:7"); return };
         let telemetry = &ctx.jit().telemetry;
         let min = ctx.tuning().telemetry_min;
         let shape = ShapeClass::of(subject.dims());
@@ -584,34 +603,34 @@ impl Explorer {
         let host = rival_entry.needs.contains(Caps::HOST_PATH);
         // Only a rival whose time can be measured is worth the launches.
         if !host && !ctx.caps().contains(Caps::TELEMETRY) {
-            return;
+            self.skip("contraction:15"); return;
         }
         let incumbent_cell = CellKey { strategy: chosen.0, shape, numerics };
-        let Some(incumbent_ns) = telemetry.measured(&incumbent_cell, min) else { return };
+        let Some(incumbent_ns) = telemetry.measured(&incumbent_cell, min) else { self.skip("contraction:18"); return };
         if incumbent_ns < MIN_EXPLORABLE_NS {
-            return;
+            self.skip("contraction:20"); return;
         }
         let tuning = self.tuning.load(Ordering::Relaxed);
         if !tuning && (self.spent_ns.load(Ordering::Relaxed) as f64) >= SHARE * telemetry.timed_ns() as f64 * f64::from(ctx.tuning().telemetry_every.max(1)) {
-            return;
+            self.skip("contraction:24"); return;
         }
         let key = (rival.0, shape.pack());
         {
             let state = lock(&self.state);
             let clock = telemetry.explore_clock(subject.family());
             if !tuning && state.last_trial.get(&key).is_some_and(|&last| clock.wrapping_sub(last) < SPACING) {
-                return;
+                self.skip("contraction:31"); return;
             }
             if state.fails.get(&key).is_some_and(|&revision| revision == self.rev(rival.0.family())) {
-                return;
+                self.skip("contraction:34"); return;
             }
         }
         if !scratch_fits(ctx, chosen_out) {
-            return;
+            self.skip("contraction:38"); return;
         }
         // Not a rival that is still compiling (a baseline never is).
         if !rival_entry.baseline && gate(rival_entry, subject, &rival.1, ctx).0 != Skip::None {
-            return;
+            self.skip("contraction:42"); return;
         }
         // The trusted result the rival is compared with.
         let (bound, other): (Bound, Option<(StrategyId, Params)>) = if tier == 1 {
@@ -630,7 +649,7 @@ impl Explorer {
                     let eps = eps_of(rival_entry.numerics).max(eps_of(chosen_entry.numerics));
                     (Bound::Relative { eps, len: subject.dims()[2].max(1) }, None)
                 }
-                None => return,
+                None => { self.skip("contraction:61"); return }
             }
         };
         let family_clock = telemetry.explore_clock(subject.family());
@@ -644,15 +663,15 @@ impl Explorer {
         let mut begun = telemetry.begin_forced(ctx, subject, rival.0, host);
         let result = rival_lower(subject, &rival.1, &mut begun.emit);
         telemetry.finish(ctx, begun, matches!(result, Ok(Lowered::Done(_))));
-        let Ok(Lowered::Done(Output::Storage(out_rival))) = result else { return };
+        let Ok(Lowered::Done(Output::Storage(out_rival))) = result else { self.skip("contraction:75"); return };
         let out_other = match other {
             None => chosen_out.clone(),
             Some((id, params)) => {
-                let Some(lower) = entries.iter().find(|strategy| strategy.id == id).and_then(|strategy| strategy.lower) else { return };
+                let Some(lower) = entries.iter().find(|strategy| strategy.id == id).and_then(|strategy| strategy.lower) else { self.skip("contraction:79"); return };
                 let mut emit = super::emit::Emit::now(ctx);
                 match lower(subject, &params, &mut emit) {
                     Ok(Lowered::Done(Output::Storage(out))) => out,
-                    _ => return,
+                    _ => { self.skip("contraction:83"); return }
                 }
             }
         };
@@ -908,6 +927,12 @@ impl Explorer {
         let subject = Subject::Boundary(boundary);
         let timed = telemetry.begin_armed(ctx, &subject, chosen, false);
         let rival = if telemetry.explore_due(boundary.family, self.every()) { self.pick_boundary(ctx, &subject, boundary, chosen, elem) } else { None };
+        self.skip(match (timed.is_some(), rival.is_some()) {
+            (true, true) => "boundary-begin: timed+rival",
+            (true, false) => "boundary-begin: timed",
+            (false, true) => "boundary-begin: rival",
+            (false, false) => "boundary-begin: nothing",
+        });
         if timed.is_none() && rival.is_none() {
             return None;
         }
@@ -952,35 +977,35 @@ impl Explorer {
         if let Some(begun) = run.timed.take() {
             telemetry.finish_armed(ctx, begun, done);
         }
-        let Some((rival, params, tier)) = run.rival else { return };
+        let Some((rival, params, tier)) = run.rival else { self.skip("boundary:109"); return };
         if !done || self.pending.load(Ordering::Relaxed) >= MAX_PENDING {
-            return;
+            self.skip("boundary:111"); return;
         }
         let subject = Subject::Boundary(boundary);
         let shape = ShapeClass::of(boundary.dims);
         let min = ctx.tuning().telemetry_min;
-        let Some(incumbent_ns) = telemetry.measured(&CellKey { strategy: chosen, shape, numerics: ctx.numerics() }, min) else { return };
+        let Some(incumbent_ns) = telemetry.measured(&CellKey { strategy: chosen, shape, numerics: ctx.numerics() }, min) else { self.skip("boundary:116"); return };
         if incumbent_ns < MIN_EXPLORABLE_NS {
-            return;
+            self.skip("boundary:118"); return;
         }
         let tuning = self.tuning.load(Ordering::Relaxed);
         if !tuning && (self.spent_ns.load(Ordering::Relaxed) as f64) >= SHARE * telemetry.timed_ns() as f64 * f64::from(ctx.tuning().telemetry_every.max(1)) {
-            return;
+            self.skip("boundary:122"); return;
         }
         let key = (rival, shape.pack());
         {
             let state = lock(&self.state);
             let clock = telemetry.explore_clock(boundary.family);
             if !tuning && state.last_trial.get(&key).is_some_and(|&last| clock.wrapping_sub(last) < SPACING) {
-                return;
+                self.skip("boundary:129"); return;
             }
             if state.fails.get(&key).is_some_and(|&revision| revision == self.rev(boundary.family)) {
-                return;
+                self.skip("boundary:132"); return;
             }
         }
-        let Some(trusted) = outputs().filter(|outs| !outs.is_empty()) else { return };
+        let Some(trusted) = outputs().filter(|outs| !outs.is_empty()) else { self.skip("boundary:135"); return };
         if !scratch_fits(ctx, &trusted[0]) {
-            return;
+            self.skip("boundary:137"); return;
         }
         let bound = if tier == 1 { Bound::Bitwise } else { Bound::Relative { eps: EPS_F32, len: boundary.dims[0].max(1) } };
         let clock = telemetry.explore_clock(boundary.family);
@@ -991,10 +1016,10 @@ impl Explorer {
         }
         self.spent_ns.fetch_add((2.0 * incumbent_ns) as u64, Ordering::Relaxed);
         // The rival, timed.
-        let Some(begun) = telemetry.begin_armed(ctx, &subject, rival, true) else { return };
+        let Some(begun) = telemetry.begin_armed(ctx, &subject, rival, true) else { self.skip("boundary:148"); return };
         let result = rerun(rival, params);
         telemetry.finish_armed(ctx, begun, result.is_some());
-        let Some(rivals) = result.filter(|outs| outs.len() == trusted.len()) else { return };
+        let Some(rivals) = result.filter(|outs| outs.len() == trusted.len()) else { self.skip("boundary:151"); return };
         let name = super::strategy::table(boundary.family).iter().find(|strategy| strategy.id == rival).map_or("?", |strategy| strategy.name);
         let track = TrackKey { rival, incumbent: chosen, shape: shape.pack() };
         let mut state = lock(&self.state);

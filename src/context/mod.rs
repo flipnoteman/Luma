@@ -1087,6 +1087,12 @@ impl Context {
         Ok((result, report))
     }
 
+    /// What exploration did, per site (for `luma-bench --tune`).
+    #[doc(hidden)]
+    pub fn tune_summary(&self) -> String {
+        self.jit().explorer.summary()
+    }
+
     pub(crate) fn jit(&self) -> &JitState {
         &self.inner.jit
     }
