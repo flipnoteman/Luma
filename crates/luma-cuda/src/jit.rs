@@ -93,26 +93,45 @@ pub(crate) fn load_ptx(ctx: &Arc<CudaContext>, image: &[u8], entry: &str) -> Res
 
 /// The cubin of the NUL-terminated PTX `ptx` for the device of `ctx` (the JIT's work, done by `cuLink` so that its result can be kept).
 ///
-/// The module load of PTX gives the 256-thread tiled GEMM kernels 40 registers and `cuLink` gives the same PTX 63 to 96, which leaves fewer
-/// blocks resident (`classic/logreg` N1M: the forward products took 124 us against 115). A kernel that `cuLink` gave more registers than its
-/// block size allows `OCCUPANCY_BLOCKS` blocks of is linked again asking for that many blocks per SM, and the second cubin is kept if it
-/// spills no more than the first (the attention kernels spill when capped: 3 times slower).
+/// The module load of PTX allocates registers differently from `cuLink`: the 256-thread tiled GEMM kernels get 40 registers from the load and
+/// 63 to 96 from the link, which leaves fewer blocks resident (`classic/logreg` N1M: the forward products took 124 us against 115). The
+/// kernel the link gave clearly more registers than the load is linked again with the blocks per SM the load's registers allow as a
+/// minimum, and the second cubin is kept if it spills no more than the first (the attention kernels spill when capped further than the
+/// load does). Kernels the link serves as well as the load (about the same registers) keep their first cubin.
 pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8], entry: &str) -> Result<Vec<u8>, DriverError> {
     let plain = link_cubin(ctx, ptx, None)?;
-    let Some((threads, blocks)) = occupancy_blocks(ctx, ptx) else { return Ok(plain) };
-    let probe = |cubin: &[u8]| -> Option<(i32, i32)> {
-        let function = load(ctx, cubin, entry).ok()?;
-        Some((function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_NUM_REGS).ok()?, function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES).ok()?))
-    };
+    let Some(threads) = block_threads(ptx) else { return Ok(plain) };
+    let attributes = |function: &LoadedFunction| Some((function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_NUM_REGS).ok()?, function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES).ok()?));
+    let probe = |cubin: &[u8]| -> Option<(i32, i32)> { attributes(&load(ctx, cubin, entry).ok()?) };
     let Some((regs, local)) = probe(&plain) else { return Ok(plain) };
-    if i64::from(regs) * i64::from(threads) * i64::from(blocks) <= 65536 {
+    if regs <= RELINK_MIN_REGS {
         return Ok(plain);
     }
+    // What the module load makes of the same PTX.
+    let direct = (|| {
+        let mut image = ptx.to_vec();
+        if image.last() != Some(&0) {
+            image.push(0);
+        }
+        attributes(&load_ptx(ctx, &image, entry).ok()?)
+    })();
+    let Some((direct_regs, direct_local)) = direct else { return Ok(plain) };
+    if regs <= direct_regs + RELINK_SLACK || direct_local > local {
+        return Ok(plain);
+    }
+    let per_sm = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR).ok().and_then(|v| u32::try_from(v).ok()).unwrap_or(65536);
+    let max_blocks = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_BLOCKS_PER_MULTIPROCESSOR).ok().and_then(|v| u32::try_from(v).ok()).unwrap_or(16);
+    let blocks = (per_sm / (threads * direct_regs.max(1) as u32)).clamp(1, max_blocks.max(1));
     match link_cubin(ctx, ptx, Some(blocks)) {
         Ok(capped) if probe(&capped).is_some_and(|(_, capped_local)| capped_local <= local) => Ok(capped),
         _ => Ok(plain),
     }
 }
+
+/// Kernels the link gave this many registers or fewer are not compared with the module load.
+const RELINK_MIN_REGS: i32 = 34;
+/// Registers the link may use more than the module load before the kernel is linked again.
+const RELINK_SLACK: i32 = 3;
 
 /// One `cuLink` of `ptx`, with `min_blocks` blocks per SM as a lower bound for the register allocation if given.
 fn link_cubin(ctx: &Arc<CudaContext>, ptx: &[u8], min_blocks: Option<u32>) -> Result<Vec<u8>, DriverError> {
@@ -145,14 +164,10 @@ fn link_cubin(ctx: &Arc<CudaContext>, ptx: &[u8], min_blocks: Option<u32>) -> Re
     out
 }
 
-/// The threads of a block of the kernel in `ptx` (its `.maxntid`) and the blocks per SM that fill an SM with them, less one (the exact fill
-/// capped `classic/logreg` N262144's forward product at 40 registers, 7 % slower than 48): the threads of an SM over the threads of a
-/// block, at most the blocks an SM holds. `None` for a kernel without a `.maxntid`.
-fn occupancy_blocks(ctx: &Arc<CudaContext>, ptx: &[u8]) -> Option<(u32, u32)> {
+/// The threads of a block of the kernel in `ptx` (its `.maxntid`); `None` for a kernel without one.
+fn block_threads(ptx: &[u8]) -> Option<u32> {
     let text = std::str::from_utf8(ptx).ok()?;
     let line = text.lines().find_map(|line| line.strip_prefix(".maxntid "))?;
     let threads = line.split(',').map(|part| part.trim().parse::<u32>().ok()).try_fold(1u32, |acc, part| part.map(|part| acc.saturating_mul(part)))?;
-    let per_sm = u32::try_from(ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR).ok()?).ok()?;
-    let blocks = u32::try_from(ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_BLOCKS_PER_MULTIPROCESSOR).ok()?).ok()?;
-    (threads > 0).then(|| (threads, (per_sm / threads).clamp(1, blocks.max(1)).saturating_sub(1).max(1)))
+    (threads > 0).then_some(threads)
 }
