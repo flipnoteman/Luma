@@ -489,6 +489,12 @@ pub(crate) fn hooks_epilogue_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f
     CONTRACTION_STRATEGIES.iter().find(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).is_ok()).is_some_and(|strategy| takes_epilogue(strategy.id))
 }
 
+/// Whether the product is narrow: one of its sides at most [`ONE_TILE`] wide (see [`ContractionRun::narrow`]).
+pub(crate) fn narrow_product(lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, location: &'static Location<'static>) -> bool {
+    let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
+    view.check().map_or(true, |geom| geom.m.min(geom.n) <= ONE_TILE)
+}
+
 /// A baseline entry: it exists at f0e5723 and is never refused by the variant budget or by "still compiling"; no cost, the
 /// first of the table that fits runs.
 #[allow(clippy::too_many_arguments)]

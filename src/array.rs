@@ -13,6 +13,7 @@ use crate::jit::{ElemTy, Held, Node, Op, OpKind, Readers, Src};
 use crate::jit::comprehension::Props;
 use crate::jit::split::{SegMeta, SegRef};
 use crate::jit::structured::Structured;
+use crate::jit::structured::lazy::NeedsHook;
 use crate::props::{HandleProps, PropsCell};
 use crate::shape::Shape;
 use crate::view::ViewOf;
@@ -938,7 +939,7 @@ impl<T: GpuType> Array<T> {
                 Some(result) => result.as_ref().map(|storage| Src::Buffer(Arc::clone(storage))).map_err(|error| Failure::Inherited(Arc::clone(error))),
                 // Not recorded yet: an operation on it is built without recording it.
                 None => {
-                    if fused && let Some(chain) = value.fused_chain(&self.ctx, true) {
+                    if fused && let Some(chain) = value.fused_chain(&self.ctx, NeedsHook::UnlessWide) {
                         return Ok(Src::Node(chain));
                     }
                     Ok(Src::Node(match leaf {
@@ -953,7 +954,7 @@ impl<T: GpuType> Array<T> {
     /// The expression that stands for this array where a consumer fuses it, if it is a product with an absorbed epilogue not forced yet.
     pub(crate) fn fused_chain(&self) -> Option<Arc<Node>> {
         match &self.repr {
-            Repr::Structured(value, _) => value.fused_chain(&self.ctx, true),
+            Repr::Structured(value, _) => value.fused_chain(&self.ctx, NeedsHook::Always),
             _ => None,
         }
     }
