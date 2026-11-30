@@ -228,7 +228,9 @@ fn a_consumer_that_reads_its_own_product_is_not_absorbed() {
 /// (the consumers then fuse into the next kernel, as without absorption).
 #[test]
 fn a_site_whose_product_stays_alive_stops_absorbing() {
-    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| {
+    // Pinned to the default numerics: under `algebraic()`/`fast()` every product is lazy whatever the mode and no site is tracked
+    // (`Sites::decide` gives `SiteSlot::NONE`), so there is no slot to learn from.
+    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default()), |tuning| {
         tuning.lazy = LazyMode::Site;
         tuning.lazy_probe_every = 1;
     })
