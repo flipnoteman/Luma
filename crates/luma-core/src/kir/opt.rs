@@ -1405,6 +1405,7 @@ mod bounds_tests {
             entry: "main".into(),
             workgroup_size: [1, 1, 1],
             uses_exact_f32: false,
+            relaxed_atomic_loads: false,
             structs: Vec::new(),
             bindings,
             shared,

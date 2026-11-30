@@ -4182,6 +4182,7 @@ mod tests {
             entry: "main".into(),
             workgroup_size: [wg, 1, 1],
             uses_exact_f32: true,
+            relaxed_atomic_loads: false,
             structs: vec![],
             bindings,
             shared,

@@ -219,6 +219,11 @@ pub struct KernelModule {
     /// Set when the kernel relies on IEEE-exact `f32` arithmetic (error-free transformations):
     /// targets must not reassociate or contract, i.e. no fast-math.
     pub uses_exact_f32: bool,
+    /// Set when the kernel's atomic loads need no more than eventual visibility (union-find `find`: a stale
+    /// value is still an ancestor, and every hook re-checks with an atomic read-modify-write). A target may
+    /// then load through its caches instead of with strong (volatile) semantics. Kernels that wait on a flag
+    /// another invocation sets must not set it. WGSL marks it with a function `luma_relaxed_atomic_loads`.
+    pub relaxed_atomic_loads: bool,
     pub structs: Vec<StructDecl>,
     /// Indexed by binding number (the kernel argument position).
     pub bindings: Vec<BindingDecl>,
