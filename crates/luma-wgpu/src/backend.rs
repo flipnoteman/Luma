@@ -1276,9 +1276,6 @@ impl WgpuBackend {
                 if state.dense {
                     if let Some(rate) = state.host_rate.take() {
                         state.dense = rate < SLOW_BYTES_PER_SEC;
-                        if std::env::var_os("LUMA_RING_TRACE").is_some() {
-                            eprintln!("ring reprobe: host {:.2} GB/s -> {}", rate / 1e9, if state.dense { "dense" } else { "per transfer" });
-                        }
                     } else if !state.reprobe {
                         // The first batch of the burst has completed: measure the host's writes again.
                         let paced = lock(&self.paced).clone();
@@ -1317,9 +1314,6 @@ impl WgpuBackend {
             None => None,
         };
         let slow = host.is_some_and(|rate| rate < SLOW_BYTES_PER_SEC) || gpu.is_some_and(|rate| rate < SLOW_BYTES_PER_SEC);
-        if std::env::var_os("LUMA_RING_TRACE").is_some() {
-            eprintln!("ring probe: host {:?} GB/s, gpu {:?} GB/s over {} MiB -> {}", host.map(|r| r / 1e9), gpu.map(|r| r / 1e9), bytes >> 20, if slow { "dense" } else { "per transfer" });
-        }
         lock(&self.ring).dense = slow;
         if slow {
             self.wake_gpu()?;
