@@ -121,7 +121,7 @@ pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8], entry: &str) -> 
     }
     let per_sm = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR).ok().and_then(|v| u32::try_from(v).ok()).unwrap_or(65536);
     let max_blocks = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_BLOCKS_PER_MULTIPROCESSOR).ok().and_then(|v| u32::try_from(v).ok()).unwrap_or(16);
-    let blocks = (per_sm / (threads * direct_regs.max(1) as u32)).clamp(1, max_blocks.max(1));
+    let blocks = (per_sm / (threads * direct_regs.max(RELINK_FLOOR_REGS) as u32)).clamp(1, max_blocks.max(1));
     match link_cubin(ctx, ptx, Some(blocks)) {
         Ok(capped) if probe(&capped).is_some_and(|(_, capped_local)| capped_local <= local) => Ok(capped),
         _ => Ok(plain),
@@ -130,6 +130,9 @@ pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8], entry: &str) -> 
 
 /// Kernels the link gave this many registers or fewer are not compared with the module load.
 const RELINK_MIN_REGS: i32 = 34;
+/// The fewest registers a relinked kernel is held to: the module load's 40 of the tiled GEMM kernels is 4 to 7 % slower than 48 on the
+/// dense products that do not wait for memory (`dense/relu` 1024^3), and 48 is as fast as 40 where they do (`classic/logreg`).
+const RELINK_FLOOR_REGS: i32 = 48;
 /// Registers the link may use more than the module load before the kernel is linked again.
 const RELINK_SLACK: i32 = 3;
 
