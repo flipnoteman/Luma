@@ -1238,3 +1238,34 @@ fn a_store_with_views_over_a_one_segment_input_of_a_shorter_segment_than_its_out
         }
     }
 }
+
+/// Found by `programs` (random seed 66777570), a `debug_assert` in `Context::capture`: a recording captured a storage argument with a nonzero buffer offset.
+#[test]
+fn a_recording_captures_whole_buffers_under_a_small_chunk_size() {
+    check(Program {
+        config: Config { max_nodes: 2, max_inlined: Some(16), max_live: Some(8), max_inputs: Some(4), assume_busy: false, speculate: false, simplify: false, staging: false, fast_math: false, df_split: false, chunk_bytes: Some(1024), memory_budget: None, slab_bytes: None, split: false, file_leaves: false, cost: Test },
+        math: true,
+        stmts: vec![
+            Input { dims: [7, 5, 1, 1], ty: Bool, seed: 0 },
+            Input { dims: [12, 1, 1, 1], ty: Bool, seed: 0 },
+            Input { dims: [9, 6, 1, 1], ty: F32, seed: 0 },
+            Binary { lhs: Var(0), rhs: Const(0.0), op: Minimum },
+            Unary { src: 3, op: Not },
+            Unary { src: 3, op: Not },
+            Full { dims: [7, 5, 1, 1], ty: F32, value: -1.0 },
+            Reduce { src: 4, op: Min },
+            View { src: 2, view: Concat { axis: 0, others: vec![2] } },
+            Assign { target: 7, path: vec![], rhs: Var(7) },
+            Binary { lhs: Var(6), rhs: Var(6), op: Add },
+            View { src: 7, view: Slice { axis: 0, lo: 0, hi: 1 } },
+            EvalVars { vars: vec![8, 10] },
+            View { src: 9, view: Permute { perm: [2, 3, 1, 0] } },
+            Unary { src: 6, op: ToDf32 },
+            Compound { target: 6, op: Div, rhs: Var(9) },
+            Assign { target: 9, path: vec![InjPermute { perm: [3, 0, 1, 2] }], rhs: Const(0.25) },
+            Select { mask: 5, a: Var(4), b: Const(1.0), ty: Bool },
+            Binary { lhs: Var(6), rhs: Var(2), op: Add },
+            Loop { kind: IterateAll, steps: 7, states: vec![4], body: vec![Binary { lhs: Var(5), rhs: Const(1.0), op: BitAnd }, Unary { src: 15, op: Not }, Compound { target: 16, op: BitAnd, rhs: Var(16) }, Assign { target: 16, path: vec![InjFlip { axis: 1 }], rhs: Const(1.0) }, View { src: 12, view: Stack { axis: 2, others: vec![12, 12, 12] } }], next: vec![16] },
+        ],
+    });
+}

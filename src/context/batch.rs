@@ -199,6 +199,11 @@ impl Context {
         // One load of the context's gate covers both a recording on some thread and an armed (timed) execution.
         let mut tag = tag;
         if self.jit().selcache.recordings_open() {
+            // A recording holds whole buffers (a replay substitutes them by identity, which drops an offset): a launch over a part of a
+            // buffer (a slab of a chunked store) ends it, and runs as it would without one.
+            if args.iter().any(|arg| matches!(arg, RawArg::Storage { buffer, .. } if buffer.offset() != 0)) {
+                self.abort_recording_for("launch over part of a buffer")?;
+            }
             if self.capture(kernel, workgroups, size, args) {
                 return Ok(());
             }
