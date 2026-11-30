@@ -1008,7 +1008,7 @@ impl<'a> Em<'a> {
             Expr::Call { func, args, .. } => self.call(fb, func.0 as usize, args, cx),
             Expr::AtomicLoad { target, ty } => {
                 let p = self.atomic_ptr(fb, target, cx);
-                scalar_val(*ty, ops::atomic_load(fb, *ty, &p))
+                scalar_val(*ty, ops::atomic_load(fb, *ty, &p, self.m.relaxed_atomic_loads))
             }
             Expr::Subgroup { op, arg, lane, .. } => {
                 let converged = self.conv.ops.contains(&(e as *const Expr));

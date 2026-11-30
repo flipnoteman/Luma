@@ -1616,6 +1616,7 @@ mod tests {
             entry: "main".into(),
             workgroup_size: [64, 1, 1],
             uses_exact_f32: false,
+            relaxed_atomic_loads: false,
             structs: Vec::new(),
             bindings: Vec::new(),
             shared: Vec::new(),

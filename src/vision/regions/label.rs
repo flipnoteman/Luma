@@ -50,7 +50,8 @@ pub(crate) enum Kernel {
 pub(super) fn union_find(s: &mut String, a: &str, suffix: &str) {
     let _ = write!(
         s,
-        "fn find_{suffix}(x0: u32) -> u32 {{
+        "fn luma_relaxed_atomic_loads() {{}}
+fn find_{suffix}(x0: u32) -> u32 {{
     var x = x0;
     loop {{
         let p = atomicLoad(&{a}[x]);

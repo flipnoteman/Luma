@@ -452,10 +452,13 @@ fn atomic_ty(s: ScalarTy) -> &'static str {
     }
 }
 
-pub(crate) fn atomic_load(fb: &mut Fb, s: ScalarTy, ptr: &Op) -> Op {
+pub(crate) fn atomic_load(fb: &mut Fb, s: ScalarTy, ptr: &Op, relaxed: bool) -> Op {
     let t = atomic_ty(s);
     let p = fb.scalar_ptr(ptr, 0, s);
-    fb.def(&format!("load volatile {t}, {t}* {p}, align {}", s.size_bytes()))
+    // `relaxed`: the kernel only needs eventual visibility (`KernelModule::relaxed_atomic_loads`), so the load may be
+    // served by the L1 cache, which a volatile (strong) load bypasses.
+    let volatile = if relaxed { "" } else { "volatile " };
+    fb.def(&format!("load {volatile}{t}, {t}* {p}, align {}", s.size_bytes()))
 }
 
 pub(crate) fn atomic_store(fb: &mut Fb, s: ScalarTy, ptr: &Op, v: &Op) {

@@ -305,6 +305,7 @@ pub fn parse_wgsl(
     };
     kernel.workgroup_size = workgroup;
     kernel.uses_exact_f32 = module.functions.iter().any(|(_, f)| matches!(f.name.as_deref(), Some("luma_o" | "luma_bits")));
+    kernel.relaxed_atomic_loads = module.functions.iter().any(|(_, f)| f.name.as_deref() == Some("luma_relaxed_atomic_loads"));
     for body in std::iter::once(&kernel.entry_body).chain(kernel.functions.iter().map(|f| &f.body)) {
         walk_stmts(body, &mut |stmt| {
             stmt.for_each_expr(&mut |expr| {
@@ -326,6 +327,7 @@ fn skeleton(entry: &str, workgroup: [u32; 3], infos: &[BindingInfo]) -> KernelMo
         entry: entry.to_owned(),
         workgroup_size: workgroup,
         uses_exact_f32: false,
+        relaxed_atomic_loads: false,
         structs: Vec::new(),
         bindings: infos
             .iter()
@@ -778,6 +780,7 @@ impl<'m> Lowerer<'m> {
             entry: entry.name.clone(),
             workgroup_size: entry.workgroup_size,
             uses_exact_f32: false,
+            relaxed_atomic_loads: false,
             structs: self.structs,
             bindings: self.bindings,
             shared: self.shared,

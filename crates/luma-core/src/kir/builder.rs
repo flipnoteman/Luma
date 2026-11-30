@@ -135,6 +135,7 @@ impl ModuleBuilder {
                 entry: entry.into(),
                 workgroup_size,
                 uses_exact_f32: false,
+                relaxed_atomic_loads: false,
                 structs: Vec::new(),
                 bindings: Vec::new(),
                 shared: Vec::new(),
