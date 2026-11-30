@@ -826,9 +826,14 @@ impl<T: ScalarType> Array<T> {
 /// while evaluation is postponed: the steps are not chained into ever longer expressions but run
 /// together when a result is needed, in one kernel that keeps the values in registers, or time
 /// blocked for a stencil.
+#[track_caller]
 pub fn eval_all<T: GpuType>(arrays: &[&Array<T>]) -> Result<()> {
     let Some(first) = arrays.first() else { return Ok(()) };
     let ctx = first.context();
+    // Where merged reductions are built on the compile pool (CUDA, see `Tuning::reduce_multi_after`) the loop is measured, to keep them where they pay.
+    if ctx.tuning().reduce_multi_after > 0 {
+        ctx.jit().loop_tune(std::panic::Location::caller());
+    }
     if arrays.iter().any(|array| !ctx.same_as(array.context())) {
         return Err(LumaError::ContextMismatch);
     }

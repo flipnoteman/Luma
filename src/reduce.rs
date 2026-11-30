@@ -472,6 +472,7 @@ impl Structured {
         if !launched {
             return Ok(None);
         }
+        ctx.jit().axis_merged_ran();
         for (reduced, storage) in all.iter().zip(&storages).skip(1) {
             reduced.adopt(Arc::clone(storage));
         }
@@ -801,6 +802,7 @@ impl<T: ScalarType> Array<T> {
             || ctx.recording_here()
             || ctx.check_finite()
             || ctx.is_profiling()
+            || ctx.jit().axis_plain()
             || self.error().is_some()
             || (ctx.can_run_on_host() && self.len() <= crate::host::MAX_HOST_ELEMS)
             || (!rules_want && (self.len() < ctx.tuning().axis_defer_cells || (ctx.tuning().axis_defer_weight > 0 && self.pending().is_none_or(|node| node.weight() < f64::from(ctx.tuning().axis_defer_weight)))))

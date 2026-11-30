@@ -3218,6 +3218,11 @@ pub(crate) struct JitState {
     products: Mutex<Vec<std::sync::Weak<structured::Structured>>>,
     /// How many times each structure of merged reductions was recorded (see `Tuning::reduce_multi_after`), by `fast_key_hash`.
     merged_seen: Mutex<FxMap<u64, u32>>,
+    /// Whether axis reductions are reduced when the call is made (see [`multireduce::LoopTune`]), and how many merged axis kernels ran.
+    axis_plain: AtomicBool,
+    axis_merged: AtomicU32,
+    /// What was measured of each loop, by the place it calls `eval_all` at.
+    loop_tunes: Mutex<FxMap<u64, multireduce::LoopTune>>,
     /// What the rewrite engine decided when the context opened, and the programs its normaliser remembers (see [`rules`]).
     pub(crate) rules: rules::RulesState,
     /// Strategy rankings by subject (see [`structured::select`]).
@@ -3391,6 +3396,9 @@ impl JitState {
             structured: Mutex::new(Vec::new()),
             products: Mutex::new(Vec::new()),
             merged_seen: Mutex::new(FxMap::default()),
+            axis_plain: AtomicBool::new(false),
+            axis_merged: AtomicU32::new(0),
+            loop_tunes: Mutex::new(FxMap::default()),
             selections: Mutex::new(FxMap::default()),
             einsum_paths: Mutex::new(FxMap::default()),
             rules: rules::RulesState::new(numerics),
