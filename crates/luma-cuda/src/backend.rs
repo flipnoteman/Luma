@@ -936,6 +936,13 @@ impl CudaShared {
     /// slower), and the registers tell them apart: the counted build uses more of them exactly when it unrolled more. The builds
     /// are compiled at once, on this thread and one more.
     fn build_best(&self, counted: &str, plain: &str, label: &str) -> Result<(crate::jit::LoadedFunction, Phases), BackendError> {
+        // The choice is kept next to the cubins: a kernel built before costs one build.
+        let pick_stem = format!("pick-{:016x}", cache::fnv1a(counted.as_bytes()) ^ cuda_code_revision().rotate_left(31));
+        match self.disk.load_blob(&pick_stem, PTX_MAGIC).as_deref() {
+            Some([1]) => return self.build_function(counted, label),
+            Some([0]) => return self.build_function(plain, label),
+            _ => {}
+        }
         let (second, first) = std::thread::scope(|scope| {
             let other = scope.spawn(|| {
                 self.ctx.bind_to_thread().map_err(gpu)?;
@@ -947,7 +954,11 @@ impl CudaShared {
         self.ctx.bind_to_thread().map_err(gpu)?;
         let regs = |f: &crate::jit::LoadedFunction| f.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_NUM_REGS).unwrap_or(0);
         match (first, second) {
-            (Ok(c), Ok(p)) => Ok(if regs(&c.0) > regs(&p.0) { c } else { p }),
+            (Ok(c), Ok(p)) => {
+                let unrolled = regs(&c.0) > regs(&p.0);
+                self.disk.store_blob(&pick_stem, PTX_MAGIC, &[u8::from(unrolled)]);
+                Ok(if unrolled { c } else { p })
+            }
             (Ok(c), Err(_)) => Ok(c),
             (Err(_), Ok(p)) => Ok(p),
             (Err(e), Err(_)) => Err(e),
