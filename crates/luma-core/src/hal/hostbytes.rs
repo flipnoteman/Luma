@@ -150,10 +150,18 @@ impl HostBytes {
     /// `len` bytes that `fill` writes completely (on success every byte is initialised); no
     /// zeroing pass.
     pub fn filled_by<E>(len: usize, fill: impl FnOnce(&mut [MaybeUninit<u8>]) -> Result<(), E>) -> Result<HostBytes, E> {
+        Self::filled_by_pages(len, true, fill)
+    }
+
+    /// [`HostBytes::filled_by`], with `huge` choosing whether a large block is advised to use transparent huge pages. On a host
+    /// whose memory is fragmented (pinned staging memory is unmovable) the advice makes every fault compact memory directly.
+    pub fn filled_by_pages<E>(len: usize, huge: bool, fill: impl FnOnce(&mut [MaybeUninit<u8>]) -> Result<(), E>) -> Result<HostBytes, E> {
         let bytes = Self::uninit(len);
         // SAFETY: the block holds `len` bytes; `MaybeUninit<u8>` has no validity requirement.
         let dst = unsafe { std::slice::from_raw_parts_mut(bytes.heap_ptr().cast::<MaybeUninit<u8>>(), len) };
-        super::copy::advise_huge_pages(dst);
+        if huge {
+            super::copy::advise_huge_pages(dst);
+        }
         fill(dst)?;
         Ok(bytes)
     }
