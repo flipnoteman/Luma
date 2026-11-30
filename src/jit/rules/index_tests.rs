@@ -476,7 +476,11 @@ fn staged_transposed_reads_agree_with_the_fused_ones() {
         ctx.record_decisions(true);
         let diag = a.matmul_f32(&b).diag(0);
         let trace = a.matmul_f32(&b).trace();
-        let sum = (&b.transpose() * 2.0f32).sum_axis(0);
+        // The first call of a site is unstaged (first_ms); the second stages.
+        let make = || (&b.transpose() * 2.0f32).sum_axis(0);
+        let first = make().to_vec().unwrap();
+        let sum = make();
+        assert_eq!(sum.to_vec().unwrap().len(), first.len());
         let values = (diag.to_vec().unwrap(), trace.to_vec().unwrap(), sum.to_vec().unwrap());
         (values, rewrites(ctx))
     };

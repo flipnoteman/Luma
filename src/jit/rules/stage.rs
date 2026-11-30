@@ -74,6 +74,23 @@ fn reads_transposed(node: &Arc<Node>, depth: u32) -> bool {
     args.iter().any(|arg| matches!(arg, Src::Node(inner) if reads_transposed(inner, depth - 1)))
 }
 
+/// The sites (call site and shape) that reduced a transposed read before: the staged form builds two more kernels than the fused one,
+/// which a site's first call would pay, so the first call of a site runs unstaged and later calls stage (a site that runs once is
+/// never slower than before, and its `first_ms` is the unstaged one). The kernels are built by the second call.
+fn seen_before(location: &'static Location<'static>, dims: [u32; 4]) -> bool {
+    use std::hash::{Hash, Hasher};
+    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<u64>>> = std::sync::Mutex::new(None);
+    let mut hasher = crate::gpu::hash::FxHasher::default();
+    (location as *const Location<'static> as usize, dims).hash(&mut hasher);
+    let key = hasher.finish();
+    let mut seen = crate::gpu::lock(&SEEN);
+    let set = seen.get_or_insert_with(Default::default);
+    if set.len() >= 4096 {
+        set.clear();
+    }
+    !set.insert(key)
+}
+
 fn note(ctx: &Context, location: &'static Location<'static>, name: &'static str) {
     if ctx.jit().recording_decisions() {
         ctx.jit().note_decision(Decision::new("reduce", location, DecisionSite::Rewrite, name));
@@ -89,6 +106,9 @@ pub(crate) fn stage_for_reduce(array: &Array<f32>, location: &'static Location<'
     }
     let Some(node) = array.pending() else { return false };
     if !reads_transposed(node, 6) {
+        return false;
+    }
+    if !seen_before(location, array.shape().dims().map(|d| d as u32)) {
         return false;
     }
     note(ctx, location, "stage_transposed_read");
