@@ -489,10 +489,15 @@ pub(crate) fn hooks_epilogue_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f
     CONTRACTION_STRATEGIES.iter().find(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).is_ok()).is_some_and(|strategy| takes_epilogue(strategy.id))
 }
 
-/// Whether the product is narrow: one of its sides at most [`ONE_TILE`] wide (see [`ContractionRun::narrow`]).
+/// Both sides of a product at least this wide make it a matrix product whose scores are read by the expression (see
+/// [`narrow_product`]): attention's. A narrower one (a classifier's logits, a matrix-vector product) keeps its buffer.
+const CHAIN_MIN_SIDE: u32 = 128;
+
+/// Whether the product is too narrow for its consumers to read the expression of its absorbed epilogue where a shader kernel applies it
+/// (see `ContractionRun::narrow`): one of its sides is under [`CHAIN_MIN_SIDE`].
 pub(crate) fn narrow_product(lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, location: &'static Location<'static>) -> bool {
     let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
-    view.check().map_or(true, |geom| geom.m.min(geom.n) <= ONE_TILE)
+    view.check().map_or(true, |geom| geom.m.min(geom.n) < CHAIN_MIN_SIDE)
 }
 
 /// A baseline entry: it exists at f0e5723 and is never refused by the variant budget or by "still compiling"; no cost, the
