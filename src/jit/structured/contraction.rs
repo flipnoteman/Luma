@@ -475,7 +475,7 @@ pub(crate) fn takes_epilogue_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f
 }
 
 /// The store waste of a product split over K (see [`store_waste_here`]): more than any consumer recomputes it.
-const SPLIT_PRODUCT_WASTE: u32 = 1 << 20;
+pub(crate) const SPLIT_PRODUCT_WASTE: u32 = 1 << 20;
 
 /// How many times the strategy that would run the product repeats an absorbed epilogue per valid output when it applies it at its
 /// stores: 1 for any kernel but a tiled shader one. That one issues the epilogue for each warp that holds a valid output, so a product
