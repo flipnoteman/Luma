@@ -370,7 +370,7 @@ fn compile_gemm_ptx(shared: &CudaShared, spec: &GemmSpec, hook: Option<&KernelMo
         log::debug!("luma-cuda: epilogue hook of {spec:?}: NVVM and splice {:.1} ms", started.elapsed().as_secs_f64() * 1e3);
         extra = (operands, scalars);
         (hook.reconcile(&ptx), config.threads(), config.shared_bytes())
-    } else if matches!(spec.unit, GemmUnit::F16 | GemmUnit::Bf16 | GemmUnit::F16Operands) {
+    } else if matches!(spec.unit, GemmUnit::F16 | GemmUnit::Bf16 | GemmUnit::F16Operands | GemmUnit::Bf16Operands) {
         let config = crate::tensor16::Config16::of(spec).ok_or_else(|| BackendError::Unsupported(format!("no half-precision kernel for {spec:?}")))?;
         (crate::tensor16::ptx(&config), config.threads(), config.shared_bytes())
     } else if spec.unit == GemmUnit::Fma {
@@ -388,7 +388,7 @@ fn compile_gemm_ptx(shared: &CudaShared, spec: &GemmSpec, hook: Option<&KernelMo
             luma_core::GemmLanes::Vec4Tails => "tails",
             _ => "scalar",
         };
-        let name = format!("{}-{}x{}-{}{}-{lanes}{}.ptx", match spec.unit { GemmUnit::Fma => "sgemm", GemmUnit::F16 => "tensor-f16", GemmUnit::F16Operands => "tensor-f16of32", GemmUnit::Bf16 => "tensor-bf16", _ => "tensor" }, spec.rows, spec.cols, u8::from(spec.lhs_transposed), u8::from(spec.rhs_transposed), spec.hook.map_or(String::new(), |id| format!("-hook{:08x}", id.0 as u32)));
+        let name = format!("{}-{}x{}-{}{}-{lanes}{}.ptx", match spec.unit { GemmUnit::Fma => "sgemm", GemmUnit::F16 => "tensor-f16", GemmUnit::F16Operands => "tensor-f16of32", GemmUnit::Bf16Operands => "tensor-bf16of32", GemmUnit::Bf16 => "tensor-bf16", _ => "tensor" }, spec.rows, spec.cols, u8::from(spec.lhs_transposed), u8::from(spec.rhs_transposed), spec.hook.map_or(String::new(), |id| format!("-hook{:08x}", id.0 as u32)));
         let _ = std::fs::write(dir.join(name), &source);
     }
     shared.ctx.bind_to_thread().map_err(gpu)?;
@@ -1678,7 +1678,7 @@ impl Backend for CudaBackend {
             (false, _) => &[],
             (true, GemmUnit::Tf32) => &TENSOR_TILES,
             (true, GemmUnit::Fma) => &crate::sgemm::TILES,
-            (true, GemmUnit::F16 | GemmUnit::Bf16 | GemmUnit::F16Operands) => &TENSOR_TILES,
+            (true, GemmUnit::F16 | GemmUnit::Bf16 | GemmUnit::F16Operands | GemmUnit::Bf16Operands) => &TENSOR_TILES,
             (true, _) => &[],
         }
     }
@@ -1698,7 +1698,7 @@ impl Backend for CudaBackend {
 
     fn compile_gemm(&self, spec: &GemmSpec, hook: Option<&Arc<KernelModule>>) -> Option<RawKernel> {
         // The half units' generator takes the plain products of its tiles and lanes.
-        if matches!(spec.unit, GemmUnit::F16 | GemmUnit::Bf16 | GemmUnit::F16Operands) && (self.shared.cc.0 < 8 || crate::tensor16::Config16::of(spec).is_none()) {
+        if matches!(spec.unit, GemmUnit::F16 | GemmUnit::Bf16 | GemmUnit::F16Operands | GemmUnit::Bf16Operands) && (self.shared.cc.0 < 8 || crate::tensor16::Config16::of(spec).is_none()) {
             return None;
         }
         // A hooked product needs its module, and only the tensor-core kernels take one.

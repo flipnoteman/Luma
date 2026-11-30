@@ -85,6 +85,7 @@ fn format(unit: GemmUnit) -> Option<Format> {
         GemmUnit::F16 | GemmUnit::CoopF16 => Some(Format { round: |x| f16_to_f32(f32_to_f16(x)), half: Some((f32_to_f16, f16_to_f32)), tiny: 1.0e-6, bound: ACC_BOUND, big: 100.0 }),
         // `f32` operands the unit rounds to `f16`: the reference rounds them the same way; the buffers hold `f32`.
         GemmUnit::F16Operands | GemmUnit::CoopF16Operands => Some(Format { round: |x| f16_to_f32(f32_to_f16(x)), half: None, tiny: 1.0e-6, bound: ACC_BOUND, big: 100.0 }),
+        GemmUnit::Bf16Operands => Some(Format { round: |x| bf16_to_f32(f32_to_bf16(x)), half: None, tiny: 1.0e-40, bound: ACC_BOUND, big: 3.0e4 }),
         GemmUnit::Bf16 => Some(Format { round: |x| bf16_to_f32(f32_to_bf16(x)), half: Some((f32_to_bf16, bf16_to_f32)), tiny: 1.0e-40, bound: ACC_BOUND, big: 3.0e4 }),
         #[allow(unreachable_patterns, reason = "GemmUnit is non_exhaustive: units of other crates' backends")]
         _ => None,

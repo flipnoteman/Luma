@@ -909,30 +909,32 @@ fn execute_half(ctx: &Context, subject: &Subject<'_>, forced: Option<StrategyId>
 #[inline(never)]
 fn execute_f16<const NOTE: bool>(ctx: &Context, subject: &Subject<'_>, forced: Option<StrategyId>) -> Option<Result<Output, Failure>> {
     use super::strategy::Lowered;
-    let strategy = &super::contraction::CONTRACTION_F16[0];
-    if forced.is_some_and(|forced| forced != strategy.id) {
-        return None;
-    }
-    let params = admit(strategy, subject, ctx, &Residencies::DEVICE).ok()?;
-    let lower = strategy.lower?;
     let telemetry = &ctx.jit().telemetry;
-    let mut begun = telemetry.begin(ctx, subject, strategy.id, false);
-    let result = lower(subject, &params, &mut begun.emit);
-    telemetry.finish(ctx, begun, matches!(result, Ok(Lowered::Done(_))));
-    match result {
-        Ok(Lowered::Done(output)) => {
-            if NOTE {
-                crate::jit::plancache::note_chosen(strategy.id, &params);
-            }
-            if ctx.jit().recording_decisions() {
-                let (op, location) = subject.site();
-                ctx.jit().note_decision(Decision::new(op, location, subject.decision_site(), params.label_of(strategy.name, subject, ctx)));
-            }
-            Some(Ok(output))
+    for strategy in &super::contraction::CONTRACTION_F16 {
+        if forced.is_some_and(|forced| forced != strategy.id) {
+            continue;
         }
-        Ok(Lowered::Declined) => None,
-        Err(error) => Some(Err(error)),
+        let Ok(params) = admit(strategy, subject, ctx, &Residencies::DEVICE) else { continue };
+        let Some(lower) = strategy.lower else { continue };
+        let mut begun = telemetry.begin(ctx, subject, strategy.id, false);
+        let result = lower(subject, &params, &mut begun.emit);
+        telemetry.finish(ctx, begun, matches!(result, Ok(Lowered::Done(_))));
+        match result {
+            Ok(Lowered::Done(output)) => {
+                if NOTE {
+                    crate::jit::plancache::note_chosen(strategy.id, &params);
+                }
+                if ctx.jit().recording_decisions() {
+                    let (op, location) = subject.site();
+                    ctx.jit().note_decision(Decision::new(op, location, subject.decision_site(), params.label_of(strategy.name, subject, ctx)));
+                }
+                return Some(Ok(output));
+            }
+            Ok(Lowered::Declined) => {}
+            Err(error) => return Some(Err(error)),
+        }
     }
+    None
 }
 
 /// [`plain_without_tiles`] of every family's table, worked out once.

@@ -28,6 +28,8 @@ pub(crate) enum UnitId {
     CudaF16Operands,
     /// [`UnitId::CoopF16`] on `f32` arrays whose operands are rounded to `f16` as they are staged (`F16_OPERANDS`).
     CoopF16Operands,
+    /// [`UnitId::CudaBf16`] on `f32` arrays whose operands are rounded to `bf16` as they are staged (`BF16_OPERANDS`).
+    CudaBf16Operands,
 }
 
 /// One matrix unit.
@@ -54,7 +56,7 @@ pub(crate) struct UnitDesc {
 }
 
 /// The units, in preference order.
-pub(crate) static UNITS: [UnitDesc; 7] = [
+pub(crate) static UNITS: [UnitDesc; 8] = [
     UnitDesc {
         id: UnitId::CudaTf32,
         gemm: GemmUnit::Tf32,
@@ -146,6 +148,18 @@ pub(crate) static UNITS: [UnitDesc; 7] = [
         reduced: Reduced::F16_OPERANDS,
         rate: 26_000.0,
     },
+    UnitDesc {
+        id: UnitId::CudaBf16Operands,
+        gemm: GemmUnit::Bf16Operands,
+        shape: [16, 8, 16],
+        subgroup: 32,
+        a: ElemTy::F32,
+        b: ElemTy::F32,
+        acc: ElemTy::F32,
+        needs: Caps::BF16_MMA,
+        reduced: Reduced::BF16_OPERANDS,
+        rate: 40_000.0,
+    },
 ];
 
 /// The unit of a `MatmulTile::Gemm*`'s `exact` flag (the flag stays in the tile: its `Debug` text is a kernel label that decisions
@@ -165,6 +179,7 @@ impl UnitDesc {
             GemmUnit::CoopF16 => &UNITS[4],
             GemmUnit::F16Operands => &UNITS[5],
             GemmUnit::CoopF16Operands => &UNITS[6],
+            GemmUnit::Bf16Operands => &UNITS[7],
             _ => &UNITS[1],
         }
     }
@@ -202,10 +217,10 @@ mod tests {
 
     #[test]
     fn each_gemm_unit_has_its_row() {
-        for unit in [GemmUnit::Fma, GemmUnit::Tf32, GemmUnit::F16, GemmUnit::Bf16, GemmUnit::CoopF16, GemmUnit::F16Operands, GemmUnit::CoopF16Operands] {
+        for unit in [GemmUnit::Fma, GemmUnit::Tf32, GemmUnit::F16, GemmUnit::Bf16, GemmUnit::CoopF16, GemmUnit::F16Operands, GemmUnit::CoopF16Operands, GemmUnit::Bf16Operands] {
             assert_eq!(UnitDesc::of(unit).gemm, unit);
         }
-        assert_eq!(UNITS.iter().map(|u| u.id).collect::<Vec<_>>(), [UnitId::CudaTf32, UnitId::Fma, UnitId::CudaF16, UnitId::CudaBf16, UnitId::CoopF16, UnitId::CudaF16Operands, UnitId::CoopF16Operands]);
+        assert_eq!(UNITS.iter().map(|u| u.id).collect::<Vec<_>>(), [UnitId::CudaTf32, UnitId::Fma, UnitId::CudaF16, UnitId::CudaBf16, UnitId::CoopF16, UnitId::CudaF16Operands, UnitId::CoopF16Operands, UnitId::CudaBf16Operands]);
     }
 
     /// The reference verification through a context: a verified variant is accepted on its first call (with a decision recording the

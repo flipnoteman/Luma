@@ -89,13 +89,13 @@ fn every_half_unit_variant_passes_its_verification() {
     let verifier = UnitVerifier::new();
     let mut count = 0;
     let mut failures = Vec::new();
-    for unit in [GemmUnit::F16, GemmUnit::Bf16, GemmUnit::F16Operands] {
+    for unit in [GemmUnit::F16, GemmUnit::Bf16, GemmUnit::F16Operands, GemmUnit::Bf16Operands] {
         for &(rows, cols) in backend.gemm_tiles(unit) {
             for lanes in [GemmLanes::Vec4, GemmLanes::Vec4Tails] {
                 for (lhs_t, rhs_t) in [(false, false), (true, false), (false, true), (true, true)] {
                     for out in [GemmOut::F32, GemmOut::F16, GemmOut::Bf16] {
                         // A bf16 unit stores bf16, an f16 unit f16 (the other is not a combination the planner makes).
-                        if (unit == GemmUnit::F16Operands && out != GemmOut::F32) || (unit == GemmUnit::F16 && out == GemmOut::Bf16) || (unit == GemmUnit::Bf16 && out == GemmOut::F16) {
+                        if (matches!(unit, GemmUnit::F16Operands | GemmUnit::Bf16Operands) && out != GemmOut::F32) || (unit == GemmUnit::F16 && out == GemmOut::Bf16) || (unit == GemmUnit::Bf16 && out == GemmOut::F16) {
                             continue;
                         }
                         let spec = GemmSpec::new(rows, cols, lhs_t, rhs_t, unit).with_lanes(lanes).with_out(out);

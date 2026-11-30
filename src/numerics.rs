@@ -36,6 +36,9 @@ impl Reduced {
     /// `f32` operands of a product may be **rounded to `f16`** (11 significant bits; a magnitude over 65504 becomes infinite) so that
     /// it runs on the half-precision matrix units. In no preset: `LUMA_NUMERICS=...+f16-matmul`.
     pub const F16_OPERANDS: Self = Self(1 << 5);
+    /// As [`Reduced::F16_OPERANDS`], rounding to **`bf16`** (8 significant bits, the range of `f32`: nothing overflows) on the `bf16`
+    /// matrix units (CUDA). In no preset: `LUMA_NUMERICS=...+bf16-matmul`. Where both are set `f16` is used.
+    pub const BF16_OPERANDS: Self = Self(1 << 6);
 
     /// No feature.
     pub const fn empty() -> Self {
@@ -184,6 +187,7 @@ impl Numerics {
                 "host" => numerics = numerics.with_reduced(Reduced::HOST_PLACEMENT, on),
                 "matrix-accumulate" => numerics = numerics.with_reduced(Reduced::MATRIX_ACCUMULATE, on),
                 "f16-matmul" => numerics = numerics.with_reduced(Reduced::F16_OPERANDS, on),
+                "bf16-matmul" => numerics = numerics.with_reduced(Reduced::BF16_OPERANDS, on),
                 "reassociate" => numerics.reassociate = on,
                 "reformulate" => numerics.reformulate = on,
                 _ => numerics.exact_finite = on,
@@ -193,7 +197,7 @@ impl Numerics {
         Ok(numerics)
     }
 
-    const MODIFIERS: [&'static str; 9] = ["tf32-matmul", "tf32-linalg", "fast-math", "host", "matrix-accumulate", "f16-matmul", "reassociate", "reformulate", "exact-finite"];
+    const MODIFIERS: [&'static str; 10] = ["tf32-matmul", "tf32-linalg", "fast-math", "host", "matrix-accumulate", "f16-matmul", "bf16-matmul", "reassociate", "reformulate", "exact-finite"];
 }
 
 impl Default for Numerics {
@@ -225,7 +229,7 @@ impl fmt::Display for Numerics {
         if base.exact_finite != self.exact_finite {
             write!(f, "{}exact-finite", sign(self.exact_finite))?;
         }
-        for (flag, name) in [(Reduced::TF32_MATMUL, "tf32-matmul"), (Reduced::TF32_LINALG, "tf32-linalg"), (Reduced::FAST_MATH, "fast-math"), (Reduced::HOST_PLACEMENT, "host"), (Reduced::MATRIX_ACCUMULATE, "matrix-accumulate"), (Reduced::F16_OPERANDS, "f16-matmul")] {
+        for (flag, name) in [(Reduced::TF32_MATMUL, "tf32-matmul"), (Reduced::TF32_LINALG, "tf32-linalg"), (Reduced::FAST_MATH, "fast-math"), (Reduced::HOST_PLACEMENT, "host"), (Reduced::MATRIX_ACCUMULATE, "matrix-accumulate"), (Reduced::F16_OPERANDS, "f16-matmul"), (Reduced::BF16_OPERANDS, "bf16-matmul")] {
             if base.reduced.contains(flag) != self.reduced.contains(flag) {
                 write!(f, "{}{name}", sign(self.reduced.contains(flag)))?;
             }
@@ -254,6 +258,7 @@ mod tests {
         let n = Numerics::parse("default-tf32-matmul-matrix-accumulate").unwrap();
         assert_eq!(n, Numerics::strict());
         assert_eq!(Numerics::parse("strict+matrix-accumulate+f16-matmul").unwrap().reduced, Reduced::MATRIX_ACCUMULATE | Reduced::F16_OPERANDS);
+        assert_eq!(Numerics::parse("default+bf16-matmul").unwrap().reduced, Numerics::default().reduced | Reduced::BF16_OPERANDS);
         let n = Numerics::parse("algebraic-tf32-matmul+tf32-linalg-reassociate").unwrap();
         assert!(!n.tf32_matmul() && n.tf32_linalg() && !n.reassociate && n.reformulate && n.exact_finite);
         assert_eq!(Numerics::parse(&n.to_string()), Ok(n));

@@ -1558,6 +1558,9 @@ pub enum GemmUnit {
     F16Operands,
     /// [`GemmUnit::CoopF16`] on `f32` operands rounded to `f16` as they are staged (the lanes and output of [`GemmUnit::F16Operands`]).
     CoopF16Operands,
+    /// [`GemmUnit::Bf16`] on `f32` operands rounded to `bf16` (8 significant bits, the range of `f32`) as they are staged: the lanes and
+    /// output of [`GemmUnit::F16Operands`].
+    Bf16Operands,
 }
 
 /// What a [`GemmSpec`] kernel stores.
