@@ -1062,6 +1062,19 @@ fn execute_ranked<const NOTE: bool>(entries: &'static [Strategy], ctx: &Context,
                 shadow = Some(((rival, params), tier));
             }
         }
+        // A stored winner that was ranked first is measured against its incumbent once (both timed) before this process trusts it.
+        let mut recheck = false;
+        if shadow.is_none()
+            && !NOTE
+            && forced.is_none()
+            && explorer.mode() != crate::jit::structured::explore::TuneCache::Off
+            && super::explore::can_shadow(subject)
+            && let Some(incumbent) = explorer.recheck_incumbent(ctx, subject.family(), ShapeClass::of(subject.dims()), super::explore::call_hash(ctx, subject), selection.id)
+            && let Some((_, params)) = selection.rest.iter().find(|(id, _)| *id == incumbent)
+        {
+            shadow = Some(((incumbent, params), super::explore::RECHECK));
+            recheck = true;
+        }
         for (id, params) in std::iter::once(first).chain(selection.rest.iter().filter(|&(id, _)| id != first.0)) {
             if declined[..declined_len].contains(&Some(id)) {
                 continue;
@@ -1072,7 +1085,8 @@ fn execute_ranked<const NOTE: bool>(entries: &'static [Strategy], ctx: &Context,
             if !strategy.baseline && id != selection.id && gate(strategy, subject, &params, ctx).0 != Skip::None {
                 continue;
             }
-            let mut begun = telemetry.begin(ctx, subject, id, strategy.needs.contains(Caps::HOST_PATH));
+            let host = strategy.needs.contains(Caps::HOST_PATH);
+            let mut begun = if recheck && id == selection.id { telemetry.begin_forced(ctx, subject, id, host) } else { telemetry.begin(ctx, subject, id, host) };
             if ctx.jit().recording_decisions() {
                 drop(crate::jit::take_hints());
             }

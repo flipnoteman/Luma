@@ -400,6 +400,21 @@ impl Telemetry {
         Some(cell.median())
     }
 
+    /// The median of the cell once it has `min_samples` samples that agree (the largest at most three times the median): what a
+    /// decision between two strategies may rest on. A run that was contended, or that landed in a slow window of the device, spreads.
+    pub(crate) fn steady(&self, cell: &CellKey, min_samples: u32) -> Option<f64> {
+        let cells = lock(&self.cells);
+        let cell = cells.get(cell).filter(|cell| u32::from(cell.filled) >= min_samples.max(1))?;
+        let median = cell.median();
+        let max = cell.ring[..usize::from(cell.filled)].iter().copied().fold(0.0f32, f32::max);
+        (median > 0.0 && f64::from(max) <= 3.0 * median).then_some(median)
+    }
+
+    /// Forgets the samples of a cell (a decision that starts over with fresh ones).
+    pub(crate) fn reset(&self, cell: &CellKey) {
+        lock(&self.cells).remove(cell);
+    }
+
     /// Cells that are full and whose samples agree (the largest is at most three times the median: a contended run never reaches
     /// the tuning file): `(cell, median, samples)`.
     pub(crate) fn steady_cells(&self) -> Vec<(CellKey, f32, u8)> {
