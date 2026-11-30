@@ -365,6 +365,15 @@ struct Em<'a> {
 
 // ----- small value helpers ---------------------------------------------------------------
 
+/// The workgroup variable an assignment target writes into, if it does.
+fn shared_root(lv: &LValue) -> Option<u32> {
+    match lv {
+        LValue::Shared { shared, .. } => Some(*shared),
+        LValue::Index { base, .. } | LValue::Field { base, .. } => shared_root(base),
+        _ => None,
+    }
+}
+
 /// The increments `i += c` (`c` a literal of 2 or more, `i` a `u32` local) of a loop that tests `i` against a bound (in `break_if`
 /// or in an `if` of its body that breaks): such a counter stays far below 2^32 (the bound is an element count), so the addition
 /// never wraps, and the optimizer can compute the trip count and unroll (a stride-128 loop of loads was not, and ran a third as
@@ -382,7 +391,11 @@ fn mark_counted_increments(body: &[Stmt], continuing: &[Stmt], break_if: Option<
     let mut branches = false;
     let mut stages = false;
     walk_stmts(body, &mut |s| {
-        stages |= matches!(s, Stmt::SharedStore { .. });
+        stages |= match s {
+            Stmt::SharedStore { .. } => true,
+            Stmt::Assign { dst, .. } => shared_root(dst).is_some(),
+            _ => false,
+        };
         if let Stmt::If { then_body, else_body, .. } = s
             && !matches!(then_body.as_slice(), [Stmt::Break])
             && !matches!(else_body.as_slice(), [Stmt::Break])
