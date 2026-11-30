@@ -4395,6 +4395,29 @@ impl JitState {
         Ok(done.then(|| ready(self, &source)).flatten())
     }
 
+    /// [`Context::builtin`] for a call that has another route while the kernel is not built (W4): a kernel that is not built is
+    /// made (source, parse and compile) on the compile pool and `None` is returned, until a call finds it built.
+    pub(crate) fn builtin_ahead(&self, ctx: &Context, op: crate::builtin::Builtin, ty: &'static str) -> Result<Option<Arc<KernelCore>>> {
+        let hash = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = FxHasher::default();
+            (op, ty).hash(&mut hasher);
+            hasher.finish()
+        };
+        let done = self.ahead_done(hash, || {
+            let ctx = ctx.clone();
+            luma_core::PoolJob::spawn(move || {
+                if let Ok(core) = ctx.builtin(op, ty) {
+                    let _ = core.raw.resolve_any();
+                }
+            })
+        });
+        if !done {
+            return Ok(None);
+        }
+        Ok(ctx.builtin(op, ty).ok().filter(|core| core.raw.is_ready() && !core.raw.failed()))
+    }
+
     #[inline]
     fn kernel_gated(&self, ctx: &Context, key: &mut program::FusedKey, scalars: &mut Vec<u32>, ahead: bool) -> Result<Option<Arc<KernelCore>>> {
         #[cfg(test)]

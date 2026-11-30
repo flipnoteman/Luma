@@ -1553,10 +1553,13 @@ fn launch_once(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Ge
         match sides {
             // Both operands evaluated: nothing to fuse, the kernel reads their buffers (what `jit::matmul` does for such sides).
             [MatmulSide::Ready(a, a_bytes), MatmulSide::Ready(b, b_bytes)] => {
-                let core = ctx.builtin(Builtin::matmul(plan.tile, plan.aligned, plan.split, kernel.tri), "f32")?;
-                if gate && !(core.raw.is_ready() && !core.raw.failed()) {
-                    return Ok(Err([MatmulSide::Ready(a, a_bytes), MatmulSide::Ready(b, b_bytes)]));
-                }
+                let op = Builtin::matmul(plan.tile, plan.aligned, plan.split, kernel.tri);
+                let core = if gate {
+                    let Some(core) = ctx.jit().builtin_ahead(ctx, op, "f32")? else { return Ok(Err([MatmulSide::Ready(a, a_bytes), MatmulSide::Ready(b, b_bytes)])) };
+                    core
+                } else {
+                    ctx.builtin(op, "f32")?
+                };
                 timed_launch(emit, ctx, &core, plan.groups, [n32, m32, 1], &[out, RawArg::read(a.buffer(), a_bytes), RawArg::read(b.buffer(), b_bytes), RawArg::Uniform(bytemuck::cast_slice(words))])?;
             }
             sides => {

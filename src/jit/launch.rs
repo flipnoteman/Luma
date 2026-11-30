@@ -2681,10 +2681,13 @@ pub(crate) fn matmul_ready(
             return Err(Failure::New(LumaError::Gpu("matrix product operand neither evaluated nor fused".into())));
         };
         if form.epilogue.is_some() {
-            let core = ctx.builtin(Builtin::matmul_epilogue(kernel.tile, kernel.aligned, kernel.split, kernel.tri, kernel.form), "f32")?;
-            if gate && !(core.raw.is_ready() && !core.raw.failed()) {
-                return Ok(Some(give_back(slots, ready)));
-            }
+            let op = Builtin::matmul_epilogue(kernel.tile, kernel.aligned, kernel.split, kernel.tri, kernel.form);
+            let core = if gate {
+                let Some(core) = ctx.jit().builtin_ahead(ctx, op, "f32")? else { return Ok(Some(give_back(slots, ready))) };
+                core
+            } else {
+                ctx.builtin(op, "f32")?
+            };
             let mut uniform = Vec::with_capacity(words.len() + epilogue_scalars.len());
             uniform.extend_from_slice(words);
             uniform.extend_from_slice(epilogue_scalars);
@@ -2695,10 +2698,13 @@ pub(crate) fn matmul_ready(
             ctx.launch(&core, groups, size, &raw)?;
             return Ok(None);
         }
-        let core = ctx.builtin(Builtin::matmul(kernel.tile, kernel.aligned, kernel.split, kernel.tri), "f32")?;
-        if gate && !(core.raw.is_ready() && !core.raw.failed()) {
-            return Ok(Some(give_back(slots, ready)));
-        }
+        let op = Builtin::matmul(kernel.tile, kernel.aligned, kernel.split, kernel.tri);
+        let core = if gate {
+            let Some(core) = ctx.jit().builtin_ahead(ctx, op, "f32")? else { return Ok(Some(give_back(slots, ready))) };
+            core
+        } else {
+            ctx.builtin(op, "f32")?
+        };
         ctx.launch(&core, groups, size, &[out, RawArg::read(a.buffer(), *a_bytes), RawArg::read(b.buffer(), *b_bytes), RawArg::Uniform(bytemuck::cast_slice(words))])?;
         return Ok(None);
     };
