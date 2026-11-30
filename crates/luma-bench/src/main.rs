@@ -117,7 +117,10 @@ fn main() {
         // of this run are not measurements).
         let ctx = h.ctx.clone();
         match ctx.tune(|| run_all(&mut h)) {
-            Ok(((), report)) => println!("{report}"),
+            Ok(((), report)) => {
+                println!("{report}");
+                println!("explore: {}", ctx.tune_summary());
+            }
             Err(error) => {
                 eprintln!("luma-bench: --tune: {error}");
                 std::process::exit(2);
