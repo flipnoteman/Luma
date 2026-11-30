@@ -279,7 +279,6 @@ impl Accounted {
     }
 
     /// Bytes counted so far.
-    #[cfg(test)]
     pub(crate) fn bytes(&self) -> u64 {
         self.bytes
     }

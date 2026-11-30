@@ -88,6 +88,25 @@ fn ring_batch_default(memory: Option<u64>, cap: u64) -> u64 {
     RING_BATCH_BYTES.min(memory.map_or(u64::MAX, |memory| memory / 8)).min(cap / 3)
 }
 
+/// A ring transfer of at least this many bytes may probe the link (see [`WgpuBackend::ring_decide`]).
+const PROBE_MIN_BYTES: u64 = 16 << 20;
+/// Host writes into the mapped staging memory or the GPU's copy out of it below this rate (bytes per second) mean the GPU sits at a low
+/// power state (an RTX 3090 at P8: PCIe gen1, 2.8 GB/s; an awake one writes 10 GB/s and more).
+const SLOW_BYTES_PER_SEC: f64 = 6e9;
+/// A ring that was idle for this long probes again; a busier one keeps its last answer.
+const PROBE_GAP: Duration = Duration::from_millis(300);
+
+/// What the ring knows of the GPU's power state.
+#[derive(Debug, Default)]
+struct RingState {
+    /// Batches of `ring_batch_bytes` (the GPU looked slow at the last probe) instead of one submission per transfer.
+    dense: bool,
+    /// The last ring transfer.
+    last: Option<Instant>,
+    /// Bytes per second the host wrote into the mapped staging memory at the last stage allocation after a pause.
+    host_rate: Option<f64>,
+}
+
 /// The submission a transfer or barrier ticket waits for.
 #[derive(Debug)]
 struct WgpuTicket(wgpu::SubmissionIndex);
@@ -737,6 +756,9 @@ pub struct WgpuBackend {
     /// Staging bytes a ring's pending batch holds before it is submitted (`LUMA_RING_BATCH_MIB`, default [`RING_BATCH_BYTES`] at
     /// most a third of the idle-buffer cap), and the last such submission.
     ring_batch_bytes: u64,
+    /// Whether `LUMA_RING_BATCH_MIB` fixed the batch (no probing: 0 submits every transfer, anything else always batches).
+    ring_forced: bool,
+    ring: Mutex<RingState>,
     paced: Mutex<Option<wgpu::SubmissionIndex>>,
     /// Recycled mappable storage buffers (unified memory), mapped again for zero-copy uploads.
     mappable: Arc<Mutex<FreeUploads>>,
@@ -863,6 +885,8 @@ impl WgpuBackend {
             cost: Arc::clone(&gpu.0.cost),
             uploads: Arc::new(Mutex::new(FreeUploads::new(cap))),
             ring_batch_bytes: std::env::var("LUMA_RING_BATCH_MIB").ok().and_then(|v| v.parse::<u64>().ok()).map_or_else(|| ring_batch_default(gpu.0.memory, cap), |mib| mib << 20),
+            ring_forced: std::env::var("LUMA_RING_BATCH_MIB").is_ok_and(|v| v.parse::<u64>().is_ok()),
+            ring: Mutex::new(RingState::default()),
             paced: Mutex::new(None),
             mappable: Arc::new(Mutex::new(FreeUploads::new(cap))),
             readbacks: Arc::new(Mutex::new(FreeUploads::new(cap))),
@@ -1228,21 +1252,77 @@ impl WgpuBackend {
         batch.uploads.iter().map(Buffer::size).sum()
     }
 
-    /// Paces the batches a schedule's ring records (see [`Backend::transfer_in`]): once the pending batch copies from
-    /// `ring_batch_bytes` bytes of staging memory it is submitted, and the submission before it is waited for. Slab by slab
-    /// submissions keep the GPU about a third busy, and a GPU that sits at a low power state (after a disk-bound phase)
-    /// stays there (PCIe gen1 and 210 MHz: a 4 GiB file then reads at 2.8 GB/s instead of 20). Many slabs per submission,
-    /// as the pager's batch of the same stage does, make the GPU's work one dense burst of a few hundred milliseconds, which
-    /// raises the link and the clocks. At most two batches of staging memory are in flight.
+    /// Whether the ring should batch now. The GPU of a ring that starts after a pause is probed once: the host writes a slice of the
+    /// mapped staging memory (`stage_alloc_uninit`) and the GPU copies the first large transfer out on its own, both timed. A GPU
+    /// that does either below `SLOW_BYTES_PER_SEC` is at a low power state, and only a dense burst of work raises it (see
+    /// [`WgpuBackend::pace_ring`]); an awake one is better served by submitting every transfer, which overlaps the copies with the
+    /// kernels. A ring that keeps going keeps the answer of its probe.
+    fn ring_decide(&self) -> Result<bool, BackendError> {
+        if self.ring_forced {
+            return Ok(self.ring_batch_bytes > 0);
+        }
+        if self.ring_batch_bytes == 0 {
+            return Ok(false);
+        }
+        let now = Instant::now();
+        let host = {
+            let mut state = lock(&self.ring);
+            let due = state.last.is_none_or(|last| now.duration_since(last) > PROBE_GAP);
+            state.last = Some(now);
+            if !due {
+                return Ok(state.dense);
+            }
+            state.host_rate.take()
+        };
+        // Probe: submit what is pending alone and time it.
+        let (bytes, flushed, start) = {
+            let mut batch = self.batch()?;
+            let bytes = Self::pending_staging(&batch);
+            if bytes < PROBE_MIN_BYTES {
+                // Too small to tell: submit it like a transfer of an awake GPU, and probe at the next one.
+                let mut state = lock(&self.ring);
+                state.last = None;
+                state.host_rate = host;
+                return Ok(false);
+            }
+            let start = Instant::now();
+            (bytes, self.flush_locked(&mut batch), start)
+        };
+        let gpu = match flushed {
+            Some(index) => {
+                self.wait_index(&index, Duration::ZERO)?;
+                Some(bytes as f64 / start.elapsed().as_secs_f64())
+            }
+            None => None,
+        };
+        let slow = host.is_some_and(|rate| rate < SLOW_BYTES_PER_SEC) || gpu.is_some_and(|rate| rate < SLOW_BYTES_PER_SEC);
+        if std::env::var_os("LUMA_RING_TRACE").is_some() {
+            eprintln!("ring probe: host {:?} GB/s, gpu {:?} GB/s over {} MiB -> {}", host.map(|r| r / 1e9), gpu.map(|r| r / 1e9), bytes >> 20, if slow { "dense" } else { "per transfer" });
+        }
+        lock(&self.ring).dense = slow;
+        Ok(slow)
+    }
+
+    /// Paces the batches a schedule's ring records (see [`Backend::transfer_in`]): where the GPU sits at a low power state
+    /// ([`WgpuBackend::ring_decide`]), once the pending batch copies from `ring_batch_bytes` bytes of staging memory it is
+    /// submitted, and the submission before it is waited for. Slab by slab submissions keep the GPU about a third busy, and a GPU at
+    /// a low power state (after a disk-bound phase) stays there (PCIe gen1 and 210 MHz: a 4 GiB file then reads at 2.8 GB/s instead of
+    /// 20). Many slabs per submission, as the pager's batch of the same stage does, make the GPU's work one dense burst of a few
+    /// hundred milliseconds, which raises the link and the clocks. At most two batches of staging memory are in flight. An awake GPU
+    /// gets every transfer submitted on its own.
     fn pace_ring(&self) -> Result<(), BackendError> {
+        let dense = self.ring_decide()?;
         let flushed = {
             let mut batch = self.batch()?;
-            if Self::pending_staging(&batch) < self.ring_batch_bytes {
+            if dense && Self::pending_staging(&batch) < self.ring_batch_bytes {
                 return Ok(());
             }
             self.flush_locked(&mut batch)
         };
         let Some(index) = flushed else { return Ok(()) };
+        if !dense {
+            return Ok(());
+        }
         let before = lock(&self.paced).replace(index);
         if let Some(before) = before {
             self.device().poll(wgpu::PollType::Wait { submission_index: Some(before), timeout: None }).map_err(|e| BackendError::Poll(e.to_string()))?;
@@ -1877,6 +1957,20 @@ impl Backend for WgpuBackend {
             let mut view = own(&buffer).get_mapped_range_mut(..len).map_err(|e| BackendError::MapRange(e.to_string()))?;
             view.slice(..).as_raw_ptr().cast::<u8>().as_ptr()
         };
+        if len >= PROBE_MIN_BYTES && !self.ring_forced && self.ring_batch_bytes > 0 {
+            let due = {
+                let state = lock(&self.ring);
+                state.host_rate.is_none() && state.last.is_none_or(|last| last.elapsed() > PROBE_GAP)
+            };
+            if due {
+                // The ring overwrites it: time a write of the first 8 MiB into the mapped memory.
+                let probe = (8usize << 20).min(len as usize);
+                let start = Instant::now();
+                // SAFETY: `ptr` is the start of `len >= probe` bytes of the mapped range, which nothing else uses yet.
+                unsafe { std::ptr::write_bytes(ptr, 0, probe) };
+                lock(&self.ring).host_rate = Some(probe as f64 / start.elapsed().as_secs_f64());
+            }
+        }
         Ok(Stage::new(dir, WgpuStage { buffer: Some(buffer), ptr, len: len as usize, pool: Arc::clone(&self.uploads) }))
     }
 
@@ -1964,7 +2058,7 @@ impl Backend for WgpuBackend {
     }
 
     fn ring_batch_bytes(&self) -> u64 {
-        self.ring_batch_bytes
+        if self.ring_forced || lock(&self.ring).dense { self.ring_batch_bytes } else { 0 }
     }
 
     fn ticket_done(&self, t: &Ticket) -> Result<bool, BackendError> {
@@ -2461,6 +2555,7 @@ mod tests {
         let Some(mut backend) = open() else { return };
         const SLAB: u64 = 1 << 20;
         backend.ring_batch_bytes = 3 * SLAB;
+        backend.ring_forced = true;
         let ring: Vec<Buffer> = (0..4).map(|_| backend.create_buffer_unordered(SLAB, BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST).unwrap()).collect();
         let mut tickets = Vec::new();
         for (at, buffer) in ring.iter().enumerate() {
