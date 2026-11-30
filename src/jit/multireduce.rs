@@ -209,3 +209,134 @@ impl JitState {
         })
     }
 }
+
+// -- Measured choice between merged and plain axis reductions (W4 `w4-sgd-first-c`) --
+
+/// Iterations a window of one route measures.
+const TUNE_WINDOW: usize = 8;
+/// Iterations at the start of a window that are dropped (the one that switches route pays for the switch).
+const TUNE_SKIP: usize = 2;
+/// How much faster than the plain route the merged one has to measure to be kept (rounds that agree: two).
+const TUNE_MARGIN: f64 = 0.985;
+/// Iterations of a settled loop after which it is measured again.
+const TUNE_RECHECK: u32 = 1024;
+/// Iterations after which a loop whose merged route never ran (nothing to merge, or its kernels never ready) is settled merged.
+const TUNE_GIVE_UP: u32 = 400;
+/// Longest time between two `eval_all` calls that is one iteration of a loop (a longer one is a pause, not a sample).
+const TUNE_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// What is known of the loop that calls `eval_all` at one place: the time between its calls, by the route of axis reductions the
+/// iteration ran.
+#[derive(Debug)]
+pub(crate) struct LoopTune {
+    last: Option<std::time::Instant>,
+    /// The route the iteration that ends at the next call runs, and how many merged axis kernels had run when it began.
+    plain: bool,
+    merged_before: u32,
+    merged: Vec<f64>,
+    alone: Vec<f64>,
+    want_plain: bool,
+    wins: u8,
+    round: u8,
+    state: Tuned,
+    iterations: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tuned {
+    Exploring,
+    Merged,
+    Plain,
+}
+
+impl LoopTune {
+    fn new() -> Self {
+        LoopTune { last: None, plain: false, merged_before: 0, merged: Vec::new(), alone: Vec::new(), want_plain: false, wins: 0, round: 0, state: Tuned::Exploring, iterations: 0 }
+    }
+}
+
+fn median(samples: &[f64]) -> f64 {
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted[sorted.len() / 2]
+}
+
+impl JitState {
+    /// Whether axis reductions are reduced when the call is made instead of left pending to be merged (see [`JitState::loop_tune`]).
+    #[inline]
+    pub(crate) fn axis_plain(&self) -> bool {
+        self.axis_plain.load(Ordering::Relaxed)
+    }
+
+    /// A merged axis kernel ran.
+    pub(crate) fn axis_merged_ran(&self) {
+        self.axis_merged.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `eval_all` is called at `site`: the time since its last call is a sample of the route that iteration ran, and the route of the
+    /// next one is chosen. Merged axis reductions are measured against plain ones (the reductions made when the call is made, as
+    /// 0.5.2 did) and kept where they measure ahead (`TUNE_MARGIN`, two rounds that agree); plain is the incumbent.
+    pub(crate) fn loop_tune(&self, place: &'static std::panic::Location<'static>) {
+        let site = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = crate::gpu::hash::FxHasher::default();
+            (place.file(), place.line(), place.column()).hash(&mut hasher);
+            hasher.finish()
+        };
+        let now = std::time::Instant::now();
+        let ran = self.axis_merged.load(Ordering::Relaxed);
+        let mut loops = lock(&self.loop_tunes);
+        if loops.len() >= 256 {
+            loops.clear();
+        }
+        let tune = loops.entry(site).or_insert_with(LoopTune::new);
+        tune.iterations = tune.iterations.saturating_add(1);
+        if let Some(last) = tune.last.replace(now) {
+            let gap = now - last;
+            if gap < TUNE_PAUSE && tune.state == Tuned::Exploring {
+                if tune.plain {
+                    tune.alone.push(gap.as_secs_f64());
+                } else if ran != tune.merged_before {
+                    tune.merged.push(gap.as_secs_f64());
+                }
+            }
+        }
+        match tune.state {
+            Tuned::Merged | Tuned::Plain => {
+                if tune.iterations >= TUNE_RECHECK {
+                    *tune = LoopTune::new();
+                    tune.last = Some(now);
+                }
+            }
+            Tuned::Exploring => {
+                let full = |v: &Vec<f64>| v.len() >= TUNE_WINDOW + TUNE_SKIP;
+                if !tune.want_plain && full(&tune.merged) {
+                    tune.want_plain = true;
+                }
+                if tune.want_plain && full(&tune.alone) {
+                    let (m, a) = (median(&tune.merged[TUNE_SKIP..]), median(&tune.alone[TUNE_SKIP..]));
+                    tune.wins += u8::from(m < a * TUNE_MARGIN);
+                    tune.round += 1;
+                    tune.merged.clear();
+                    tune.alone.clear();
+                    tune.want_plain = false;
+                    if tune.round == 2 {
+                        tune.state = if tune.wins == 2 { Tuned::Merged } else { Tuned::Plain };
+                        tune.iterations = 0;
+                    }
+                } else if tune.iterations > TUNE_GIVE_UP && tune.merged.is_empty() && tune.round == 0 {
+                    tune.state = Tuned::Merged;
+                    tune.iterations = 0;
+                }
+            }
+        }
+        let plain = match tune.state {
+            Tuned::Plain => true,
+            Tuned::Merged => false,
+            Tuned::Exploring => tune.want_plain,
+        };
+        tune.plain = plain;
+        tune.merged_before = ran;
+        self.axis_plain.store(plain, Ordering::Relaxed);
+    }
+}
