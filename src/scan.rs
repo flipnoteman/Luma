@@ -944,7 +944,9 @@ pub(crate) struct Lines<'a> {
     emit: Emit<'a>,
     /// What the last pass of an axis reduction applies to its values (see [`Lines::reduce`]).
     epi: Option<AxisEpilogue>,
-    /// The first pass of a planned reduction was not launched: its kernel is not built yet (see [`jit::axis_reduce_planned`]).
+    /// The passes after the first one of a planned reduction (see [`Lines::later_passes`]), whose kernels it waits for.
+    later: Vec<AxisPass>,
+    /// A planned reduction was not launched: a kernel of its passes is not built yet (see [`jit::AxisPlan::prepare`]).
     deferred: bool,
 }
 
@@ -1105,7 +1107,7 @@ pub(crate) fn add_operator(ctx: &Context) -> Outcome<&'static Operator> {
 
 impl<'a> Lines<'a> {
     fn new(ctx: &'a Context, op: &'a Operator, ty: &'static str) -> Self {
-        Lines { ctx, op, scratch: Scratch::new(ctx), cores: Vec::new(), reduce_cores: Vec::new(), ty, shared: false, emit: Emit::now(ctx), epi: None, deferred: false }
+        Lines { ctx, op, scratch: Scratch::new(ctx), cores: Vec::new(), reduce_cores: Vec::new(), ty, shared: false, emit: Emit::now(ctx), epi: None, later: Vec::new(), deferred: false }
     }
 
     /// The scan kernels of `op`, which must be [`add_operator`].
@@ -1266,7 +1268,17 @@ impl<'a> Lines<'a> {
         let input = match input {
             Input::Buffer(input) => input,
             Input::Plan(plan) => {
-                self.deferred = !jit::axis_reduce_planned(&mut self.emit, plan, pass, geometry, workgroups, size, &writes, &reads, words)?;
+                // Every kernel of the reduction is built first (on the compile pool, W4): a first call that built them here was
+                // 1.4 to 2.9 ms where 0.5.2 ran the reductions one by one in 0.27 ms. Nothing is launched until all are.
+                let Some(prepared) = plan.prepare(self.ctx, pass)? else {
+                    self.deferred = true;
+                    return Ok(());
+                };
+                if !self.later_ready()? {
+                    self.deferred = true;
+                    return Ok(());
+                }
+                jit::axis_reduce_planned(&mut self.emit, prepared, geometry, workgroups, size, &writes, &reads, words)?;
                 return Ok(());
             }
             Input::Pending(node) => {
@@ -1359,35 +1371,84 @@ impl<'a> Lines<'a> {
     /// as well as associative. The first pass reads the expression behind a pending input
     /// directly; the passes over partial results read buffers.
     fn reduce(&mut self, input: Input<'_>, cells: Cells, ops: ReduceList, partial: bool, outs: &[Bound<'_>]) -> Outcome<()> {
-        let Cells { n, stride, lines } = cells;
-        if stride == 1 && n <= SHORT_LINE {
-            return self.launch_reduce(Pass::Rows { fold: true, width: rows_width(n) }, ops, partial, [n, 1, lines, rows_per_group(n, root_count(&ops)), n], outs, input, true);
+        if matches!(input, Input::Plan(_)) {
+            self.later = self.later_passes(cells, ops, outs.len());
         }
-        let (pass, geometry, nb) = if stride == 1 {
-            let nb = n.div_ceil(REDUCE_CHUNK);
-            (Pass::ChunkReduce, [n, 1, lines, nb, REDUCE_CHUNK], nb)
-        } else {
-            let k = reduce_block(n, lines, target_threads(self.ctx.tuning())).unwrap_or(n);
-            let nb = n.div_ceil(k);
-            (Pass::Fold, [n, stride, lines, nb, k], nb)
-        };
+        let (pass, geometry, nb) = self.first_pass(cells, ops);
         if nb == 1 {
             return self.launch_reduce(pass, ops, partial, geometry, outs, input, true);
         }
+        let Cells { n: _, stride, lines } = cells;
         let (totals, bytes) = self.temp(u64::from(lines) * u64::from(nb) * ops.cell_words() as u64)?;
         let totals = Bound { buffer: &totals, bytes };
         self.launch_reduce(pass, ops, partial, geometry, &[totals], input, false)?;
         if self.deferred {
             return Ok(());
         }
-        // The partial results of contiguous lines (and line-major ones) are lines of `nb` cells,
-        // those of strided ones `nb` rows of `lines` cells.
-        let next = if line_major(pass, nb) {
+        self.reduce(Input::Buffer(totals), Self::next_cells(pass, nb, stride, lines), ops.rest(), true, outs)
+    }
+
+    /// The first pass over `cells`: its kernel, its geometry and the number of partial results per line it leaves (1: it finishes).
+    fn first_pass(&self, cells: Cells, ops: ReduceList) -> (Pass, [u32; 5], u32) {
+        let Cells { n, stride, lines } = cells;
+        if stride == 1 && n <= SHORT_LINE {
+            return (Pass::Rows { fold: true, width: rows_width(n) }, [n, 1, lines, rows_per_group(n, root_count(&ops)), n], 1);
+        }
+        if stride == 1 {
+            let nb = n.div_ceil(REDUCE_CHUNK);
+            (Pass::ChunkReduce, [n, 1, lines, nb, REDUCE_CHUNK], nb)
+        } else {
+            let k = reduce_block(n, lines, target_threads(self.ctx.tuning())).unwrap_or(n);
+            let nb = n.div_ceil(k);
+            (Pass::Fold, [n, stride, lines, nb, k], nb)
+        }
+    }
+
+    /// The lines of the partial results of `nb` cells that `pass` left: those of contiguous lines (and line-major ones) are lines
+    /// of `nb` cells, those of strided ones `nb` rows of `lines` cells.
+    fn next_cells(pass: Pass, nb: u32, stride: u32, lines: u32) -> Cells {
+        if line_major(pass, nb) {
             Cells { n: nb, stride: 1, lines }
         } else {
             Cells { n: nb, stride: if stride == 1 { 1 } else { lines }, lines }
-        };
-        self.reduce(Input::Buffer(totals), next, ops.rest(), true, outs)
+        }
+    }
+
+    /// The passes [`Lines::reduce`] runs after the first over `cells` (with `outs` buffers for the last), as the kernels they need.
+    fn later_passes(&self, cells: Cells, ops: ReduceList, outs: usize) -> Vec<AxisPass> {
+        let mut passes = Vec::new();
+        let (mut cells, mut ops) = (cells, ops);
+        let (mut pass, _, mut nb) = self.first_pass(cells, ops);
+        while nb != 1 {
+            cells = Self::next_cells(pass, nb, cells.stride, cells.lines);
+            ops = ops.rest();
+            let (next, geometry, next_nb) = self.first_pass(cells, ops);
+            let last = next_nb == 1;
+            let epi = if last { self.epi.as_ref().map(|epi| epi.id) } else { None };
+            passes.push(AxisPass { pass: next, ops, partial: true, split: last && outs > 1, line_major: line_major(next, geometry[3]), scan: false, epi });
+            (pass, nb) = (next, next_nb);
+        }
+        passes
+    }
+
+    /// Whether the kernels of the passes after the first (`Lines::later`) are built: the ones that are not are built on the compile pool.
+    fn later_ready(&mut self) -> Result<bool> {
+        let mut ready = true;
+        for pass in std::mem::take(&mut self.later) {
+            ready &= self.reduce_core_ahead(pass)?;
+        }
+        Ok(ready)
+    }
+
+    /// [`Lines::reduce_core`] for a call that has another route while the kernel is not built (see [`jit::JitState::stencil_ahead`]).
+    fn reduce_core_ahead(&mut self, pass: AxisPass) -> Result<bool> {
+        if self.reduce_cores.iter().any(|(p, _)| *p == pass) {
+            return Ok(true);
+        }
+        let workgroup = self.ctx.tuning().elementwise_workgroup;
+        let Some(core) = self.ctx.jit().stencil_ahead(self.ctx, reduce_source(pass, self.ty, workgroup), pass.label())? else { return Ok(false) };
+        self.reduce_cores.push((pass, core));
+        Ok(true)
     }
 }
 
