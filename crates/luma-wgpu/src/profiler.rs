@@ -110,7 +110,7 @@ impl Profiler {
 
 /// Timestamp slots of the sampled launch timing (`Backend::time_next_launch`), kept apart from
 /// the profiler's sets: timing never needs profiling mode.
-const TIMER_SLOTS: usize = 8;
+const TIMER_SLOTS: usize = 32;
 
 /// Where a timed launch is on its way from the batch to the caller.
 #[derive(Debug)]

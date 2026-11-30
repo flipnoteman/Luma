@@ -111,6 +111,13 @@ struct Pending {
     expected: Option<u8>,
 }
 
+/// The execution of an eager boundary op whose launches are timed: the thread that runs it, its sample and the launches made so far.
+struct Armed {
+    thread: std::thread::ThreadId,
+    tag: SampleTag,
+    launches: u8,
+}
+
 /// What [`Telemetry::begin`] hands the execution.
 pub(crate) struct Begun<'a> {
     pub(crate) emit: Emit<'a>,
@@ -133,6 +140,9 @@ pub(crate) struct Telemetry {
     /// Sampled executions that have not been completed or discarded.
     pending: AtomicU32,
     tick: AtomicU32,
+    /// Nonzero while an eager boundary op times the launches its body makes through `Context::launch` (see [`Telemetry::arm`]).
+    armed: AtomicU32,
+    arm: Mutex<Option<Armed>>,
     cells: Mutex<FxMap<CellKey, Cell>>,
     inflight: Mutex<FxMap<u64, Pending>>,
 }
@@ -154,6 +164,8 @@ impl Default for Telemetry {
             epoch: AtomicU64::new(0),
             pending: AtomicU32::new(0),
             tick: AtomicU32::new(0),
+            armed: AtomicU32::new(0),
+            arm: Mutex::new(None),
             cells: Mutex::new(FxMap::default()),
             inflight: Mutex::new(FxMap::default()),
         }
@@ -189,6 +201,70 @@ impl Telemetry {
     /// [`Telemetry::begin`] for an execution that is always timed (a trial of `explore`).
     pub(crate) fn begin_forced<'a>(&self, ctx: &'a Context, subject: &Subject<'_>, id: StrategyId, host: bool) -> Begun<'a> {
         self.begin_sampled(ctx, subject, id, host)
+    }
+
+    /// Times the launches the calling thread makes through `Context::launch` until [`Telemetry::disarm`]: the way an eager op whose body
+    /// launches by itself (sort, scan) is sampled. `false` if another execution is armed already (a nested one is not sampled).
+    pub(crate) fn arm(&self, tag: SampleTag) -> bool {
+        let mut arm = lock(&self.arm);
+        if arm.is_some() {
+            return false;
+        }
+        *arm = Some(Armed { thread: std::thread::current().id(), tag, launches: 0 });
+        self.armed.store(1, Ordering::Release);
+        true
+    }
+
+    /// Ends [`Telemetry::arm`]: how many launches were timed.
+    pub(crate) fn disarm(&self) -> u8 {
+        let mut arm = lock(&self.arm);
+        self.armed.store(0, Ordering::Release);
+        arm.take().map_or(0, |armed| armed.launches)
+    }
+
+    /// Whether an execution is armed (the one relaxed load `Context::launch` pays).
+    #[inline(always)]
+    pub(crate) fn is_armed(&self) -> bool {
+        self.armed.load(Ordering::Relaxed) != 0
+    }
+
+    /// The tag the next launch of the armed execution is timed under, if it is this thread's.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn armed_tag(&self) -> Option<u64> {
+        let mut arm = lock(&self.arm);
+        let armed = arm.as_mut()?;
+        if armed.thread != std::thread::current().id() {
+            return None;
+        }
+        if armed.launches >= super::emit::MAX_TIMED_LAUNCHES {
+            let tag = std::mem::replace(&mut armed.tag, SampleTag(0));
+            drop(arm);
+            self.discard(tag);
+            return None;
+        }
+        let tag = armed.tag.part(armed.launches);
+        armed.launches += 1;
+        Some(tag)
+    }
+
+    /// [`Telemetry::begin_forced`] for an eager op that launches by itself: its launches through `Context::launch` are timed until
+    /// [`Telemetry::finish_armed`]. `None` if another execution is armed already.
+    pub(crate) fn begin_armed<'a>(&self, ctx: &'a Context, subject: &Subject<'_>, id: StrategyId, forced: bool) -> Option<Begun<'a>> {
+        let begun = if forced { self.begin_forced(ctx, subject, id, false) } else { self.begin(ctx, subject, id, false) };
+        let tag = begun.emit.tag()?;
+        if self.arm(tag) {
+            Some(begun)
+        } else {
+            self.discard(tag);
+            None
+        }
+    }
+
+    /// Ends [`Telemetry::begin_armed`]: `done` is whether the body produced its output.
+    pub(crate) fn finish_armed(&self, ctx: &Context, mut begun: Begun<'_>, done: bool) {
+        begun.emit.set_launches(self.disarm());
+        self.finish(ctx, begun, done);
     }
 
     /// Makes every execution a sample (`every == 1`), or lifts that again (`u32::MAX`).
@@ -407,6 +483,34 @@ mod tests {
         ctx.recycle(buffer);
     }
 
+    /// An eager op whose body launches through `Context::launch` is timed by arming the telemetry around it.
+    #[test]
+    fn an_armed_body_is_timed_as_the_sum_of_its_launches_on_the_cpu_backend() {
+        let ctx = cpu(1);
+        let b = boundary();
+        let subject = Subject::Boundary(&b);
+        let id = StrategyId(FamilyTag::Reduce, 3);
+        let telemetry = &ctx.jit().telemetry;
+        assert!(!telemetry.is_armed());
+        let begun = loop {
+            if let Some(begun) = telemetry.begin_armed(&ctx, &subject, id, false) {
+                break begun;
+            }
+        };
+        assert!(telemetry.is_armed());
+        // A second execution cannot arm while this one is.
+        assert!(telemetry.begin_armed(&ctx, &subject, id, true).is_none());
+        for _ in 0..3 {
+            launch_fill(&mut Emit::now(&ctx));
+        }
+        telemetry.finish_armed(&ctx, begun, true);
+        assert!(!telemetry.is_armed());
+        ctx.sync().unwrap();
+        let cell = CellKey { strategy: id, shape: ShapeClass::of(subject.dims()), numerics: ctx.numerics() };
+        assert_eq!(telemetry.samples(&cell), 1, "one execution, one sample, however many launches");
+        assert_eq!(telemetry.pending.load(Ordering::Relaxed), 0);
+    }
+
     #[test]
     fn a_sampled_execution_of_several_launches_is_timed_as_their_sum_on_the_cpu_backend() {
         let ctx = cpu(1);
@@ -493,16 +597,16 @@ mod tests {
     }
 
     #[test]
-    fn more_than_eight_launches_discard_the_sample() {
+    fn more_launches_than_a_sample_holds_discard_it() {
         let ctx = cpu(1);
         let b = boundary();
         let subject = Subject::Boundary(&b);
         let id = StrategyId(FamilyTag::Reduce, 4);
         let mut begun = sampled(&ctx, &subject, id);
-        for _ in 0..9 {
+        for _ in 0..=super::super::emit::MAX_TIMED_LAUNCHES {
             launch_fill(&mut begun.emit);
         }
-        assert_eq!(ctx.jit().telemetry.pending.load(Ordering::Relaxed), 0, "the ninth launch discards the sample");
+        assert_eq!(ctx.jit().telemetry.pending.load(Ordering::Relaxed), 0, "one launch too many discards the sample");
         ctx.jit().telemetry.finish(&ctx, begun, true);
         ctx.sync().unwrap();
         let cell = CellKey { strategy: id, shape: ShapeClass::of(subject.dims()), numerics: ctx.numerics() };

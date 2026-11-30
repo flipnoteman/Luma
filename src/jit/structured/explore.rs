@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use luma_core::TuneRecord;
 
 use super::select::{admit, gate, signature, Skip};
-use super::strategy::{FamilyTag, Lowered, NumClass, Output, Residencies, Strategy, StrategyId, Subject, FAMILY_COUNT};
+use super::strategy::{Boundary, FamilyTag, Lowered, NumClass, Output, Residencies, Strategy, StrategyId, Subject, FAMILY_COUNT};
 use super::telemetry::{CellKey, ShapeClass};
 use crate::array::Storage;
 use crate::caps::Caps;
@@ -279,8 +279,8 @@ struct Track {
 struct Trial {
     key: TrackKey,
     cmp: Bound,
-    out_rival: Arc<Storage>,
-    out_other: Arc<Storage>,
+    /// `(rival's output, trusted output)` of each output the op makes.
+    pairs: Vec<(Arc<Storage>, Arc<Storage>)>,
     name: &'static str,
 }
 
@@ -488,7 +488,7 @@ impl Explorer {
         if self.mode() != TuneCache::ReadWrite {
             return;
         }
-        self.decide_with(env.telemetry, env.min, env.numerics);
+        let _ = self.decide_with(env.telemetry, env.min, env.numerics);
         let numerics = hash_numerics(&env.numerics);
         let caps = env.caps;
         let mut records = std::mem::take(&mut lock(&self.state).dirty);
@@ -659,7 +659,7 @@ impl Explorer {
         let track = TrackKey { rival: rival.0, incumbent: chosen.0, shape: shape.pack() };
         let mut state = lock(&self.state);
         state.tracks.entry(track).or_insert(Track { tier, call: call_hash(ctx, subject), revision: self.rev(rival.0.family()), verified: false, decided: false });
-        state.pending.push(Trial { key: track, cmp: bound, out_rival, out_other, name: rival_entry.name });
+        state.pending.push(Trial { key: track, cmp: bound, pairs: vec![(out_rival, out_other)], name: rival_entry.name });
         self.pending.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -675,8 +675,20 @@ impl Explorer {
         let trials = std::mem::take(&mut lock(&self.state).pending);
         self.pending.store(0, Ordering::Relaxed);
         for trial in trials {
-            let (Ok(rival), Ok(other)) = (ctx.read_storage::<u32>(&trial.out_rival), ctx.read_storage::<u32>(&trial.out_other)) else { continue };
-            let compared = compare(&rival, &other, trial.cmp);
+            let mut compared = Compared { mismatches: 0, max_error: 0.0 };
+            let mut read = true;
+            for (out_rival, out_other) in &trial.pairs {
+                let (Ok(rival), Ok(other)) = (ctx.read_storage::<u32>(out_rival), ctx.read_storage::<u32>(out_other)) else {
+                    read = false;
+                    break;
+                };
+                let one = compare(&rival, &other, trial.cmp);
+                compared.mismatches += one.mismatches;
+                compared.max_error = compared.max_error.max(one.max_error);
+            }
+            if !read {
+                continue;
+            }
             self.verdict(trial.key, trial.name, compared);
         }
         self.decide(ctx);
@@ -706,10 +718,15 @@ impl Explorer {
 
     /// Win or loss for every verified pair whose two cells have their samples.
     pub(crate) fn decide(&self, ctx: &Context) {
-        self.decide_with(&ctx.jit().telemetry, ctx.tuning().telemetry_min, ctx.numerics());
+        // A winner that now applies changes what the cached boundary selections answer.
+        if self.decide_with(&ctx.jit().telemetry, ctx.tuning().telemetry_min, ctx.numerics()) {
+            ctx.jit().selcache.bump();
+        }
     }
 
-    fn decide_with(&self, telemetry: &super::telemetry::Telemetry, min: u32, numerics: crate::numerics::Numerics) {
+    /// Whether a winner that selection applies was found.
+    fn decide_with(&self, telemetry: &super::telemetry::Telemetry, min: u32, numerics: crate::numerics::Numerics) -> bool {
+        let mut applies = false;
         let mut state = lock(&self.state);
         let keys: Vec<TrackKey> = state.tracks.iter().filter(|(_, track)| track.verified && !track.decided).map(|(key, _)| *key).collect();
         for key in keys {
@@ -731,6 +748,7 @@ impl Explorer {
                 if track.tier == 1 {
                     state.applied.push(Applied { winner: key.rival, incumbent: key.incumbent, shape: key.shape, call: track.call, tier: 1 });
                     self.applies.fetch_or(1 << key.rival.family().index(), Ordering::Release);
+                    applies = true;
                 }
             } else {
                 state.report.losses += 1;
@@ -738,6 +756,7 @@ impl Explorer {
             state.fails.insert((key.rival, key.shape), track.revision);
             state.dirty.push(record(kind, key, track.tier, track.call, track.revision, rival as f32, incumbent as f32));
         }
+        applies
     }
 
     // -- Context::tune --
@@ -847,6 +866,158 @@ fn scratch_fits(ctx: &Context, like: &Storage) -> bool {
     match ctx.hal().memory_now() {
         Some(now) => now.free > need.saturating_add(256 << 20),
         None => need <= 256 << 20,
+    }
+}
+
+// -- Eager boundary ops (sort, scan) --
+
+/// What the words of a boundary op's outputs are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Elem {
+    /// `u32` or `i32` words: every strategy of the stage computes the same bits.
+    Words,
+    /// `f32` words: strategies that associate differently differ within the class bound (tier 2).
+    F32,
+}
+
+/// An execution of an eager boundary op that is timed, or that runs a rival after it (see [`Explorer::boundary`]).
+pub(crate) struct BoundaryRun<'a> {
+    timed: Option<super::telemetry::Begun<'a>>,
+    rival: Option<(StrategyId, Params, u8)>,
+}
+
+impl Explorer {
+    /// The exploration of an eager op that runs the body of `chosen` itself (sort, scan): `None`, after one relaxed load, unless
+    /// exploration is on. Some executions are timed (the launches of the body through `Context::launch`, see `Telemetry::arm`), and
+    /// one in `every` also runs a rival into outputs of its own after the body ([`Explorer::finish_boundary`]).
+    #[inline(always)]
+    pub(crate) fn boundary<'a>(&self, ctx: &'a Context, boundary: &Boundary<'_>, chosen: StrategyId, elem: Elem) -> Option<BoundaryRun<'a>> {
+        if self.every() == 0 {
+            return None;
+        }
+        self.begin_boundary(ctx, boundary, chosen, elem)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn begin_boundary<'a>(&self, ctx: &'a Context, boundary: &Boundary<'_>, chosen: StrategyId, elem: Elem) -> Option<BoundaryRun<'a>> {
+        let telemetry = &ctx.jit().telemetry;
+        if ctx.is_profiling() || ctx.recording_here() || telemetry.is_armed() || !ctx.caps().contains(Caps::TELEMETRY) || ctx.jit().recording_decisions() {
+            return None;
+        }
+        let subject = Subject::Boundary(boundary);
+        let timed = telemetry.begin_armed(ctx, &subject, chosen, false);
+        let rival = if telemetry.explore_due(boundary.family, self.every()) { self.pick_boundary(ctx, &subject, boundary, chosen, elem) } else { None };
+        if timed.is_none() && rival.is_none() {
+            return None;
+        }
+        Some(BoundaryRun { timed, rival })
+    }
+
+    /// A rival for `chosen` at this boundary: another strategy of the stage that fits, whose outputs are the same bits (`Elem::Words`,
+    /// tier 1) or, with `cross`, within the class bound (tier 2).
+    fn pick_boundary(&self, ctx: &Context, subject: &Subject<'_>, boundary: &Boundary<'_>, chosen: StrategyId, elem: Elem) -> Option<(StrategyId, Params, u8)> {
+        let shape = ShapeClass::of(boundary.dims);
+        let min = ctx.tuning().telemetry_min;
+        let numerics = ctx.numerics();
+        let tier = match elem {
+            Elem::Words => 1,
+            Elem::F32 if self.cross() => 2,
+            Elem::F32 => return None,
+        };
+        let entries = super::strategy::table(boundary.family);
+        entries.iter().filter(|strategy| strategy.id != chosen && strategy.baseline).find_map(|strategy| {
+            if ctx.jit().telemetry.samples(&CellKey { strategy: strategy.id, shape, numerics }) >= min || !self.may_try(strategy.id, shape, min) {
+                return None;
+            }
+            admit(strategy, subject, ctx, &Residencies::DEVICE).ok().map(|params| (strategy.id, params, tier))
+        })
+    }
+
+    /// Ends the exploration of a boundary op whose body ran as `chosen` (`done`: it produced its outputs). Completes the timing of the
+    /// body, then, if a rival was picked, runs it with `rerun` into outputs of its own and queues the comparison with `outputs` (the
+    /// trusted ones, in the same order) for the next synchronisation. Nothing the op returns changes; a failing rival is dropped.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn finish_boundary(
+        &self,
+        ctx: &Context,
+        boundary: &Boundary<'_>,
+        mut run: BoundaryRun<'_>,
+        chosen: StrategyId,
+        done: bool,
+        outputs: impl FnOnce() -> Option<Vec<Arc<Storage>>>,
+        rerun: impl FnOnce(StrategyId, Params) -> Option<Vec<Arc<Storage>>>,
+    ) {
+        let telemetry = &ctx.jit().telemetry;
+        if let Some(begun) = run.timed.take() {
+            telemetry.finish_armed(ctx, begun, done);
+        }
+        let Some((rival, params, tier)) = run.rival else { return };
+        if !done || self.pending.load(Ordering::Relaxed) >= MAX_PENDING {
+            return;
+        }
+        let subject = Subject::Boundary(boundary);
+        let shape = ShapeClass::of(boundary.dims);
+        let min = ctx.tuning().telemetry_min;
+        let Some(incumbent_ns) = telemetry.measured(&CellKey { strategy: chosen, shape, numerics: ctx.numerics() }, min) else { return };
+        if incumbent_ns < MIN_EXPLORABLE_NS {
+            return;
+        }
+        let tuning = self.tuning.load(Ordering::Relaxed);
+        if !tuning && (self.spent_ns.load(Ordering::Relaxed) as f64) >= SHARE * telemetry.timed_ns() as f64 * f64::from(ctx.tuning().telemetry_every.max(1)) {
+            return;
+        }
+        let key = (rival, shape.pack());
+        {
+            let state = lock(&self.state);
+            let clock = telemetry.explore_clock(boundary.family);
+            if !tuning && state.last_trial.get(&key).is_some_and(|&last| clock.wrapping_sub(last) < SPACING) {
+                return;
+            }
+            if state.fails.get(&key).is_some_and(|&revision| revision == self.rev(boundary.family)) {
+                return;
+            }
+        }
+        let Some(trusted) = outputs().filter(|outs| !outs.is_empty()) else { return };
+        if !scratch_fits(ctx, &trusted[0]) {
+            return;
+        }
+        let bound = if tier == 1 { Bound::Bitwise } else { Bound::Relative { eps: EPS_F32, len: boundary.dims[0].max(1) } };
+        let clock = telemetry.explore_clock(boundary.family);
+        {
+            let mut state = lock(&self.state);
+            state.last_trial.insert(key, clock);
+            *state.trials.entry(key).or_insert(0) += 1;
+        }
+        self.spent_ns.fetch_add((2.0 * incumbent_ns) as u64, Ordering::Relaxed);
+        // The rival, timed.
+        let Some(begun) = telemetry.begin_armed(ctx, &subject, rival, true) else { return };
+        let result = rerun(rival, params);
+        telemetry.finish_armed(ctx, begun, result.is_some());
+        let Some(rivals) = result.filter(|outs| outs.len() == trusted.len()) else { return };
+        let name = super::strategy::table(boundary.family).iter().find(|strategy| strategy.id == rival).map_or("?", |strategy| strategy.name);
+        let track = TrackKey { rival, incumbent: chosen, shape: shape.pack() };
+        let mut state = lock(&self.state);
+        state.tracks.entry(track).or_insert(Track { tier, call: call_hash(ctx, &subject), revision: self.rev(boundary.family), verified: false, decided: false });
+        state.pending.push(Trial { key: track, cmp: bound, pairs: rivals.into_iter().zip(trusted).collect(), name });
+        self.pending.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The winner a measured trial or the tuning file noted for this boundary, when it fits here and now: what the live selection of a
+    /// boundary op answers instead of the first strategy of the table. Only same-bits winners (tier 1); a cross-class one applies
+    /// where the context was opened with `cross`.
+    pub(crate) fn boundary_winner(&self, ctx: &Context, subject: &Subject<'_>, boundary: &Boundary<'_>, entries: &'static [Strategy], first: StrategyId) -> Option<(StrategyId, Params)> {
+        let family = boundary.family;
+        self.ensure_loaded(ctx, family);
+        if self.applies.load(Ordering::Acquire) >> family.index() & 1 == 0 {
+            return None;
+        }
+        let shape = ShapeClass::of(boundary.dims).pack();
+        let call = call_hash(ctx, subject);
+        let state = lock(&self.state);
+        let winner = state.applied.iter().rev().find(|applied| applied.winner.family() == family && applied.shape == shape && applied.call == call && applied.incumbent == first)?;
+        let strategy = entries.iter().find(|strategy| strategy.id == winner.winner)?;
+        admit(strategy, subject, ctx, &Residencies::DEVICE).ok().map(|params| (strategy.id, params))
     }
 }
 
@@ -1207,6 +1378,35 @@ mod tests {
         let ctx = Context::with_caps_removed(options, Caps::TELEMETRY).unwrap();
         let error = ctx.tune(|| ()).expect_err("the CPU backend cannot time launches on the device");
         assert!(matches!(error, crate::error::LumaError::Profiling(_)), "{error:?}");
+    }
+
+    /// Scans and sorts run their own bodies: a trial reruns the body with another strategy of the stage, into outputs of its own, and the
+    /// result of the op is the chosen strategy's.
+    #[test]
+    fn a_tune_pass_over_scans_and_sorts_verifies_rivals_without_changing_a_result() {
+        let ctx = cpu(Explore::new(0, false));
+        ctx.jit().explorer.offline.store(true, Ordering::Relaxed);
+        let values: Vec<u32> = (0..(1u32 << 17)).map(|i| i.wrapping_mul(2654435761) >> 7).collect();
+        let array = Array::<u32>::from_slice_on(&ctx, &values, values.len()).unwrap();
+        let mut expect = values.clone();
+        let mut sum = 0u32;
+        for word in &mut expect {
+            sum = sum.wrapping_add(*word);
+            *word = sum;
+        }
+        let (results, report) = ctx
+            .tune(|| {
+                (0..24)
+                    .map(|_| {
+                        let out = array.cumsum(0).to_vec().unwrap();
+                        ctx.sync().unwrap();
+                        out
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap();
+        assert!(results.iter().all(|out| *out == expect));
+        assert_eq!(report.failures, 0, "{report}");
     }
 
     #[test]

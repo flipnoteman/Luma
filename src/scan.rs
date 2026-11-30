@@ -30,10 +30,11 @@ use luma_core::Buffer;
 
 use crate::jit::structured::boundary::{ScanAttrs, ScanOperand};
 use crate::jit::structured::emit::Emit;
+use crate::jit::structured::explore::Elem;
 use crate::jit::structured::epilogue::AxisEpiId;
 use crate::jit::structured::strategy::{first_candidate, note, Boundary, BoundaryAttrs, FamilyTag, Params, StrategyId};
 
-use crate::array::{Array, Failure};
+use crate::array::{Array, Failure, Storage};
 use crate::builtin::{BinOp, Builtin, ReduceElem, ReduceList, ReduceOp, MAX_REDUCTIONS};
 use crate::context::{Context, RawArg, Scratch};
 use crate::error::{LumaError, Result};
@@ -1332,6 +1333,45 @@ impl<'a> Lines<'a> {
         let boundary = Boundary::new(FamilyTag::Scan, "scan", Location::caller(), [n, stride, lines, 0], BoundaryAttrs::Scan(ScanAttrs { grouping_free: self.grouping_free(), by_key: false, operand }));
         let (id, params) = first_candidate(self.ctx, &boundary).expect("a scan strategy always fits");
         note(self.ctx, &boundary, id, &params, &[]);
+        // Only a scan whose output is exactly its `n * lines` words (nothing of it is gaps between strided lines) is compared.
+        let whole = out.bytes == u64::from(n) * u64::from(lines) * 4;
+        let elem = match self.ty {
+            "u32" | "i32" if whole => Some(Elem::Words),
+            "f32" if whole => Some(Elem::F32),
+            _ => None,
+        };
+        let ctx = self.ctx;
+        let Some(run) = elem.and_then(|elem| ctx.jit().explorer.boundary(ctx, &boundary, id, elem)) else { return self.scan_run(id, params, input, n, stride, lines, out) };
+        // Measured selection (W4-U7): the body is timed, and one execution in a few runs a rival after it into a buffer of its own.
+        let result = self.scan_run(id, params, input, n, stride, lines, out);
+        let bytes = out.bytes;
+        let scratch = |ctx: &Context| Storage::new(ctx, (bytes / 4) as usize, ElemLayout::plain(4));
+        ctx.jit().explorer.finish_boundary(
+            ctx,
+            &boundary,
+            run,
+            id,
+            result.is_ok(),
+            || {
+                // A copy of what the body wrote, in order after it: the trusted result.
+                let copy = Arc::new(scratch(ctx));
+                let pin = copy.pin_single().ok()?;
+                ctx.copy(out.buffer, 0, pin.buffer(), 0, bytes).ok()?;
+                Some(vec![copy])
+            },
+            |rival, params| {
+                let rival_out = Arc::new(scratch(ctx));
+                let pin = rival_out.pin_single().ok()?;
+                self.scan_run(rival, params, input, n, stride, lines, Bound { buffer: pin.buffer(), bytes }).ok()?;
+                Some(vec![rival_out])
+            },
+        );
+        result
+    }
+
+    /// The body of [`Lines::scan_input`] for the strategy `id`.
+    #[allow(clippy::too_many_arguments)]
+    fn scan_run(&mut self, id: StrategyId, params: Params, input: Input<'_>, n: u32, stride: u32, lines: u32, out: Bound<'_>) -> Outcome<()> {
         let Params::Scan(params) = params else { unreachable!("a scan strategy runs with scan parameters") };
         // The operand the kernels read: the pending expression where they compute it, else its buffer (evaluated once for all of them).
         let evaluated;
