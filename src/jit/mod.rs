@@ -1376,6 +1376,12 @@ impl Node {
         self.result.get().is_none()
     }
 
+    /// Marks a pending node whose value a kernel read from its source buffer (an epilogue input of an axis reduction): a sweep of
+    /// the live nodes leaves it alone instead of launching a copy nobody reads.
+    pub(crate) fn mark_read_in_place(&self) {
+        self.fused.store(true, Ordering::Relaxed);
+    }
+
     /// The buffer of a node that was evaluated successfully.
     pub(crate) fn evaluated(&self) -> Option<&Arc<Storage>> {
         match self.result.get() {
