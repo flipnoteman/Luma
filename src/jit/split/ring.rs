@@ -198,8 +198,8 @@ pub(super) fn run_slabs<'t>(ctx: &Context, open: &Open, stage: &Stage, choice: &
         rings.push(ring);
     }
     let mut outstanding = Outstanding { ctx, tickets: Vec::new() };
-    // A backend that copies a stage out when the transfer is recorded (wgpu) lets the ring write its host memory again at once, and
-    // submits the uploads and kernels of several slabs together instead of waiting for each upload.
+    // A backend that copies a stage out when the transfer is recorded (wgpu) lets the ring write its host memory again at once while it
+    // batches the uploads and kernels of several slabs (`ring_batch_bytes() > 0`) instead of waiting for each upload.
     let free_on_record = ctx.transfers_free_stage_on_record();
     // The staging memory the batches hold (two in flight; none where the backend submits every transfer) counts against the memory
     // budget while the stage runs, so the pager makes room for it instead of the device running out of memory.
@@ -234,7 +234,7 @@ pub(super) fn run_slabs<'t>(ctx: &Context, open: &Open, stage: &Stage, choice: &
         while next_up < n && next_up < p + window {
             let (q, slot_q, slab_q) = (next_up, next_up % window, order[next_up]);
             for ring in rings.iter_mut().filter(|ring| ring.dir == Dir::In && ring.flags[slab_q]) {
-                if q >= window && !free_on_record {
+                if q >= window && (!free_on_record || ctx.ring_batch_bytes() == 0) {
                     // The host memory of the slot is free once the upload before it has completed.
                     for ticket in &up[q - window] {
                         ctx.ticket_wait(ticket)?;
