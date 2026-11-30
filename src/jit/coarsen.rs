@@ -80,17 +80,13 @@ fn vector_plan(ctx: &Context, key: &FusedKey, single_buffers: bool, len: usize) 
         return (4 * peak_live(key) * usize::from(count) <= tuning.max_live.max(4 * peak_live(key))).then_some(count);
     }
     // Auto: the launches whose scalar kernel is latency bound rather than bandwidth bound (see `VECTOR_WAVES`), one group per invocation.
-    let (lo, hi) = vector_window();
-    (waves >= lo && waves < hi && 4 * peak_live(key) <= tuning.max_live).then_some(1)
+    (waves >= VECTOR_WAVES.0 && waves < VECTOR_WAVES.1 && 4 * peak_live(key) <= tuning.max_live).then_some(1)
 }
 
-fn vector_window() -> (f64, f64) {
-    let read = |name: &str, default: f64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
-    (read("W4_VMIN", VECTOR_WAVES.0), read("W4_VMAX", VECTOR_WAVES.1))
-}
-
-/// Fewest waves of invocations (of the scalar kernel) a launch has for the vector variant: with less, the longer invocation does not
-/// hide its prologue.
+/// The launches (in waves of invocations of the scalar kernel, see `RESIDENT_PER_UNIT`) that run the vector variant in `Auto`.
+/// With fewer waves the longer invocation does not hide its prologue (`ew/copy` and `ew/saxpy` at 4096 elements ran up to 5 % slower);
+/// from `BANDWIDTH_WAVES` the scalar kernel already moves the bytes at the pace of the memory (the curves are flat to within 0.5 %).
+/// Between, `ew/copy` gained 1 to 6 % and `ew/saxpy` 0 to 3.5 % on an RTX 3080 Laptop, cuda and wgpu.
 const VECTOR_WAVES: (f64, f64) = (8.0, BANDWIDTH_WAVES);
 
 fn plan_scalar(ctx: &Context, key: &FusedKey, len: usize) -> u8 {

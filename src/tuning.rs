@@ -332,7 +332,7 @@ impl Tuning {
         profile: TuningProfile::Nvidia,
         elementwise_workgroup: 256,
         coarsen: Coarsen::Auto,
-        vector: VectorMode::Off,
+        vector: VectorMode::Auto,
         conv_workgroup: 256,
         conv_per_thread: 32,
         stencil_tile_bytes: 32 * 1024,
