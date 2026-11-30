@@ -201,9 +201,10 @@ pub(super) fn run_slabs<'t>(ctx: &Context, open: &Open, stage: &Stage, choice: &
     // A backend that copies a stage out when the transfer is recorded (wgpu) lets the ring write its host memory again at once, and
     // submits the uploads and kernels of several slabs together instead of waiting for each upload.
     let free_on_record = ctx.transfers_free_stage_on_record();
-    // The staging memory those batches hold (two in flight) counts against the memory budget while the stage runs, so the pager makes
-    // room for it instead of the device running out of memory.
-    let _staging = (free_on_record && streams_in(choice)).then(|| crate::gpu::pager::Accounted::new(ctx, 2 * ctx.ring_batch_bytes()));
+    // The staging memory the batches hold (two in flight; none where the backend submits every transfer) counts against the memory
+    // budget while the stage runs, so the pager makes room for it instead of the device running out of memory.
+    let counts_staging = free_on_record && streams_in(choice);
+    let mut staging = crate::gpu::pager::Accounted::new(ctx, 0);
     let mut up: Vec<Vec<Ticket>> = vec![Vec::new(); n];
     let mut down: Vec<Vec<Ticket>> = vec![Vec::new(); n];
     let mut done: Vec<Option<Ticket>> = vec![None; n];
@@ -253,6 +254,12 @@ pub(super) fn run_slabs<'t>(ctx: &Context, open: &Open, stage: &Stage, choice: &
                     }
                 };
                 segment.note_streamed_in(segment.data_bytes());
+                if counts_staging {
+                    let want = 2 * ctx.ring_batch_bytes();
+                    if want > staging.bytes() {
+                        staging.add(want - staging.bytes());
+                    }
+                }
                 outstanding.tickets.push(ticket.clone());
                 up[q].push(ticket);
             }
