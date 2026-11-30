@@ -264,16 +264,20 @@ fn median(samples: &[f64]) -> f64 {
 }
 
 impl JitState {
-    /// Whether axis reductions are reduced when the call is made instead of left pending to be merged (see [`JitState::loop_tune`]).
-    #[inline]
-    pub(crate) fn axis_plain(&self) -> bool {
-        self.axis_plain.load(Ordering::Relaxed)
-    }
-
-    /// An axis reduction is made at `place`: the loop that `eval_all` ends is told apart by the reductions it makes.
-    pub(crate) fn note_axis_site(&self, place: &'static std::panic::Location<'static>, geom: crate::reduce::AxisGeom) {
+    /// An axis reduction is made at `place`: returns whether it is reduced when the call is made instead of left pending to be merged
+    /// (the loop it is in is measuring or settled on plain reductions, see [`JitState::loop_tune`]). The loop `eval_all` ends is told
+    /// apart by the reductions it makes.
+    pub(crate) fn note_axis_site(&self, place: &'static std::panic::Location<'static>, geom: crate::reduce::AxisGeom) -> bool {
         let site = (std::ptr::from_ref(place) as usize as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ u64::from(geom.n).rotate_left(32) ^ u64::from(geom.lines);
-        self.axis_sites.fetch_add(site, Ordering::Relaxed);
+        {
+            // A program that never calls `eval_all` makes reductions no loop ends: the list is a window, not a log.
+            let mut made = lock(&self.axis_iteration);
+            if made.len() >= 64 {
+                made.clear();
+            }
+            made.push(site);
+        }
+        self.axis_plain_sites.load(Ordering::Relaxed) != 0 && lock(&self.axis_plain).contains(&site)
     }
 
     /// A merged axis kernel ran.
@@ -290,7 +294,11 @@ impl JitState {
             let mut hasher = crate::gpu::hash::FxHasher::default();
             (place.file(), place.line(), place.column()).hash(&mut hasher);
             hasher.finish()
-        } ^ self.axis_sites.swap(0, Ordering::Relaxed);
+        };
+        let mut sites = std::mem::take(&mut *lock(&self.axis_iteration));
+        sites.sort_unstable();
+        sites.dedup();
+        let site = sites.iter().fold(site, |key, &made| key.rotate_left(5) ^ made);
         let now = std::time::Instant::now();
         let ran = self.axis_merged.load(Ordering::Relaxed);
         let mut loops = lock(&self.loop_tunes);
@@ -343,8 +351,18 @@ impl JitState {
             Tuned::Merged => false,
             Tuned::Exploring => tune.want_plain,
         };
+        if !sites.is_empty() {
+            let mut plains = lock(&self.axis_plain);
+            for made in sites {
+                if plain {
+                    plains.insert(made);
+                } else {
+                    plains.remove(&made);
+                }
+            }
+            self.axis_plain_sites.store(plains.len() as u32, Ordering::Relaxed);
+        }
         tune.plain = plain;
         tune.merged_before = ran;
-        self.axis_plain.store(plain, Ordering::Relaxed);
     }
 }
