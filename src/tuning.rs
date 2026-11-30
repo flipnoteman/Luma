@@ -453,6 +453,12 @@ impl Tuning {
             Some(every) => 1 << every.min(MAX_PROBE_EVERY).ilog2(),
             None => tuning.lazy_probe_every,
         };
+        // An armed launch on wgpu costs about 40 us (a timestamp query, and the batch it ends is submitted to read it back): one in 32 was
+        // +2% on `classic/pca`, whose 30 norms each are a strategy execution that has no rival to be ranked against. One in 256 is
+        // +0.2%, and a cell still fills (`telemetry_min` samples) after about 2000 executions of a strategy.
+        if info.backend == BackendKind::Wgpu {
+            tuning.telemetry_every = 256;
+        }
         tuning.telemetry_every = match std::env::var(TELEMETRY_ENV).as_deref().map(str::trim) {
             Ok("off") => 0,
             Ok(value) => value.parse::<u32>().unwrap_or(tuning.telemetry_every),
