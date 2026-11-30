@@ -496,7 +496,7 @@ pub(crate) fn store_waste_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>
     // that long): its consumers recompute the epilogue at no cost, and one that reads the plain product keeps the lazy chain of
     // a loop of such steps as cheap as 0.5.2 made it (`classic/logreg` N1M: the 20 chain kernels cost 2.77 ms with the epilogue
     // applied in the sum kernel, 2.53 ms without).
-    if plan.slices > 1 {
+    if plan.slices > 1 && ctx.backend() == luma_core::BackendKind::Cuda && !takes_epilogue(strategy.id) {
         return SPLIT_PRODUCT_WASTE;
     }
     if strategy.id != StrategyId::CONTRACTION_TILED || matches!(plan.tile, MatmulTile::Skinny { .. }) {
