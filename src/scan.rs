@@ -393,21 +393,29 @@ fn main(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3
                 let offset = if pass.partial { format!("{r}u * cin + ") } else { String::new() };
                 let _ = write!(
                     src,
-                    "    for (var j = t; j < cells; j += {width}u) {{
-        let row = j / p.n;
+                    "    {{
+    let rs = {width}u / p.n;
+    let cs = {width}u - rs * p.n;
+    var row = t / p.n;
+    var col = t - row * p.n;
+    for (var j = t; j < cells; j += {width}u) {{
 "
                 );
                 if roots.is_some() {
                     let _ = writeln!(src, "        let v = {load}({offset}base + j);");
                     for k in 0..tiles {
-                        let _ = writeln!(src, "        tile{k}[row * pitch + (j - row * p.n)] = v[{k}u];");
+                        let _ = writeln!(src, "        tile{k}[row * pitch + col] = v[{k}u];");
                     }
                 } else {
-                    let _ = writeln!(src, "        tile[row * pitch + (j - row * p.n)] = {load}({offset}base + j);");
+                    let _ = writeln!(src, "        tile[row * pitch + col] = {load}({offset}base + j);");
                 }
                 let _ = write!(
                     src,
-                    "    }}
+                    "        row += rs;
+        col += cs;
+        if (col >= p.n) {{ col -= p.n; row += 1u; }}
+    }}
+    }}
     workgroupBarrier();
     if (t < cnt) {{
         let row = t * pitch;
@@ -705,9 +713,15 @@ fn main(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3
     let ld = p.n | 1u;
     let base = first * p.n;
     let cells = cnt * p.n;
+    let rs = {r}u / p.n;
+    let cs = {r}u - rs * p.n;
+    var r = t / p.n;
+    var c = t - r * p.n;
     for (var j = t; j < cells; j += {r}u) {{
-        let r = j / p.n;
-        tile[r * ld + (j - r * p.n)] = {load}(base + j);
+        tile[r * ld + c] = {load}(base + j);
+        r += rs;
+        c += cs;
+        if (c >= p.n) {{ c -= p.n; r += 1u; }}
     }}
     workgroupBarrier();
     var acc: {ty};
@@ -720,9 +734,13 @@ fn main(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3
         }}
     }}
     workgroupBarrier();
+    r = t / p.n;
+    c = t - r * p.n;
     for (var j = t; j < cells; j += {r}u) {{
-        let r = j / p.n;
-        out[base + j] = tile[r * ld + (j - r * p.n)];
+        out[base + j] = tile[r * ld + c];
+        r += rs;
+        c += cs;
+        if (c >= p.n) {{ c -= p.n; r += 1u; }}
     }}
 }}
 "
