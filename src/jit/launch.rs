@@ -2702,13 +2702,20 @@ pub(crate) fn matmul_ready(
         ctx.launch(&core, groups, size, &[out, RawArg::read(a.buffer(), *a_bytes), RawArg::read(b.buffer(), *b_bytes), RawArg::Uniform(bytemuck::cast_slice(words))])?;
         return Ok(None);
     };
-    fused.mark_fused();
     let Fused { mut key, inputs, mut scalars, fused_nodes, instr_nodes, sub_roots } = fused;
-    drop((fused_nodes, instr_nodes, sub_roots));
-    let core = ctx.jit().kernel(ctx, &mut key, &mut scalars)?;
-    if gate && !(core.raw.is_ready() && !core.raw.failed()) {
-        return Ok(Some(give_back(slots, ready)));
+    // A gated kernel is built on the compile pool (source, parse and compile) and the caller runs another kernel until it is built.
+    let core = if gate {
+        let Some(core) = ctx.jit().kernel_ahead(ctx, &mut key, &mut scalars)? else {
+            return Ok(Some(give_back(slots, ready)));
+        };
+        core
+    } else {
+        ctx.jit().kernel(ctx, &mut key, &mut scalars)?
+    };
+    for node in &fused_nodes {
+        node.fused.store(true, Ordering::Relaxed);
     }
+    drop((fused_nodes, instr_nodes, sub_roots));
     let pins = pin_inputs(&key, &inputs, None, 0, 0)?;
     let mut uniform = Vec::with_capacity(words.len() + extra.len() + scalars.len() + epilogue_scalars.len());
     uniform.extend_from_slice(words);
