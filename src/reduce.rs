@@ -58,7 +58,10 @@ fn axis_epilogue(members: &[&Structured]) -> std::result::Result<Option<crate::s
                 // The reader the epilogue registered with the array: a copy if a write came first, else the array's own buffer.
                 Src::Node(reader) => match (reader.evaluated(), reader.operands()) {
                     (Some(storage), _) => Arc::clone(storage),
-                    (None, Some([Src::Buffer(storage), ..])) => storage,
+                    (None, Some([Src::Buffer(storage), ..])) => {
+                        reader.mark_read_in_place();
+                        storage
+                    }
                     _ => Arc::clone(reader.force().as_ref().map_err(|error| Failure::Inherited(Arc::clone(error)))?),
                 },
                 Src::Scalar(_) => unreachable!("an epilogue input is an array"),
