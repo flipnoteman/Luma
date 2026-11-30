@@ -474,6 +474,31 @@ pub(crate) fn takes_epilogue_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f
     CONTRACTION_STRATEGIES.iter().find(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).is_ok()).is_some_and(|strategy| strategy.epilogue)
 }
 
+/// How many times the strategy that would run the product repeats an absorbed epilogue per valid output when it applies it at its
+/// stores: 1 for any kernel but a tiled shader one. That one issues the epilogue for each warp that holds a valid output, so a product
+/// whose output is a column in a tile 32 wide repeats it 32 times (a `sigmoid` of the million outputs of a matrix-vector product cost
+/// `T128x32` 37 us over the plain product's 266, on an RTX 3080 Laptop). A consumer that recomputes the value fewer times than that
+/// (`Structured::fused_chain`) fuses the expression instead and the product stays plain.
+pub(crate) fn store_waste_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, location: &'static Location<'static>) -> u32 {
+    if attrs.half || ctx.strategy_override(FamilyTag::Contraction).is_some() {
+        return 1;
+    }
+    let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
+    let subject = Subject::Contraction(&view);
+    let Some((strategy, Params::Contraction(params))) = CONTRACTION_STRATEGIES.iter().find_map(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).ok().map(|params| (strategy, params))) else { return 1 };
+    if strategy.id != StrategyId::CONTRACTION_TILED {
+        return 1;
+    }
+    let Some(Ok(plan)) = plan_of(&view, ctx, &params, [false; 2]) else { return 1 };
+    if matches!(plan.tile, MatmulTile::Skinny { .. }) {
+        return 1;
+    }
+    let (rows, cols) = plan.tile.edges();
+    let Geometry { m, n, .. } = params.geom;
+    let waste = |edge: u32, extent: u32| edge.div_ceil(extent.clamp(1, edge));
+    waste(cols, n).max(waste(rows, m))
+}
+
 /// Whether the strategy that would run the product applies an absorbed epilogue through a hook of a native kernel (the tensor-core
 /// products, the CPU's native product) and not in the stores of a shader kernel. The hooked kernel costs a little where its output is
 /// small or its K short, and the consumer that fuses the expression it was has none of that (W4); a shader kernel's epilogue is free.
@@ -1190,7 +1215,7 @@ fn lower_skinny(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> 
     let Some((view, params)) = lowering(subject, params) else { return Ok(Lowered::Declined) };
     let Some(plan) = plan_or_decline(view, ctx, &params, [false; 2])? else { return Ok(Lowered::Declined) };
     let geom = params.geom;
-    let mut sides = [side_fusing(ctx, view.lhs, geom.n <= ONE_TILE)?, side_fusing(view.rhs.context(), view.rhs, geom.m <= ONE_TILE)?];
+    let mut sides = [side_fusing(ctx, view.lhs, geom.n <= ONE_TILE, geom.n)?, side_fusing(view.rhs.context(), view.rhs, geom.m <= ONE_TILE, geom.m)?];
     if let MatmulTile::Skinny { rows, cols, .. } = plan.tile {
         let reads = [geom.n.div_ceil(u32::from(cols)), geom.m.div_ceil(u32::from(rows))];
         let mut evaluated = false;
@@ -1221,7 +1246,7 @@ fn lower_tiled(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> R
     let ctx = emit.ctx();
     let Some((view, params)) = lowering(subject, params) else { return Ok(Lowered::Declined) };
     let Some(plan) = plan_or_decline(view, ctx, &params, [false; 2])? else { return Ok(Lowered::Declined) };
-    let sides = [side_fusing(ctx, view.lhs, params.geom.n <= ONE_TILE)?, side_fusing(view.rhs.context(), view.rhs, params.geom.m <= ONE_TILE)?];
+    let sides = [side_fusing(ctx, view.lhs, params.geom.n <= ONE_TILE, params.geom.n)?, side_fusing(view.rhs.context(), view.rhs, params.geom.m <= ONE_TILE, params.geom.m)?];
     let tri = if matches!(plan.tile, MatmulTile::T128 | MatmulTile::T128x32 | MatmulTile::T32x128 | MatmulTile::T32) && (view.lhs.has_props() || view.rhs.has_props()) {
         triangle_word(ctx, view, [layout(view.lhs), layout(view.rhs)])
     } else {
@@ -1971,14 +1996,14 @@ fn native_side(array: &Array<f32>, window: Option<MatrixWindow>) -> Outcome<(Mat
 /// The side of the product `array` stands for: its expression if it is pending (so it may be
 /// fused), else its buffer.
 fn side(ctx: &Context, array: &Array<f32>) -> Outcome<MatmulSide> {
-    side_fusing(ctx, array, false)
+    side_fusing(ctx, array, false, u32::MAX)
 }
 
 /// [`side`], where a product with an absorbed epilogue (`fuse`) is the expression it was, fused into the loads of the kernel: for an
 /// operand the kernel reads once (the other side of the product is one tile wide), where recomputing it costs nothing and its buffer
 /// would only be written and read back. A kernel that reads it many times takes the buffer the epilogue was applied into.
-fn side_fusing(ctx: &Context, array: &Array<f32>, fuse: bool) -> Outcome<MatmulSide> {
-    if fuse && let Some(chain) = array.fused_chain() {
+fn side_fusing(ctx: &Context, array: &Array<f32>, fuse: bool, reads: u32) -> Outcome<MatmulSide> {
+    if let Some(chain) = array.fused_chain(fuse, reads) {
         if chain.len() as u64 * 4 > ctx.segment_bytes() {
             return Err(LumaError::Chunked("a matrix product of an array split over several buffers").into());
         }
