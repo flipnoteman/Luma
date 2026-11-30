@@ -939,7 +939,7 @@ impl<T: GpuType> Array<T> {
                 Some(result) => result.as_ref().map(|storage| Src::Buffer(Arc::clone(storage))).map_err(|error| Failure::Inherited(Arc::clone(error))),
                 // Not recorded yet: an operation on it is built without recording it.
                 None => {
-                    if fused && let Some(chain) = value.fused_chain(&self.ctx, NeedsHook::UnlessWide) {
+                    if fused && let Some(chain) = value.fused_chain(&self.ctx, true, crate::jit::structured::lazy::ELEMENTWISE_READS, NeedsHook::UnlessWide) {
                         return Ok(Src::Node(chain));
                     }
                     Ok(Src::Node(match leaf {
@@ -952,9 +952,9 @@ impl<T: GpuType> Array<T> {
     }
 
     /// The expression that stands for this array where a consumer fuses it, if it is a product with an absorbed epilogue not forced yet.
-    pub(crate) fn fused_chain(&self) -> Option<Arc<Node>> {
+    pub(crate) fn fused_chain(&self, hooked_ok: bool, reads: u32) -> Option<Arc<Node>> {
         match &self.repr {
-            Repr::Structured(value, _) => value.fused_chain(&self.ctx, NeedsHook::Always),
+            Repr::Structured(value, _) => value.fused_chain(&self.ctx, hooked_ok, reads, NeedsHook::Always),
             _ => None,
         }
     }
