@@ -1321,7 +1321,36 @@ impl WgpuBackend {
             eprintln!("ring probe: host {:?} GB/s, gpu {:?} GB/s over {} MiB -> {}", host.map(|r| r / 1e9), gpu.map(|r| r / 1e9), bytes >> 20, if slow { "dense" } else { "per transfer" });
         }
         lock(&self.ring).dense = slow;
+        if slow {
+            self.wake_gpu()?;
+        }
         Ok(slow)
+    }
+
+    /// Submits a burst of device-local copies (about 100 ms of work for an awake GPU), without waiting for it: a GPU at a low power
+    /// state raises its clocks and the PCIe link within the first part of a busy burst, while the host is still writing the first
+    /// batch of staging memory at the low link rate.
+    fn wake_gpu(&self) -> Result<(), BackendError> {
+        const SIZE: u64 = 64 << 20;
+        const COPIES: usize = 192;
+        let usage = wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
+        let device = self.device();
+        let (a, b) = (
+            device.create_buffer(&wgpu::BufferDescriptor { label: Some("luma wake"), size: SIZE, usage, mapped_at_creation: false }),
+            device.create_buffer(&wgpu::BufferDescriptor { label: Some("luma wake"), size: SIZE, usage, mapped_at_creation: false }),
+        );
+        let mut batch = self.batch()?;
+        let encoder = self.encoder(&mut batch);
+        encoder.clear_buffer(&a, 0, None);
+        for at in 0..COPIES {
+            if at % 2 == 0 {
+                encoder.copy_buffer_to_buffer(&a, 0, &b, 0, SIZE);
+            } else {
+                encoder.copy_buffer_to_buffer(&b, 0, &a, 0, SIZE);
+            }
+        }
+        self.flush_locked(&mut batch);
+        Ok(())
     }
 
     /// Paces the batches a schedule's ring records (see [`Backend::transfer_in`]): where the GPU sits at a low power state
