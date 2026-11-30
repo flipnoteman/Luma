@@ -372,6 +372,17 @@ fn mark_counted_increments(body: &[Stmt], continuing: &[Stmt], break_if: Option<
             alias.push((*local, *v));
         }
     }
+    // A loop with a data-dependent branch of its own (an argmax update, a bounds guard of a stencil) gains nothing from the unroll
+    // and loses a few percent to its prologue and remainder, so only branch-free bodies are marked.
+    let mut branches = false;
+    walk_stmts(body, &mut |s| {
+        if let Stmt::If { then_body, else_body, .. } = s
+            && !matches!(then_body.as_slice(), [Stmt::Break])
+            && !matches!(else_body.as_slice(), [Stmt::Break])
+        {
+            branches = true;
+        }
+    });
     let root = |l: LocalId| alias.iter().find(|(x, _)| *x == l).map_or(l, |(_, v)| *v);
     let mut tested: Vec<LocalId> = Vec::new();
     let mut note = |e: &Expr| {
@@ -404,7 +415,7 @@ fn mark_counted_increments(body: &[Stmt], continuing: &[Stmt], break_if: Option<
                 (Expr::Local(x), Expr::LitU32(c)) | (Expr::LitU32(c), Expr::Local(x)) if root(*x) == *l => Some(*c),
                 _ => None,
             };
-            if step.is_some_and(|c| (2..=1 << 16).contains(&c)) {
+            if step.is_some_and(|c| (2..=1 << 16).contains(&c) && !branches) {
                 out.insert(val as *const Expr as usize);
             }
         }
