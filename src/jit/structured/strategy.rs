@@ -264,7 +264,7 @@ pub(crate) fn table(family: FamilyTag) -> &'static [Strategy] {
 /// The strategies of `family` that are in a table of their own (`select::execute` consults it for the subjects that name it), not in
 /// the family's main order.
 pub(crate) fn extra(family: FamilyTag) -> &'static [Strategy] {
-    if family == FamilyTag::Contraction { &super::contraction::CONTRACTION_HALF } else { &[] }
+    if family == FamilyTag::Contraction { &super::contraction::CONTRACTION_EXTRA } else { &[] }
 }
 
 /// One table per family; the shared edit of a new family is one line here.

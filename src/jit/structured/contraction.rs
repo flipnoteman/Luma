@@ -275,7 +275,6 @@ fn plan_of(view: &ContractionView<'_>, ctx: &Context, params: &ContractionParams
     let tensor = |lanes: Option<GemmLanes>| finish(gemm_plan(m, n, k, ctx.tuning(), GEMM_HALF_TILES_PER_SM, ctx.hal().gemm_tiles(GemmUnit::Tf32), transposed, GemmUnit::Tf32, groups, bytes), lanes);
     let f32_tiles = |lanes: Option<GemmLanes>| finish(gemm_plan(m, n, k, ctx.tuning(), GEMM_HALF_TILES_PER_SM, ctx.hal().gemm_tiles(GemmUnit::Fma), transposed, GemmUnit::Fma, groups, bytes), lanes);
     match params.by {
-        StrategyId::GEMM_F16 => f16_plan(ctx, params.geom, transposed),
         StrategyId::GEMM_TF32 => tensor(None),
         StrategyId::GEMM_TF32_RAGGED => tensor(Some(GemmLanes::Scalar)),
         StrategyId::GEMM_TF32_PADDED => tensor(Some(GemmLanes::Vec4Tails)),
@@ -312,7 +311,7 @@ pub(crate) fn merge_keeps_k_order(view: &ContractionView<'_>, ctx: &Context, by:
 pub(crate) fn label(params: &ContractionParams, subject: &Subject<'_>, ctx: &Context) -> String {
     match params.by {
         StrategyId::CONTRACTION_HOST => "host".to_string(),
-        StrategyId::GEMM_F16 => match view(subject).and_then(|view| plan_of(view, ctx, params, layout_transposed(view))) {
+        StrategyId::GEMM_F16 => match f16_plan(ctx, params.geom, view(subject).map_or([false; 2], layout_transposed)) {
             Some(Ok(plan)) => format!("f16 {}", plan_label(&plan)),
             _ => params.by.name().to_string(),
         },
@@ -375,13 +374,11 @@ impl StrategyId {
 }
 
 /// The products' table, in preference order.
-pub(crate) const CONTRACTION_STRATEGIES: [Strategy; 11] = [
+pub(crate) const CONTRACTION_STRATEGIES: [Strategy; 10] = [
     // The host's sums differ from the device's: its own bit class. The backend's own kernels and the skinny ones read the
     // operands' state (`FitsInputs::OPERANDS`); the others only the shape, the numerics and the device. The aligned, the ragged and
     // the padded kernels of one precision give the same bits for the same plan: one class each (3: TF32, 4: `f32`).
     entry(StrategyId::CONTRACTION_HOST, "host", Caps::HOST_PATH, FitsInputs::HOST, NumClass::Exact, 1, 0, fits_host, lower_host),
-    // Opt-in (`LUMA_NUMERICS=...+f16-matmul`): its own bit class, ahead of the TF32 kernels where its cost says it is faster (`fits`).
-    entry(StrategyId::GEMM_F16, "gemm-f16", Caps::F16_ROUNDED, FitsInputs::OPERANDS, NumClass::Reduced(Reduced::F16_OPERANDS), 9, 8, fits_gemm_f16, lower_gemm_f16),
     entry(StrategyId::GEMM_TF32, "gemm-tf32", Caps::TF32, FitsInputs::OPERANDS, NumClass::Reduced(Reduced::TF32_MATMUL), 3, 1, fits_gemm_tf32, lower_gemm),
     cut(StrategyId::GEMM_TF32_RAGGED, "gemm-tf32-ragged", Caps::TF32, NumClass::Reduced(Reduced::TF32_MATMUL), 3, 2, fits_gemm_tf32_ragged),
     cut(StrategyId::GEMM_TF32_PADDED, "gemm-tf32-padded", Caps::TF32, NumClass::Reduced(Reduced::TF32_MATMUL), 3, 2, fits_gemm_tf32_padded),
@@ -400,8 +397,24 @@ pub(crate) const CONTRACTION_STRATEGIES: [Strategy; 11] = [
 /// product's lower triangle, bit-symmetric (the upper triangle of the full product may differ on tensor cores, hence its own class).
 /// On the tensor cores (the default numerics of a CUDA device) it is the TF32 kernel's lower triangle: it is admitted under any numerics
 /// like the `f32` one, and takes the TF32 tiles where the product would run them (`wants_tf32`).
-pub(crate) const CONTRACTION_HALF: [Strategy; 1] =
-    [entry(StrategyId::SYRK_TILED, "syrk-tiled", Caps::empty(), FitsInputs::OPERANDS, NumClass::Exact, 8, 9, fits_syrk, lower_syrk)];
+pub(crate) const CONTRACTION_HALF: [Strategy; 1] = [syrk_entry()];
+
+const fn syrk_entry() -> Strategy {
+    entry(StrategyId::SYRK_TILED, "syrk-tiled", Caps::empty(), FitsInputs::OPERANDS, NumClass::Exact, 8, 9, fits_syrk, lower_syrk)
+}
+
+const fn f16_entry() -> Strategy {
+    entry(StrategyId::GEMM_F16, "gemm-f16", Caps::F16_ROUNDED, FitsInputs::OPERANDS, NumClass::Reduced(Reduced::F16_OPERANDS), 9, 10, fits_gemm_f16, lower_gemm_f16)
+}
+
+/// The table of the opt-in rounded-operand strategy (`Reduced::F16_OPERANDS`, `LUMA_NUMERICS=...+f16-matmul`): `select::execute` tries it
+/// before [`CONTRACTION_STRATEGIES`] only where the device has the unit (`Caps::F16_ROUNDED`), so a product on any other device (and every
+/// product of a context without the numerics) never walks it. It runs where its `fits` says the unit is faster than the kernel the main
+/// table would run; where it declines (a variant that failed verification, a kernel that did not compile) the main table runs.
+pub(crate) const CONTRACTION_F16: [Strategy; 1] = [f16_entry()];
+
+/// Both tables that are outside the main one: what `StrategyId::name` and `parse` search besides it.
+pub(crate) const CONTRACTION_EXTRA: [Strategy; 2] = [syrk_entry(), f16_entry()];
 
 /// Whether the product is a Gram product that may run the half-work strategy.
 #[inline(always)]
@@ -699,6 +712,7 @@ fn layout_transposed(view: &ContractionView<'_>) -> [bool; 2] {
 }
 
 /// The plan of the rounded-operand kernels: `None` where the device has none.
+#[inline(never)]
 fn f16_plan(ctx: &Context, geom: Geometry, transposed: [bool; 2]) -> Option<Result<Plan, LumaError>> {
     let unit = f16_unit(ctx)?;
     let (groups, bytes) = (ctx.max_workgroups_per_dimension(), ctx.segment_bytes());
@@ -724,14 +738,24 @@ fn f16_faster(view: &ContractionView<'_>, ctx: &Context, geom: Geometry, unit: G
     let Some(Ok(rounded)) = f16_plan(ctx, geom, transposed) else { return false };
     let (groups, bytes) = (ctx.max_workgroups_per_dimension(), ctx.segment_bytes());
     let (base_unit, base_tiles) = if tf32_here(view, ctx) { (GemmUnit::Tf32, ctx.hal().gemm_tiles(GemmUnit::Tf32)) } else { (GemmUnit::Fma, ctx.hal().gemm_tiles(GemmUnit::Fma)) };
-    let Ok(base) = gemm_plan(geom.m, geom.n, geom.k, ctx.tuning(), GEMM_HALF_TILES_PER_SM, base_tiles, transposed, base_unit, groups, bytes) else { return false };
+    let base_ns = if base_tiles.is_empty() {
+        // The shader kernels (wgpu without tiles of its own): 128 x 128 tiles at the rate measured at 4096^3 on an RTX 3090.
+        let model = ctx.cost_model();
+        let rate = SHADER_F32_RATE * model.f32_ops_per_ns / CostModel::NVIDIA.f32_ops_per_ns;
+        model.launch_us * 1e3 + 2.0 * f64::from(geom.m) * f64::from(geom.n) * f64::from(geom.k) / rate
+    } else {
+        let Ok(base) = gemm_plan(geom.m, geom.n, geom.k, ctx.tuning(), GEMM_HALF_TILES_PER_SM, base_tiles, transposed, base_unit, groups, bytes) else { return false };
+        plan_ns(ctx, geom, &base, UnitDesc::of(base_unit).rate)
+    };
     // A margin: the prediction ignores the conversion's latency, so the unit must be clearly ahead.
-    plan_ns(ctx, geom, &rounded, UnitDesc::of(unit).rate) < 0.95 * plan_ns(ctx, geom, &base, UnitDesc::of(base_unit).rate)
+    plan_ns(ctx, geom, &rounded, UnitDesc::of(unit).rate) < 0.95 * base_ns
 }
 
 /// Smallest product (multiply-adds) and shortest K that run on the rounded-operand kernels.
 const F16_MIN_FMAS: u64 = 1 << 27;
 const F16_MIN_K: u32 = 128;
+/// Flops per nanosecond of the `f32` shader kernels at 4096^3 on an RTX 3090 (7.37 ms).
+const SHADER_F32_RATE: f64 = 18_600.0;
 
 /// Products on the half-precision units with `f32` operands rounded to `f16` (the numerics' `F16_OPERANDS`, which `admit` has checked):
 /// stored operands the 16-byte copies can read, products of at least [`GEMM_MIN_EXTENT`] on every side that are not skinny, and only
@@ -2120,10 +2144,7 @@ mod tests {
         let entries = super::super::strategy::table(FamilyTag::Contraction);
         assert!(entries.len() <= super::super::strategy::MAX_PER_FAMILY);
         for (at, strategy) in entries.iter().enumerate() {
-            // Ids are the places of the entries as they were; `gemm-f16` (W4) has the next id and sits ahead of the TF32 kernels, where the
-            // first fit runs.
-            let (id, place) = if strategy.id == StrategyId::GEMM_F16 { (at, 1) } else { (usize::from(strategy.id.1), at - usize::from(at > 1)) };
-            assert_eq!(id, place, "{} sits at its id", strategy.name);
+            assert_eq!(usize::from(strategy.id.1), at, "{} sits at its id", strategy.name);
             assert_eq!(strategy.id.family(), FamilyTag::Contraction);
             assert!(strategy.lower.is_some());
             // The ragged and the padded kernels are the only ones ranked by cost, and the only ones that are not baselines.
@@ -2136,7 +2157,7 @@ mod tests {
             assert_eq!(group, if cut { 2 } else { 1 }, "{}", strategy.name);
         }
         let names: Vec<&str> = entries.iter().map(|strategy| strategy.name).collect();
-        assert_eq!(names, ["host", "gemm-f16", "gemm-tf32", "gemm-tf32-ragged", "gemm-tf32-padded", "gemm-f32", "gemm-f32-ragged", "gemm-f32-padded", "native-cpu", "skinny", "tiled"]);
+        assert_eq!(names, ["host", "gemm-tf32", "gemm-tf32-ragged", "gemm-tf32-padded", "gemm-f32", "gemm-f32-ragged", "gemm-f32-padded", "native-cpu", "skinny", "tiled"]);
         let class = |name: &str| entries.iter().find(|strategy| strategy.name == name).unwrap().bits;
         assert_eq!(class("gemm-tf32"), class("gemm-tf32-ragged"));
         assert_eq!(class("gemm-tf32"), class("gemm-tf32-padded"));
