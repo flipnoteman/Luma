@@ -955,7 +955,9 @@ impl CudaShared {
         let regs = |f: &crate::jit::LoadedFunction| f.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_NUM_REGS).unwrap_or(0);
         match (first, second) {
             (Ok(c), Ok(p)) => {
-                let unrolled = regs(&c.0) > regs(&p.0);
+                // The unroll must pay for its prologue and remainder: a quarter more registers (a staging loop of a reduction 28 -> 37-40;
+                // a tridiagonal solve 38 -> 40-44 ran 4% slower).
+                let unrolled = regs(&c.0) * 4 >= regs(&p.0) * 5;
                 self.disk.store_blob(&pick_stem, PTX_MAGIC, &[u8::from(unrolled)]);
                 Ok(if unrolled { c } else { p })
             }
