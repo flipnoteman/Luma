@@ -3170,6 +3170,8 @@ type LoopKernels = Vec<(Vec<Option<usize>>, Arc<KernelCore>)>;
 
 /// The instructions of a program and of its sub-programs, as shared by equal programs.
 type Structure = (Arc<Vec<Instr>>, Arc<Vec<Vec<Instr>>>);
+/// The key of an axis-reduction kernel: its pass, element type and workgroup size.
+type ReduceKey = (crate::scan::AxisPass, &'static str, u32);
 
 /// Per-context state of the fusion machinery.
 
@@ -3193,6 +3195,9 @@ pub(crate) struct JitState {
     /// The kernels of the scans whose operator lives as long as the process (the shared `+`, see [`JitState::shared_scan_kernel`]),
     /// by the operator's address, the pass and the workgroup size: a lookup hashes three words, not the operator's source.
     shared_scans: Mutex<FxMap<(usize, crate::scan::Pass, u32), Arc<KernelCore>>>,
+    /// The kernels of the axis reductions of `scan` by pass, element type and workgroup size (what their WGSL is a function of), so
+    /// that a repeated call neither generates the source nor hashes it (see [`JitState::reduce_kernel`]).
+    reduce_kernels: Mutex<FxMap<ReduceKey, Arc<KernelCore>>>,
     /// Kernels built as Kernel IR that are not keyed by a program of fused instructions
     /// (register loops, stencils; see [`JitState::module_kernel`]).
     modules: BuildCache<String, Arc<KernelCore>>,
@@ -3373,6 +3378,7 @@ impl JitState {
             stencils: BuildCache::default(),
             scans: BuildCache::default(),
             shared_scans: Mutex::new(FxMap::default()),
+            reduce_kernels: Mutex::new(FxMap::default()),
             modules: BuildCache::default(),
             loops: Mutex::new(FxMap::default()),
             sites: structured::sites::Sites::default(),
@@ -4612,6 +4618,26 @@ impl JitState {
         }
         let core = build()?;
         lock(&self.shared_scans).insert(key, Arc::clone(&core));
+        Ok(core)
+    }
+
+    /// The axis-reduction kernel of `(pass, ty, workgroup)`: `source` (its WGSL, a function of the key alone) runs, and the kernel
+    /// compiles, on first use of the key.
+    pub(crate) fn reduce_kernel(
+        &self,
+        ctx: &Context,
+        pass: crate::scan::AxisPass,
+        ty: &'static str,
+        workgroup: u32,
+        label: &str,
+        source: impl FnOnce() -> String,
+    ) -> Result<Arc<KernelCore>> {
+        let key = (pass, ty, workgroup);
+        if let Some(core) = lock(&self.reduce_kernels).get(&key) {
+            return Ok(Arc::clone(core));
+        }
+        let core = self.stencil_kernel(ctx, source(), label)?;
+        lock(&self.reduce_kernels).insert(key, Arc::clone(&core));
         Ok(core)
     }
 
