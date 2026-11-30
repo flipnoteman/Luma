@@ -213,11 +213,11 @@ impl JitState {
 // -- Measured choice between merged and plain axis reductions (W4 `w4-sgd-first-c`) --
 
 /// Iterations a window of one route measures.
-const TUNE_WINDOW: usize = 8;
+const TUNE_WINDOW: usize = 12;
 /// Iterations at the start of a window that are dropped (the one that switches route pays for the switch).
 const TUNE_SKIP: usize = 2;
 /// How much faster than the plain route the merged one has to measure to be kept (rounds that agree: two).
-const TUNE_MARGIN: f64 = 0.985;
+const TUNE_MARGIN: f64 = 0.995;
 /// Iterations of a settled loop after which it is measured again.
 const TUNE_RECHECK: u32 = 4096;
 /// Iterations after which a loop whose merged route never ran (nothing to merge, or its kernels never ready) is settled merged.
