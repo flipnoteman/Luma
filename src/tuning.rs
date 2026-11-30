@@ -33,8 +33,6 @@ const LAZY_PROBE_ENV: &str = "LUMA_LAZY_PROBE";
 const MULTI_REDUCE_ENV: &str = "LUMA_MULTI_REDUCE";
 /// `LUMA_MULTI_REDUCE_AFTER=n` overrides [`Tuning::reduce_multi_after`].
 const MULTI_REDUCE_AFTER_ENV: &str = "LUMA_MULTI_REDUCE_AFTER";
-/// `LUMA_RESPEC=off|<n>` overrides [`Tuning::respec_after`].
-const RESPEC_ENV: &str = "LUMA_RESPEC";
 /// `LUMA_TELEMETRY=off|<n>` sets [`Tuning::telemetry_every`]: one execution of a strategy in `n` is timed on the device (`off` or 0
 /// switches the sampling off).
 const TELEMETRY_ENV: &str = "LUMA_TELEMETRY";
@@ -157,12 +155,6 @@ pub(crate) struct Tuning {
     /// times (a solver's final forces) never earns back. 0 records every group in its kernel at once, waiting for its compile.
     /// `LUMA_MULTI_REDUCE_AFTER` overrides; the default is 4 on CUDA and 0 elsewhere.
     pub(crate) reduce_multi_after: u32,
-    /// Launches of one parameterized kernel (the same exact key, see `jit::params`) after which its variant with the extents of its
-    /// views as constants is compiled in the background and swapped in, when the kernel is bound by arithmetic: a runtime division
-    /// costs 3 to 5 % of `euler/per_step` on 2000 x 2000 cells. 0: never. `LUMA_RESPEC=off|<n>` overrides.
-    pub(crate) respec_after: u32,
-    /// Most kernels of one context that are re-specialised.
-    pub(crate) respec_max: u32,
     /// Least weight (f32 operations per cell, see `jit::Node::weight`) of the operand of an `f32` axis reduction for it to be left
     /// pending to be recorded with its siblings (see `Array::defer_axis`). Merged, the reductions share the operands' work and the
     /// pass over the data, but the CPU backend returns the values of several roots as an array and combines them in lockstep, which
@@ -304,8 +296,6 @@ impl Tuning {
         reduce_max_groups: 1024,
         reduce_multi: 16,
         reduce_multi_after: 0,
-        respec_after: 0,
-        respec_max: 16,
         axis_defer_weight: 0,
         axis_defer_cells: 0,
         single_pass_reduce: false,
@@ -352,8 +342,6 @@ impl Tuning {
         reduce_max_groups: 2048,
         reduce_multi: 16,
         reduce_multi_after: 0,
-        respec_after: 0,
-        respec_max: 16,
         axis_defer_weight: 0,
         axis_defer_cells: 0,
         single_pass_reduce: false,
@@ -402,8 +390,6 @@ impl Tuning {
         reduce_max_groups: 1024,
         reduce_multi: 16,
         reduce_multi_after: 0,
-        respec_after: 0,
-        respec_max: 16,
         axis_defer_weight: 0,
         axis_defer_cells: 0,
         single_pass_reduce: false,
@@ -526,11 +512,6 @@ impl Tuning {
             .ok()
             .and_then(|value| value.trim().parse::<u32>().ok())
             .unwrap_or(if info.backend == BackendKind::Cuda { 4 } else { 0 });
-        tuning.respec_after = match std::env::var(RESPEC_ENV).as_deref().map(str::trim) {
-            Ok("off") => 0,
-            Ok(value) => value.parse::<u32>().unwrap_or(tuning.respec_after),
-            Err(_) => tuning.respec_after,
-        };
         if info.backend == BackendKind::Cpu {
             tuning.axis_defer_weight = 12;
         } else if info.backend == BackendKind::Wgpu {
