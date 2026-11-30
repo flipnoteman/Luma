@@ -483,8 +483,9 @@ pub(crate) const SPLIT_PRODUCT_WASTE: u32 = 1 << 20;
 /// `T128x32` 37 us over the plain product's 266, on an RTX 3080 Laptop). A consumer that recomputes the value fewer times than that
 /// (`Structured::fused_chain`) fuses the expression instead and the product stays plain.
 pub(crate) fn store_waste_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, location: &'static Location<'static>) -> u32 {
-    // Measured on cuda only: on wgpu the consumer's fused kernel is built at the first call (logreg N1M first_ms 27 -> 62 ms) for a 6% median.
-    if attrs.half || ctx.backend() != luma_core::BackendKind::Cuda || ctx.strategy_override(FamilyTag::Contraction).is_some() {
+    // On the other backends the consumer's fused kernel is built ahead before it is read (`tiled_sides`: built at the first call it was
+    // logreg N1M first_ms 27 -> 62 ms on wgpu, for a 6% median).
+    if attrs.half || ctx.strategy_override(FamilyTag::Contraction).is_some() {
         return 1;
     }
     let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
@@ -1254,12 +1255,12 @@ fn lower_tiled(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> R
     let ctx = emit.ctx();
     let Some((view, params)) = lowering(subject, params) else { return Ok(Lowered::Declined) };
     let Some(plan) = plan_or_decline(view, ctx, &params, [false; 2])? else { return Ok(Lowered::Declined) };
-    let sides = [side_fusing(ctx, view.lhs, params.geom.n <= ONE_TILE, params.geom.n)?, side_fusing(view.rhs.context(), view.rhs, params.geom.m <= ONE_TILE, params.geom.m)?];
     let tri = if matches!(plan.tile, MatmulTile::T128 | MatmulTile::T64 | MatmulTile::T128x32 | MatmulTile::T32x128 | MatmulTile::T32) && (view.lhs.has_props() || view.rhs.has_props()) {
         triangle_word(ctx, view, [layout(view.lhs), layout(view.rhs)])
     } else {
         0
     };
+    let sides = tiled_sides(ctx, view, &params, &plan, tri)?;
     let applied = epilogue_of(view, params.geom)?;
     let plan = if matches!(plan.tile, MatmulTile::T64) { small_or_big(ctx, &sides, plan, params.geom, tri, applied.as_ref())? } else { plan };
     let applied = applied.filter(|applied| epilogue_ready(ctx, &plan, tri != 0, &sides, applied));
@@ -1281,6 +1282,34 @@ fn small_or_big(ctx: &Context, sides: &[MatmulSide; 2], plan: Plan, geom: Geomet
     let plan = tiled_plan_with(ctx.tuning(), m, n, k, ctx.max_workgroups_per_dimension(), ctx.segment_bytes(), false)?;
     debug_assert_eq!(plan.tile, MatmulTile::T128);
     Ok(plan)
+}
+
+/// The sides of a tiled product. Where a side is a product whose epilogue its shader kernel would repeat (`store_waste_here`) and this
+/// product reads its expression instead, the kernel that fuses it is built on the compile pool first (W4): until a call finds it built the
+/// product reads the buffer the epilogue was applied into, as it did before the rule, so that the first call of a site costs what it
+/// cost. Kernels of the CUDA backend are not gated (they are built where they launch, which costs there what the rule gains).
+fn tiled_sides(ctx: &Context, view: &ContractionView<'_>, params: &ContractionParams, plan: &Plan, tri: u32) -> Result<[MatmulSide; 2], Failure> {
+    let geom = params.geom;
+    let spec = [(view.lhs, geom.n <= ONE_TILE, geom.n), (view.rhs, geom.m <= ONE_TILE, geom.m)];
+    let committed = || -> Result<[MatmulSide; 2], Failure> { Ok([side_fusing(ctx, spec[0].0, spec[0].1, spec[0].2)?, side_fusing(spec[1].0.context(), spec[1].0, spec[1].1, spec[1].2)?]) };
+    if ctx.backend() == luma_core::BackendKind::Cuda || view.epilogue.is_some() || plan.slices > 1 {
+        return committed();
+    }
+    let previews = spec.map(|(array, fuse, reads)| array.fused_chain_preview(fuse, reads));
+    if previews.iter().all(Option::is_none) {
+        return committed();
+    }
+    let probe = [0, 1].map(|at| match &previews[at] {
+        Some(chain) if chain.len() as u64 * 4 <= ctx.segment_bytes() => Ok(MatmulSide::Pending(Arc::clone(chain))),
+        _ => side(ctx, spec[at].0),
+    });
+    let [lhs, rhs] = probe;
+    let kernel = jit::MatmulKernel { tile: plan.tile, aligned: plan.aligned, split: plan.split, tri: tri != 0, form: 0 };
+    if jit::matmul_built(ctx, &[lhs?, rhs?], kernel, [geom.m, geom.n, geom.k])? {
+        committed()
+    } else {
+        Ok([side(ctx, spec[0].0)?, side(spec[1].0.context(), spec[1].0)?])
+    }
 }
 
 // -- epilogues --

@@ -791,11 +791,28 @@ impl Structured {
     /// One whose shader kernel would apply it at its stores with most of a tile idle (`store_waste` times the work per output) is read
     /// wherever the consumer recomputes it fewer times than that (`reads`): the product then runs plain.
     pub(crate) fn fused_chain(self: &Arc<Self>, ctx: &Context, hooked_ok: bool, reads: u32, needs: NeedsHook) -> Option<Arc<Node>> {
+        self.fused_chain_of(ctx, hooked_ok, reads, needs, true)
+    }
+
+    /// [`Structured::fused_chain`] that changes nothing when it is not `commit`: the expression is built again over the same operands and
+    /// not kept, and the site learns nothing. For a caller that asks whether the kernel of a consumer that reads it is built before it
+    /// decides to read it (see `contraction::lower_tiled`).
+    pub(crate) fn fused_chain_of(self: &Arc<Self>, ctx: &Context, hooked_ok: bool, reads: u32, needs: NeedsHook, commit: bool) -> Option<Arc<Node>> {
         let RunState::Contraction(run) = &self.comp().run else { return None };
         let absorbed = run.epilogue.as_ref()?;
         let wanted = if run.hooked.get().copied().unwrap_or(false) { hooked_ok } else { !needs.hook_required(run) || run.store_waste.get().copied().unwrap_or(1) > reads };
         if !wanted || !self.is_unforced() || self.forcing.load(Ordering::Relaxed) || self.in_recording || self.thread != std::thread::current().id() {
             return None;
+        }
+        if !commit {
+            // A hooked product's consumers are not gated on a kernel that is built (see `contraction::lower_tiled`).
+            if run.hooked.get().copied().unwrap_or(false) {
+                return None;
+            }
+            return match run.chain.get() {
+                Some(chain) => chain.clone(),
+                None => self.build_chain(ctx, run, absorbed, hooked_ok, reads, needs, false),
+            };
         }
         run.chain.get_or_init(|| {
             // A consumer that fuses read the value: the site's absorptions only cost it a product that is never forced and the chain
@@ -805,12 +822,13 @@ impl Structured {
             if run.store_waste.get().copied() != Some(contraction::SPLIT_PRODUCT_WASTE) {
                 ctx.jit().sites.note_wasted(run.slot);
             }
-            self.build_chain(ctx, run, absorbed, hooked_ok, reads, needs)
+            self.build_chain(ctx, run, absorbed, hooked_ok, reads, needs, true)
         })
         .clone()
     }
 
-    fn build_chain(self: &Arc<Self>, ctx: &Context, run: &ContractionRun, absorbed: &Absorbed, hooked_ok: bool, reads: u32, needs: NeedsHook) -> Option<Arc<Node>> {
+    #[allow(clippy::too_many_arguments)]
+    fn build_chain(self: &Arc<Self>, ctx: &Context, run: &ContractionRun, absorbed: &Absorbed, hooked_ok: bool, reads: u32, needs: NeedsHook, commit: bool) -> Option<Arc<Node>> {
         let ContractionKind::Matmul { attrs } = &run.kind else { return None };
         let len = self.comp().meta.len;
         // Over the value this one was derived from while it is alive (its product is computed once for both), else over a plain
@@ -820,7 +838,7 @@ impl Structured {
                 let src = match parent.result_if_recorded() {
                     Some(Ok(storage)) => Src::Buffer(Arc::clone(storage)),
                     Some(Err(_)) => return None,
-                    None => match parent.fused_chain(ctx, hooked_ok, reads, needs) {
+                    None => match parent.fused_chain_of(ctx, hooked_ok, reads, needs, commit) {
                         Some(node) => Src::Node(node),
                         None => Src::Node(parent.leaf(ctx, len)),
                     },
