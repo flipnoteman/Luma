@@ -871,7 +871,13 @@ impl Context {
     }
 
     fn open(options: ContextOptions, tune: impl FnOnce(&mut Tuning), removed: Caps) -> Result<Context> {
-        release_finished();
+        // A CPU context takes no GPU device, so there is nothing to release for it: committing the schedules this thread has open would
+        // only cut them in two (the host executor opens one beside a GPU context in the middle of a chain).
+        if options.backend == BackendKind::Cpu {
+            crate::file::settle_writes();
+        } else {
+            release_finished();
+        }
         let backend = open_backend(options.backend, options.device)?;
         let info = backend.info();
         let limits = info.limits;
