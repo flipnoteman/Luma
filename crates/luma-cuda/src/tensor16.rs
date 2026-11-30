@@ -46,10 +46,10 @@ impl Config16 {
     /// The kernel of `spec` (a `F16` or `Bf16` unit), `None` for a spec this generator does not take (the scalar lanes, half-work
     /// products, a tile it has no layout for).
     pub(crate) fn of(spec: &GemmSpec) -> Option<Config16> {
-        if !matches!(spec.unit, GemmUnit::F16 | GemmUnit::Bf16 | GemmUnit::F16Operands) || spec.half || spec.hook.is_some() || spec.lanes == luma_core::GemmLanes::Scalar {
+        if !matches!(spec.unit, GemmUnit::F16 | GemmUnit::Bf16 | GemmUnit::F16Operands | GemmUnit::Bf16Operands) || spec.half || spec.hook.is_some() || spec.lanes == luma_core::GemmLanes::Scalar {
             return None;
         }
-        let f32_in = spec.unit == GemmUnit::F16Operands;
+        let f32_in = matches!(spec.unit, GemmUnit::F16Operands | GemmUnit::Bf16Operands);
         // The rounded operands come from `f32` arrays and the product is an `f32` array: no half output.
         if f32_in && spec.out != GemmOut::F32 {
             return None;
@@ -60,7 +60,7 @@ impl Config16 {
             _ => return None,
         };
         let stages = if f32_in { F32_STAGES } else if spec.rows * spec.cols >= 128 * 128 { 3 } else { 4 };
-        Some(Config16 { bm: spec.rows, bn: spec.cols, wm, wn, stages, lhs_t: spec.lhs_transposed, rhs_t: spec.rhs_transposed, group: 8, mode: Mode::of(spec.lanes), bf16: spec.unit == GemmUnit::Bf16, out: spec.out, f32_in })
+        Some(Config16 { bm: spec.rows, bn: spec.cols, wm, wn, stages, lhs_t: spec.lhs_transposed, rhs_t: spec.rhs_transposed, group: 8, mode: Mode::of(spec.lanes), bf16: matches!(spec.unit, GemmUnit::Bf16 | GemmUnit::Bf16Operands), out: spec.out, f32_in })
     }
 
     pub(crate) fn threads(&self) -> u32 {
@@ -432,8 +432,8 @@ pub(crate) fn ptx(config: &Config16) -> String {
                     p!(w, "add.u32 %r42, %r42, {bytes32};");
                 }
                 p!(w, "ld.shared.v4.f32 {{%q0, %q1, %q2, %q3}}, [%r42];");
-                p!(w, "cvt.rn.f16x2.f32 %w0, %q1, %q0;");
-                p!(w, "cvt.rn.f16x2.f32 %w1, %q3, %q2;");
+                p!(w, "cvt.rn.{kind}x2.f32 %w0, %q1, %q0;");
+                p!(w, "cvt.rn.{kind}x2.f32 %w1, %q3, %q2;");
                 p!(w, "add.u32 %r43, %r20, %d{x}{j};");
                 p!(w, "add.u32 %r43, %r43, {};", f16_at + bytes16);
                 p!(w, "st.shared.v2.b32 [%r43], {{%w0, %w1}};");
@@ -596,22 +596,23 @@ mod tests {
     /// number of `mma`s, a shared-memory size a workgroup can have, and no half output.
     #[test]
     fn rounded_operand_kernels_generate_for_every_tile_layout_and_lane() {
-        for (rows, cols) in [(128, 128), (128, 64), (64, 128), (64, 64)] {
+        for (rows, cols, unit) in [(128, 128), (128, 64), (64, 128), (64, 64)].into_iter().flat_map(|(r, c)| [GemmUnit::F16Operands, GemmUnit::Bf16Operands].map(|u| (r, c, u))) {
             for (lhs_t, rhs_t) in [(false, false), (true, false), (false, true), (true, true)] {
                 for lanes in [GemmLanes::Vec4, GemmLanes::Vec4Tails] {
-                    let spec = GemmSpec::new(rows, cols, lhs_t, rhs_t, GemmUnit::F16Operands).with_lanes(lanes);
+                    let spec = GemmSpec::new(rows, cols, lhs_t, rhs_t, unit).with_lanes(lanes);
                     let config = Config16::of(&spec).expect("a tile of the table");
                     let text = ptx(&config);
                     assert!(text.contains(".entry main(") && text.trim_end().ends_with('}'));
                     let (warp_rows, warp_cols) = (rows / config.wm, cols / config.wn);
                     assert_eq!(text.matches("mma.sync").count() as u32, (warp_rows / 16) * (warp_cols / 8) * 2, "{rows}x{cols}");
                     let chunks = (rows + cols) * BK / 4 / config.threads();
-                    assert_eq!(text.matches("cvt.rn.f16x2.f32").count() as u32, 2 * chunks, "{rows}x{cols}: two conversions per chunk");
+                    let kind = if unit == GemmUnit::Bf16Operands { "bf16" } else { "f16" };
+                    assert_eq!(text.matches(&format!("cvt.rn.{kind}x2.f32 %w")).count() as u32, 2 * chunks, "{rows}x{cols}: two conversions per chunk");
                     assert_eq!(text.matches("ld.shared.v4.f32").count() as u32, chunks);
                     assert!(config.shared_bytes() <= 99 * 1024, "{rows}x{cols}: {}", config.shared_bytes());
                 }
             }
-            assert!(Config16::of(&GemmSpec::new(rows, cols, false, false, GemmUnit::F16Operands).with_out(GemmOut::F16)).is_none());
+            assert!(Config16::of(&GemmSpec::new(rows, cols, false, false, unit).with_out(GemmOut::F16)).is_none());
         }
         // The `f16` kernels are what they were.
         let plain = ptx(&Config16::of(&GemmSpec::new(64, 64, false, true, GemmUnit::F16)).unwrap());

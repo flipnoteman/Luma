@@ -111,7 +111,7 @@ impl Caps {
         set(!backend.gemm_tiles(GemmUnit::F16).is_empty(), Caps::F16_MMA);
         set(!backend.gemm_tiles(GemmUnit::Bf16).is_empty(), Caps::BF16_MMA);
         set(!backend.gemm_tiles(GemmUnit::CoopF16).is_empty(), Caps::COOP_F16);
-        set(!backend.gemm_tiles(GemmUnit::F16Operands).is_empty() || !backend.gemm_tiles(GemmUnit::CoopF16Operands).is_empty(), Caps::F16_ROUNDED);
+        set(!backend.gemm_tiles(GemmUnit::F16Operands).is_empty() || !backend.gemm_tiles(GemmUnit::CoopF16Operands).is_empty() || !backend.gemm_tiles(GemmUnit::Bf16Operands).is_empty(), Caps::F16_ROUNDED);
         caps
     }
 }

@@ -7,32 +7,49 @@
 use crate::common;
 
 use common::values;
-use half::f16;
+use half::{bf16, f16};
 use luma::{Array, Context, ContextOptions, Numerics, Reduced};
+
+/// The type the operands are rounded to.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    F16,
+    Bf16,
+}
 
 fn opt_in() -> Numerics {
     Numerics::default().with_reduced(Reduced::F16_OPERANDS, true)
 }
 
-fn ran_f16(ctx: &Context) -> bool {
-    ctx.take_decisions().iter().any(|d| d.chosen.starts_with("f16 ") || d.chosen.contains("F16Operands"))
+fn opt_in_for(kind: Kind) -> Numerics {
+    match kind {
+        Kind::F16 => opt_in(),
+        Kind::Bf16 => Numerics::default().with_reduced(Reduced::BF16_OPERANDS, true),
+    }
 }
 
-fn rounded(x: f32) -> f64 {
-    f64::from(f16::from_f32(x).to_f32())
+fn ran_f16(ctx: &Context) -> bool {
+    ctx.take_decisions().iter().any(|d| d.chosen.starts_with("f16 ") || d.chosen.starts_with("bf16 ") || d.chosen.contains("F16Operands") || d.chosen.contains("Bf16Operands"))
+}
+
+fn rounded(kind: Kind, x: f32) -> f64 {
+    match kind {
+        Kind::F16 => f64::from(f16::from_f32(x).to_f32()),
+        Kind::Bf16 => f64::from(bf16::from_f32(x).to_f32()),
+    }
 }
 
 /// Checks samples of `got` (`m x n` row-major) of the product of the row-major `a` (`m x k`) and `b` (`k x n`).
 /// `unit`: the rounded-operand unit ran (else the product is a TF32 / `f32` one: only the bound against the exact product, at the TF32
 /// kernels' 2e-3).
-fn check(a: &[f32], b: &[f32], (m, n, k): (usize, usize, usize), got: &[f32], unit: bool, what: &str) {
+fn check(kind: Kind, a: &[f32], b: &[f32], (m, n, k): (usize, usize, usize), got: &[f32], unit: bool, what: &str) {
     assert_eq!(got.len(), m * n);
     let step = (m * n / 600).max(1);
     for at in (0..m * n).step_by(step).chain([0, m * n - 1]) {
         let (row, col) = (at / n, at % n);
         let (mut want, mut abs, mut exact, mut exact_abs) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
         for q in 0..k {
-            let p = rounded(a[row * k + q]) * rounded(b[q * n + col]);
+            let p = rounded(kind, a[row * k + q]) * rounded(kind, b[q * n + col]);
             want += p;
             abs += p.abs();
             let e = f64::from(a[row * k + q]) * f64::from(b[q * n + col]);
@@ -42,7 +59,7 @@ fn check(a: &[f32], b: &[f32], (m, n, k): (usize, usize, usize), got: &[f32], un
         let value = f64::from(got[at]);
         assert!(!unit || (value - want).abs() <= 16.0 / 16_777_216.0 * abs + 1e-30, "{what}: ({row}, {col}) of {m}x{n}: got {value}, rounded-operand product {want}");
         // Against the exact product: each operand is rounded by at most 2^-11 of its value.
-        assert!((value - exact).abs() <= if unit { 1.02 * 2.0 * 4.8828125e-4 } else { 2.0e-3 } * exact_abs + 1e-6, "{what}: ({row}, {col}): got {value}, exact {exact}");
+        assert!((value - exact).abs() <= if !unit { 2.0e-3 } else if kind == Kind::F16 { 1.02 * 2.0 * 4.8828125e-4 } else { 1.02 * 2.0 * 3.90625e-3 } * exact_abs + 1e-6, "{what}: ({row}, {col}): got {value}, exact {exact}");
     }
 }
 
@@ -52,7 +69,17 @@ fn transposed(x: &[f32], rows: usize, cols: usize) -> Vec<f32> {
 
 #[test]
 fn rounded_operand_products_are_within_the_bounds() {
-    let ctx = Context::with_options(ContextOptions::from_env().numerics(opt_in())).unwrap();
+    products_within_the_bounds(Kind::F16);
+}
+
+/// bf16 operands (CUDA; elsewhere the product is the TF32 / f32 one and only the loose bound applies).
+#[test]
+fn bf16_rounded_operand_products_are_within_the_bounds() {
+    products_within_the_bounds(Kind::Bf16);
+}
+
+fn products_within_the_bounds(kind: Kind) {
+    let ctx = Context::with_options(ContextOptions::from_env().numerics(opt_in_for(kind))).unwrap();
     ctx.record_decisions(true);
     let mut ran = 0;
     let shapes = [(256, 256, 256), (1024, 1024, 1024), (1000, 1000, 1000), (1001, 1000, 1024), (512, 64, 4096), (2048, 2048, 64), (100, 99, 98), (132, 260, 36)];
@@ -71,7 +98,7 @@ fn rounded_operand_products_are_within_the_bounds() {
             };
             let got = out.to_vec().unwrap();
             let unit = ran_f16(&ctx);
-            check(&a, &b, dims, &got, unit, &format!("{dims:?} {flags:?}"));
+            check(kind, &a, &b, dims, &got, unit, &format!("{dims:?} {flags:?}"));
             ran += usize::from(unit);
             let again = lhs_again(&ctx, &a, &b, dims, flags);
             assert!(got.iter().zip(&again).all(|(x, y)| x.to_bits() == y.to_bits()), "{dims:?} {flags:?}: not reproducible");

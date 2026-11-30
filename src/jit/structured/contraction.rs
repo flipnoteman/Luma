@@ -311,8 +311,8 @@ pub(crate) fn merge_keeps_k_order(view: &ContractionView<'_>, ctx: &Context, by:
 pub(crate) fn label(params: &ContractionParams, subject: &Subject<'_>, ctx: &Context) -> String {
     match params.by {
         StrategyId::CONTRACTION_HOST => "host".to_string(),
-        StrategyId::GEMM_F16 => match f16_plan(ctx, params.geom, view(subject).map_or([false; 2], layout_transposed)) {
-            Some(Ok(plan)) => format!("f16 {}", plan_label(&plan)),
+        StrategyId::GEMM_F16 | StrategyId::GEMM_BF16 => match f16_plan(ctx, params.geom, view(subject).map_or([false; 2], layout_transposed), params.by == StrategyId::GEMM_BF16) {
+            Some(Ok(plan)) => format!("{} {}", if params.by == StrategyId::GEMM_BF16 { "bf16" } else { "f16" }, plan_label(&plan)),
             _ => params.by.name().to_string(),
         },
         _ => match view(subject).and_then(|view| plan_of(view, ctx, params, [false; 2])) {
@@ -371,6 +371,8 @@ impl StrategyId {
     pub(crate) const SYRK_TILED: StrategyId = StrategyId(FamilyTag::Contraction, 10);
     /// `f32` operands rounded to `f16` on the half-precision matrix units (`Reduced::F16_OPERANDS`, W4).
     pub(crate) const GEMM_F16: StrategyId = StrategyId(FamilyTag::Contraction, 11);
+    /// The same rounded to `bf16` (`Reduced::BF16_OPERANDS`, CUDA).
+    pub(crate) const GEMM_BF16: StrategyId = StrategyId(FamilyTag::Contraction, 12);
 }
 
 /// The products' table, in preference order.
@@ -403,6 +405,10 @@ const fn syrk_entry() -> Strategy {
     entry(StrategyId::SYRK_TILED, "syrk-tiled", Caps::empty(), FitsInputs::OPERANDS, NumClass::Exact, 8, 9, fits_syrk, lower_syrk)
 }
 
+const fn bf16_entry() -> Strategy {
+    entry(StrategyId::GEMM_BF16, "gemm-bf16", Caps::F16_ROUNDED, FitsInputs::OPERANDS, NumClass::Reduced(Reduced::BF16_OPERANDS), 10, 11, fits_gemm_bf16, lower_gemm_f16)
+}
+
 const fn f16_entry() -> Strategy {
     entry(StrategyId::GEMM_F16, "gemm-f16", Caps::F16_ROUNDED, FitsInputs::OPERANDS, NumClass::Reduced(Reduced::F16_OPERANDS), 9, 10, fits_gemm_f16, lower_gemm_f16)
 }
@@ -411,10 +417,10 @@ const fn f16_entry() -> Strategy {
 /// before [`CONTRACTION_STRATEGIES`] only where the device has the unit (`Caps::F16_ROUNDED`), so a product on any other device (and every
 /// product of a context without the numerics) never walks it. It runs where its `fits` says the unit is faster than the kernel the main
 /// table would run; where it declines (a variant that failed verification, a kernel that did not compile) the main table runs.
-pub(crate) const CONTRACTION_F16: [Strategy; 1] = [f16_entry()];
+pub(crate) const CONTRACTION_F16: [Strategy; 2] = [f16_entry(), bf16_entry()];
 
 /// Both tables that are outside the main one: what `StrategyId::name` and `parse` search besides it.
-pub(crate) const CONTRACTION_EXTRA: [Strategy; 2] = [syrk_entry(), f16_entry()];
+pub(crate) const CONTRACTION_EXTRA: [Strategy; 3] = [syrk_entry(), f16_entry(), bf16_entry()];
 
 /// Whether the product is a Gram product that may run the half-work strategy.
 #[inline(always)]
@@ -695,8 +701,11 @@ fn warm_cut(subject: &Subject<'_>, params: &Params, ctx: &Context) -> Result<War
 // -- f32 operands rounded to f16 (F16_OPERANDS) --
 
 /// The unit that multiplies `f32` operands rounded to `f16` on this device: the tensor cores, else the cooperative matrices.
-fn f16_unit(ctx: &Context) -> Option<GemmUnit> {
+fn f16_unit(ctx: &Context, bf16: bool) -> Option<GemmUnit> {
     let caps = ctx.caps();
+    if bf16 {
+        return (caps.contains(Caps::BF16_MMA) && !ctx.hal().gemm_tiles(GemmUnit::Bf16Operands).is_empty()).then_some(GemmUnit::Bf16Operands);
+    }
     if caps.contains(Caps::F16_MMA) && !ctx.hal().gemm_tiles(GemmUnit::F16Operands).is_empty() {
         Some(GemmUnit::F16Operands)
     } else if caps.contains(Caps::COOP_F16) && !ctx.hal().gemm_tiles(GemmUnit::CoopF16Operands).is_empty() {
@@ -713,8 +722,8 @@ fn layout_transposed(view: &ContractionView<'_>) -> [bool; 2] {
 
 /// The plan of the rounded-operand kernels: `None` where the device has none.
 #[inline(never)]
-fn f16_plan(ctx: &Context, geom: Geometry, transposed: [bool; 2]) -> Option<Result<Plan, LumaError>> {
-    let unit = f16_unit(ctx)?;
+fn f16_plan(ctx: &Context, geom: Geometry, transposed: [bool; 2], bf16: bool) -> Option<Result<Plan, LumaError>> {
+    let unit = f16_unit(ctx, bf16)?;
     let (groups, bytes) = (ctx.max_workgroups_per_dimension(), ctx.segment_bytes());
     Some(gemm_plan(geom.m, geom.n, geom.k, ctx.tuning(), GEMM_HALF_TILES_PER_SM, ctx.hal().gemm_tiles(unit), transposed, GemmUnit::Tf32, groups, bytes))
 }
@@ -735,7 +744,13 @@ fn plan_ns(ctx: &Context, geom: Geometry, plan: &Plan, rate: f64) -> f64 {
 /// it and the device has it, else `f32`): the tile and rate of each.
 fn f16_faster(view: &ContractionView<'_>, ctx: &Context, geom: Geometry, unit: GemmUnit) -> bool {
     let transposed = layout_transposed(view);
-    let Some(Ok(rounded)) = f16_plan(ctx, geom, transposed) else { return false };
+    let Some(Ok(rounded)) = f16_plan(ctx, geom, transposed, unit == GemmUnit::Bf16Operands) else { return false };
+    // The cooperative-matrix kernels on a few output tiles (a narrow product over a long K, split over the grid) lose to the shader kernels
+    // (RTX 3090, 256 x 16384 x 64: 0.88x).
+    let (rows, cols) = rounded.tile.edges();
+    if unit == GemmUnit::CoopF16Operands && geom.m.div_ceil(rows) * geom.n.div_ceil(cols) < COOP_MIN_TILES {
+        return false;
+    }
     let (groups, bytes) = (ctx.max_workgroups_per_dimension(), ctx.segment_bytes());
     let (base_unit, base_tiles) = if tf32_here(view, ctx) { (GemmUnit::Tf32, ctx.hal().gemm_tiles(GemmUnit::Tf32)) } else { (GemmUnit::Fma, ctx.hal().gemm_tiles(GemmUnit::Fma)) };
     let base_ns = if base_tiles.is_empty() {
@@ -756,6 +771,8 @@ fn f16_faster(view: &ContractionView<'_>, ctx: &Context, geom: Geometry, unit: G
 /// Smallest product (multiply-adds) and shortest K that run on the rounded-operand kernels.
 const F16_MIN_FMAS: u64 = 1 << 27;
 const F16_MIN_K: u32 = 128;
+/// Fewest output tiles of a product on the cooperative-matrix kernels.
+const COOP_MIN_TILES: u32 = 16;
 /// Flops per nanosecond of the `f32` shader kernels at 4096^3 on an RTX 3090 (7.37 ms).
 const SHADER_F32_RATE: f64 = 18_600.0;
 
@@ -764,11 +781,20 @@ const SHADER_F32_RATE: f64 = 18_600.0;
 /// where the unit's predicted time beats the kernel that would run (`f16_faster`). `matmul_f32` (an exact product asked for) and
 /// `matmul_tf32` keep their kernels.
 fn fits_gemm_f16(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
+    fits_rounded(subject, ctx, StrategyId::GEMM_F16)
+}
+
+fn fits_gemm_bf16(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
+    fits_rounded(subject, ctx, StrategyId::GEMM_BF16)
+}
+
+fn fits_rounded(subject: &Subject<'_>, ctx: &Context, by: StrategyId) -> Option<Params> {
     let view = view(subject)?;
+    let bf16 = by == StrategyId::GEMM_BF16;
     if view.attrs.tf32 != Tf32Request::Default || view.attrs.half || ctx.tuning().native_gemm != 0 || *OWN_F32_KERNELS_OFF {
         return None;
     }
-    let unit = f16_unit(ctx)?;
+    let unit = f16_unit(ctx, bf16)?;
     let geom = view.geometry()?;
     let least = geom.m.min(geom.n).min(geom.k) as usize;
     // Below these the pipeline's start-up and the conversion's two barriers per stage are not made up (an RTX 3080 Laptop: 256^3 0.70x of
@@ -780,7 +806,7 @@ fn fits_gemm_f16(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Optio
     if skinny_plan(geom.m, geom.n, geom.k, along_k(view.lhs, geom), ctx.max_workgroups_per_dimension(), ctx.segment_bytes()).is_some() || !f16_faster(view, ctx, geom, unit) {
         return None;
     }
-    Some(params(StrategyId::GEMM_F16, geom))
+    Some(params(by, geom))
 }
 
 /// The rounded-operand product: the operands evaluated and read as stored, one launch of the unit's kernel (a long K split over the grid
@@ -788,11 +814,11 @@ fn fits_gemm_f16(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Optio
 fn lower_gemm_f16(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> Result<Lowered, Failure> {
     let ctx = emit.ctx();
     let Some((view, params)) = lowering(subject, params) else { return Ok(Lowered::Declined) };
-    let Some(unit) = f16_unit(ctx) else { return Ok(Lowered::Declined) };
+    let Some(unit) = f16_unit(ctx, params.by == StrategyId::GEMM_BF16) else { return Ok(Lowered::Declined) };
     let geom = params.geom;
     let Geometry { m: m32, n: n32, k: k32 } = geom;
     let layouts = [layout(view.lhs), layout(view.rhs)];
-    let Some(Ok(plan)) = f16_plan(ctx, geom, layouts.map(|layout| layout.transposed)) else { return Ok(Lowered::Declined) };
+    let Some(Ok(plan)) = f16_plan(ctx, geom, layouts.map(|layout| layout.transposed), params.by == StrategyId::GEMM_BF16) else { return Ok(Lowered::Declined) };
     let MatmulTile::Gemm { rows, cols, lhs_t, rhs_t, .. } = plan.tile else { return Ok(Lowered::Declined) };
     let lanes = if [m32, n32, k32].iter().all(|x| x % 4 == 0) { GemmLanes::Vec4 } else { GemmLanes::Vec4Tails };
     let spec = luma_core::GemmSpec::new(rows, cols, lhs_t, rhs_t, unit).with_lanes(lanes);
