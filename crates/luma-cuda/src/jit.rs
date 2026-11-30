@@ -92,7 +92,30 @@ pub(crate) fn load_ptx(ctx: &Arc<CudaContext>, image: &[u8], entry: &str) -> Res
 }
 
 /// The cubin of the NUL-terminated PTX `ptx` for the device of `ctx` (the JIT's work, done by `cuLink` so that its result can be kept).
-pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8]) -> Result<Vec<u8>, DriverError> {
+///
+/// The module load of PTX gives the 256-thread tiled GEMM kernels 40 registers and `cuLink` gives the same PTX 63 to 96, which leaves fewer
+/// blocks resident (`classic/logreg` N1M: the forward products took 124 us against 115). A kernel that `cuLink` gave more registers than its
+/// block size allows `OCCUPANCY_BLOCKS` blocks of is linked again asking for that many blocks per SM, and the second cubin is kept if it
+/// spills no more than the first (the attention kernels spill when capped: 3 times slower).
+pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8], entry: &str) -> Result<Vec<u8>, DriverError> {
+    let plain = link_cubin(ctx, ptx, None)?;
+    let Some((threads, blocks)) = occupancy_blocks(ctx, ptx) else { return Ok(plain) };
+    let probe = |cubin: &[u8]| -> Option<(i32, i32)> {
+        let function = load(ctx, cubin, entry).ok()?;
+        Some((function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_NUM_REGS).ok()?, function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES).ok()?))
+    };
+    let Some((regs, local)) = probe(&plain) else { return Ok(plain) };
+    if i64::from(regs) * i64::from(threads) * i64::from(blocks) <= 65536 {
+        return Ok(plain);
+    }
+    match link_cubin(ctx, ptx, Some(blocks)) {
+        Ok(capped) if probe(&capped).is_some_and(|(_, capped_local)| capped_local <= local) => Ok(capped),
+        _ => Ok(plain),
+    }
+}
+
+/// One `cuLink` of `ptx`, with `min_blocks` blocks per SM as a lower bound for the register allocation if given.
+fn link_cubin(ctx: &Arc<CudaContext>, ptx: &[u8], min_blocks: Option<u32>) -> Result<Vec<u8>, DriverError> {
     ctx.bind_to_thread()?;
     // The driver's own cache is skipped: luma keeps the cubins, and the driver's lookup and write cost 2-3 ms per kernel.
     // Option numbers of the driver API (`CU_JIT_CACHE_MODE`, `CU_JIT_MIN_CTA_PER_SM`: the bindings of an older toolkit lack the second).
@@ -100,10 +123,7 @@ pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8]) -> Result<Vec<u8
     const MIN_CTA_PER_SM: u32 = 31;
     let mut options: Vec<u32> = vec![CACHE_MODE];
     let mut values = vec![sys::CUjit_cacheMode::CU_JIT_CACHE_OPTION_NONE as usize as *mut c_void];
-    // The module load of PTX allocates registers for the occupancy the block size allows (the 256-thread tiled GEMM kernels get 40 registers,
-    // 6 blocks of an SM of 1536 threads), where `cuLink` gives the same PTX 63 to 96 and fewer resident blocks (`classic/logreg` N1M: the
-    // forward products took 124 us against 115). One block less than that fills is asked of the link as a minimum of blocks per SM (48 registers for the 256-thread kernels: the exact fill, 40, was 7 % slower on `classic/logreg` N262144, whose forward product applies an epilogue at its stores).
-    if let Some(blocks) = occupancy_blocks(ctx, ptx) {
+    if let Some(blocks) = min_blocks {
         options.push(MIN_CTA_PER_SM);
         values.push(blocks as usize as *mut c_void);
     }
@@ -125,13 +145,14 @@ pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8]) -> Result<Vec<u8
     out
 }
 
-/// The blocks per SM that the block size of the kernel in `ptx` (its `.maxntid`) fills the SM with, less one: the threads of an SM over the
-/// threads of a block, at most the blocks an SM holds. `None` for a kernel without a `.maxntid`.
-fn occupancy_blocks(ctx: &Arc<CudaContext>, ptx: &[u8]) -> Option<u32> {
+/// The threads of a block of the kernel in `ptx` (its `.maxntid`) and the blocks per SM that fill an SM with them, less one (the exact fill
+/// capped `classic/logreg` N262144's forward product at 40 registers, 7 % slower than 48): the threads of an SM over the threads of a
+/// block, at most the blocks an SM holds. `None` for a kernel without a `.maxntid`.
+fn occupancy_blocks(ctx: &Arc<CudaContext>, ptx: &[u8]) -> Option<(u32, u32)> {
     let text = std::str::from_utf8(ptx).ok()?;
     let line = text.lines().find_map(|line| line.strip_prefix(".maxntid "))?;
     let threads = line.split(',').map(|part| part.trim().parse::<u32>().ok()).try_fold(1u32, |acc, part| part.map(|part| acc.saturating_mul(part)))?;
     let per_sm = u32::try_from(ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR).ok()?).ok()?;
     let blocks = u32::try_from(ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_BLOCKS_PER_MULTIPROCESSOR).ok()?).ok()?;
-    (threads > 0).then(|| (per_sm / threads).clamp(1, blocks.max(1)).saturating_sub(1).max(1))
+    (threads > 0).then(|| (threads, (per_sm / threads).clamp(1, blocks.max(1)).saturating_sub(1).max(1)))
 }
