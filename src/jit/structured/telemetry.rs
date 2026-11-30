@@ -222,11 +222,11 @@ impl Telemetry {
         arm.take().map_or(0, |armed| armed.launches)
     }
 
-    /// Whether an execution is armed (the one relaxed load `Context::launch` pays).
-    #[inline(always)]
+    /// Whether an execution of this context is armed.
     pub(crate) fn is_armed(&self) -> bool {
         self.armed.load(Ordering::Relaxed) != 0
     }
+
 
     /// The tag the next launch of the armed execution is timed under, if it is this thread's.
     #[cold]
@@ -254,6 +254,7 @@ impl Telemetry {
         let begun = if forced { self.begin_forced(ctx, subject, id, false) } else { self.begin(ctx, subject, id, false) };
         let tag = begun.emit.tag()?;
         if self.arm(tag) {
+            ctx.jit().selcache.armed();
             Some(begun)
         } else {
             self.discard(tag);
@@ -264,6 +265,7 @@ impl Telemetry {
     /// Ends [`Telemetry::begin_armed`]: `done` is whether the body produced its output.
     pub(crate) fn finish_armed(&self, ctx: &Context, mut begun: Begun<'_>, done: bool) {
         begun.emit.set_launches(self.disarm());
+        ctx.jit().selcache.disarmed();
         self.finish(ctx, begun, done);
     }
 

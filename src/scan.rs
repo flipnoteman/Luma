@@ -1333,15 +1333,21 @@ impl<'a> Lines<'a> {
         let boundary = Boundary::new(FamilyTag::Scan, "scan", Location::caller(), [n, stride, lines, 0], BoundaryAttrs::Scan(ScanAttrs { grouping_free: self.grouping_free(), by_key: false, operand }));
         let (id, params) = first_candidate(self.ctx, &boundary).expect("a scan strategy always fits");
         note(self.ctx, &boundary, id, &params, &[]);
-        // Only a scan whose output is exactly its `n * lines` words (nothing of it is gaps between strided lines) is compared.
-        let whole = out.bytes == u64::from(n) * u64::from(lines) * 4;
-        let elem = match self.ty {
-            "u32" | "i32" if whole => Some(Elem::Words),
-            "f32" if whole => Some(Elem::F32),
-            _ => None,
-        };
         let ctx = self.ctx;
-        let Some(run) = elem.and_then(|elem| ctx.jit().explorer.boundary(ctx, &boundary, id, elem)) else { return self.scan_run(id, params, input, n, stride, lines, out) };
+        // One relaxed load unless exploration is on; only then is the element type looked at. Only a scan whose output is exactly its
+        // `n * lines` words (nothing of it is gaps between strided lines) is compared.
+        let run = if ctx.jit().explorer.every() == 0 {
+            None
+        } else {
+            let whole = out.bytes == u64::from(n) * u64::from(lines) * 4;
+            let elem = match self.ty {
+                "u32" | "i32" if whole => Some(Elem::Words),
+                "f32" if whole => Some(Elem::F32),
+                _ => None,
+            };
+            elem.and_then(|elem| ctx.jit().explorer.boundary(ctx, &boundary, id, elem))
+        };
+        let Some(run) = run else { return self.scan_run(id, params, input, n, stride, lines, out) };
         // Measured selection (W4-U7): the body is timed, and one execution in a few runs a rival after it into a buffer of its own.
         let result = self.scan_run(id, params, input, n, stride, lines, out);
         let bytes = out.bytes;

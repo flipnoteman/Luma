@@ -196,16 +196,19 @@ impl Context {
         check_aliasing(args)?;
         kernel.check_count(args.len())?;
         kernel.check_kinds(args)?;
-        if self.capture(kernel, workgroups, size, args) {
-            return Ok(());
+        // One load of the context's gate covers both a recording on some thread and an armed (timed) execution.
+        let mut tag = tag;
+        if self.jit().selcache.recordings_open() {
+            if self.capture(kernel, workgroups, size, args) {
+                return Ok(());
+            }
+            if tag.is_none() && self.jit().telemetry.is_armed() {
+                tag = self.jit().telemetry.armed_tag();
+            }
         }
         if self.jit().recording_decisions() {
             self.jit().note_launch(self, kernel, size, args);
         }
-        let tag = match tag {
-            None if self.jit().telemetry.is_armed() => self.jit().telemetry.armed_tag(),
-            tag => tag,
-        };
         if let Some(tag) = tag {
             self.hal().time_next_launch(tag);
         }
