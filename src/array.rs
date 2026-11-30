@@ -953,7 +953,7 @@ impl<T: GpuType> Array<T> {
     /// The expression that stands for this array where a consumer fuses it, if it is a product with an absorbed epilogue not forced yet.
     pub(crate) fn fused_chain(&self) -> Option<Arc<Node>> {
         match &self.repr {
-            Repr::Structured(value, _) => value.fused_chain(&self.ctx, false),
+            Repr::Structured(value, _) => value.fused_chain(&self.ctx, true),
             _ => None,
         }
     }

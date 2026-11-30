@@ -987,7 +987,7 @@ fn note_gemm_hints(view: &ContractionView<'_>) {
 #[cold]
 #[inline(never)]
 fn gemm_split_epilogue(emit: &mut Emit<'_>, view: &ContractionView<'_>, params: &ContractionParams, sides: [MatmulSide; 2], layouts: [Layout; 2], plan: &Plan, tri: u32) -> Result<Result<Lowered, [MatmulSide; 2]>, Failure> {
-    if let Some(applied) = epilogue_of(view, params.geom)? {
+    if let Some(applied) = epilogue_of(view, params.geom)?.filter(|applied| epilogue_ready(emit.ctx(), plan, false, &sides, applied)) {
         return Ok(Ok(finish(launch(emit, sides, *plan, params.geom, Some(layouts), tri, Some(&applied))?, true)?));
     }
     Ok(Err(sides))
@@ -1192,7 +1192,7 @@ fn lower_skinny(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> 
             sides = [side(ctx, view.lhs)?, side(view.rhs.context(), view.rhs)?];
         }
     }
-    let applied = epilogue_of(view, geom)?;
+    let applied = epilogue_of(view, geom)?.filter(|applied| epilogue_ready(ctx, &plan, false, &sides, applied));
     finish(launch(emit, sides, plan, geom, None, 0, applied.as_ref())?, applied.is_some())
 }
 
@@ -1211,16 +1211,47 @@ fn lower_tiled(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> R
     let Some((view, params)) = lowering(subject, params) else { return Ok(Lowered::Declined) };
     let Some(plan) = plan_or_decline(view, ctx, &params, [false; 2])? else { return Ok(Lowered::Declined) };
     let sides = [side_fusing(ctx, view.lhs, params.geom.n <= ONE_TILE)?, side_fusing(view.rhs.context(), view.rhs, params.geom.m <= ONE_TILE)?];
-    let applied = epilogue_of(view, params.geom)?;
     let tri = if matches!(plan.tile, MatmulTile::T128 | MatmulTile::T128x32 | MatmulTile::T32x128 | MatmulTile::T32) && (view.lhs.has_props() || view.rhs.has_props()) {
         triangle_word(ctx, view, [layout(view.lhs), layout(view.rhs)])
     } else {
         0
     };
+    let applied = epilogue_of(view, params.geom)?.filter(|applied| epilogue_ready(ctx, &plan, tri != 0, &sides, applied));
     finish(launch(emit, sides, plan, params.geom, None, tri, applied.as_ref())?, applied.is_some())
 }
 
 // -- epilogues --
+
+/// Whether the shader kernel that applies `applied` is built (W4): asking starts it compiling on the pool, and a kernel that is not
+/// ready is not waited for: the product runs plain and the program as a pass of its own, as with a hook still compiling. The first
+/// call of a site then costs what the plain product and the consumers cost, and the call that finds the kernel built switches to the
+/// epilogue at the stores, for good: a first call that waited for the compile (about 4 ms on wgpu) was a first_ms 8 to 10 times that
+/// of 0.5.2 (`attention/single` T2048). Kernels that fuse an operand are built where they launch.
+fn epilogue_ready(ctx: &Context, plan: &Plan, tri: bool, sides: &[MatmulSide; 2], applied: &Applied) -> bool {
+    let kernel = if plan.slices > 1 {
+        ctx.builtin(Builtin::MatmulSumEpilogue { form: applied.form }, "f32")
+    } else if matches!(sides, [MatmulSide::Ready(..), MatmulSide::Ready(..)]) {
+        ctx.builtin(Builtin::matmul_epilogue(plan.tile, plan.aligned, plan.split, tri, applied.form), "f32")
+    } else {
+        return true;
+    };
+    // The unit tests of the kernels' epilogues want them applied at the first call (see `WAIT_FOR_EPILOGUE_KERNELS`).
+    #[cfg(test)]
+    if WAIT_FOR_EPILOGUE_KERNELS.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Ok(core) = &kernel {
+            while !core.raw.is_ready() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        return true;
+    }
+    kernel.map_or(true, |core| core.raw.is_ready())
+}
+
+/// Tests only: whether [`epilogue_ready`] waits for the kernel to be built (the default of the unit tests) or falls back to the plain
+/// product while it is not ready, as it does everywhere else.
+#[cfg(test)]
+pub(crate) static WAIT_FOR_EPILOGUE_KERNELS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// An epilogue a launch applies at the stores of its kernel: the interned form that holds its structure (`ContractForm`), the storages
 /// of its inputs in the order of the program, and the words of its scalars.
