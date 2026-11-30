@@ -1473,35 +1473,47 @@ fn launch_applied(ctx: &Context, sides: [MatmulSide; 2], kernel: jit::MatmulKern
 /// `layouts` are the operands' leading dimensions and offsets for the backend's own kernels (which read eight words of uniform),
 /// `None` for the shader kernels.
 fn launch(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Geometry, layouts: Option<[Layout; 2]>, tri: u32, epilogue: Option<&Applied>) -> Result<Arc<Storage>, Failure> {
-    let ctx = emit.ctx();
-    // A 64x64 kernel (bit for bit the 128x128 one's results) that is still compiling is not waited for: the 128x128 kernel runs this
-    // product, and the 64x64 one is used from the product after it is ready (a first call costs what it did before the tile).
     if plan.tile == MatmulTile::T64 {
-        // The first two products of a kernel variant run the 128x128 kernel without a word to the 64x64 one: a product that is run once
-        // or twice (a first call after a check) costs what it did before the tile. The kernel of the third starts compiling.
-        let variant = {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            (plan.aligned, plan.split, tri, epilogue.map(|applied| applied.form), layouts.is_some()).hash(&mut hasher);
-            hasher.finish()
-        };
-        let again = ctx.asked_before(variant);
-        return match if again { launch_once(emit, sides, plan, geom, layouts, tri, epilogue, true)? } else { Err(sides) } {
-            Ok(storage) => Ok(storage),
-            Err(sides) => {
-                let Geometry { m, n, k } = geom;
-                let plan = tiled_plan_with(ctx.tuning(), m, n, k, ctx.max_workgroups_per_dimension(), ctx.segment_bytes(), false)?;
-                debug_assert_eq!(plan.tile, MatmulTile::T128);
-                Ok(launch_once(emit, sides, plan, geom, layouts, tri, epilogue, false)?.unwrap_or_else(|_| unreachable!("an ungated launch runs")))
-            }
-        };
+        return launch_small(emit, sides, plan, geom, layouts, tri, epilogue);
     }
-    Ok(launch_once(emit, sides, plan, geom, layouts, tri, epilogue, false)?.unwrap_or_else(|_| unreachable!("an ungated launch runs")))
+    let mut spill = None;
+    Ok(launch_once(emit, sides, plan, geom, layouts, tri, epilogue, false, &mut spill)?.expect("an ungated launch runs"))
 }
 
-/// [`launch`] of `plan`; with `gate`, `Err(sides)` (nothing launched) if the kernel is not ready.
+/// [`launch`] of a 64x64 plan. That kernel (bit for bit the 128x128 one's results) that is still compiling is not waited for: the
+/// 128x128 kernel runs this product, and the 64x64 one is used from the product after it is ready (a first call costs what it did
+/// before the tile).
+#[cold]
+#[inline(never)]
+fn launch_small(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Geometry, layouts: Option<[Layout; 2]>, tri: u32, epilogue: Option<&Applied>) -> Result<Arc<Storage>, Failure> {
+    let ctx = emit.ctx();
+    // The first two products of a kernel variant run the 128x128 kernel without a word to the 64x64 one: a product that is run once
+    // or twice (a first call after a check) costs what it did before the tile. The kernel of the third starts compiling.
+    let variant = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (plan.aligned, plan.split, tri, epilogue.map(|applied| applied.form), layouts.is_some()).hash(&mut hasher);
+        hasher.finish()
+    };
+    let mut spill = None;
+    let sides = if ctx.asked_before(variant) {
+        match launch_once(emit, sides, plan, geom, layouts, tri, epilogue, true, &mut spill)? {
+            Some(storage) => return Ok(storage),
+            None => spill.take().expect("a gated launch that did not run gives the sides back"),
+        }
+    } else {
+        sides
+    };
+    let Geometry { m, n, k } = geom;
+    let plan = tiled_plan_with(ctx.tuning(), m, n, k, ctx.max_workgroups_per_dimension(), ctx.segment_bytes(), false)?;
+    debug_assert_eq!(plan.tile, MatmulTile::T128);
+    Ok(launch_once(emit, sides, plan, geom, layouts, tri, epilogue, false, &mut spill)?.expect("an ungated launch runs"))
+}
+
+/// The launch of `plan`; with `gate`, `None` (nothing launched, the sides in `spill`) if the kernel is not ready.
 #[allow(clippy::too_many_arguments)]
-fn launch_once(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Geometry, layouts: Option<[Layout; 2]>, tri: u32, epilogue: Option<&Applied>, gate: bool) -> Result<Result<Arc<Storage>, [MatmulSide; 2]>, Failure> {
+#[inline(always)]
+fn launch_once(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Geometry, layouts: Option<[Layout; 2]>, tri: u32, epilogue: Option<&Applied>, gate: bool, spill: &mut Option<[MatmulSide; 2]>) -> Result<Option<Arc<Storage>>, Failure> {
     let ctx = emit.ctx();
     let Geometry { m: m32, n: n32, k: k32 } = geom;
     let len = Shape::from([n32 as usize, m32 as usize, 1, 1]).validate()?;
@@ -1547,7 +1559,8 @@ fn launch_once(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Ge
     // Split over K, the slices are plain partial products and the epilogue runs in the kernel that sums them.
     if let Some(applied) = epilogue.filter(|_| plan.slices == 1) {
         if let Some(sides) = launch_applied(ctx, sides, kernel, words, &plan, out, applied, gate)? {
-            return Ok(Err(sides));
+            *spill = Some(sides);
+            return Ok(None);
         }
     } else {
         match sides {
@@ -1555,7 +1568,10 @@ fn launch_once(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Ge
             [MatmulSide::Ready(a, a_bytes), MatmulSide::Ready(b, b_bytes)] => {
                 let op = Builtin::matmul(plan.tile, plan.aligned, plan.split, kernel.tri);
                 let core = if gate {
-                    let Some(core) = ctx.jit().builtin_ahead(ctx, op, "f32")? else { return Ok(Err([MatmulSide::Ready(a, a_bytes), MatmulSide::Ready(b, b_bytes)])) };
+                    let Some(core) = ctx.jit().builtin_ahead(ctx, op, "f32")? else {
+                        *spill = Some([MatmulSide::Ready(a, a_bytes), MatmulSide::Ready(b, b_bytes)]);
+                        return Ok(None);
+                    };
                     core
                 } else {
                     ctx.builtin(op, "f32")?
@@ -1564,7 +1580,8 @@ fn launch_once(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Ge
             }
             sides => {
                 if let Some(sides) = jit::matmul_ready(ctx, sides, kernel, words, &[], plan.groups, out, &[], &[], gate)? {
-                    return Ok(Err(sides));
+                    *spill = Some(sides);
+                    return Ok(None);
                 }
             }
         }
@@ -1582,7 +1599,7 @@ fn launch_once(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Ge
     }
     drop(scratch);
     jit::check_finite(ctx, &out_storage, jit::ElemTy::F32)?;
-    Ok(Ok(out_storage))
+    Ok(Some(out_storage))
 }
 
 // -- plans --
