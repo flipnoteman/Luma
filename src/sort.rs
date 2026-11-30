@@ -970,6 +970,7 @@ pub(crate) fn radix_sort(ctx: &Context, keys: Keys<'_>, payload: Payload<'_>, sp
 }
 
 /// The body of [`radix_sort`] for the strategy `chosen`.
+#[inline(always)]
 fn radix_body(ctx: &Context, keys: Keys<'_>, payload: Payload<'_>, spec: Spec, n32: u32, chosen: StrategyId, params: Params) -> Outcome<Sorted> {
     let n = n32 as usize;
     let Params::Sort(params) = params else { unreachable!("a sort strategy runs with sort parameters") };

@@ -245,6 +245,17 @@ impl SelState {
         self.bump();
     }
 
+    /// An execution that times its launches began (`Telemetry::arm`): like an open recording it sends `Context::launch` down the
+    /// slow path, and the selections go live meanwhile (the cached answers stay valid).
+    pub(crate) fn armed(&self) {
+        self.gate.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The execution that [`SelState::armed`] noted ended.
+    pub(crate) fn disarmed(&self) {
+        self.gate.fetch_sub(1, Ordering::Relaxed);
+    }
+
     /// A thread's recording on the context ended.
     pub(crate) fn recording_closed(&self) {
         self.gate.fetch_sub(1, Ordering::Relaxed);
