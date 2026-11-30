@@ -1239,25 +1239,24 @@ fn lower_tiled(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> R
 /// epilogue at the stores, for good: a first call that waited for the compile (about 4 ms on wgpu) was a first_ms 8 to 10 times that
 /// of 0.5.2 (`attention/single` T2048). Kernels that fuse an operand are built where they launch.
 fn epilogue_ready(ctx: &Context, plan: &Plan, tri: bool, sides: &[MatmulSide; 2], applied: &Applied) -> bool {
-    let (op, ty) = if plan.slices > 1 {
-        (Builtin::MatmulSumEpilogue { form: applied.form }, "f32")
+    let kernel = if plan.slices > 1 {
+        ctx.builtin(Builtin::MatmulSumEpilogue { form: applied.form }, "f32")
     } else if matches!(sides, [MatmulSide::Ready(..), MatmulSide::Ready(..)]) {
-        (Builtin::matmul_epilogue(plan.tile, plan.aligned, plan.split, tri, applied.form), "f32")
+        ctx.builtin(Builtin::matmul_epilogue(plan.tile, plan.aligned, plan.split, tri, applied.form), "f32")
     } else {
         return true;
     };
     // The unit tests of the kernels' epilogues want them applied at the first call (see `WAIT_FOR_EPILOGUE_KERNELS`).
     #[cfg(test)]
     if WAIT_FOR_EPILOGUE_KERNELS.load(std::sync::atomic::Ordering::Relaxed) {
-        if let Ok(core) = ctx.builtin(op, ty) {
+        if let Ok(core) = &kernel {
             while !core.raw.is_ready() {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
         return true;
     }
-    // Built on the pool, source and parse included: asking costs a lookup, not the kernel.
-    ctx.builtin_ahead(op, ty).map_or(true, |core| core.is_some())
+    kernel.map_or(true, |core| core.raw.is_ready())
 }
 
 /// Tests only: whether [`epilogue_ready`] waits for the kernel to be built (the default of the unit tests) or falls back to the plain
