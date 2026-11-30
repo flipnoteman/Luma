@@ -51,6 +51,8 @@ pub struct CudaTranslated {
     /// `i32 %_luma_len{binding}` parameters (ascending). The count is the bound byte range
     /// divided by the binding's element stride.
     pub array_lengths: Vec<u32>,
+    /// Whether some loop increment of `source` is marked `add nuw` (see [`mark_counted_increments`]).
+    pub counted: bool,
 }
 
 const PARAM_BYTES: usize = 4096;
@@ -357,6 +359,8 @@ struct Em<'a> {
     conv: conv::Convergence,
     /// Loop increments (`i += c` of a counter the loop tests against a bound) that cannot wrap: emitted `add nuw`.
     nuw: BTreeSet<usize>,
+    /// Whether counted loop increments may be marked at all (see [`emit_counted`]).
+    use_nuw: bool,
 }
 
 // ----- small value helpers ---------------------------------------------------------------
@@ -1349,7 +1353,9 @@ impl<'a> Em<'a> {
                 fb.start(&merge);
             }
             Stmt::Loop { body, continuing, break_if } => {
-                mark_counted_increments(body, continuing, break_if.as_ref(), &mut self.nuw);
+                if self.use_nuw {
+                    mark_counted_increments(body, continuing, break_if.as_ref(), &mut self.nuw);
+                }
                 let head = fb.label();
                 let cont = fb.label();
                 let exit = fb.label();
@@ -1861,7 +1867,7 @@ impl<'a> Em<'a> {
         src.push_str("!nvvmir.version = !{!21}\n!21 = !{i32 2, i32 0}\n");
         src.push_str(TBAA);
 
-        CudaTranslated { source: src, param_abis, array_lengths: lens }
+        CudaTranslated { source: src, param_abis, array_lengths: lens, counted: !self.nuw.is_empty() }
     }
 
     /// The NVVM IR of an epilogue hook (see [`emit_hook`]): function 0 of the module behind a plain `luma_epi` that takes the
@@ -1956,6 +1962,7 @@ pub fn emit_hook(module: &KernelModule) -> Result<String, String> {
         jumps: Vec::new(),
         conv: conv::analyse(module),
         nuw: BTreeSet::new(),
+        use_nuw: true,
     }
     .run_hook()
 }
@@ -1980,6 +1987,12 @@ pub fn emit_with_workgroup_init(module: &KernelModule, used: Option<&[bool]>, in
 /// array to it, WGSL's behaviour for an index out of range. Kernels that went through
 /// `kir::opt::with_bounds_checks` need not, and trusted ones do not want to.
 pub fn emit_with_options(module: &KernelModule, used: Option<&[bool]>, initialize: bool, clamp_shared: bool) -> CudaTranslated {
+    emit_counted(module, used, initialize, clamp_shared, true)
+}
+
+/// Like [`emit_with_options`]; `nuw` false leaves the counted loop increments unmarked (the kernel the optimizer makes of it can be
+/// faster than the unrolled one, see `CudaShared::build_best`).
+pub fn emit_counted(module: &KernelModule, used: Option<&[bool]>, initialize: bool, clamp_shared: bool, nuw: bool) -> CudaTranslated {
     let n = module.bindings.len();
     let active: Vec<bool> = (0..n).map(|i| used.is_none_or(|u| u.get(i).copied().unwrap_or(false))).collect();
     Em {
@@ -1994,6 +2007,7 @@ pub fn emit_with_options(module: &KernelModule, used: Option<&[bool]>, initializ
         jumps: Vec::new(),
         conv: conv::analyse(module),
         nuw: BTreeSet::new(),
+        use_nuw: nuw,
     }
     .run()
 }
