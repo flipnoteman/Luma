@@ -2584,8 +2584,22 @@ mod tests {
     }
 
     #[test]
-    fn a_ring_barrier_is_submitted_with_the_batch_that_holds_its_kernels() {
+    fn an_awake_gpu_gets_every_ring_barrier_submitted_on_its_own() {
         let Some(backend) = open() else { return };
+        let (kernel, buffer, _) = double_launch(&backend);
+        let args = [RawArg::write(&buffer, 4096)];
+        backend.record_launch(&kernel, Dispatch::Direct([16, 1, 1]), [1000, 1, 1], &args).unwrap();
+        // Nothing large is pending, so the ring does not probe and submits at once.
+        let ticket = backend.barrier(&[]).unwrap();
+        assert!(submitted(&ticket));
+        backend.ticket_wait(&ticket, Duration::ZERO).unwrap();
+        assert!(backend.ticket_done(&ticket).unwrap());
+    }
+
+    #[test]
+    fn a_ring_barrier_is_submitted_with_the_batch_that_holds_its_kernels() {
+        let Some(mut backend) = open() else { return };
+        backend.ring_forced = true;
         let (kernel, buffer, _) = double_launch(&backend);
         let args = [RawArg::write(&buffer, 4096)];
         backend.record_launch(&kernel, Dispatch::Direct([16, 1, 1]), [1000, 1, 1], &args).unwrap();
