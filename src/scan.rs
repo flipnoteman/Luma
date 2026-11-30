@@ -1136,7 +1136,7 @@ impl<'a> Lines<'a> {
             return Ok(Arc::clone(core));
         }
         let workgroup = self.ctx.tuning().elementwise_workgroup;
-        let core = self.ctx.jit().stencil_kernel(self.ctx, reduce_source(pass, self.ty, workgroup), pass.label())?;
+        let core = self.ctx.jit().reduce_kernel(self.ctx, pass, self.ty, workgroup, pass.label(), || reduce_source(pass, self.ty, workgroup))?;
         self.reduce_cores.push((pass, Arc::clone(&core)));
         Ok(core)
     }
