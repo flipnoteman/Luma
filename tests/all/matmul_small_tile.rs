@@ -44,7 +44,7 @@ fn check(ctx: &Context, (m, n, k): (usize, usize, usize), transposed: [bool; 2],
         Array::from_slice_on(ctx, &b, [n, k]).unwrap()
     };
     let big = lhs(m + EXTRA_ROWS).matmul(&rhs).to_vec().unwrap();
-    for round in 0..4 {
+    for round in 0..5 {
         let small = lhs(m).matmul(&rhs).to_vec().unwrap();
         let want = &big[..n * m];
         let same = small.iter().zip(want).all(|(x, y)| x.to_bits() == y.to_bits());
