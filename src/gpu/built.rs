@@ -29,6 +29,13 @@ impl<K, V> Default for BuildCache<K, V> {
 }
 
 impl<K: Eq + Hash + Clone, V: Clone> BuildCache<K, V> {
+    /// The value of `key` if it is built, without waiting for a build that is running (`None` then, and for a key never asked).
+    pub(crate) fn try_get(&self, key: &K) -> Option<V> {
+        let slot = Arc::clone(lock(&self.slots).get(key)?);
+        let value = slot.try_lock().ok()?;
+        value.clone()
+    }
+
     /// The value of `key`, from `build` unless it is built already; also whether `build` ran
     /// here. `build` runs without the lock of the cache: only a thread asking for this key waits
     /// for it.
