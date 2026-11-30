@@ -1032,9 +1032,11 @@ fn reduce_block(n: u32, lines: u32, threads: u64) -> Option<u32> {
 }
 
 /// The invocations of a workgroup of the short-line pass, which is the most lines it stages at
-/// once: 64 lines of up to 63 cells fill the tile, longer lines leave room for fewer.
+/// once: 64 lines of up to 63 cells fill the tile, lines up to 127 cells leave room for 32 to 63 (a
+/// 64-invocation workgroup holds twice the invocations of 32 for the same workgroup memory, which is
+/// what bounds the resident invocations of a multiprocessor), longer lines for fewer.
 fn rows_width(n: u32) -> u32 {
-    if n < 64 { 64 } else { 32 }
+    if n < 128 { 64 } else { 32 }
 }
 
 /// Lines of `n` cells a workgroup of the short-line pass stages at once (each row is padded to
