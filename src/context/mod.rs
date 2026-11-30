@@ -47,7 +47,7 @@ struct Inner {
     /// Built-in kernels, built on first use of their (operation, element type).
     builtins: BuildCache<(Builtin, &'static str), Arc<KernelCore>>,
     /// The kernel variants of 64x64 products (`launch` of `structured::contraction`) that were asked for before.
-    small_tiles: Mutex<std::collections::HashMap<u64, u8>>,
+    small_tiles: Mutex<std::collections::HashMap<u64, (u8, std::time::Instant)>>,
     /// The tables of Bluestein's algorithm by (length, inverse), see [`crate::spectral`].
     chirps: Mutex<std::collections::HashMap<(u32, bool), Arc<crate::spectral::ChirpTables>>>,
     /// Lazy-evaluation state: fused kernels and the pending expressions.
@@ -1377,16 +1377,17 @@ impl Context {
         &self.inner.kernels
     }
 
-    /// Whether `variant` (a hash of a kernel variant of a product) was asked for twice before: `false` for the first two asks, which
-    /// note it.
+    /// Whether `variant` (a hash of a kernel variant of a product) was asked for before, at least twice and at least 50 ms ago: the
+    /// kernel of a product that is run once or twice, or in the first moments of a workload (what a first call measures), is not
+    /// built beside the kernels that call needs: building it takes the compile pool and the device's compile lock from them.
     pub(crate) fn asked_before(&self, variant: u64) -> bool {
         let mut asked = lock(&self.inner.small_tiles);
         if asked.len() >= 4096 {
             asked.clear();
         }
-        let count = asked.entry(variant).or_insert(0);
-        *count = count.saturating_add(1);
-        *count > 2
+        let entry = asked.entry(variant).or_insert((0, std::time::Instant::now()));
+        entry.0 = entry.0.saturating_add(1);
+        entry.0 > 2 && entry.1.elapsed() >= std::time::Duration::from_millis(50)
     }
 
     /// The cached built-in kernel for `op` on elements of WGSL type `ty`, compiled on first use.
