@@ -46,8 +46,6 @@ type ModuleKernels = std::collections::HashMap<(&'static str, usize, &'static st
 struct Inner {
     /// Built-in kernels, built on first use of their (operation, element type).
     builtins: BuildCache<(Builtin, &'static str), Arc<KernelCore>>,
-    /// The builtin kernels whose build was started on the compile pool (see [`Context::builtin_ahead`]).
-    builtins_ahead: Mutex<std::collections::HashSet<(Builtin, &'static str)>>,
     /// The tables of Bluestein's algorithm by (length, inverse), see [`crate::spectral`].
     chirps: Mutex<std::collections::HashMap<(u32, bool), Arc<crate::spectral::ChirpTables>>>,
     /// Lazy-evaluation state: fused kernels and the pending expressions.
@@ -942,7 +940,6 @@ impl Context {
                 memory: OnceLock::new(),
                 reduce_counter: OnceLock::new(),
                 builtins: BuildCache::default(),
-                builtins_ahead: Mutex::new(std::collections::HashSet::new()),
                 chirps: Mutex::new(std::collections::HashMap::new()),
                 jit: JitState::new(&limits, &options.effective_numerics()),
                 hooked_gemms: Mutex::new(Default::default()),
@@ -1375,25 +1372,6 @@ impl Context {
     #[inline(always)]
     pub(crate) fn builtin(&self, op: Builtin, ty: &'static str) -> Result<Arc<KernelCore>> {
         self.inner.builtins.get_or_build(&(op, ty), || self.build_builtin(op, ty)).map(|(core, _)| core)
-    }
-
-    /// [`Context::builtin`] for a call that has another route while the kernel is not built (W4): a kernel that is not built (source,
-    /// parse and compile) is built on the compile pool and `None` is returned; the call that finds it built gets it, and every
-    /// call after it, so a site switches once and never back.
-    pub(crate) fn builtin_ahead(&self, op: Builtin, ty: &'static str) -> Result<Option<Arc<KernelCore>>> {
-        if let Some(core) = self.inner.builtins.try_get(&(op, ty)) {
-            return Ok(core.raw.is_ready().then_some(core));
-        }
-        if self.inner.builtins_ahead.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert((op, ty)) {
-            let ctx = self.clone();
-            // Dropped: a job that failed is asked again by the call that needs the kernel (which reports the error).
-            drop(luma_core::PoolJob::spawn(move || {
-                if let Ok(core) = ctx.builtin(op, ty) {
-                    let _ = core.raw.resolve_any();
-                }
-            }));
-        }
-        Ok(None)
     }
 
     /// [`Context::builtin`] on a miss.
