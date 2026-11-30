@@ -2084,6 +2084,11 @@ struct Build<'a> {
 /// 0.0502 at the workgroups of `launch::PRIVATE_GROUPS`; 16 was slower where all the elements
 /// fall in one bin (0.083 against 0.077 ms).
 const PRIVATE_UNROLL: u32 = 4;
+/// Workgroup bytes the per-warp copies of an `f32` add scatter may take together. Measured on an RTX 3090
+/// (10M elements): 8 KiB turns `sum_hot16` 1.29 -> 0.38 ms, `sum_sorted_g16` 0.92 -> 0.38, `sum_g16` 0.177 -> 0.148 and leaves the
+/// 1000-bin rows and `kmeans_group_sum` as they were (2 copies); 32 KiB (8 copies of 1k bins) made them 1.2-1.7x slower
+/// (fewer resident workgroups, a longer merge).
+const PRIVATE_COPIES_BYTES: u32 = 8192;
 /// What a private accumulator starts as for `op` on elements of type `ty`, as bits (the merge
 /// skips the elements still holding it).
 fn seed_bits(ty: ElemTy, op: AtomicOp) -> u32 {
@@ -2317,7 +2322,7 @@ impl<'a> Build<'a> {
                 let Tail::ScatterAdd { len, .. } = key.tail else { return };
                 let bins = (len as usize).next_multiple_of(self.wg as usize) as u32;
                 let ty = self.outputs.first().map_or(ElemTy::F32, |&at| self.out_elem(at));
-                self.shared.push(mb.add_shared("acc", KirType::Atomic(atomic_scalar(ty)), bins));
+                self.shared.push(mb.add_shared("acc", KirType::Atomic(atomic_scalar(ty)), bins * self.private_copies()));
             }
             Variant::Tiled => {
                 let Some(tile) = &key.tile else { return };
@@ -2616,6 +2621,23 @@ impl<'a> Build<'a> {
         }
     }
 
+    /// Private copies of the accumulators of an `f32` add scatter: one per warp (a power of two)
+    /// while they fit the budget, so the warps of a workgroup stop contending on the same words.
+    fn private_copies(&self) -> u32 {
+        let Tail::ScatterAdd { len, op, .. } = self.key.tail else { return 1 };
+        let ty = self.outputs.first().map_or(ElemTy::F32, |&at| self.out_elem(at));
+        if !(self.tuning.subgroup32 && ty == ElemTy::F32 && op == AtomicOp::Add) {
+            return 1;
+        }
+        let budget = PRIVATE_COPIES_BYTES.min(self.tuning.workgroup_storage);
+        let bins = (len as usize).next_multiple_of(self.wg as usize) as u32;
+        let mut copies = (self.wg / 32).max(1).next_power_of_two().min(self.wg / 32).max(1);
+        while copies > 1 && bins.saturating_mul(copies).saturating_mul(4) > budget {
+            copies /= 2;
+        }
+        copies
+    }
+
     /// An atomic scatter whose workgroups first accumulate into workgroup memory (the target is
     /// small next to the number of elements) and merge it into the buffer once.
     fn scatter_private(&self, fb: &mut FnBuilder<'_>) {
@@ -2625,6 +2647,7 @@ impl<'a> Build<'a> {
         let (stored, slot) = (key.outputs.first().copied().unwrap_or(0), key.outputs.get(1).copied().unwrap_or(0));
         let ty = self.out_elem(self.outputs.first().copied().unwrap_or(0));
         let bins = (len as usize).next_multiple_of(wg as usize) as u32;
+        let copies = self.private_copies();
         let seed = seed_bits(ty, op);
         let scalar = atomic_scalar(ty);
         let literal = move |fb: &FnBuilder<'_>, bits: u32| match scalar {
@@ -2638,7 +2661,8 @@ impl<'a> Build<'a> {
         let lx = fb.field(lid, 0, KirType::U32);
         let (wx, wy, nx, ny) = (fb.field(wid, 0, KirType::U32), fb.field(wid, 1, KirType::U32), fb.field(nwg, 0, KirType::U32), fb.field(nwg, 1, KirType::U32));
         let group = fb.let_val("group", wx + wy * nx);
-        fb.for_range("b", lx, lu(fb, bins), lu(fb, wg), |b, bin| {
+        let copy_base = if copies > 1 { fb.let_val("cb", ((lx >> lu(fb, 5)) & lu(fb, copies - 1)) * lu(fb, bins)) } else { lu(fb, 0) };
+        fb.for_range("b", lx, lu(fb, bins * copies), lu(fb, wg), |b, bin| {
             let seed = literal(b, seed);
             b.atomic_store(shared_target(acc, bin), seed);
         });
@@ -2663,7 +2687,7 @@ impl<'a> Build<'a> {
             }
             for (e, j, value) in elements {
                 let inside = b.and(b.lt(e, size), b.lt(j, lu(b, len)));
-                b.if_then(inside, |b| b.atomic_rmw(None, atomic_op(op), scalar, shared_target(acc, j), value));
+                b.if_then(inside, |b| b.atomic_rmw(None, atomic_op(op), scalar, shared_target(acc, copy_base + j), value));
             }
         });
         fb.barrier(BarrierScope::Workgroup);
@@ -2672,7 +2696,15 @@ impl<'a> Build<'a> {
             let a = b.atomic_load(shared_target(acc, bin), scalar);
             let a = b.let_val("a", a);
             let bits = if scalar == ScalarTy::U32 { a } else { b.bitcast(a, KirType::U32) };
-            let touched = b.ne(bits, lu(b, seed));
+            let mut touched = b.ne(bits, lu(b, seed));
+            let mut a = a;
+            for c in 1..copies {
+                let x = b.atomic_load(shared_target(acc, bin + lu(b, c * bins)), scalar);
+                let x = b.let_val("x", x);
+                let xb = b.bitcast(x, KirType::U32);
+                touched = b.or(touched, b.ne(xb, lu(b, seed)));
+                a = b.let_val("a", a + x);
+            }
             b.if_then(touched, |b| b.atomic_rmw(None, atomic_op(op), scalar, storage_target(target, bin), a));
         });
     }
