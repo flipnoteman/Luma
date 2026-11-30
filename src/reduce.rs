@@ -481,9 +481,19 @@ impl Structured {
         let storage = Arc::new(Storage::new(ctx, geom.lines as usize, self.layout()));
         let pin = storage.pin(0)?;
         let out = crate::scan::Bound { buffer: pin.buffer(), bytes: geom.lines as u64 * 4 };
-        crate::scan::reduce_axis_node(emit, self.operand(), geom, self.ops().as_slice()[0], out, axis_epilogue(&[self])?)?;
+        let epi = axis_epilogue(&[self])?;
+        let with_epilogue = epi.is_some();
+        if crate::scan::reduce_axis_node(emit, self.operand(), geom, self.ops().as_slice()[0], out, epi)? {
+            drop(pin);
+            return Ok(storage);
+        }
+        // The kernels that apply the epilogue are being built on the compile pool (W4): the reduction runs alone, as it did before the
+        // site absorbed anything, and the epilogue is a pass of its own over its values until they are built.
+        debug_assert!(with_epilogue, "only a pass with an epilogue waits for its kernel");
+        crate::scan::reduce_axis_node(emit, self.operand(), geom, self.ops().as_slice()[0], out, None)?;
         drop(pin);
-        Ok(storage)
+        let program = self.epi().expect("an epilogue was waiting");
+        crate::jit::structured::lazy::apply_axis_separately(emit.ctx(), program, Src::Buffer(storage), geom.lines as usize, self.location)
     }
 
     /// The first pass's workgroups, for the label of a Decision.

@@ -2725,6 +2725,7 @@ pub(crate) fn axis_reduce(
     outs: &[RawArg<'_>],
     reads: &[RawArg<'_>],
     words: &[u32],
+    deferred: Option<&mut bool>,
 ) -> Result<bool, Failure> {
     let ctx = emit.ctx();
     let Some(args) = node.operands() else { return Ok(false) };
@@ -2733,10 +2734,23 @@ pub(crate) fn axis_reduce(
     if !fusable(ctx, &fused, outs.len() + reads.len()) {
         return Ok(false);
     }
-    fused.mark_fused();
     let Fused { mut key, inputs, mut scalars, fused_nodes, instr_nodes, sub_roots } = fused;
+    // A pass that applies an epilogue has another route (the reduction alone, then the epilogue as a pass of its own): its kernel is
+    // built on the compile pool and the caller takes that route until it is built (`deferred` set, nothing launched).
+    let core = match deferred {
+        Some(flag) => match ctx.jit().kernel_ahead(ctx, &mut key, &mut scalars)? {
+            Some(core) => core,
+            None => {
+                *flag = true;
+                return Ok(true);
+            }
+        },
+        None => ctx.jit().kernel(ctx, &mut key, &mut scalars)?,
+    };
+    for node in &fused_nodes {
+        node.fused.store(true, Ordering::Relaxed);
+    }
     drop((fused_nodes, instr_nodes, sub_roots));
-    let core = ctx.jit().kernel(ctx, &mut key, &mut scalars)?;
     let pins = pin_inputs(&key, &inputs, None, 0, 0)?;
     let mut uniform = Vec::with_capacity(geometry.len() + scalars.len() + words.len());
     uniform.extend_from_slice(&geometry);

@@ -712,6 +712,27 @@ pub(crate) fn apply_separately(ctx: &Context, program: &EpiProgram, arrays: &[Ar
     out.storage().cloned()
 }
 
+/// The epilogue `program` of an axis reduction evaluated over the values `acc` of its `len` lines as one elementwise pass: its inputs
+/// are one value per line.
+pub(crate) fn apply_axis_separately(ctx: &Context, program: &EpiProgram, acc: Src, len: usize, location: &'static Location<'static>) -> Result<Arc<Storage>, Failure> {
+    let mut temps: SmallVec<[Arc<Node>; 8]> = SmallVec::new();
+    for instr in program.instrs.iter() {
+        let mut args = [Src::unused(), Src::unused(), Src::unused()];
+        for (slot, &arg) in args.iter_mut().zip(&instr.args) {
+            *slot = match arg {
+                Ref::Acc => acc.clone(),
+                Ref::Input(j) => program.inputs[j as usize].src.clone(),
+                Ref::Scalar(k) => Src::Scalar(program.scalars[k as usize]),
+                Ref::Tmp(t) => Src::Node(Arc::clone(&temps[t as usize])),
+                Ref::Unused | Ref::Sub(_) => Src::unused(),
+            };
+        }
+        temps.push(jit::create(ctx, len, instr.op, args, "epilogue", location)?);
+    }
+    let last = temps.pop().expect("an epilogue has an instruction");
+    last.force().as_ref().map(Arc::clone).map_err(|error| Failure::Inherited(Arc::clone(error)))
+}
+
 /// [`apply_separately`] without forcing: the last node of the elementwise chain of `program` over `acc`.
 pub(crate) fn separate_node(ctx: &Context, program: &EpiProgram, arrays: &[Array<f32>], acc: Src, shape: Shape, location: &'static Location<'static>) -> Result<Arc<Node>, Failure> {
     let mut temps: SmallVec<[Arc<Node>; 8]> = SmallVec::new();

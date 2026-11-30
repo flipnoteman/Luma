@@ -1058,14 +1058,14 @@ fn no_operator() -> Operator {
 
 /// Reduces the lines `geom` of the `f32` expression `node` with `op` into `out`: the passes of [`Array::reduce_axis`] of one op,
 /// the first computing the expression where it can.
-pub(crate) fn reduce_axis_node(emit: &mut Emit<'_>, node: &Arc<Node>, geom: crate::reduce::AxisGeom, op: ReduceOp, out: Bound<'_>, epi: Option<AxisEpilogue>) -> Outcome<()> {
+pub(crate) fn reduce_axis_node(emit: &mut Emit<'_>, node: &Arc<Node>, geom: crate::reduce::AxisGeom, op: ReduceOp, out: Bound<'_>, epi: Option<AxisEpilogue>) -> Outcome<bool> {
     let operator = no_operator();
     let mut run = Lines::new(emit.ctx(), &operator, "f32");
     run.emit = emit.clone();
     run.epi = epi;
     let result = run.reduce(Input::Pending(node), Cells { n: geom.n, stride: geom.stride, lines: geom.lines }, ReduceList::new(&[op]), false, &[out]);
     emit.absorb(&run.emit);
-    result
+    result.map(|()| !run.deferred)
 }
 
 /// Reduces the lines `geom` of the operands of `plan` in the passes of [`Array::reduce_axis`]: op `j` of `ops` reduces its own
@@ -1236,7 +1236,7 @@ impl<'a> Lines<'a> {
         let scan = AxisPass { pass, ops: ReduceList::new(&[ReduceOp::Sum]), partial: false, split: false, line_major: false, scan: true, epi: None };
         let writes = [RawArg::write(out.buffer, out.bytes)];
         let reads: Vec<RawArg<'_>> = pre.iter().map(|pre| if pass == Pass::ChunkLookback { RawArg::write(pre.buffer, pre.bytes) } else { RawArg::read(pre.buffer, pre.bytes) }).collect();
-        if jit::axis_reduce(&mut self.emit, node, scan, geometry, workgroups, size, &writes, &reads, &[])? {
+        if jit::axis_reduce(&mut self.emit, node, scan, geometry, workgroups, size, &writes, &reads, &[], None)? {
             return Ok(());
         }
         let storage = node.force().as_ref().map_err(|error| Failure::Inherited(Arc::clone(error)))?;
@@ -1282,7 +1282,15 @@ impl<'a> Lines<'a> {
                 return Ok(());
             }
             Input::Pending(node) => {
-                if jit::axis_reduce(&mut self.emit, node, pass, geometry, workgroups, size, &writes, &reads, words)? {
+                // With an epilogue the kernels of every pass are built first (see `jit::axis_reduce`): nothing is launched until all are.
+                let gated = pass.epi.is_some() || !self.later.is_empty();
+                if gated && !self.later_ready()? {
+                    self.deferred = true;
+                    return Ok(());
+                }
+                let mut deferred = false;
+                if jit::axis_reduce(&mut self.emit, node, pass, geometry, workgroups, size, &writes, &reads, words, gated.then_some(&mut deferred))? {
+                    self.deferred = deferred;
                     return Ok(());
                 }
                 let storage = node.force().as_ref().map_err(|error| Failure::Inherited(Arc::clone(error)))?;
@@ -1371,7 +1379,7 @@ impl<'a> Lines<'a> {
     /// as well as associative. The first pass reads the expression behind a pending input
     /// directly; the passes over partial results read buffers.
     fn reduce(&mut self, input: Input<'_>, cells: Cells, ops: ReduceList, partial: bool, outs: &[Bound<'_>]) -> Outcome<()> {
-        if matches!(input, Input::Plan(_)) {
+        if matches!(input, Input::Plan(_)) || (matches!(input, Input::Pending(_)) && !partial && self.epi.is_some()) {
             self.later = self.later_passes(cells, ops, outs.len());
         }
         let (pass, geometry, nb) = self.first_pass(cells, ops);
