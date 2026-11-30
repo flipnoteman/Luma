@@ -4300,8 +4300,8 @@ impl JitState {
         self.kernel_gated(ctx, key, scalars, true)
     }
 
-    /// Whether the kernel of the (not yet parameterized) `key` is built: starts its build on the pool on the first ask.
-    fn ahead_ready(&self, ctx: &Context, hash: u64, key: &program::FusedKey, scalars: &[u32]) -> bool {
+    /// Whether the job of `hash` is done: starts it with `spawn` on the first ask.
+    fn ahead_done(&self, hash: u64, spawn: impl FnOnce() -> luma_core::PoolJob) -> bool {
         let mut ahead = lock(&self.ahead);
         match ahead.get(&hash) {
             Some(Ahead::Built) => return true,
@@ -4317,17 +4317,48 @@ impl JitState {
         if ahead.len() >= 4096 {
             ahead.clear();
         }
-        let (ctx, mut key, mut scalars) = (ctx.clone(), key.clone(), scalars.to_vec());
-        let job = luma_core::PoolJob::spawn(move || {
-            // Done means usable: the backend's own compile may still run behind the core.
-            if let Ok(core) = ctx.jit().kernel(&ctx, &mut key, &mut scalars) {
-                let _ = core.raw.resolve_any();
-            }
-        });
+        let job = spawn();
         // A pool that is off runs the job here: the kernel is built already.
         let done = job.is_done();
         ahead.insert(hash, if done { Ahead::Built } else { Ahead::Building(job) });
         done
+    }
+
+    /// Whether the kernel of the (not yet parameterized) `key` is built: starts its build on the pool on the first ask.
+    fn ahead_ready(&self, ctx: &Context, hash: u64, key: &program::FusedKey, scalars: &[u32]) -> bool {
+        self.ahead_done(hash, || {
+            let (ctx, mut key, mut scalars) = (ctx.clone(), key.clone(), scalars.to_vec());
+            luma_core::PoolJob::spawn(move || {
+                // Done means usable: the backend's own compile may still run behind the core.
+                if let Ok(core) = ctx.jit().kernel(&ctx, &mut key, &mut scalars) {
+                    let _ = core.raw.resolve_any();
+                }
+            })
+        })
+    }
+
+    /// [`JitState::stencil_kernel`] for a call that has another route while the kernel is not built (W4): a kernel that is not built
+    /// is built on the compile pool and `None` is returned, until a call finds it built.
+    pub(crate) fn stencil_ahead(&self, ctx: &Context, source: String, label: &str) -> Result<Option<Arc<KernelCore>>> {
+        let ready = |this: &Self, source: &String| this.stencils.try_get(source).filter(|core| core.raw.is_ready());
+        if let Some(core) = ready(self, &source) {
+            return Ok(Some(core));
+        }
+        let hash = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = FxHasher::default();
+            source.hash(&mut hasher);
+            hasher.finish()
+        };
+        let done = self.ahead_done(hash, || {
+            let (ctx, source, label) = (ctx.clone(), source.clone(), label.to_string());
+            luma_core::PoolJob::spawn(move || {
+                if let Ok(core) = ctx.jit().stencil_kernel(&ctx, source, &label) {
+                    let _ = core.raw.resolve_any();
+                }
+            })
+        });
+        Ok(done.then(|| ready(self, &source)).flatten())
     }
 
     #[inline]
