@@ -377,9 +377,12 @@ fn mark_counted_increments(body: &[Stmt], continuing: &[Stmt], break_if: Option<
         }
     }
     // A loop with a data-dependent branch of its own (an argmax update, a bounds guard of a stencil) gains nothing from the unroll
-    // and loses a few percent to its prologue and remainder, so only branch-free bodies are marked.
+    // and loses a few percent to its prologue and remainder, so only branch-free bodies are marked, and only those that stage into workgroup memory (the loops a reduction or a solve
+    // feeds its workgroup from: the others did not gain, and each marked kernel is built twice, see `CudaShared::build_best`).
     let mut branches = false;
+    let mut stages = false;
     walk_stmts(body, &mut |s| {
+        stages |= matches!(s, Stmt::SharedStore { .. });
         if let Stmt::If { then_body, else_body, .. } = s
             && !matches!(then_body.as_slice(), [Stmt::Break])
             && !matches!(else_body.as_slice(), [Stmt::Break])
@@ -419,7 +422,7 @@ fn mark_counted_increments(body: &[Stmt], continuing: &[Stmt], break_if: Option<
                 (Expr::Local(x), Expr::LitU32(c)) | (Expr::LitU32(c), Expr::Local(x)) if root(*x) == *l => Some(*c),
                 _ => None,
             };
-            if step.is_some_and(|c| (2..=1 << 16).contains(&c) && !branches) {
+            if step.is_some_and(|c| (2..=1 << 16).contains(&c) && !branches && stages) {
                 out.insert(val as *const Expr as usize);
             }
         }
