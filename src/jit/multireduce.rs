@@ -268,6 +268,12 @@ impl JitState {
         self.axis_plain.load(Ordering::Relaxed)
     }
 
+    /// An axis reduction is made at `place`: the loop that `eval_all` ends is told apart by the reductions it makes.
+    pub(crate) fn note_axis_site(&self, place: &'static std::panic::Location<'static>, geom: crate::reduce::AxisGeom) {
+        let site = (std::ptr::from_ref(place) as usize as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ u64::from(geom.n).rotate_left(32) ^ u64::from(geom.lines);
+        self.axis_sites.fetch_add(site, Ordering::Relaxed);
+    }
+
     /// A merged axis kernel ran.
     pub(crate) fn axis_merged_ran(&self) {
         self.axis_merged.fetch_add(1, Ordering::Relaxed);
@@ -282,7 +288,7 @@ impl JitState {
             let mut hasher = crate::gpu::hash::FxHasher::default();
             (place.file(), place.line(), place.column()).hash(&mut hasher);
             hasher.finish()
-        };
+        } ^ self.axis_sites.swap(0, Ordering::Relaxed);
         let now = std::time::Instant::now();
         let ran = self.axis_merged.load(Ordering::Relaxed);
         let mut loops = lock(&self.loop_tunes);

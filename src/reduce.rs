@@ -793,6 +793,9 @@ impl<T: ScalarType> Array<T> {
     /// each of them is the value a reduction of its own gives (the same bits).
     pub(crate) fn defer_axis(&self, ops: &[ReduceOp], geom: AxisGeom, shape: Shape, name: &'static str, location: &'static Location<'static>) -> Option<Vec<Array<T>>> {
         let ctx = self.context();
+        if ctx.tuning().reduce_multi_after > 0 {
+            ctx.jit().note_axis_site(location, geom);
+        }
         // A product the rules of tier 2 may rewrite is left pending whatever its size (the cell and weight floors judge the cost of a
         // pending reduction, not of one that spares a product).
         let rules_want = self.is_unforced_product(ctx);
