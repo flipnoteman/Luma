@@ -10,7 +10,7 @@ fn product(h: &mut Harness, name: &str, m: usize, k: usize, n: usize, strict: bo
     let a = A::from_slice_on(&ctx, &values(m * k, 3, -1.0, 1.0), [m, k]).unwrap();
     let b = A::from_slice_on(&ctx, &values(k * n, 4, -1.0, 1.0), [k, n]).unwrap();
     let mode = if strict { "f32" } else { "tf32" };
-    h.case(name, &format!("{m}x{k}x{n} {mode}"), Work::Flops(2.0 * m as f64 * k as f64 * n as f64), &mut || {
+    h.case(&format!("explore/{name}"), &format!("{m}x{k}x{n} {mode}"), Work::Flops(2.0 * m as f64 * k as f64 * n as f64), &mut || {
         let c = if strict { a.matmul_f32(&b) } else { a.matmul(&b) };
         c.eval().unwrap();
         ctx.sync().unwrap();
@@ -31,15 +31,15 @@ pub fn run(h: &mut Harness) {
         let ctx = h.ctx.clone();
         let n = size(h, 1 << 14, 1 << 16, 1 << 20);
         let keys = A::from_slice_on(&ctx, &values(n, 9, 0.0, 1000.0), n).unwrap();
-        h.case("sort", &format!("n={n}"), per_sec(n, "elem/s"), &mut || {
+        h.case("explore/sort", &format!("n={n}"), per_sec(n, "elem/s"), &mut || {
             keys.sort().eval().unwrap();
             ctx.sync().unwrap();
         });
-        h.case("argsort", &format!("n={n}"), per_sec(n, "elem/s"), &mut || {
+        h.case("explore/argsort", &format!("n={n}"), per_sec(n, "elem/s"), &mut || {
             keys.argsort().eval().unwrap();
             ctx.sync().unwrap();
         });
-        h.case("cumsum", &format!("n={n}"), per_sec(n, "elem/s"), &mut || {
+        h.case("explore/cumsum", &format!("n={n}"), per_sec(n, "elem/s"), &mut || {
             keys.cumsum(0).eval().unwrap();
             ctx.sync().unwrap();
         });
