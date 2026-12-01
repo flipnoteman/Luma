@@ -275,7 +275,10 @@ impl AxisRead {
     /// `before.floor` and the end of its iteration produced (what the loop's last evaluation wrote, not what another program set up
     /// after it).
     fn continues(&self, before: &AxisRead) -> bool {
-        self.leaves.iter().any(|&(id, producer)| before.leaves.iter().any(|&(seen, _)| seen == id) || (producer != u64::MAX && producer >= before.floor && producer < before.end))
+        // The same number of buffers, each of them one that was read or made: a program that reads the table the loop read and another
+        // array besides (a weighted mean after a mean and a variance of the table) is not the loop.
+        self.leaves.len() == before.leaves.len()
+            && self.leaves.iter().all(|&(id, producer)| before.leaves.iter().any(|&(seen, _)| seen == id) || (producer != u64::MAX && producer >= before.floor && producer < before.end))
     }
 }
 
