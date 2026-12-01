@@ -864,6 +864,10 @@ impl Structured {
     /// [`REDUCTION_CHAIN_ELEMS`]) that is not forced yet. The decision is made where the reader exists, at the first call of the site; the
     /// product then runs plain and the reduction's kernel evaluates the chain (the route of 0.5.2: `FusedAxisReduce(Max: Mul)`).
     pub(crate) fn reduction_chain(self: &Arc<Self>, ctx: &Context) -> Option<Arc<Node>> {
+        // CUDA's absorbed epilogue is cheaper than this expression there (`attention/block` T256 +7 % with the chain, RTX 3080 Laptop).
+        if ctx.backend() == luma_core::BackendKind::Cuda {
+            return None;
+        }
         let RunState::Contraction(run) = &self.comp().run else { return None };
         let absorbed = run.epilogue.as_ref()?;
         if self.comp().meta.len > REDUCTION_CHAIN_ELEMS || absorbed.program.instrs.len() > REDUCTION_CHAIN_STEPS {
