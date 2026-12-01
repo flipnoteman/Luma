@@ -370,6 +370,26 @@ impl JitState {
         self.axis_plain_sites.load(Ordering::Relaxed) != 0 && lock(&self.axis_plain).get(&prefix).is_some_and(|last| last.elapsed() < TUNE_PAUSE)
     }
 
+    /// Whether the group `key` of axis reductions is asked about for the first time.
+    pub(crate) fn axis_first_prefetch(&self, key: u64) -> bool {
+        lock(&self.axis_prefetched).insert(key)
+    }
+
+    /// Whether the kind of group `key` is marked for the first time in this process.
+    pub(crate) fn axis_first_marked(&self, key: u64) -> bool {
+        lock(&self.axis_prefetched).insert(!key)
+    }
+
+    /// Queues the marker of the kind of group `key` to be written (see `Array::note_merged_group`).
+    pub(crate) fn axis_queue_mark(&self, key: u64) {
+        lock(&self.axis_marks).push(key);
+    }
+
+    /// The markers queued since the last call.
+    pub(crate) fn axis_take_marks(&self) -> Vec<u64> {
+        std::mem::take(&mut *lock(&self.axis_marks))
+    }
+
     /// A merged axis kernel ran.
     pub(crate) fn axis_merged_ran(&self) {
         self.axis_merged.fetch_add(1, Ordering::Relaxed);

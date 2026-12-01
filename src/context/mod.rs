@@ -205,6 +205,10 @@ impl Drop for Context {
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        // The kinds of merged axis groups this process ran (see `Array::note_merged_group`).
+        for key in self.jit.axis_take_marks() {
+            self.backend.disk_cache().store_blob(&format!("axm-{key:016x}"), crate::reduce::AXIS_GROUP_MAGIC, &[1]);
+        }
         // The last handle is gone: write what the process learned (`TuneCache::ReadWrite`). Not in `Context::drop`, which runs for every handle.
         if self.jit.explorer.mode() == TuneCache::ReadWrite {
             let env = crate::jit::structured::explore::Env { disk: self.backend.disk_cache(), caps: self.caps.bits(), numerics: self.numerics, telemetry: &self.jit.telemetry, min: self.tuning.telemetry_min };
