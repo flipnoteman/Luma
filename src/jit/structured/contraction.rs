@@ -1259,19 +1259,12 @@ fn lower_tiled(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> R
 }
 
 /// The plan of a product that has the 64x64 tile (bit for bit the 128x128 one's results): `plan` once its kernel is built, else that of
-/// the 128x128 tile, so that the product never waits for the compile. The first two products of a kernel variant ask nothing of the
-/// 64x64 kernel (a first call after a check costs what it did before the tile); the third starts it building on the compile pool, and
-/// the product after it is built takes it.
+/// the 128x128 tile, so that the product never waits for the compile. The first ask of a kernel variant starts it building on the
+/// compile pool; a product after it is built takes it (a first call after a check then already runs the faster kernel).
 #[inline(never)]
 fn small_or_big(ctx: &Context, sides: &[MatmulSide; 2], plan: Plan, geom: Geometry, tri: u32) -> Result<Plan, Failure> {
-    let variant = {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (plan.aligned, plan.split, tri).hash(&mut hasher);
-        hasher.finish()
-    };
     let kernel = jit::MatmulKernel { tile: plan.tile, aligned: plan.aligned, split: plan.split, tri: tri != 0, form: 0 };
-    if ctx.asked_before(variant) && jit::matmul_built(ctx, sides, kernel, [geom.m, geom.n, geom.k])? {
+    if jit::matmul_built(ctx, sides, kernel, [geom.m, geom.n, geom.k])? {
         return Ok(plan);
     }
     let Geometry { m, n, k } = geom;
