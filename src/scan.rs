@@ -1291,7 +1291,7 @@ impl<'a> Lines<'a> {
             Input::Plan(plan) => {
                 // Every kernel of the reduction is built first (on the compile pool, W4): a first call that built them here was
                 // 1.4 to 2.9 ms where 0.5.2 ran the reductions one by one in 0.27 ms. Nothing is launched until all are.
-                let Some(prepared) = plan.prepare(self.ctx, pass, |merged| self.alone_cold(plan, Cells { n: geometry[0], stride: geometry[1], lines: geometry[2] }, ops.as_slice()) > merged)? else {
+                let Some(prepared) = plan.prepare(self.ctx, pass)? else {
                     self.deferred = true;
                     crate::jit::plancache::note_building();
                     return Ok(());
@@ -1463,21 +1463,6 @@ impl<'a> Lines<'a> {
             return Ok(());
         }
         self.reduce(Input::Buffer(totals), Self::next_cells(pass, nb, stride, lines), ops.rest(), true, outs)
-    }
-
-    /// The instructions of the first-pass programs, together, of the members of the group of `plan` that would run alone over `cells` with a
-    /// kernel that is not built.
-    fn alone_cold(&self, plan: &jit::AxisPlan, cells: Cells, ops: &[ReduceOp]) -> usize {
-        plan.operands()
-            .iter()
-            .zip(ops)
-            .map(|(node, &op)| {
-                let ops = ReduceList::new(&[op]);
-                let (pass, geometry, _) = self.first_pass(cells, ops);
-                let alone = AxisPass { pass, ops, partial: false, split: false, line_major: line_major(pass, geometry[3]), scan: false, epi: None };
-                jit::axis_alone_cold(self.ctx, node, alone)
-            })
-            .sum()
     }
 
     /// The first pass over `cells`: its kernel, its geometry and the number of partial results per line it leaves (1: it finishes).

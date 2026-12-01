@@ -222,7 +222,7 @@ use looped::LoopPlan;
 pub(crate) use program::{AtomicOp, Instr, Ref};
 
 pub(crate) use codegen::{epilogue_bindings, epilogue_fields, epilogue_function};
-pub(crate) use launch::{axis_alone_cold, axis_plan, axis_reduce, axis_reduce_planned, AxisPlan, check_finite, evaluate, evaluate_for_reuse, is_recomputed, evaluate_group, evaluate_into, force_group, matmul, matmul_built, matmul_epilogue, matmul_with, radix_pass, reduce_blocks_source, reduce_first_pass, reduce_many, run_loop, solve, stored_along_k, ManyMode, MatmulKernel, MatmulSide, Member, PartSide};
+pub(crate) use launch::{axis_plan, axis_reduce, axis_reduce_planned, AxisPlan, check_finite, evaluate, evaluate_for_reuse, is_recomputed, evaluate_group, evaluate_into, force_group, matmul, matmul_built, matmul_epilogue, matmul_with, radix_pass, reduce_blocks_source, reduce_first_pass, reduce_many, run_loop, solve, stored_along_k, ManyMode, MatmulKernel, MatmulSide, Member, PartSide};
 pub(crate) use multireduce::unresolved_leaves;
 pub(crate) use operator::{operator_source, Operator};
 pub(crate) use readers::Readers;
@@ -4329,11 +4329,6 @@ impl JitState {
     /// thread was 1.4 to 2.9 ms on a first call that 0.5.2 made in 0.27 ms).
     pub(crate) fn kernel_ahead(&self, ctx: &Context, key: &mut program::FusedKey, scalars: &mut Vec<u32>) -> Result<Option<Arc<KernelCore>>> {
         self.kernel_gated(ctx, key, scalars, Some(Duration::ZERO))
-    }
-
-    /// Whether a kernel for `key` is built and ready (asked of the cache of kernels, which builds nothing).
-    pub(crate) fn kernel_built(&self, key: &program::FusedKey) -> bool {
-        lock(&self.fast_kernels).get(&fast_key_hash(key)).is_some_and(|list| list.iter().any(|entry| entry.matches(key) && entry.core.raw.is_ready()))
     }
 
     /// [`JitState::kernel_ahead`] for a kernel that no call needs soon: the build starts `delay` after the first ask, so that it does not
