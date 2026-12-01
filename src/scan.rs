@@ -1293,10 +1293,12 @@ impl<'a> Lines<'a> {
                 // 1.4 to 2.9 ms where 0.5.2 ran the reductions one by one in 0.27 ms. Nothing is launched until all are.
                 let Some(prepared) = plan.prepare(self.ctx, pass)? else {
                     self.deferred = true;
+                    crate::jit::plancache::note_building();
                     return Ok(());
                 };
                 if !self.later_ready()? {
                     self.deferred = true;
+                    crate::jit::plancache::note_building();
                     return Ok(());
                 }
                 jit::axis_reduce_planned(&mut self.emit, prepared, geometry, workgroups, size, &writes, &reads, words)?;
@@ -1307,6 +1309,7 @@ impl<'a> Lines<'a> {
                 let gated = pass.epi.is_some() || !self.later.is_empty();
                 if gated && !self.later_ready()? {
                     self.deferred = true;
+                    crate::jit::plancache::note_building();
                     return Ok(());
                 }
                 let mut deferred = false;

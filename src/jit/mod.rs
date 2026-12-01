@@ -174,7 +174,7 @@ pub(crate) mod structured;
 mod pack;
 mod params;
 pub(crate) mod placement;
-mod plancache;
+pub(crate) mod plancache;
 
 /// Whether an array of `len` elements has indices that need the exact division (see `params::DivRemSpec`).
 pub(crate) fn is_wide(len: usize) -> bool {
@@ -4448,6 +4448,7 @@ impl JitState {
         if let Some(hit) = lock(&self.fast_kernels).get(&fast_hash).and_then(|list| list.iter().find(|entry| entry.matches(key))) {
             // The entry is made as soon as the build starts: a call that has another route does not launch a kernel it would wait for.
             if ahead.is_some() && !hit.core.raw.is_ready() {
+                plancache::note_building();
                 return Ok(None);
             }
             scalars.extend_from_slice(&hit.extra_words);
@@ -4463,6 +4464,7 @@ impl JitState {
         if let Some(delay) = ahead
             && !self.ahead_ready(ctx, fast_hash, key, scalars, delay)
         {
+            plancache::note_building();
             return Ok(None);
         }
         let orig_instrs = Arc::clone(&key.instrs);

@@ -56,7 +56,7 @@ const fn entry(
     fits: fn(&Subject<'_>, &Context, &Residencies) -> Option<Params>,
     lower: fn(&Subject<'_>, &Params, &mut Emit<'_>) -> Result<Lowered, Failure>,
 ) -> Strategy {
-    Strategy { id, name, needs, numerics: NumClass::Exact, bits: BitClass(bits), baseline: true, group, prologue: true, epilogue: false, partners: false, replayable: matches!(id.1, 3..=6), reads, fits, cost: None, split: split_reduce, warm: no_warm, lower: Some(lower) }
+    Strategy { id, name, needs, numerics: NumClass::Exact, bits: BitClass(bits), baseline: true, group, prologue: true, epilogue: false, partners: false, replayable: matches!(id.1, 2..=6), reads, fits, cost: None, split: split_reduce, warm: no_warm, lower: Some(lower) }
 }
 
 fn split_reduce(_: &Subject<'_>, _: &Params) -> SplitClass {
@@ -138,7 +138,12 @@ fn fits_axis_merged(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Op
 fn lower_axis_merged(subject: &Subject<'_>, _: &Params, emit: &mut Emit<'_>) -> Result<Lowered, Failure> {
     let Some(reduced) = reduced(subject) else { return Ok(Lowered::Declined) };
     let Some(geom) = geom(reduced) else { return Ok(Lowered::Declined) };
-    let partners = reduced.take_partners(emit.ctx());
+    // A replayed step runs the group it was recorded with, after checking each member; no other group.
+    let partners = match crate::jit::plancache::replayed_group(reduced) {
+        crate::jit::plancache::Group::Search => reduced.take_partners(emit.ctx()),
+        crate::jit::plancache::Group::Members(members) => members,
+        crate::jit::plancache::Group::Mismatch => return Ok(Lowered::Declined),
+    };
     match reduced.record_axis_merged(emit, geom, &partners)? {
         Some(storage) => done(storage),
         None => Ok(Lowered::Declined),
