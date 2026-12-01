@@ -265,21 +265,22 @@ fn median(samples: &[f64]) -> f64 {
 
 impl JitState {
     /// An axis reduction is made at `place`: returns whether it is reduced when the call is made instead of left pending to be merged
-    /// (the loop it is in is measuring or settled on plain reductions, see [`JitState::loop_tune`]). The loop `eval_all` ends is told
-    /// apart by the reductions it makes.
+    /// (the loop it is in is measuring or settled on plain reductions, see [`JitState::loop_tune`]). A loop is told apart by the
+    /// sequence of reductions it makes (the sites alone are shared by every program that calls the same library function), and a
+    /// reduction is plain if the sequence so far is one a plain loop made, while that loop is still calling `eval_all`.
     pub(crate) fn note_axis_site(&self, place: &'static std::panic::Location<'static>, geom: crate::reduce::AxisGeom) -> bool {
         let site = (std::ptr::from_ref(place) as usize as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ u64::from(geom.n).rotate_left(32) ^ u64::from(geom.lines);
-        {
+        let prefix = {
             // A program that never calls `eval_all` makes reductions no loop ends: the list is a window, not a log.
             let mut made = lock(&self.axis_iteration);
             if made.len() >= 64 {
                 made.clear();
             }
-            made.push(site);
-        }
-        // Only while the loop that settled on it is still calling `eval_all`: another program's call of the same library line later is not
-        // in that loop.
-        self.axis_plain_sites.load(Ordering::Relaxed) != 0 && lock(&self.axis_plain).get(&site).is_some_and(|last| last.elapsed() < TUNE_PAUSE)
+            let prefix = made.last().map_or(0, |&(_, before)| before).rotate_left(5) ^ site;
+            made.push((site, prefix));
+            prefix
+        };
+        self.axis_plain_sites.load(Ordering::Relaxed) != 0 && lock(&self.axis_plain).get(&prefix).is_some_and(|last| last.elapsed() < TUNE_PAUSE)
     }
 
     /// A merged axis kernel ran.
@@ -297,10 +298,8 @@ impl JitState {
             (place.file(), place.line(), place.column()).hash(&mut hasher);
             hasher.finish()
         };
-        let mut sites = std::mem::take(&mut *lock(&self.axis_iteration));
-        sites.sort_unstable();
-        sites.dedup();
-        let site = sites.iter().fold(site, |key, &made| key.rotate_left(5) ^ made);
+        let sites = std::mem::take(&mut *lock(&self.axis_iteration));
+        let site = sites.last().map_or(site, |&(_, prefix)| site.rotate_left(7) ^ prefix);
         let now = std::time::Instant::now();
         let ran = self.axis_merged.load(Ordering::Relaxed);
         let mut loops = lock(&self.loop_tunes);
@@ -355,7 +354,7 @@ impl JitState {
         };
         if !sites.is_empty() {
             let mut plains = lock(&self.axis_plain);
-            for made in sites {
+            for (_, made) in sites {
                 if plain {
                     plains.insert(made, now);
                 } else {
