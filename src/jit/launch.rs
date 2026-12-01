@@ -2893,7 +2893,7 @@ impl AxisPlan {
     /// The kernel that runs the first pass `pass` over the planned program, if it is built: `None` if not (nothing is taken from the
     /// plan then). It is built on the compile pool (see [`crate::jit::JitState::kernel_ahead`]) and the caller takes another route
     /// until a call finds it built.
-    pub(crate) fn prepare(&self, ctx: &crate::context::Context, pass: crate::scan::AxisPass, wait: impl FnOnce() -> bool) -> Result<Option<PreparedAxis>, Failure> {
+    pub(crate) fn prepare(&self, ctx: &crate::context::Context, pass: crate::scan::AxisPass, wait: impl FnOnce(usize) -> bool) -> Result<Option<PreparedAxis>, Failure> {
         let Some(fused) = self.fused.borrow_mut().take() else {
             return Err(Failure::New(LumaError::Gpu("an axis reduction was planned once and launched twice".into())));
         };
@@ -2902,9 +2902,9 @@ impl AxisPlan {
         key.tail = Tail::AxisReduce(pass);
         let core = match ctx.jit().kernel_ahead(ctx, &mut key, &mut scalars)? {
             Some(core) => core,
-            // The route it is left to is no better: the members' own kernels are not built either, so that route builds as many kernels as
-            // this one (and this one is being built already): the call waits for it.
-            None if wait() => ctx.jit().kernel(ctx, &mut key, &mut scalars)?,
+            // The route it is left to is no better where the members' own kernels are not built either and are, together, programs of more
+            // instructions than this one (what a kernel takes to build follows the size of its program): the call waits for this one.
+            None if wait(key.instrs.len()) => ctx.jit().kernel(ctx, &mut key, &mut scalars)?,
             None => return Ok(None),
         };
         for node in &fused_nodes {
@@ -2916,12 +2916,13 @@ impl AxisPlan {
     }
 }
 
-/// Whether the kernel of the first pass `pass` over the expression behind `node`, as the reduction alone would run it, is not built (the
-/// route a group takes while its own kernel is being built, see [`AxisPlan::prepare`]). A pass that cannot be fused is not asked about.
-pub(crate) fn axis_alone_cold(ctx: &crate::context::Context, node: &Arc<Node>, pass: crate::scan::AxisPass) -> bool {
-    let Some(args) = node.operands() else { return false };
-    let Ok((fused, _)) = flatten_bounded(node, args, Tail::AxisReduce(pass)) else { return false };
-    fusable(ctx, &fused, 1) && !ctx.jit().kernel_built(&fused.key)
+/// The instructions of the program of the first pass `pass` over the expression behind `node`, as the reduction alone would run it, if its
+/// kernel is not built (the route a group takes while its own kernel is being built, see [`AxisPlan::prepare`]); 0 if it is, or the pass
+/// cannot be fused.
+pub(crate) fn axis_alone_cold(ctx: &crate::context::Context, node: &Arc<Node>, pass: crate::scan::AxisPass) -> usize {
+    let Some(args) = node.operands() else { return 0 };
+    let Ok((fused, _)) = flatten_bounded(node, args, Tail::AxisReduce(pass)) else { return 0 };
+    if fusable(ctx, &fused, 1) && !ctx.jit().kernel_built(&fused.key) { fused.key.instrs.len() } else { 0 }
 }
 
 /// Runs the reducing pass `pass` (its ops reduce the roots of the plan, see [`ReduceList::merged`]) over the cells of the
