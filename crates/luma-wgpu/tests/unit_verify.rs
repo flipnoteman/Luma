@@ -1,5 +1,6 @@
 //! The cooperative-matrix `f16` unit (W3-R7) against the reference verification harness: every tile, orientation, lane and output
 //! passes (a layout the hardware reads wrongly is what xla#51016 hid), and a broken run fails.
+#![recursion_limit = "256"]
 
 use luma_core::hal::verify::UnitVerifier;
 use luma_core::{Backend, DeviceKind, GemmLanes, GemmOut, GemmSpec, GemmUnit};
