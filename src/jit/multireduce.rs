@@ -301,6 +301,8 @@ pub(crate) struct LoopTune {
     round: u8,
     state: Tuned,
     iterations: u32,
+    /// What the first reduction of the last iteration read.
+    read: Option<AxisRead>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -312,7 +314,7 @@ enum Tuned {
 
 impl LoopTune {
     fn new() -> Self {
-        LoopTune { last: None, plain: false, merged_before: 0, merged: Vec::new(), alone: Vec::new(), want_plain: false, wins: 0, round: 0, state: Tuned::Exploring, iterations: 0 }
+        LoopTune { last: None, plain: false, merged_before: 0, merged: Vec::new(), alone: Vec::new(), want_plain: false, wins: 0, round: 0, state: Tuned::Exploring, iterations: 0, read: None }
     }
 }
 
@@ -338,22 +340,14 @@ impl JitState {
             // A sequence starts from the loop that ran last: the first call of another program, which shares library sites with it, is not
             // in the loop that settled.
             let prefix = made.last().map_or_else(|| self.axis_loop.load(Ordering::Relaxed), |&(_, before)| before).rotate_left(5) ^ site;
+            // What the first reduction of an iteration reads tells the loop that ends it from another program's (see [`JitState::loop_tune`]).
+            if made.is_empty() {
+                *lock(&self.axis_first_read) = Some(AxisRead::of(operand));
+            }
             made.push((site, prefix));
             prefix
         };
-        // What the reduction reads is told to the next call of the sequence: a loop reads what it read before, or what it made since.
-        let read = AxisRead::of(operand);
-        let continues = {
-            let mut reads = lock(&self.axis_reads);
-            if reads.len() >= 256 {
-                reads.clear();
-            }
-            let continues = reads.get(&prefix).is_some_and(|before| read.continues(before));
-            reads.insert(prefix, read);
-            continues
-        };
-        // Another program that shares the sites of the loop (the same library calls) reads other data: it is not the loop that settled.
-        continues && self.axis_plain_sites.load(Ordering::Relaxed) != 0 && lock(&self.axis_plain).get(&prefix).is_some_and(|last| last.elapsed() < TUNE_PAUSE)
+        self.axis_plain_sites.load(Ordering::Relaxed) != 0 && lock(&self.axis_plain).get(&prefix).is_some_and(|last| last.elapsed() < TUNE_PAUSE)
     }
 
     /// A merged axis kernel ran.
@@ -372,6 +366,7 @@ impl JitState {
             hasher.finish()
         };
         let sites = std::mem::take(&mut *lock(&self.axis_iteration));
+        let read = lock(&self.axis_first_read).take();
         let site = sites.iter().fold(site, |key, &(made, _)| key.rotate_left(5) ^ made);
         let now = std::time::Instant::now();
         let ran = self.axis_merged.load(Ordering::Relaxed);
@@ -380,6 +375,14 @@ impl JitState {
             loops.clear();
         }
         let tune = loops.entry(site).or_insert_with(LoopTune::new);
+        // A loop is told apart by where it calls `eval_all` and the sites of its reductions, which another program shares when it calls the
+        // same library functions from the same place: what was measured of a loop is not a measure of a program that reads other data.
+        if let Some(read) = read {
+            if tune.read.as_ref().is_some_and(|before| !read.continues(before)) {
+                *tune = LoopTune::new();
+            }
+            tune.read = Some(read);
+        }
         tune.iterations = tune.iterations.saturating_add(1);
         if let Some(last) = tune.last.replace(now) {
             let gap = now - last;
