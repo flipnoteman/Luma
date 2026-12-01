@@ -2652,7 +2652,7 @@ pub(crate) fn matmul_built(ctx: &crate::context::Context, sides: &[MatmulSide; 2
     match flatten_operands(ctx, kernel, transposed, &mut slots, &mut ready)? {
         Some(fused) => {
             let Fused { mut key, mut scalars, .. } = fused;
-            Ok(ctx.jit().kernel_ahead(ctx, &mut key, &mut scalars)?.is_some())
+            Ok(ctx.jit().kernel_ahead_after(ctx, &mut key, &mut scalars, crate::jit::SMALL_TILE_BUILD_DELAY)?.is_some())
         }
         None => Ok(ctx.jit().matmul_ahead(ctx, kernel.tile, kernel.aligned, kernel.split, kernel.tri, kernel.form)?.is_some()),
     }
