@@ -965,6 +965,8 @@ pub(crate) struct Lines<'a> {
     epi: Option<AxisEpilogue>,
     /// The passes after the first one of a planned reduction (see [`Lines::later_passes`]), whose kernels it waits for.
     later: Vec<AxisPass>,
+    /// Only the kernels of a planned reduction are asked for (built on the compile pool), nothing is launched ([`prefetch_axis_planned`]).
+    build_only: bool,
     /// A planned reduction was not launched: a kernel of its passes is not built yet (see [`jit::AxisPlan::prepare`]).
     deferred: bool,
 }
@@ -1104,6 +1106,17 @@ pub(crate) fn reduce_axis_planned(emit: &mut Emit<'_>, plan: &jit::AxisPlan, geo
     result.map(|()| !run.deferred)
 }
 
+/// Asks for the kernels of the merged reduction [`reduce_axis_planned`] would run (the compile pool builds those that are not built)
+/// and launches nothing: the first call of a group that is later recorded merged finds them built.
+pub(crate) fn prefetch_axis_planned(emit: &mut Emit<'_>, plan: &jit::AxisPlan, geom: crate::reduce::AxisGeom, ops: &[ReduceOp], outs: &[Bound<'_>]) -> Outcome<()> {
+    let operator = no_operator();
+    let mut run = Lines::new(emit.ctx(), &operator, "f32");
+    run.emit = emit.clone();
+    run.build_only = true;
+    let list = ReduceList::merged(ops, plan.roots(), &vec![crate::jit::structured::epilogue::EpiId::default(); ops.len()]);
+    run.reduce(Input::Plan(plan), Cells { n: geom.n, stride: geom.stride, lines: geom.lines }, list, false, outs)
+}
+
 /// Chunks a workgroup of [`Pass::ChunkLookback`] reads the status of at a time, one per
 /// invocation. Tests narrow it: on a GPU hundreds of chunks are in flight and most look-backs walk
 /// several windows, which a CPU running a few workgroups at a time hardly ever does.
@@ -1128,7 +1141,7 @@ pub(crate) fn add_operator(ctx: &Context) -> Outcome<&'static Operator> {
 
 impl<'a> Lines<'a> {
     fn new(ctx: &'a Context, op: &'a Operator, ty: &'static str) -> Self {
-        Lines { ctx, op, scratch: Scratch::new(ctx), cores: Vec::new(), reduce_cores: Vec::new(), ty, shared: false, emit: Emit::now(ctx), epi: None, later: Vec::new(), deferred: false }
+        Lines { ctx, op, scratch: Scratch::new(ctx), cores: Vec::new(), reduce_cores: Vec::new(), ty, shared: false, emit: Emit::now(ctx), epi: None, later: Vec::new(), build_only: false, deferred: false }
     }
 
     /// The scan kernels of `op`, which must be [`add_operator`].
@@ -1293,12 +1306,17 @@ impl<'a> Lines<'a> {
                 // 1.4 to 2.9 ms where 0.5.2 ran the reductions one by one in 0.27 ms. Nothing is launched until all are.
                 let Some(prepared) = plan.prepare(self.ctx, pass)? else {
                     self.deferred = true;
-                    crate::jit::plancache::note_building();
+                    if !self.build_only {
+                        crate::jit::plancache::note_building();
+                    }
                     return Ok(());
                 };
-                if !self.later_ready()? {
+                let ready = self.later_ready()?;
+                if self.build_only || !ready {
                     self.deferred = true;
-                    crate::jit::plancache::note_building();
+                    if !self.build_only {
+                        crate::jit::plancache::note_building();
+                    }
                     return Ok(());
                 }
                 jit::axis_reduce_planned(&mut self.emit, prepared, geometry, workgroups, size, &writes, &reads, words)?;

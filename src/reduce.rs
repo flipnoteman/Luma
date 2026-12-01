@@ -73,6 +73,9 @@ fn axis_epilogue(members: &[&Structured]) -> std::result::Result<Option<crate::s
     Ok(Some(crate::scan::AxisEpilogue { id, reads, words }))
 }
 
+/// The magic of the markers of the kinds of axis groups recorded merged (see `Array::note_merged_group`).
+pub(crate) const AXIS_GROUP_MAGIC: [u8; 8] = *b"LUMAAXM1";
+
 /// Most kernels of reductions whose compile [`Structured::build_ahead`] starts at once.
 const AHEAD_KERNELS: usize = 8;
 
@@ -806,6 +809,12 @@ impl<T: ScalarType> Array<T> {
         // A product the rules of tier 2 may rewrite is left pending whatever its size (the cell and weight floors judge the cost of a
         // pending reduction, not of one that spares a product).
         let rules_want = self.is_unforced_product(ctx);
+        // The reductions are made now, one by one, when the verdict of the loop tuner covers the call. A group of several over one operand
+        // is what a later call of the site may record merged (a call that is not covered by the verdict: the first of another program
+        // that shares the sequence): its kernels are asked for once, on the compile pool, so that they are built when that call comes.
+        if plain_site && ops.len() > 1 {
+            self.prefetch_merged(ops, geom, name, location);
+        }
         if ElemTy::of::<T>().ok()? != ElemTy::F32
             || T::reduce_type() != "f32"
             || ctx.tuning().reduce_multi < 2
@@ -823,6 +832,9 @@ impl<T: ScalarType> Array<T> {
         // the ops of one call read one copy of it.
         let args = [self.src().ok()?, Src::unused(), Src::unused()];
         let reader = jit::create(ctx, self.len(), Op::new(OpKind::Unary(UnOp::Id), ElemTy::F32), args, name, location).ok()?;
+        if ops.len() > 1 {
+            Self::note_merged_group(ctx, self.len(), ops, geom, location);
+        }
         let arrays = ops
             .iter()
             .map(|&op| {
@@ -838,6 +850,59 @@ impl<T: ScalarType> Array<T> {
             })
             .collect();
         Some(arrays)
+    }
+
+    /// The kind of group of axis reductions `ops` over the lines `geom` of an operand of `len` cells made at `location`, stable across
+    /// processes.
+    fn axis_group_key(len: usize, ops: &[ReduceOp], geom: AxisGeom, location: &'static Location<'static>) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = crate::gpu::hash::FxHasher::default();
+        (location.file(), location.line(), location.column(), geom.n, geom.lines, geom.stride, len).hash(&mut hasher);
+        for op in ops {
+            std::mem::discriminant(op).hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    /// A cheap key of the kind of group within this process (what [`Array::axis_group_key`] hashes, without the text of the place).
+    fn axis_group_probe(len: usize, ops: &[ReduceOp], geom: AxisGeom, location: &'static Location<'static>) -> u64 {
+        (std::ptr::from_ref(location) as usize as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ u64::from(geom.n).rotate_left(32) ^ u64::from(geom.lines) ^ u64::from(geom.stride).rotate_left(48) ^ (len as u64).rotate_left(17) ^ ops.len() as u64
+    }
+
+    /// A group that is recorded merged marks its kind (once per process), so that a later process finds the group's kernels worth building
+    /// ahead (see [`Array::prefetch_merged`]): the marker is written when the context closes (`Inner::drop`), not by a call that is timed.
+    fn note_merged_group(ctx: &Context, len: usize, ops: &[ReduceOp], geom: AxisGeom, location: &'static Location<'static>) {
+        let jit = ctx.jit();
+        if jit.axis_first_marked(Self::axis_group_probe(len, ops, geom, location)) {
+            jit.axis_queue_mark(Self::axis_group_key(len, ops, geom, location));
+        }
+    }
+
+    /// Asks for the kernels of the merged reduction of `ops` over the lines `geom` of this array (see [`Array::defer_axis`]), once per
+    /// kind of group and only for a group that a former process recorded merged: its kernels are in the disk cache then, and nothing is
+    /// compiled for a group that no program runs merged. Nothing runs.
+    fn prefetch_merged(&self, ops: &[ReduceOp], geom: AxisGeom, name: &'static str, location: &'static Location<'static>) {
+        let ctx = self.context();
+        // Asked about once per kind of group and process (a hash probe on the calls after the first): the marker is read from the disk once.
+        if !ctx.jit().axis_first_prefetch(Self::axis_group_probe(self.len(), ops, geom, location)) {
+            return;
+        }
+        let key = Self::axis_group_key(self.len(), ops, geom, location);
+        if ctx.hal().disk_cache().load_blob(&format!("axm-{key:016x}"), AXIS_GROUP_MAGIC).is_none() {
+            return;
+        }
+        let _ = (|| -> Option<()> {
+            let args = [self.src().ok()?, Src::unused(), Src::unused()];
+            let reader = jit::create(ctx, self.len(), Op::new(OpKind::Unary(UnOp::Id), ElemTy::F32), args, name, location).ok()?;
+            let mut emit = Emit::now(ctx);
+            let operands: Vec<&Arc<Node>> = ops.iter().map(|_| &reader).collect();
+            let plan = jit::axis_plan(&emit, &operands, ops.len())?;
+            let bytes = geom.lines as u64 * 4;
+            let storages: Vec<Arc<Storage>> = ops.iter().map(|_| Arc::new(Storage::new(ctx, geom.lines as usize, T::LAYOUT))).collect();
+            let pins = storages.iter().map(|storage| storage.pin(0)).collect::<Result<Vec<_>>>().ok()?;
+            let outs: Vec<crate::scan::Bound<'_>> = pins.iter().map(|pin| crate::scan::Bound { buffer: pin.buffer(), bytes }).collect();
+            crate::scan::prefetch_axis_planned(&mut emit, &plan, geom, ops, &outs).ok()
+        })();
     }
 
     /// This array, a reduction that has not been recorded yet, extended by the elementwise operation `kind` (with the scalar operand

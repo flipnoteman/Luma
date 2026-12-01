@@ -3222,6 +3222,10 @@ pub(crate) struct JitState {
     /// Whether axis reductions are reduced when the call is made (see [`multireduce::LoopTune`]), and how many merged axis kernels ran.
     axis_plain: Mutex<FxMap<u64, std::time::Instant>>,
     axis_plain_sites: AtomicU32,
+    /// The groups of axis reductions whose merged kernels were asked for ahead (see `Array::defer_axis`).
+    axis_prefetched: Mutex<std::collections::HashSet<u64>>,
+    /// The kinds of groups recorded merged whose markers are not written yet.
+    axis_marks: Mutex<Vec<u64>>,
     /// What the first axis reduction made since the last `eval_all` reads (see [`JitState::note_axis_site`]).
     axis_first_read: Mutex<multireduce::FirstRead>,
     axis_merged: AtomicU32,
@@ -3405,6 +3409,8 @@ impl JitState {
             merged_seen: Mutex::new(FxMap::default()),
             axis_plain: Mutex::new(FxMap::default()),
             axis_plain_sites: AtomicU32::new(0),
+            axis_prefetched: Mutex::new(std::collections::HashSet::new()),
+            axis_marks: Mutex::new(Vec::new()),
             axis_first_read: Mutex::new(multireduce::FirstRead::default()),
             axis_merged: AtomicU32::new(0),
             axis_iteration: Mutex::new(Vec::new()),
