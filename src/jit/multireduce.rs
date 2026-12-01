@@ -277,7 +277,9 @@ impl JitState {
             }
             made.push(site);
         }
-        self.axis_plain_sites.load(Ordering::Relaxed) != 0 && lock(&self.axis_plain).contains(&site)
+        // Only while the loop that settled on it is still calling `eval_all`: another program's call of the same library line later is not
+        // in that loop.
+        self.axis_plain_sites.load(Ordering::Relaxed) != 0 && lock(&self.axis_plain).get(&site).is_some_and(|last| last.elapsed() < TUNE_PAUSE)
     }
 
     /// A merged axis kernel ran.
@@ -355,7 +357,7 @@ impl JitState {
             let mut plains = lock(&self.axis_plain);
             for made in sites {
                 if plain {
-                    plains.insert(made);
+                    plains.insert(made, now);
                 } else {
                     plains.remove(&made);
                 }

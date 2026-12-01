@@ -3219,7 +3219,7 @@ pub(crate) struct JitState {
     /// How many times each structure of merged reductions was recorded (see `Tuning::reduce_multi_after`), by `fast_key_hash`.
     merged_seen: Mutex<FxMap<u64, u32>>,
     /// Whether axis reductions are reduced when the call is made (see [`multireduce::LoopTune`]), and how many merged axis kernels ran.
-    axis_plain: Mutex<std::collections::HashSet<u64>>,
+    axis_plain: Mutex<FxMap<u64, std::time::Instant>>,
     axis_plain_sites: AtomicU32,
     axis_merged: AtomicU32,
     /// The sites of the axis reductions made since the last `eval_all` (see [`JitState::loop_tune`]).
@@ -3399,7 +3399,7 @@ impl JitState {
             structured: Mutex::new(Vec::new()),
             products: Mutex::new(Vec::new()),
             merged_seen: Mutex::new(FxMap::default()),
-            axis_plain: Mutex::new(std::collections::HashSet::new()),
+            axis_plain: Mutex::new(FxMap::default()),
             axis_plain_sites: AtomicU32::new(0),
             axis_merged: AtomicU32::new(0),
             axis_iteration: Mutex::new(Vec::new()),
