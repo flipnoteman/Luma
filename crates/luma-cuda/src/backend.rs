@@ -882,6 +882,15 @@ impl CudaShared {
         Ok(shared)
     }
 
+    /// Starts the search for a better cubin of the kernel `func` built from `image` (see `jit::upgrade_later`): the disk cache keeps it
+    /// in place of the cubin of `stem` when there is one.
+    fn upgrade_later(&self, func: &crate::jit::LoadedFunction, image: Vec<u8>, entry: &str, stem: &str) {
+        let (disk, stem) = (Arc::clone(&self.disk), stem.to_owned());
+        crate::jit::upgrade_later(&self.ctx, func, image, entry, move |cubin| {
+            disk.store_blob(&stem, CUBIN_MAGIC, cubin);
+        });
+    }
+
     /// The function `entry` of the cubin of `stem` in the disk cache; on a miss the PTX `ptx` yields (and its
     /// NVVM time) is compiled by the driver's JIT and its cubin stored. A cubin is device and driver specific:
     /// the cache's key names the device, its compute capability and the driver version.
@@ -899,11 +908,12 @@ impl CudaShared {
         if let Some(mut image) = self.disk.load_blob(&ptx_stem, PTX_MAGIC).filter(|bytes| !bytes.contains(&0)) {
             image.push(0);
             let started = Instant::now();
-            if let Ok(cubin) = crate::jit::compile_cubin(&self.ctx, &image, entry)
+            if let Ok(cubin) = crate::jit::compile_cubin(&self.ctx, &image)
                 && let Ok(func) = crate::jit::load(&self.ctx, &cubin, entry)
             {
                 self.disk.store_blob(stem, CUBIN_MAGIC, &cubin);
                 self.disk.remove_blob(&ptx_stem);
+                self.upgrade_later(&func, image, entry, stem);
                 return Ok((func, Phases { nvvm: None, load: started.elapsed(), ptx_bytes: 0 }));
             }
             self.disk.remove_blob(&ptx_stem);
@@ -922,9 +932,10 @@ impl CudaShared {
             self.disk.store_blob(&ptx_stem, PTX_MAGIC, &image[..ptx_bytes]);
             func
         } else {
-            let cubin = crate::jit::compile_cubin(&self.ctx, &image, entry).map_err(gpu)?;
+            let cubin = crate::jit::compile_cubin(&self.ctx, &image).map_err(gpu)?;
             let func = crate::jit::load(&self.ctx, &cubin, entry).map_err(gpu)?;
             self.disk.store_blob(stem, CUBIN_MAGIC, &cubin);
+            self.upgrade_later(&func, image.clone(), entry, stem);
             func
         };
         Ok((func, Phases { nvvm: Some(nvvm), load: started.elapsed(), ptx_bytes }))
