@@ -1554,9 +1554,14 @@ impl Context {
     /// call of the site, recorded as it was made, then took the buffers of two equal-sized intermediates swapped, and bound them in new
     /// bind groups (attention T128 on wgpu: three of them, 11 us of a 130 us first call). Buffers are made in increasing id, so
     /// releasing them by decreasing id is that opposite order.
-    pub(crate) fn release_batch(&self) -> ReleaseBatch<'_> {
+    pub(crate) fn release_batch(&self) -> Option<ReleaseBatch<'_>> {
+        // Only a backend that caches bind groups by buffer pays for a swapped assignment (CUDA's `ml/train/sgd_medium` ran 3.5 % slower
+        // with it, median and first_ms).
+        if self.backend() != BackendKind::Wgpu {
+            return None;
+        }
         self.inner.batching.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        ReleaseBatch(self)
+        Some(ReleaseBatch(self))
     }
 
     /// The kernel parameter set chosen for this context's GPU (see [`TuningProfile`]).
