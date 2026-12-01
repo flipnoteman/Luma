@@ -63,6 +63,9 @@ struct Inner {
     /// The verdicts of the reference verification of matrix-unit variants (W3-R7 §5).
     unit_verifier: luma_core::hal::verify::UnitVerifier,
     pool: Mutex<BufferPool>,
+    /// While non-zero, the buffers released go to `held_back` instead of the pool (see [`Context::release_batch`]).
+    batching: std::sync::atomic::AtomicU32,
+    held_back: Mutex<Vec<Buffer>>,
     /// Buffers the pool released; the backend drops what it caches for them (bind groups) at the
     /// next submission, which frees them.
     released: Mutex<Vec<Buffer>>,
@@ -948,6 +951,8 @@ impl Context {
                 module_kernels: Mutex::default(),
                 keyed_kernels: Mutex::default(),
                 pool: Mutex::new(BufferPool::new(cap)),
+                batching: std::sync::atomic::AtomicU32::new(0),
+                held_back: Mutex::new(Vec::new()),
                 released: Mutex::new(Vec::new()),
                 segment_bytes,
                 check_finite: options.check_finite,
@@ -1531,10 +1536,27 @@ impl Context {
             self.hal().recycle_mappable(buffer);
             return;
         }
+        if self.inner.batching.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+            lock(&self.inner.held_back).push(buffer);
+            return;
+        }
         let released = lock(&self.inner.pool).put(buffer);
         if !released.is_empty() {
             lock(&self.inner.released).extend(released);
         }
+    }
+
+    /// Holds the buffers released while the guard lives, and gives them to the pool, newest buffer first, when the last guard drops.
+    ///
+    /// The pool hands out the buffer it got last, so the buffers a call takes in some order come back to the same operations in the
+    /// next call only if they were released in the opposite order (the order in which the locals of straight-line code drop). A lazy
+    /// expression forced by a read drops its operands in the order of its tree instead, which is the order they were made in: the next
+    /// call of the site, recorded as it was made, then took the buffers of two equal-sized intermediates swapped, and bound them in new
+    /// bind groups (attention T128 on wgpu: three of them, 11 us of a 130 us first call). Buffers are made in increasing id, so
+    /// releasing them by decreasing id is that opposite order.
+    pub(crate) fn release_batch(&self) -> ReleaseBatch<'_> {
+        self.inner.batching.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ReleaseBatch(self)
     }
 
     /// The kernel parameter set chosen for this context's GPU (see [`TuningProfile`]).
@@ -1712,6 +1734,30 @@ impl Drop for Scratch<'_> {
     fn drop(&mut self) {
         for buffer in self.held.drain(..) {
             self.ctx.recycle(buffer);
+        }
+    }
+}
+
+/// See [`Context::release_batch`].
+pub(crate) struct ReleaseBatch<'a>(&'a Context);
+
+impl Drop for ReleaseBatch<'_> {
+    fn drop(&mut self) {
+        let inner = &self.0.inner;
+        if inner.batching.fetch_sub(1, std::sync::atomic::Ordering::Relaxed) != 1 {
+            return;
+        }
+        let mut held = std::mem::take(&mut *lock(&inner.held_back));
+        held.sort_unstable_by_key(|buffer| std::cmp::Reverse(buffer.id()));
+        let mut released = Vec::new();
+        {
+            let mut pool = lock(&inner.pool);
+            for buffer in held {
+                released.extend(pool.put(buffer));
+            }
+        }
+        if !released.is_empty() {
+            lock(&inner.released).extend(released);
         }
     }
 }
