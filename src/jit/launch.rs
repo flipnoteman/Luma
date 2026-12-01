@@ -2693,8 +2693,10 @@ pub(crate) fn matmul_epilogue(
         let (Some((a, a_bytes)), Some((b, b_bytes))) = (&ready[0], &ready[1]) else {
             return Err(Failure::New(LumaError::Gpu("matrix product operand neither evaluated nor fused".into())));
         };
+        // A `b` bound off a 16-byte boundary cannot be read as vec4s: the guarded kernel loads it element by element (same bits).
+        let aligned = kernel.aligned && crate::matmul::vec_b_fits(kernel.tile, kernel.aligned, b.buffer().offset());
         if form.epilogue.is_some() {
-            let core = ctx.builtin(Builtin::matmul_epilogue(kernel.tile, kernel.aligned, kernel.split, kernel.tri, kernel.form), "f32")?;
+            let core = ctx.builtin(Builtin::matmul_epilogue(kernel.tile, aligned, kernel.split, kernel.tri, kernel.form), "f32")?;
             let mut uniform = Vec::with_capacity(words.len() + epilogue_scalars.len());
             uniform.extend_from_slice(words);
             uniform.extend_from_slice(epilogue_scalars);
@@ -2705,7 +2707,7 @@ pub(crate) fn matmul_epilogue(
             ctx.launch(&core, groups, size, &raw)?;
             return Ok(());
         }
-        let core = ctx.builtin(Builtin::matmul(kernel.tile, kernel.aligned, kernel.split, kernel.tri), "f32")?;
+        let core = ctx.builtin(Builtin::matmul(kernel.tile, aligned, kernel.split, kernel.tri), "f32")?;
         ctx.launch(&core, groups, size, &[out, RawArg::read(a.buffer(), *a_bytes), RawArg::read(b.buffer(), *b_bytes), RawArg::Uniform(bytemuck::cast_slice(words))])?;
         return Ok(());
     };
