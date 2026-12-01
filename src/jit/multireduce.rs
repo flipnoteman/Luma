@@ -21,6 +21,7 @@
 //! bits. A program that does not fit one kernel leaves them to record alone.
 
 use std::collections::HashSet;
+use smallvec::SmallVec;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
@@ -210,6 +211,64 @@ impl JitState {
     }
 }
 
+/// The buffers an axis reduction reads (the leaves of its operand's expression), and when they were looked at.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AxisRead {
+    /// (buffer, node that produced it): the buffers read, as far as the walk looked.
+    leaves: SmallVec<[(u64, u64); 8]>,
+    /// The id the next node had then.
+    floor: u64,
+}
+
+/// Most nodes of an operand looked at for its leaves.
+const READ_BUDGET: usize = 48;
+
+impl AxisRead {
+    fn of(operand: Option<&Src>) -> AxisRead {
+        let mut read = AxisRead { leaves: SmallVec::new(), floor: super::next_node_id() };
+        if let Some(src) = operand {
+            let mut budget = READ_BUDGET;
+            read.add(src, &mut budget);
+        }
+        read
+    }
+
+    fn add(&mut self, src: &Src, budget: &mut usize) {
+        let storage = match src {
+            Src::Buffer(storage) => Some(storage),
+            Src::Scalar(_) => return,
+            Src::Node(node) => match node.result.get() {
+                Some(Ok(storage)) => Some(storage),
+                Some(Err(_)) => return,
+                None => {
+                    if *budget == 0 || node.deferred.get().is_some() {
+                        return;
+                    }
+                    *budget -= 1;
+                    if let Some(args) = lock(&node.args).as_ref() {
+                        for arg in args.iter().take(node.op.kind.arity()) {
+                            self.add(arg, budget);
+                        }
+                    }
+                    return;
+                }
+            },
+        };
+        if let Some(storage) = storage
+            && self.leaves.len() < 16
+            && !self.leaves.iter().any(|&(id, _)| id == storage.id())
+        {
+            self.leaves.push((storage.id(), storage.producer()));
+        }
+    }
+
+    /// Whether what is read now is what `before` read, or was made since `before` looked: a buffer of both, or one that a node made
+    /// after `before.floor` produced (what the loop's last evaluation wrote).
+    fn continues(&self, before: &AxisRead) -> bool {
+        self.leaves.iter().any(|&(id, producer)| before.leaves.iter().any(|&(seen, _)| seen == id) || (producer != u64::MAX && producer >= before.floor))
+    }
+}
+
 // -- Measured choice between merged and plain axis reductions (W4 `w4-sgd-first-c`) --
 
 /// Iterations a window of one route measures.
@@ -268,7 +327,7 @@ impl JitState {
     /// (the loop it is in is measuring or settled on plain reductions, see [`JitState::loop_tune`]). A loop is told apart by the
     /// sequence of reductions it makes (the sites alone are shared by every program that calls the same library function), and a
     /// reduction is plain if the sequence so far is one a plain loop made, while that loop is still calling `eval_all`.
-    pub(crate) fn note_axis_site(&self, place: &'static std::panic::Location<'static>, geom: crate::reduce::AxisGeom) -> bool {
+    pub(crate) fn note_axis_site(&self, place: &'static std::panic::Location<'static>, geom: crate::reduce::AxisGeom, operand: Option<&Src>) -> bool {
         let site = (std::ptr::from_ref(place) as usize as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ u64::from(geom.n).rotate_left(32) ^ u64::from(geom.lines);
         let prefix = {
             // A program that never calls `eval_all` makes reductions no loop ends: the list is a window, not a log.
@@ -282,7 +341,19 @@ impl JitState {
             made.push((site, prefix));
             prefix
         };
-        self.axis_plain_sites.load(Ordering::Relaxed) != 0 && lock(&self.axis_plain).get(&prefix).is_some_and(|last| last.elapsed() < TUNE_PAUSE)
+        // What the reduction reads is told to the next call of the sequence: a loop reads what it read before, or what it made since.
+        let read = AxisRead::of(operand);
+        let continues = {
+            let mut reads = lock(&self.axis_reads);
+            if reads.len() >= 256 {
+                reads.clear();
+            }
+            let continues = reads.get(&prefix).is_some_and(|before| read.continues(before));
+            reads.insert(prefix, read);
+            continues
+        };
+        // Another program that shares the sites of the loop (the same library calls) reads other data: it is not the loop that settled.
+        continues && self.axis_plain_sites.load(Ordering::Relaxed) != 0 && lock(&self.axis_plain).get(&prefix).is_some_and(|last| last.elapsed() < TUNE_PAUSE)
     }
 
     /// A merged axis kernel ran.

@@ -958,6 +958,11 @@ type NodeResult = std::result::Result<Arc<Storage>, Arc<LumaError>>;
 
 static NEXT_NODE_ID: AtomicU64 = AtomicU64::new(0);
 
+/// The id the next node gets: a buffer produced by a node of a later id was made after this was asked.
+pub(crate) fn next_node_id() -> u64 {
+    NEXT_NODE_ID.load(Ordering::Relaxed)
+}
+
 /// The ids of the [`JitState`]s.
 static NEXT_JIT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -3222,6 +3227,8 @@ pub(crate) struct JitState {
     /// Whether axis reductions are reduced when the call is made (see [`multireduce::LoopTune`]), and how many merged axis kernels ran.
     axis_plain: Mutex<FxMap<u64, std::time::Instant>>,
     axis_plain_sites: AtomicU32,
+    /// What each sequence of axis reductions read when it was last made (see [`JitState::note_axis_site`]), by sequence.
+    axis_reads: Mutex<FxMap<u64, multireduce::AxisRead>>,
     axis_merged: AtomicU32,
     /// The sites of the axis reductions made since the last `eval_all` (see [`JitState::loop_tune`]).
     axis_iteration: Mutex<Vec<(u64, u64)>>,
@@ -3403,6 +3410,7 @@ impl JitState {
             merged_seen: Mutex::new(FxMap::default()),
             axis_plain: Mutex::new(FxMap::default()),
             axis_plain_sites: AtomicU32::new(0),
+            axis_reads: Mutex::new(FxMap::default()),
             axis_merged: AtomicU32::new(0),
             axis_iteration: Mutex::new(Vec::new()),
             axis_loop: AtomicU64::new(0),
