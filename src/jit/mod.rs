@@ -1552,6 +1552,17 @@ impl Node {
         self.readers.any_pending(|weak| !inside(weak.as_ptr()))
     }
 
+    /// Whether the node has operands and every node among them is evaluated or known to wait for no deferred value (no copy of them).
+    pub(crate) fn operands_free_of_leaves(&self) -> bool {
+        match &*lock(&self.args) {
+            Some(args) => args.iter().take(self.op.kind.arity()).all(|arg| match arg {
+                Src::Node(node) => node.result.get().is_some() || node.leaf_free.load(Ordering::Relaxed),
+                _ => true,
+            }),
+            None => false,
+        }
+    }
+
     /// A copy of the operands of a node that has not been evaluated.
     pub(crate) fn operands(&self) -> Option<Args> {
         lock(&self.args).clone()
@@ -4159,9 +4170,13 @@ impl JitState {
     fn evaluate_pending(&self, mut pending: Vec<Arc<Node>>) {
         while let Some(first) = pending.first() {
             let len = first.len;
-            let (same, rest): (Vec<_>, Vec<_>) = pending.into_iter().partition(|node| node.len == len);
+            // The usual case, one length, takes no second list; otherwise the group is taken out in place (the order of both is kept).
+            if pending.iter().all(|node| node.len == len) {
+                evaluate_group(&pending);
+                return;
+            }
+            let same: Vec<Arc<Node>> = pending.extract_if(.., |node| node.len == len).collect();
             evaluate_group(&same);
-            pending = rest;
         }
     }
 
