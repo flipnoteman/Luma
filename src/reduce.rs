@@ -1022,7 +1022,14 @@ impl<T: ScalarType> Array<T> {
                 ctx.jit().note_decision(Decision::new(reduced.name, reduced.location, DecisionSite::Epilogue, format!("separate: {reason}")));
             }
         };
-        let mut instrs: Vec<Instr> = epi.as_ref().map_or_else(Vec::new, |program| program.instrs.to_vec());
+        let mut instrs: Vec<Instr> = epi.as_ref().map_or_else(
+            || Vec::with_capacity(1),
+            |program| {
+                let mut instrs = Vec::with_capacity(program.instrs.len() + 1);
+                instrs.extend_from_slice(&program.instrs);
+                instrs
+            },
+        );
         let mut inputs: SmallVec<[EpiInput; MAX_EPI_INPUTS]> = epi.as_ref().map_or_else(SmallVec::new, |program| program.inputs.clone());
         let mut scalars = epi.as_ref().map_or_else(SmallVec::new, |program| program.scalars.clone());
         if instrs.len() >= MAX_EPILOGUE_INSTRS {

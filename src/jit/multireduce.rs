@@ -20,7 +20,6 @@
 //! ops each combine their line in the order a reduction alone does, so every result is the same
 //! bits. A program that does not fit one kernel leaves them to record alone.
 
-use std::collections::HashSet;
 use smallvec::SmallVec;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
@@ -44,10 +43,20 @@ const SMALL: usize = 16;
 /// recorded yet), or `None` if it reads a node that cannot be told to run from here (another thread
 /// evaluates it, or it is a loop's output) or is too big to walk.
 pub(crate) fn unresolved_leaves(root: &Arc<Node>) -> Option<Vec<Arc<Node>>> {
-    let mut seen: HashSet<*const Node> = HashSet::new();
-    let mut stack = vec![Arc::clone(root)];
+    if root.result.get().is_some() || root.leaf_free.load(Ordering::Relaxed) {
+        return Some(Vec::new());
+    }
+    // The common case, a node over operands that are all resolved or known free of them (the reader a deferred reduction made over
+    // an expression a step ago): nothing is walked, cloned or allocated.
+    if root.operands_free_of_leaves() {
+        root.leaf_free.store(true, Ordering::Relaxed);
+        return Some(Vec::new());
+    }
+    let mut seen = Seen::default();
+    let mut stack: SmallVec<[Arc<Node>; 16]> = SmallVec::new();
+    stack.push(Arc::clone(root));
     let mut leaves = Vec::new();
-    let mut visited: Vec<Arc<Node>> = Vec::new();
+    let mut visited: SmallVec<[Arc<Node>; 32]> = SmallVec::new();
     while let Some(node) = stack.pop() {
         // What an earlier walk found free of them is not walked again (the state expression that many reductions read).
         if node.result.get().is_some() || node.leaf_free.load(Ordering::Relaxed) || !seen.insert(Arc::as_ptr(&node)) {
@@ -76,6 +85,33 @@ pub(crate) fn unresolved_leaves(root: &Arc<Node>) -> Option<Vec<Arc<Node>>> {
         }
     }
     Some(leaves)
+}
+
+/// The nodes a walk has seen: a short list searched in order (most expressions are small), a set beyond that.
+#[derive(Default)]
+struct Seen {
+    few: SmallVec<[*const Node; 32]>,
+    many: crate::gpu::hash::FxSet<*const Node>,
+}
+
+impl Seen {
+    fn insert(&mut self, node: *const Node) -> bool {
+        if self.many.is_empty() {
+            if self.few.contains(&node) {
+                return false;
+            }
+            if self.few.len() < 32 {
+                self.few.push(node);
+                return true;
+            }
+            self.many.extend(self.few.iter().copied());
+        }
+        self.many.insert(node)
+    }
+
+    fn len(&self) -> usize {
+        if self.many.is_empty() { self.few.len() } else { self.many.len() }
+    }
 }
 
 impl JitState {
