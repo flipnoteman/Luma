@@ -2916,6 +2916,14 @@ impl AxisPlan {
     }
 }
 
+/// Whether the kernel of the first pass `pass` over the expression behind `node`, as the reduction alone would run it, is not built (the
+/// route a group takes while its own kernel is being built, see [`AxisPlan::prepare`]). A pass that cannot be fused is not asked about.
+pub(crate) fn axis_alone_cold(ctx: &crate::context::Context, node: &Arc<Node>, pass: crate::scan::AxisPass) -> bool {
+    let Some(args) = node.operands() else { return false };
+    let Ok((fused, _)) = flatten_bounded(node, args, Tail::AxisReduce(pass)) else { return false };
+    fusable(ctx, &fused, 1) && !ctx.jit().kernel_built(&fused.key)
+}
+
 /// Runs the reducing pass `pass` (its ops reduce the roots of the plan, see [`ReduceList::merged`]) over the cells of the
 /// planned program, as [`axis_reduce`] does for one expression.
 #[allow(clippy::too_many_arguments)]
@@ -3126,12 +3134,4 @@ mod tests {
         assert!(!relative);
         result.unwrap();
     }
-}
-
-/// Whether the kernel of the first pass `pass` over the expression behind `node`, as the reduction alone would run it, is not built (the
-/// route a group takes while its own kernel is being built, see [`AxisPlan::prepare`]). A pass that cannot be fused is not asked about.
-pub(crate) fn axis_alone_cold(ctx: &crate::context::Context, node: &Arc<Node>, pass: crate::scan::AxisPass) -> bool {
-    let Some(args) = node.operands() else { return false };
-    let Ok((fused, _)) = flatten_bounded(node, args, Tail::AxisReduce(pass)) else { return false };
-    fusable(ctx, &fused, 1) && !ctx.jit().kernel_built(&fused.key)
 }
