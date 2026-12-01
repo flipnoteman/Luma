@@ -276,7 +276,9 @@ impl JitState {
             if made.len() >= 64 {
                 made.clear();
             }
-            let prefix = made.last().map_or(0, |&(_, before)| before).rotate_left(5) ^ site;
+            // A sequence starts from the loop that ran last: the first call of another program, which shares library sites with it, is not
+            // in the loop that settled.
+            let prefix = made.last().map_or_else(|| self.axis_loop.load(Ordering::Relaxed), |&(_, before)| before).rotate_left(5) ^ site;
             made.push((site, prefix));
             prefix
         };
@@ -299,7 +301,7 @@ impl JitState {
             hasher.finish()
         };
         let sites = std::mem::take(&mut *lock(&self.axis_iteration));
-        let site = sites.last().map_or(site, |&(_, prefix)| site.rotate_left(7) ^ prefix);
+        let site = sites.iter().fold(site, |key, &(made, _)| key.rotate_left(5) ^ made);
         let now = std::time::Instant::now();
         let ran = self.axis_merged.load(Ordering::Relaxed);
         let mut loops = lock(&self.loop_tunes);
@@ -354,7 +356,9 @@ impl JitState {
         };
         if !sites.is_empty() {
             let mut plains = lock(&self.axis_plain);
-            for (_, made) in sites {
+            let mut made = site;
+            for (seen, _) in sites {
+                made = made.rotate_left(5) ^ seen;
                 if plain {
                     plains.insert(made, now);
                 } else {
@@ -365,5 +369,6 @@ impl JitState {
         }
         tune.plain = plain;
         tune.merged_before = ran;
+        self.axis_loop.store(site, Ordering::Relaxed);
     }
 }
