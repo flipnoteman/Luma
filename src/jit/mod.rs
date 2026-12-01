@@ -4364,8 +4364,10 @@ impl JitState {
             let (ctx, mut key, mut scalars) = (ctx.clone(), key.clone(), scalars.to_vec());
             luma_core::PoolJob::spawn(move || {
                 // Done means usable: the backend's own compile may still run behind the core.
-                if let Ok(core) = ctx.jit().kernel(&ctx, &mut key, &mut scalars) {
-                    let _ = core.raw.resolve_any();
+                if let Ok(core) = ctx.jit().kernel(&ctx, &mut key, &mut scalars)
+                    && core.raw.resolve_any().is_ok()
+                {
+                    ctx.hal().prime_kernel(&core);
                 }
             })
         })
@@ -4409,8 +4411,10 @@ impl JitState {
         let done = self.ahead_done(hash, || {
             let ctx = ctx.clone();
             luma_core::PoolJob::spawn(move || {
-                if let Ok(core) = ctx.builtin(crate::builtin::Builtin::matmul(tile, aligned, split, tri), "f32") {
-                    let _ = core.raw.resolve_any();
+                if let Ok(core) = ctx.builtin(crate::builtin::Builtin::matmul(tile, aligned, split, tri), "f32")
+                    && core.raw.resolve_any().is_ok()
+                {
+                    ctx.hal().prime_kernel(&core);
                 }
             })
         });

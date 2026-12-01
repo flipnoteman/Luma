@@ -1778,6 +1778,40 @@ impl Backend for WgpuBackend {
     /// The body of a launch: allocates the arena slots, finds or creates the bind group, and
     /// records the dispatch. After the first launch of a kernel with a given set of buffers this
     /// allocates nothing.
+    fn prime_kernel(&self, kernel: &CompiledKernel) {
+        let Some(native) = kernel.raw.downcast_ref::<WgpuKernel>() else { return };
+        let numbers: Vec<u32> = (0..kernel.declared as u32).filter(|&position| kernel.used.as_ref().is_none_or(|used| used[position as usize])).collect();
+        if native.textured || numbers.len() != kernel.bindings.len() {
+            return;
+        }
+        let device = self.device();
+        let make = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some("luma prime"), size: 256, usage, mapped_at_creation: false });
+        let grid = make(wgpu::BufferUsages::UNIFORM);
+        let grid_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.grid_layout,
+            entries: &[BindGroupEntry { binding: 0, resource: BindingResource::Buffer(BufferBinding { buffer: &grid, offset: 0, size: std::num::NonZeroU64::new(GRID_BYTES) }) }],
+        });
+        // One buffer for each binding (a buffer bound twice, once to be written, is a conflict of usages).
+        let buffers: Vec<wgpu::Buffer> = kernel.bindings.iter().map(|info| make(if info.kind == BindingKind::Uniform { wgpu::BufferUsages::UNIFORM } else { wgpu::BufferUsages::STORAGE })).collect();
+        let entries: Vec<BindGroupEntry<'_>> = numbers
+            .iter()
+            .zip(&buffers)
+            .map(|(&binding, buffer)| BindGroupEntry { binding, resource: BindingResource::Buffer(BufferBinding { buffer, offset: 0, size: None }) })
+            .collect();
+        let args_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &native.args_layout, entries: &entries });
+        let offsets = vec![0u32; kernel.bindings.iter().filter(|info| info.kind == BindingKind::Uniform).count()];
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("luma prime") });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });
+            pass.set_pipeline(&native.pipeline);
+            pass.set_bind_group(0, &grid_group, &[0]);
+            pass.set_bind_group(1, &args_group, &offsets);
+            pass.dispatch_workgroups(0, 0, 0);
+        }
+        self.queue().submit([encoder.finish()]);
+    }
+
     fn record_launch(&self, kernel: &CompiledKernel, dispatch: Dispatch<'_>, size: [u32; 3], args: &[RawArg<'_>]) -> Result<u32, BackendError> {
         // Before anything is allocated or recorded: a launch that does not fit the kernel is an
         // error of its caller, not of the batch.

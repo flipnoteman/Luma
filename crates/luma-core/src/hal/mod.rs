@@ -1732,6 +1732,10 @@ pub trait Backend: fmt::Debug + Send + Sync + 'static {
     fn compile_naga(&self, _module: &naga::Module, _entry: &str, _bindings: &[BindingInfo], _workgroup: [u32; 3], _label: &str, _trust: KernelTrust) -> Option<Result<RawKernel, BackendError>> {
         None
     }
+    /// Runs `kernel` once over no workgroups, on the calling thread, so that what the driver finishes of a pipeline at its first use
+    /// (a third to a whole millisecond on an RTX 3090) is paid here and not by the first launch. For a kernel built ahead of its use,
+    /// on a thread that waits for nobody. The default does nothing.
+    fn prime_kernel(&self, _kernel: &CompiledKernel) {}
     /// Records a launch into the pending batch; returns how many dispatches are pending.
     fn record_launch(&self, kernel: &CompiledKernel, dispatch: Dispatch<'_>, size: [u32; 3], args: &[RawArg<'_>]) -> Result<u32, BackendError>;
     /// Records zeroing the first `bytes` of `buffer`.
