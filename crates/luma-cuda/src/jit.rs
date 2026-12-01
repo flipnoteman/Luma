@@ -6,7 +6,7 @@
 //! is what the disk cache stores (loading one takes tens of microseconds).
 
 use std::ffi::{c_void, CString};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use cudarc::driver::{result, sys, CudaContext, DriverError};
 
@@ -16,6 +16,8 @@ pub(crate) struct LoadedFunction {
     ctx: Arc<CudaContext>,
     module: sys::CUmodule,
     function: sys::CUfunction,
+    /// A better build of the same kernel that a worker made after this one was in use (see [`upgrade_later`]); launches take it once it is set.
+    upgrade: Arc<OnceLock<Box<LoadedFunction>>>,
 }
 
 // SAFETY: module and function are opaque driver handles usable from any thread with the context bound.
@@ -23,8 +25,9 @@ unsafe impl Send for LoadedFunction {}
 unsafe impl Sync for LoadedFunction {}
 
 impl LoadedFunction {
+    /// The function to launch: the upgraded build once there is one.
     pub(crate) fn cu_function(&self) -> sys::CUfunction {
-        self.function
+        self.upgrade.get().map_or(self.function, |better| better.function)
     }
 
     pub(crate) fn attribute(&self, attribute: sys::CUfunction_attribute) -> Result<i32, DriverError> {
@@ -71,7 +74,7 @@ fn function_of(ctx: &Arc<CudaContext>, module: sys::CUmodule, entry: &str) -> Re
     let name = CString::new(entry).expect("entry names have no NUL");
     // SAFETY: `module` was just loaded.
     match unsafe { result::module::get_function(module, name) } {
-        Ok(function) => Ok(LoadedFunction { ctx: Arc::clone(ctx), module, function }),
+        Ok(function) => Ok(LoadedFunction { ctx: Arc::clone(ctx), module, function, upgrade: Arc::new(OnceLock::new()) }),
         Err(e) => {
             // SAFETY: loaded above and not used after this.
             let _ = unsafe { result::module::unload(module) };
@@ -92,40 +95,42 @@ pub(crate) fn load_ptx(ctx: &Arc<CudaContext>, image: &[u8], entry: &str) -> Res
 }
 
 /// The cubin of the NUL-terminated PTX `ptx` for the device of `ctx` (the JIT's work, done by `cuLink` so that its result can be kept).
+pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8]) -> Result<Vec<u8>, DriverError> {
+    link_cubin(ctx, ptx, None)
+}
+
+/// Starts, on the compile pool, the search for a better build of the kernel `function` (made by [`compile_cubin`] from `ptx`): when the
+/// worker has one it is set as the function's upgrade (launches take it from then on) and handed to `store` (the disk cache keeps it
+/// in place of the first, so a later process loads it directly). Nothing waits for it and no launch compiles: a kernel is used as it was
+/// built until the upgrade is there.
 ///
-/// The module load of PTX allocates registers differently from `cuLink`: the 256-thread tiled GEMM kernels get 40 registers from the load and
-/// 63 to 96 from the link, which leaves fewer blocks resident (`classic/logreg` N1M: the forward products took 124 us against 115). The
-/// kernel the link gave clearly more registers than the load is linked again with the blocks per SM the load's registers allow as a
-/// minimum, and the second cubin is kept if it spills no more than the first (the attention kernels spill when capped further than the
-/// load does). Kernels the link serves as well as the load (about the same registers) keep their first cubin.
-pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8], entry: &str) -> Result<Vec<u8>, DriverError> {
-    let plain = link_cubin(ctx, ptx, None)?;
-    let Some(threads) = block_threads(ptx) else { return Ok(plain) };
-    let attributes = |function: &LoadedFunction| Some((function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_NUM_REGS).ok()?, function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES).ok()?));
-    let probe = |cubin: &[u8]| -> Option<(i32, i32)> { attributes(&load(ctx, cubin, entry).ok()?) };
-    let Some((regs, local)) = probe(&plain) else { return Ok(plain) };
+/// The module load of PTX allocates registers differently from `cuLink`: the 256-thread tiled GEMM kernels get 40 registers from the load
+/// and 63 to 96 from the link, which leaves fewer blocks resident (`classic/logreg` N1M: the forward products took 124 us against 115).
+/// A kernel the link gave at least 7/4 of the registers the load gives it is linked again with the blocks per SM those registers (at
+/// least [`RELINK_FLOOR_REGS`]) allow as a minimum, and the second cubin is kept if it spills no more than the first (the attention
+/// kernels spill when capped further than the load does). Kernels the link serves as well keep their first cubin: the compute-bound
+/// dense products lose 5 % relinked (89 registers against 78). Comparing and relinking cost two more compiles of the PTX, which is why
+/// they run behind the first launch (on a cold cache `classic/kmeans_matmul` paid 34 ms for them in its first call).
+pub(crate) fn upgrade_later(ctx: &Arc<CudaContext>, function: &LoadedFunction, ptx: Vec<u8>, entry: &str, store: impl FnOnce(&[u8]) + Send + 'static) {
+    if std::env::var_os("LUMA_DBG_NORELINK").is_some() {
+        return;
+    }
+    let Some(threads) = block_threads(&ptx) else { return };
+    let Ok(regs) = function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_NUM_REGS) else { return };
+    let Ok(local) = function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES) else { return };
     if regs <= RELINK_MIN_REGS {
-        return Ok(plain);
+        return;
     }
-    // What the module load makes of the same PTX.
-    let direct = (|| {
-        let mut image = ptx.to_vec();
-        if image.last() != Some(&0) {
-            image.push(0);
+    let (ctx, entry, slot) = (Arc::clone(ctx), entry.to_owned(), Arc::clone(&function.upgrade));
+    // The handle is dropped: the job runs to its end and nothing waits for it.
+    drop(luma_core::PoolJob::spawn(move || {
+        if let Some(cubin) = better_cubin(&ctx, &ptx, &entry, threads, regs, local)
+            && let Ok(better) = load(&ctx, &cubin, &entry)
+            && slot.set(Box::new(better)).is_ok()
+        {
+            store(&cubin);
         }
-        attributes(&load_ptx(ctx, &image, entry).ok()?)
-    })();
-    let Some((direct_regs, direct_local)) = direct else { return Ok(plain) };
-    if regs * RELINK_RATIO.1 < direct_regs * RELINK_RATIO.0 || direct_local > local {
-        return Ok(plain);
-    }
-    let per_sm = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR).ok().and_then(|v| u32::try_from(v).ok()).unwrap_or(65536);
-    let max_blocks = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_BLOCKS_PER_MULTIPROCESSOR).ok().and_then(|v| u32::try_from(v).ok()).unwrap_or(16);
-    let blocks = (per_sm / (threads * direct_regs.max(RELINK_FLOOR_REGS) as u32)).clamp(1, max_blocks.max(1));
-    match link_cubin(ctx, ptx, Some(blocks)) {
-        Ok(capped) if probe(&capped).is_some_and(|(_, capped_local)| capped_local <= local) => Ok(capped),
-        _ => Ok(plain),
-    }
+    }));
 }
 
 /// Kernels the link gave this many registers or fewer are not compared with the module load (that costs a compile of the PTX): the load gave
@@ -138,6 +143,26 @@ const RELINK_FLOOR_REGS: i32 = 48;
 /// the load's occupancy are the ones the link gave twice as many (the tiled kernels of `classic/logreg`: 96 against 40), where the ones
 /// the link gave a little more are compute-bound and lose (`dense/relu` 1024^3: 89 against 78, 5 % slower relinked).
 const RELINK_RATIO: (i32, i32) = (7, 4);
+
+/// The relinked cubin of `ptx` if it is worth having over the first one (`regs` registers, `local` bytes of spill, `threads` per block).
+fn better_cubin(ctx: &Arc<CudaContext>, ptx: &[u8], entry: &str, threads: u32, regs: i32, local: i32) -> Option<Vec<u8>> {
+    let attributes = |function: &LoadedFunction| Some((function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_NUM_REGS).ok()?, function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES).ok()?));
+    // What the module load makes of the same PTX.
+    let mut image = ptx.to_vec();
+    if image.last() != Some(&0) {
+        image.push(0);
+    }
+    let (direct_regs, direct_local) = attributes(&load_ptx(ctx, &image, entry).ok()?)?;
+    if regs * RELINK_RATIO.1 < direct_regs * RELINK_RATIO.0 || direct_local > local {
+        return None;
+    }
+    let per_sm = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR).ok().and_then(|v| u32::try_from(v).ok()).unwrap_or(65536);
+    let max_blocks = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_BLOCKS_PER_MULTIPROCESSOR).ok().and_then(|v| u32::try_from(v).ok()).unwrap_or(16);
+    let blocks = (per_sm / (threads * direct_regs.max(RELINK_FLOOR_REGS) as u32)).clamp(1, max_blocks.max(1));
+    let capped = link_cubin(ctx, &image, Some(blocks)).ok()?;
+    let (_, capped_local) = attributes(&load(ctx, &capped, entry).ok()?)?;
+    (capped_local <= local).then_some(capped)
+}
 
 /// One `cuLink` of `ptx`, with `min_blocks` blocks per SM as a lower bound for the register allocation if given.
 fn link_cubin(ctx: &Arc<CudaContext>, ptx: &[u8], min_blocks: Option<u32>) -> Result<Vec<u8>, DriverError> {
