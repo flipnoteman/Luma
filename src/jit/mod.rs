@@ -4397,21 +4397,22 @@ impl JitState {
         Ok(done.then(|| ready(self, &source)).flatten())
     }
 
-    /// The product kernel `Builtin::matmul(tile, aligned, split, tri)` for a call that has another route while the kernel is not built (W4):
-    /// a kernel that is not built is made (source, parse and compile) on the compile pool and `None` is returned, until a call finds it
-    /// built. (Keyed by its parts, not the `Builtin`: the kernel cache hashes that, and a second caller of its `hash` keeps it from being
-    /// inlined into the cache's lookup, a cost per product.)
-    pub(crate) fn matmul_ahead(&self, ctx: &Context, tile: crate::matmul::MatmulTile, aligned: bool, split: bool, tri: bool) -> Result<Option<Arc<KernelCore>>> {
+    /// The product kernel `Builtin::matmul(tile, aligned, split, tri)` (with the epilogue `form`, if it is not 0) for a call that has another
+    /// route while the kernel is not built (W4): a kernel that is not built is made (source, parse and compile) on the compile pool and
+    /// `None` is returned, until a call finds it built. (Keyed by its parts, not the `Builtin`: the kernel cache hashes that, and a second
+    /// caller of its `hash` keeps it from being inlined into the cache's lookup, a cost per product.)
+    pub(crate) fn matmul_ahead(&self, ctx: &Context, tile: crate::matmul::MatmulTile, aligned: bool, split: bool, tri: bool, form: u16) -> Result<Option<Arc<KernelCore>>> {
         let hash = {
             use std::hash::{Hash, Hasher};
             let mut hasher = FxHasher::default();
-            (tile, aligned, split, tri).hash(&mut hasher);
+            (tile, aligned, split, tri, form).hash(&mut hasher);
             hasher.finish()
         };
+        let op = move || if form == 0 { crate::builtin::Builtin::matmul(tile, aligned, split, tri) } else { crate::builtin::Builtin::matmul_epilogue(tile, aligned, split, tri, form) };
         let done = self.ahead_done(hash, || {
             let ctx = ctx.clone();
             luma_core::PoolJob::spawn(move || {
-                if let Ok(core) = ctx.builtin(crate::builtin::Builtin::matmul(tile, aligned, split, tri), "f32")
+                if let Ok(core) = ctx.builtin(op(), "f32")
                     && core.raw.resolve_any().is_ok()
                 {
                     ctx.hal().prime_kernel(&core);
@@ -4421,7 +4422,7 @@ impl JitState {
         if !done {
             return Ok(None);
         }
-        Ok(ctx.builtin(crate::builtin::Builtin::matmul(tile, aligned, split, tri), "f32").ok().filter(|core| core.raw.is_ready() && !core.raw.failed()))
+        Ok(ctx.builtin(op(), "f32").ok().filter(|core| core.raw.is_ready() && !core.raw.failed()))
     }
 
     #[inline]
