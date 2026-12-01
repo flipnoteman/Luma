@@ -817,11 +817,7 @@ impl Structured {
         run.chain.get_or_init(|| {
             // A consumer that fuses read the value: the site's absorptions only cost it a product that is never forced and the chain
             // above. It absorbs no more (and goes back to eager when nothing else attaches to it).
-            // (A product split over K read this way stays lazy: its consumers fuse it and never force it alive, and an eager site would
-            // force the chain of the value it reads while that is alive, which stops the site of that value absorbing.)
-            if run.hooked.get().copied().unwrap_or(false) || run.store_waste.get().copied() != Some(contraction::SPLIT_PRODUCT_WASTE) {
-                ctx.jit().sites.note_wasted(run.slot);
-            }
+            ctx.jit().sites.note_wasted(run.slot);
             self.build_chain(ctx, run, absorbed, hooked_ok, reads, needs, true)
         })
         .clone()
