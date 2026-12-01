@@ -1265,7 +1265,7 @@ fn small_or_big(ctx: &Context, sides: &[MatmulSide; 2], plan: Plan, geom: Geomet
     // The kernel the product launches: the epilogue is at its stores (or, split, in the kernel that sums the slices, which has no tile).
     let form = applied.filter(|_| plan.slices == 1).map_or(0, |applied| applied.form);
     let kernel = jit::MatmulKernel { tile: plan.tile, aligned: plan.aligned, split: plan.split, tri: tri != 0, form };
-    if jit::matmul_built(ctx, sides, kernel, [geom.m, geom.n, geom.k])? {
+    if jit::matmul_built(ctx, sides, kernel, [geom.m, geom.n, geom.k], true)? {
         return Ok(plan);
     }
     let Geometry { m, n, k } = geom;
@@ -1295,7 +1295,7 @@ fn tiled_sides(ctx: &Context, view: &ContractionView<'_>, params: &ContractionPa
     });
     let [lhs, rhs] = probe;
     let kernel = jit::MatmulKernel { tile: plan.tile, aligned: plan.aligned, split: plan.split, tri: tri != 0, form: 0 };
-    if jit::matmul_built(ctx, &[lhs?, rhs?], kernel, [geom.m, geom.n, geom.k])? {
+    if jit::matmul_built(ctx, &[lhs?, rhs?], kernel, [geom.m, geom.n, geom.k], false)? {
         committed()
     } else {
         Ok([side(ctx, spec[0].0)?, side(spec[1].0.context(), spec[1].0)?])

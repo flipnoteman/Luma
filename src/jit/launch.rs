@@ -2639,9 +2639,53 @@ pub(crate) fn matmul_with(
     matmul_epilogue(ctx, sides, kernel, words, extra, groups, out, &[], &[])
 }
 
+/// What [`matmul_built`] made for a product (`keep`): the program of its operands, and the kernel if it found it built. The launch of
+/// the product (the next call of [`matmul_epilogue`] with the same operands) takes it instead of flattening them again: the kernel if
+/// it is that of the launch, the program (which the tile of the kernel does not change) with the tail of the kernel of the launch if
+/// the product runs another tile.
+struct Built {
+    slots: [Option<Arc<Node>>; 2],
+    dims: [u32; 3],
+    fused: Fused,
+    /// The kernel the program was asked for, and that kernel built (which the program is then keyed for: `key.params`, `scalars`).
+    asked: MatmulKernel,
+    core: Option<Arc<crate::kernel::KernelCore>>,
+}
+
+thread_local! {
+    static BUILT: std::cell::RefCell<Option<Built>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The program (and kernel, if it is built) [`matmul_built`] kept for this product, if it kept them.
+fn take_built(ctx: &crate::context::Context, slots: &[Option<Arc<Node>>; 2], kernel: MatmulKernel, dims: [u32; 3]) -> Option<(Fused, Option<Arc<crate::kernel::KernelCore>>)> {
+    let Built { slots: kept, dims: kept_dims, mut fused, asked, core } = BUILT.with(|cell| cell.borrow_mut().take())?;
+    let same_slots = kept.iter().zip(slots).all(|(a, b)| match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    });
+    if kept_dims != dims || !same_slots {
+        return None;
+    }
+    let same_kernel = asked.tile == kernel.tile && asked.aligned == kernel.aligned && asked.split == kernel.split && asked.tri == kernel.tri && asked.form == kernel.form;
+    if same_kernel {
+        return Some((fused, core));
+    }
+    if core.is_some() {
+        return None;
+    }
+    let Tail::Matmul { lhs, rhs, .. } = fused.key.tail else { return None };
+    fused.key.tail = Tail::Matmul { tile: kernel.tile, aligned: kernel.aligned, split: kernel.split, tri: kernel.tri, lhs, rhs, form: kernel.form };
+    let epilogue_inputs = crate::jit::comprehension::lower::contract::form(kernel.form).epilogue.as_ref().map_or(0, |epi| epi.inputs.len());
+    let live = slots.iter().filter(|slot| slot.is_some()).count();
+    fusable(ctx, &fused, 2 - live + epilogue_inputs).then_some((fused, None))
+}
+
 /// Whether the kernel [`matmul_with`] would launch for `sides` (of the product `[m, n, k]`) is built (W4): asking starts it building on the
-/// compile pool, and nothing is launched. Operands that cannot be fused are evaluated, as the launch would.
-pub(crate) fn matmul_built(ctx: &crate::context::Context, sides: &[MatmulSide; 2], kernel: MatmulKernel, [m, n, k]: [u32; 3]) -> Result<bool, Failure> {
+/// compile pool, and nothing is launched. Operands that cannot be fused are evaluated, as the launch would. With `keep`, the program of
+/// operands that are fused as they are is kept for the launch of the product, which follows at once (see [`Built`]).
+pub(crate) fn matmul_built(ctx: &crate::context::Context, sides: &[MatmulSide; 2], kernel: MatmulKernel, [m, n, k]: [u32; 3], keep: bool) -> Result<bool, Failure> {
+    BUILT.with(|cell| cell.borrow_mut().take());
     let mut slots: [Option<Arc<Node>>; 2] = [None, None];
     let mut ready: [Option<(Pin, u64)>; 2] = [None, None];
     for (s, side) in sides.iter().enumerate() {
@@ -2649,12 +2693,18 @@ pub(crate) fn matmul_built(ctx: &crate::context::Context, sides: &[MatmulSide; 2
             slots[s] = Some(Arc::clone(node));
         }
     }
+    let kept = [0, 1].map(|s| slots[s].clone());
     let dims = [[k, m], [n, k]];
     let transposed = [0, 1].map(|s| slots[s].as_ref().is_some_and(|node| stored_transposed(node, dims[s])));
     match flatten_operands(ctx, kernel, transposed, &mut slots, &mut ready)? {
-        Some(fused) => {
-            let Fused { mut key, mut scalars, .. } = fused;
-            Ok(ctx.jit().kernel_ahead_after(ctx, &mut key, &mut scalars, crate::jit::SMALL_TILE_BUILD_DELAY)?.is_some())
+        Some(mut fused) => {
+            let core = ctx.jit().kernel_ahead_after(ctx, &mut fused.key, &mut fused.scalars, crate::jit::SMALL_TILE_BUILD_DELAY)?;
+            let built = core.is_some();
+            // Nothing was evaluated on the way: the launch would flatten the same operands to the same program.
+            if keep && slots.iter().zip(&kept).all(|(now, was)| now.is_some() == was.is_some()) {
+                BUILT.with(|cell| *cell.borrow_mut() = Some(Built { slots: kept, dims: [m, n, k], fused, asked: kernel, core }));
+            }
+            Ok(built)
         }
         None => Ok(ctx.jit().matmul_ahead(ctx, kernel.tile, kernel.aligned, kernel.split, kernel.tri, kernel.form)?.is_some()),
     }
@@ -2686,7 +2736,10 @@ pub(crate) fn matmul_epilogue(
     // `lhs` is `[K, M]`, `rhs` `[N, K]`.
     let dims = [[words[2], words[0]], [words[1], words[2]]];
     let transposed = [0, 1].map(|s| slots[s].as_ref().is_some_and(|node| stored_transposed(node, dims[s])));
-    let fused = flatten_operands(ctx, kernel, transposed, &mut slots, &mut ready)?;
+    let (fused, ahead) = match take_built(ctx, &slots, kernel, [words[0], words[1], words[2]]) {
+        Some((fused, core)) => (Some(fused), core),
+        None => (flatten_operands(ctx, kernel, transposed, &mut slots, &mut ready)?, None),
+    };
     let Some(fused) = fused else {
         let form = crate::jit::comprehension::lower::contract::form(kernel.form);
         if form.is_generic() {
@@ -2716,7 +2769,10 @@ pub(crate) fn matmul_epilogue(
     fused.mark_fused();
     let Fused { mut key, inputs, mut scalars, fused_nodes, instr_nodes, sub_roots } = fused;
     drop((fused_nodes, instr_nodes, sub_roots));
-    let core = ctx.jit().kernel(ctx, &mut key, &mut scalars)?;
+    let core = match ahead {
+        Some(core) => core,
+        None => ctx.jit().kernel(ctx, &mut key, &mut scalars)?,
+    };
     let pins = pin_inputs(&key, &inputs, None, 0, 0)?;
     let mut uniform = Vec::with_capacity(words.len() + extra.len() + scalars.len() + epilogue_scalars.len());
     uniform.extend_from_slice(words);
