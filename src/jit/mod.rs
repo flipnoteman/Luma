@@ -4761,10 +4761,11 @@ impl JitState {
 #[cfg(test)]
 pub(crate) static WAIT_FOR_AHEAD_BUILDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// How long after its first ask the kernel of a 64x64 product is built (see [`JitState::kernel_ahead_after`]): a first call of a few
-/// milliseconds is over by then. RTX 3090 wgpu, the delay against a build at once: `dense/launches_cholesky` first_ms 3.04 against 3.4 to
-/// 4.6 ms (base 3.03), the medians unchanged.
-pub(crate) const SMALL_TILE_BUILD_DELAY: Duration = Duration::from_millis(15);
+/// How long after its first ask the kernel of a 64x64 product is built (see [`JitState::kernel_ahead_after`]): the first calls of a
+/// workload, which may build kernels of their own, are over by then. RTX 3090 and 3080 wgpu, 5 rounds: with 15 ms `dense/launches_cholesky`
+/// n=2048 took 5.8 ms on its first call on the 3080 against 3.5 ms, with 100 ms no first call is slower than the base's and the medians
+/// keep their gain (0.80 of the base).
+pub(crate) const SMALL_TILE_BUILD_DELAY: Duration = Duration::from_millis(100);
 
 /// A kernel built ahead of its first use (see [`JitState::kernel_ahead`]).
 #[derive(Debug)]
