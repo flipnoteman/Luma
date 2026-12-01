@@ -372,8 +372,15 @@ pub(crate) struct Plan {
 
 /// Whether the aligned kernel of `tile` reads a buffer `b` as vec4s: every slot of its slice of `B` is four consecutive columns of a row
 /// (`k * N + col`, both multiples of 4 and the binding 16-byte aligned), so it is one 16-byte load, the same four values.
-fn vec_b_tile(tile: MatmulTile, aligned: bool) -> bool {
+pub(crate) fn vec_b_tile(tile: MatmulTile, aligned: bool) -> bool {
     aligned && matches!(tile, MatmulTile::T128 | MatmulTile::T128Half | MatmulTile::T64)
+}
+
+/// Whether the kernel of `tile` may read the buffer `b`, bound from byte `offset`, as vec4s: a 16-byte read needs a 16-byte aligned binding
+/// (a view of a backend with a smaller `storage_offset_align` may not be). Otherwise the product runs the guarded kernel (`aligned: false`),
+/// which loads element by element and gives the same bits.
+pub(crate) fn vec_b_fits(tile: MatmulTile, aligned: bool, offset: u64) -> bool {
+    !vec_b_tile(tile, aligned) || offset.is_multiple_of(16)
 }
 
 fn rhs_buffer(tile: MatmulTile, aligned: bool) -> MatmulOperand {
@@ -1263,6 +1270,17 @@ mod tests {
         assert!(!text.contains("tri"), "a plain kernel names the triangle word");
         let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
         assert_eq!(hash, 1_085_656_283_807_171_790, "the text of the plain kernels changed (len {})", text.len());
+    }
+
+    #[test]
+    fn vec4_b_needs_a_16_byte_aligned_binding() {
+        assert!(vec_b_fits(MatmulTile::T128, true, 0) && vec_b_fits(MatmulTile::T64, true, 256) && vec_b_fits(MatmulTile::T128, true, 16));
+        assert!(!vec_b_fits(MatmulTile::T128, true, 4) && !vec_b_fits(MatmulTile::T64, true, 8));
+        // The kernels that do not read `b` as vec4s take any offset the backend allows.
+        assert!(vec_b_fits(MatmulTile::T128, false, 4) && vec_b_fits(MatmulTile::T32, true, 4) && vec_b_fits(MatmulTile::T128x32, true, 4));
+        // The guarded kernel of an aligned shape declares `b` as scalars.
+        assert!(builtin_source(MatmulTile::T128, false, false, false).contains("array<f32>"));
+        assert!(builtin_source(MatmulTile::T128, true, false, false).contains("b: array<vec4<f32>>"));
     }
 
     #[test]
