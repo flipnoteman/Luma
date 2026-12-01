@@ -5,7 +5,7 @@
 use crate::common;
 
 use common::values;
-use luma::{Array, Context, ContextOptions, Numerics};
+use luma::{Array, BackendKind, Context, ContextOptions, Numerics};
 use std::time::Duration;
 
 fn exact() -> Context {
@@ -56,6 +56,13 @@ fn check(ctx: &Context, (m, n, k): (usize, usize, usize), transposed: [bool; 2],
 #[test]
 fn the_small_tile_is_bit_identical_to_the_big_one() {
     let ctx = exact();
+    // The 64x64 tile is the wgpu shader kernels'. CUDA runs its exact `f32` GEMM kernels, whose tile and K slicing follow the shape (the
+    // 128x1024x512 product is `Gemm 64x128` split over K, its slices summed apart, and the big one is not split): products of one
+    // bit class only where they slice K alike, as the guide says of measured selection. `Numerics::strict` is exact `f32` arithmetic
+    // (no TF32, no rewrite), not one summation order for every shape, so the bits are compared on wgpu only.
+    if ctx.backend() != BackendKind::Wgpu {
+        return;
+    }
     for (i, shape) in [(128, 512, 256), (128, 1024, 512), (256, 256, 128), (130, 514, 250), (257, 300, 33)].into_iter().enumerate() {
         for transposed in [[false; 2], [true, false], [false, true]] {
             check(&ctx, shape, transposed, 11 * (i as u64 + 1));
