@@ -370,17 +370,32 @@ pub(crate) struct Plan {
     pub(crate) groups: [u32; 3],
 }
 
+/// Whether the aligned kernel of `tile` reads a buffer `b` as vec4s: every slot of its slice of `B` is four consecutive columns of a row
+/// (`k * N + col`, both multiples of 4 and the binding 16-byte aligned), so it is one 16-byte load, the same four values.
+fn vec_b_tile(tile: MatmulTile, aligned: bool) -> bool {
+    aligned && matches!(tile, MatmulTile::T128 | MatmulTile::T128Half | MatmulTile::T64)
+}
+
+fn rhs_buffer(tile: MatmulTile, aligned: bool) -> MatmulOperand {
+    if vec_b_tile(tile, aligned) { MatmulOperand::BufferVec4 } else { MatmulOperand::Buffer }
+}
+
+fn b_ty(tile: MatmulTile, aligned: bool) -> &'static str {
+    if vec_b_tile(tile, aligned) { "vec4<f32>" } else { "f32" }
+}
+
 /// The kernel of [`Builtin::Matmul`]: the operands are the buffers `a` and `b`.
 pub(crate) fn builtin_source(tile: MatmulTile, aligned: bool, split: bool, tri: bool) -> String {
     format!(
         "struct Params {{ m: u32, n: u32, k: u32, kc: u32{} }}
 @group(1) @binding(0) var<storage, read_write> c: array<f32>;
 @group(1) @binding(1) var<storage, read> a: array<f32>;
-@group(1) @binding(2) var<storage, read> b: array<f32>;
+@group(1) @binding(2) var<storage, read> b: array<{}>;
 @group(1) @binding(3) var<uniform> p: Params;
 {}",
         if tri { ", tri: u32" } else { "" },
-        body(tile, aligned, split, tri, MatmulOperand::Buffer, MatmulOperand::Buffer, &ContractForm::DEFAULT)
+        b_ty(tile, aligned),
+        body(tile, aligned, split, tri, MatmulOperand::Buffer, rhs_buffer(tile, aligned), &ContractForm::DEFAULT)
     )
 }
 
@@ -390,17 +405,18 @@ pub(crate) fn builtin_epilogue_source(tile: MatmulTile, aligned: bool, split: bo
     let form = crate::jit::comprehension::lower::contract::form(form);
     let mut binding = 3;
     let inputs = crate::jit::epilogue_bindings(&form, &mut binding);
+    let b_ty = b_ty(tile, aligned);
     let mut src = format!(
         "struct Params {{ m: u32, n: u32, k: u32, kc: u32, {}{} }}
 @group(1) @binding(0) var<storage, read_write> c: array<f32>;
 @group(1) @binding(1) var<storage, read> a: array<f32>;
-@group(1) @binding(2) var<storage, read> b: array<f32>;
+@group(1) @binding(2) var<storage, read> b: array<{b_ty}>;
 {inputs}@group(1) @binding({binding}) var<uniform> p: Params;
 {}{}",
         if tri { "tri: u32, " } else { "" },
         crate::jit::epilogue_fields(&form, 0),
         crate::jit::epilogue_function(&form, 0),
-        body(tile, aligned, split, tri, MatmulOperand::Buffer, MatmulOperand::Buffer, &form)
+        body(tile, aligned, split, tri, MatmulOperand::Buffer, rhs_buffer(tile, aligned), &form)
     );
     let helpers = crate::builtin::special_helpers(|needle| src.contains(needle));
     src.push_str(&helpers);
@@ -455,6 +471,9 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid
 pub(crate) enum MatmulOperand {
     /// From the buffer `a` / `b`, in the layout of the matrix.
     Buffer,
+    /// `rhs` only: [`MatmulOperand::Buffer`] with `b` declared `array<vec4<f32>>`, read four columns at a time (aligned `T128`/`T64`
+    /// only, see [`vec_b_tile`]; the same values).
+    BufferVec4,
     /// Through `luma_lhs(i)` / `luma_rhs(i)`, the matrix being stored in its layout (the elements
     /// of a row of `lhs`, a column of `rhs` next to each other).
     Fused,
@@ -468,7 +487,7 @@ pub(crate) enum MatmulOperand {
 impl MatmulOperand {
     /// Whether the operand is a function of the element index.
     pub(crate) fn fused(self) -> bool {
-        self != MatmulOperand::Buffer
+        !matches!(self, MatmulOperand::Buffer | MatmulOperand::BufferVec4)
     }
 }
 
@@ -524,6 +543,7 @@ pub(crate) fn body(tile: MatmulTile, aligned: bool, split: bool, tri: bool, lhs:
         lhs: Load { fused: lhs.fused(), lanes: if lhs == MatmulOperand::Transposed { Lanes::AlongRows } else { Lanes::AlongK } },
         rhs: Load { fused: rhs.fused(), lanes: if rhs == MatmulOperand::Transposed { Lanes::AlongK } else { Lanes::AlongRows } },
         batch: form.batch,
+        vec_b: rhs == MatmulOperand::BufferVec4,
     };
     debug_assert!(!form.is_generic() || matches!(tile, MatmulTile::T32), "a generic contraction runs on the T32 tile");
     debug_assert!(form.epilogue.is_none() || !split || matches!(tile, MatmulTile::Skinny { .. }), "an epilogue runs where the slices of K are not summed after");
@@ -557,6 +577,8 @@ struct Loads {
     rhs: Load,
     /// The matrices of a batch: the loads add `zi * p.sa` (`p.sb`) to the flat index, `zi` being the grid layer of the workgroup.
     batch: bool,
+    /// `b` is declared `array<vec4<f32>>` and the aligned `T128`/`T64` read it four columns at a time (see [`vec_b_tile`]).
+    vec_b: bool,
 }
 
 impl Loads {
@@ -649,7 +671,7 @@ fn range(aligned: bool, split: bool, cut: Option<(u32, u32)>) -> Range {
 /// The load of the 4-row (column) group of slot `e` of a slice of `T128`: `fn load_a(row0, k0, e)`
 /// for the left operand (`rows` is `p.m`, the matrix `M x K`), `load_b` for the right one
 /// (`p.n`, `K x N`).
-fn t128_load(left: bool, aligned: bool, lanes: Lanes, groups: u32, load: &dyn Fn(&str) -> String) -> String {
+fn t128_load(left: bool, aligned: bool, vec4: bool, lanes: Lanes, groups: u32, load: &dyn Fn(&str) -> String) -> String {
     let (k, group) = lanes.split(groups);
     let (name, base, rows) = if left { ("load_a", "row0", "p.m") } else { ("load_b", "col0", "p.n") };
     let values: Vec<String> = if aligned {
@@ -673,7 +695,10 @@ fn t128_load(left: bool, aligned: bool, lanes: Lanes, groups: u32, load: &dyn Fn
             })
             .collect()
     };
-    let body = if aligned {
+    let body = if vec4 {
+        // `r` is a multiple of 4 and `p.n` of the tile: the four columns are one aligned vec4 of `b`.
+        format!("    let r = {base} + ({group}) * 4u;\n    let k = k0 + {k};\n    return b[(k * p.n + r) >> 2u];")
+    } else if aligned {
         let i = if left { "r * p.k + k" } else { "k * p.n + r" };
         format!("    let r = {base} + ({group}) * 4u;\n    let k = k0 + {k};\n    let i = {i};\n    return vec4<f32>({});", values.join(", "))
     } else {
@@ -689,8 +714,8 @@ fn t128_load(left: bool, aligned: bool, lanes: Lanes, groups: u32, load: &dyn Fn
 
 fn t128(aligned: bool, split: bool, tri: bool, loads: &Loads, half: bool, epi: bool) -> String {
     const LANES: [&str; 4] = ["x", "y", "z", "w"];
-    let load_a = t128_load(true, aligned, loads.lhs.lanes, 32, &|index| loads.lhs(index));
-    let load_b = t128_load(false, aligned, loads.rhs.lanes, 32, &|index| loads.rhs(index));
+    let load_a = t128_load(true, aligned, false, loads.lhs.lanes, 32, &|index| loads.lhs(index));
+    let load_b = t128_load(false, aligned, loads.vec_b, loads.rhs.lanes, 32, &|index| loads.rhs(index));
     let Range { declare, k_begin, k_end, out } = range(aligned, split, (tri && !half).then_some((128, 128)));
     let end = if aligned { "" } else { ", ke" };
     // Accumulator `c{2 i + h}` holds row `i` (of 8), columns half `h`. The loops are unrolled
@@ -786,8 +811,8 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec
 /// workgroups of `T128` for the same output, for the products that have fewer 128x128 tiles than the device has multiprocessors.
 fn t64(aligned: bool, split: bool, tri: bool, loads: &Loads, epi: bool) -> String {
     const LANES: [&str; 4] = ["x", "y", "z", "w"];
-    let load_a = t128_load(true, aligned, loads.lhs.lanes, 16, &|index| loads.lhs(index));
-    let load_b = t128_load(false, aligned, loads.rhs.lanes, 16, &|index| loads.rhs(index));
+    let load_a = t128_load(true, aligned, false, loads.lhs.lanes, 16, &|index| loads.lhs(index));
+    let load_b = t128_load(false, aligned, loads.vec_b, loads.rhs.lanes, 16, &|index| loads.rhs(index));
     let Range { declare, k_begin, k_end, out } = range(aligned, split, tri.then_some((64, 64)));
     let end = if aligned { "" } else { ", ke" };
     let mut decl = String::new();
@@ -971,7 +996,7 @@ fn store_vec4(aligned: bool, out: &str, row: &str, col: &str, acc: &str, epi: bo
 /// `lid.x + 16`.
 fn t128x32(aligned: bool, split: bool, tri: bool, loads: &Loads, epi: bool) -> String {
     const LANES: [&str; 4] = ["x", "y", "z", "w"];
-    let load_a = t128_load(true, aligned, loads.lhs.lanes, 32, &|index| loads.lhs(index));
+    let load_a = t128_load(true, aligned, false, loads.lhs.lanes, 32, &|index| loads.lhs(index));
     let load_b = t32_load(false, aligned, loads.rhs.lanes, &|index| loads.rhs(index));
     let Range { declare, k_begin, k_end, out } = range(aligned, split, tri.then_some((128, 32)));
     let end = if aligned { "" } else { ", ke" };
@@ -1045,7 +1070,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec
 /// as in `T128`; each invocation owns rows `lid.y` and `lid.y + 16`, two groups of 4 columns.
 fn t32x128(aligned: bool, split: bool, tri: bool, loads: &Loads, epi: bool) -> String {
     let load_a = t32_load(true, aligned, loads.lhs.lanes, &|index| loads.lhs(index));
-    let load_b = t128_load(false, aligned, loads.rhs.lanes, 32, &|index| loads.rhs(index));
+    let load_b = t128_load(false, aligned, false, loads.rhs.lanes, 32, &|index| loads.rhs(index));
     let Range { declare, k_begin, k_end, out } = range(aligned, split, tri.then_some((32, 128)));
     let end = if aligned { "" } else { ", ke" };
     let mut decl = String::new();
