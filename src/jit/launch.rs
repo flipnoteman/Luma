@@ -2654,7 +2654,7 @@ pub(crate) fn matmul_built(ctx: &crate::context::Context, sides: &[MatmulSide; 2
             let Fused { mut key, mut scalars, .. } = fused;
             Ok(ctx.jit().kernel_ahead(ctx, &mut key, &mut scalars)?.is_some())
         }
-        None => Ok(ctx.jit().matmul_ahead(ctx, kernel.tile, kernel.aligned, kernel.split, kernel.tri)?.is_some()),
+        None => Ok(ctx.jit().matmul_ahead(ctx, kernel.tile, kernel.aligned, kernel.split, kernel.tri, kernel.form)?.is_some()),
     }
 }
 

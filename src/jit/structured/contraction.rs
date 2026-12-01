@@ -1253,8 +1253,9 @@ fn lower_tiled(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> R
     } else {
         0
     };
-    let plan = if matches!(plan.tile, MatmulTile::T64) { small_or_big(ctx, &sides, plan, params.geom, tri)? } else { plan };
-    let applied = epilogue_of(view, params.geom)?.filter(|applied| epilogue_ready(ctx, &plan, tri != 0, &sides, applied));
+    let applied = epilogue_of(view, params.geom)?;
+    let plan = if matches!(plan.tile, MatmulTile::T64) { small_or_big(ctx, &sides, plan, params.geom, tri, applied.as_ref())? } else { plan };
+    let applied = applied.filter(|applied| epilogue_ready(ctx, &plan, tri != 0, &sides, applied));
     finish(launch(emit, sides, plan, params.geom, None, tri, applied.as_ref())?, applied.is_some())
 }
 
@@ -1262,8 +1263,10 @@ fn lower_tiled(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> R
 /// the 128x128 tile, so that the product never waits for the compile. The first ask of a kernel variant starts it building on the
 /// compile pool; a product after it is built takes it (a first call after a check then already runs the faster kernel).
 #[inline(never)]
-fn small_or_big(ctx: &Context, sides: &[MatmulSide; 2], plan: Plan, geom: Geometry, tri: u32) -> Result<Plan, Failure> {
-    let kernel = jit::MatmulKernel { tile: plan.tile, aligned: plan.aligned, split: plan.split, tri: tri != 0, form: 0 };
+fn small_or_big(ctx: &Context, sides: &[MatmulSide; 2], plan: Plan, geom: Geometry, tri: u32, applied: Option<&Applied>) -> Result<Plan, Failure> {
+    // The kernel the product launches: the epilogue is at its stores (or, split, in the kernel that sums the slices, which has no tile).
+    let form = applied.filter(|_| plan.slices == 1).map_or(0, |applied| applied.form);
+    let kernel = jit::MatmulKernel { tile: plan.tile, aligned: plan.aligned, split: plan.split, tri: tri != 0, form };
     if jit::matmul_built(ctx, sides, kernel, [geom.m, geom.n, geom.k])? {
         return Ok(plan);
     }
