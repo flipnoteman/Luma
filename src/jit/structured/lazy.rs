@@ -328,6 +328,11 @@ impl Structured {
         self.forcing.store(false, Ordering::Relaxed);
         // The form holds sources of the operands: a forced product keeps neither.
         drop(lock(&self.comp().form).take());
+        // The operands (lazy expressions whose intermediates die here) are released as a call that never forced them would release them.
+        {
+            let _batch = ctx.release_batch();
+            drop((lhs, rhs));
+        }
         if run.epilogue.is_none() && !run.absorbed_from.load(Ordering::Relaxed) {
             ctx.jit().sites.note_forced_alone(run.slot);
         }
