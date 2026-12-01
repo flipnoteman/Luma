@@ -211,6 +211,13 @@ impl JitState {
     }
 }
 
+/// What the first axis reduction of the iteration being made and of the one before read (see [`JitState::note_axis_site`]).
+#[derive(Debug, Default)]
+pub(crate) struct FirstRead {
+    prev: Option<AxisRead>,
+    cur: Option<AxisRead>,
+}
+
 /// The buffers an axis reduction reads (the leaves of its operand's expression), and when they were looked at.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct AxisRead {
@@ -342,7 +349,19 @@ impl JitState {
             let prefix = made.last().map_or_else(|| self.axis_loop.load(Ordering::Relaxed), |&(_, before)| before).rotate_left(5) ^ site;
             // What the first reduction of an iteration reads tells the loop that ends it from another program's (see [`JitState::loop_tune`]).
             if made.is_empty() {
-                *lock(&self.axis_first_read) = Some(AxisRead::of(operand));
+                let read = AxisRead::of(operand);
+                let mut first = lock(&self.axis_first_read);
+                // A first reduction that reads what no iteration of the loop that ran last read is another program's: what that loop settled on
+                // is not asked of it.
+                let other = first.prev.as_ref().is_some_and(|before| !read.continues(before));
+                first.cur = Some(read);
+                if other {
+                    drop(first);
+                    made.push((site, prefix));
+                    lock(&self.axis_plain).clear();
+                    self.axis_plain_sites.store(0, Ordering::Relaxed);
+                    return false;
+                }
             }
             made.push((site, prefix));
             prefix
@@ -366,7 +385,12 @@ impl JitState {
             hasher.finish()
         };
         let sites = std::mem::take(&mut *lock(&self.axis_iteration));
-        let read = lock(&self.axis_first_read).take();
+        let read = {
+            let mut first = lock(&self.axis_first_read);
+            let read = first.cur.take();
+            first.prev.clone_from(&read);
+            read
+        };
         let site = sites.iter().fold(site, |key, &(made, _)| key.rotate_left(5) ^ made);
         let now = std::time::Instant::now();
         let ran = self.axis_merged.load(Ordering::Relaxed);

@@ -3228,7 +3228,7 @@ pub(crate) struct JitState {
     axis_plain: Mutex<FxMap<u64, std::time::Instant>>,
     axis_plain_sites: AtomicU32,
     /// What the first axis reduction made since the last `eval_all` reads (see [`JitState::note_axis_site`]).
-    axis_first_read: Mutex<Option<multireduce::AxisRead>>,
+    axis_first_read: Mutex<multireduce::FirstRead>,
     axis_merged: AtomicU32,
     /// The sites of the axis reductions made since the last `eval_all` (see [`JitState::loop_tune`]).
     axis_iteration: Mutex<Vec<(u64, u64)>>,
@@ -3410,7 +3410,7 @@ impl JitState {
             merged_seen: Mutex::new(FxMap::default()),
             axis_plain: Mutex::new(FxMap::default()),
             axis_plain_sites: AtomicU32::new(0),
-            axis_first_read: Mutex::new(None),
+            axis_first_read: Mutex::new(multireduce::FirstRead::default()),
             axis_merged: AtomicU32::new(0),
             axis_iteration: Mutex::new(Vec::new()),
             axis_loop: AtomicU64::new(0),
