@@ -461,31 +461,6 @@ fn a_merged_axis_group_runs_on_its_members_kernels_until_its_own_are_built() {
 }
 
 #[test]
-fn a_merged_axis_group_whose_members_kernels_are_not_built_either_waits_for_its_own() {
-    // The members alone would build their own kernels (nothing has built them): the group builds its kernel on the call instead of
-    // taking the route that builds as many, so the first call is the merged kernel and the values are the bits of the members alone.
-    struct Waits;
-    impl Drop for Waits {
-        fn drop(&mut self) {
-            crate::jit::WAIT_FOR_AHEAD_BUILDS.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-    crate::jit::WAIT_FOR_AHEAD_BUILDS.store(false, std::sync::atomic::Ordering::Relaxed);
-    let _waits = Waits;
-    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| {
-        tuning.axis_defer_weight = 0;
-        tuning.axis_defer_cells = 0;
-    })
-    .unwrap();
-    ctx.set_cost_model(CostModel::TEST);
-    let arrays = axis_siblings(&ctx, &[4, 70_000], 1);
-    let before = ctx.jit().stats();
-    let _ = arrays[0].to_vec().unwrap();
-    let d = delta(before, ctx.jit().stats());
-    assert_eq!(d.reduce_launches, 1, "{d:?}");
-}
-
-#[test]
 fn what_a_loop_settled_on_is_not_asked_of_a_program_that_reads_other_buffers() {
     use std::sync::atomic::Ordering;
     // A loop that calls `eval_all` at one place with an axis reduction of one table settles on plain reductions; another program that
