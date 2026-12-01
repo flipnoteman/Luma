@@ -221,12 +221,10 @@ pub(crate) struct FirstRead {
 /// The buffers an axis reduction reads (the leaves of its operand's expression), and when they were looked at.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct AxisRead {
-    /// (buffer, node that produced it): the buffers read, as far as the walk looked.
-    leaves: SmallVec<[(u64, u64); 8]>,
-    /// The id the next node had then.
+    /// The buffers read, as far as the walk looked.
+    leaves: SmallVec<[u64; 8]>,
+    /// The id the next buffer had then.
     floor: u64,
-    /// The id the next node had when the iteration ended (`u64::MAX` while it has not).
-    end: u64,
 }
 
 /// Most nodes of an operand looked at for its leaves.
@@ -234,7 +232,7 @@ const READ_BUDGET: usize = 48;
 
 impl AxisRead {
     fn of(operand: Option<&Src>) -> AxisRead {
-        let mut read = AxisRead { leaves: SmallVec::new(), floor: super::next_node_id(), end: u64::MAX };
+        let mut read = AxisRead { leaves: SmallVec::new(), floor: crate::array::next_storage_id() };
         if let Some(src) = operand {
             let mut budget = READ_BUDGET;
             read.add(src, &mut budget);
@@ -265,20 +263,17 @@ impl AxisRead {
         };
         if let Some(storage) = storage
             && self.leaves.len() < 16
-            && !self.leaves.iter().any(|&(id, _)| id == storage.id())
+            && !self.leaves.contains(&storage.id())
         {
-            self.leaves.push((storage.id(), storage.producer()));
+            self.leaves.push(storage.id());
         }
     }
 
-    /// Whether what is read now is what `before` read, or what its iteration made: a buffer of both, or one that a node made between
-    /// `before.floor` and the end of its iteration produced (what the loop's last evaluation wrote, not what another program set up
-    /// after it).
+    /// Whether what is read now is what `before` read, or what was made since: the same number of buffers, each of them one that was read
+    /// before or one made after `before` looked (what the loop's last evaluation wrote). A program that reads the table the loop read
+    /// and another array besides (a weighted mean after a mean and a variance of the table) is not the loop.
     fn continues(&self, before: &AxisRead) -> bool {
-        // The same number of buffers, each of them one that was read or made: a program that reads the table the loop read and another
-        // array besides (a weighted mean after a mean and a variance of the table) is not the loop.
-        self.leaves.len() == before.leaves.len()
-            && self.leaves.iter().all(|&(id, producer)| before.leaves.iter().any(|&(seen, _)| seen == id) || (producer != u64::MAX && producer >= before.floor && producer < before.end))
+        self.leaves.len() == before.leaves.len() && self.leaves.iter().all(|&id| before.leaves.contains(&id) || id >= before.floor)
     }
 }
 
@@ -393,10 +388,7 @@ impl JitState {
         let sites = std::mem::take(&mut *lock(&self.axis_iteration));
         let read = {
             let mut first = lock(&self.axis_first_read);
-            let mut read = first.cur.take();
-            if let Some(read) = read.as_mut() {
-                read.end = super::next_node_id();
-            }
+            let read = first.cur.take();
             first.prev.clone_from(&read);
             read
         };
