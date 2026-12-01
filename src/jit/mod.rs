@@ -200,6 +200,7 @@ mod plancache_tests;
 #[cfg(test)]
 mod follow_tests;
 
+use std::time::Duration;
 use std::panic::Location;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -4315,7 +4316,7 @@ impl JitState {
     /// those only are one kernel. Compiling takes no lock of the cache: threads that need other
     /// kernels carry on meanwhile (see [`BuildCache`]).
     pub(crate) fn kernel(&self, ctx: &Context, key: &mut program::FusedKey, scalars: &mut Vec<u32>) -> Result<Arc<KernelCore>> {
-        self.kernel_gated(ctx, key, scalars, false).map(|core| core.expect("a kernel that is not gated is built"))
+        self.kernel_gated(ctx, key, scalars, None).map(|core| core.expect("a kernel that is not gated is built"))
     }
 
     /// [`JitState::kernel`] for a call that has another route to take while the kernel is not built (W4): a kernel that is not
@@ -4324,7 +4325,14 @@ impl JitState {
     /// a function of the key. The first call of a site then costs what its other route costs (a kernel built on the calling
     /// thread was 1.4 to 2.9 ms on a first call that 0.5.2 made in 0.27 ms).
     pub(crate) fn kernel_ahead(&self, ctx: &Context, key: &mut program::FusedKey, scalars: &mut Vec<u32>) -> Result<Option<Arc<KernelCore>>> {
-        self.kernel_gated(ctx, key, scalars, true)
+        self.kernel_gated(ctx, key, scalars, Some(Duration::ZERO))
+    }
+
+    /// [`JitState::kernel_ahead`] for a kernel that no call needs soon: the build starts `delay` after the first ask, so that it does not
+    /// run beside the kernels the calls of the first moments build (the compile pool and the device's compile lock are shared: a
+    /// 64x64 product kernel built beside a first call was 0.3 to 1 ms of it).
+    pub(crate) fn kernel_ahead_after(&self, ctx: &Context, key: &mut program::FusedKey, scalars: &mut Vec<u32>, delay: Duration) -> Result<Option<Arc<KernelCore>>> {
+        self.kernel_gated(ctx, key, scalars, Some(delay))
     }
 
     /// Whether the job of `hash` is done: starts it with `spawn` on the first ask.
@@ -4359,10 +4367,13 @@ impl JitState {
     }
 
     /// Whether the kernel of the (not yet parameterized) `key` is built: starts its build on the pool on the first ask.
-    fn ahead_ready(&self, ctx: &Context, hash: u64, key: &program::FusedKey, scalars: &[u32]) -> bool {
+    fn ahead_ready(&self, ctx: &Context, hash: u64, key: &program::FusedKey, scalars: &[u32], delay: Duration) -> bool {
         self.ahead_done(hash, || {
             let (ctx, mut key, mut scalars) = (ctx.clone(), key.clone(), scalars.to_vec());
             luma_core::PoolJob::spawn(move || {
+                if !delay.is_zero() {
+                    std::thread::sleep(delay);
+                }
                 // Done means usable: the backend's own compile may still run behind the core.
                 if let Ok(core) = ctx.jit().kernel(&ctx, &mut key, &mut scalars)
                     && core.raw.resolve_any().is_ok()
@@ -4412,6 +4423,7 @@ impl JitState {
         let done = self.ahead_done(hash, || {
             let ctx = ctx.clone();
             luma_core::PoolJob::spawn(move || {
+                std::thread::sleep(SMALL_TILE_BUILD_DELAY);
                 if let Ok(core) = ctx.builtin(op(), "f32")
                     && core.raw.resolve_any().is_ok()
                 {
@@ -4426,7 +4438,7 @@ impl JitState {
     }
 
     #[inline]
-    fn kernel_gated(&self, ctx: &Context, key: &mut program::FusedKey, scalars: &mut Vec<u32>, ahead: bool) -> Result<Option<Arc<KernelCore>>> {
+    fn kernel_gated(&self, ctx: &Context, key: &mut program::FusedKey, scalars: &mut Vec<u32>, ahead: Option<Duration>) -> Result<Option<Arc<KernelCore>>> {
         #[cfg(test)]
         {
             self.last_program_len.store(key.instrs.len(), Ordering::Relaxed);
@@ -4435,7 +4447,7 @@ impl JitState {
         let fast_hash = fast_key_hash(key);
         if let Some(hit) = lock(&self.fast_kernels).get(&fast_hash).and_then(|list| list.iter().find(|entry| entry.matches(key))) {
             // The entry is made as soon as the build starts: a call that has another route does not launch a kernel it would wait for.
-            if ahead && !hit.core.raw.is_ready() {
+            if ahead.is_some() && !hit.core.raw.is_ready() {
                 return Ok(None);
             }
             scalars.extend_from_slice(&hit.extra_words);
@@ -4448,7 +4460,9 @@ impl JitState {
             self.stats.hits.fetch_add(1, Ordering::Relaxed);
             return Ok(Some(Arc::clone(&hit.core)));
         }
-        if ahead && !self.ahead_ready(ctx, fast_hash, key, scalars) {
+        if let Some(delay) = ahead
+            && !self.ahead_ready(ctx, fast_hash, key, scalars, delay)
+        {
             return Ok(None);
         }
         let orig_instrs = Arc::clone(&key.instrs);
@@ -4746,6 +4760,11 @@ impl JitState {
 /// unit tests, which check the route a built kernel takes) or not, as everywhere else.
 #[cfg(test)]
 pub(crate) static WAIT_FOR_AHEAD_BUILDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// How long after its first ask the kernel of a 64x64 product is built (see [`JitState::kernel_ahead_after`]): a first call of a few
+/// milliseconds is over by then. RTX 3090 wgpu, the delay against a build at once: `dense/launches_cholesky` first_ms 3.04 against 3.4 to
+/// 4.6 ms (base 3.03), the medians unchanged.
+pub(crate) const SMALL_TILE_BUILD_DELAY: Duration = Duration::from_millis(15);
 
 /// A kernel built ahead of its first use (see [`JitState::kernel_ahead`]).
 #[derive(Debug)]
