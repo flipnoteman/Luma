@@ -129,8 +129,8 @@ pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8], entry: &str) -> 
 }
 
 /// Kernels the link gave this many registers or fewer are not compared with the module load (that costs a compile of the PTX; a kernel that
-/// the link gave 54 or fewer cannot have been given 7/4 of the load's unless the load used under 31).
-const RELINK_MIN_REGS: i32 = 54;
+/// the link gave 69 or fewer is given 7/4 of the load's only if the load used under 40 (the least it used for any kernel of the suites above 54)).
+const RELINK_MIN_REGS: i32 = 69;
 /// The fewest registers a relinked kernel is held to: the module load's 40 of the tiled GEMM kernels is 4 to 7 % slower than 48 on the
 /// dense products that do not wait for memory (`dense/relu` 1024^3), and 48 is as fast as 40 where they do (`classic/logreg`).
 const RELINK_FLOOR_REGS: i32 = 48;
