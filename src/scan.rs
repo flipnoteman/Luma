@@ -1645,13 +1645,20 @@ impl<T: ScalarType> Array<T> {
         let pins = storages.iter().map(|storage| storage.pin_single()).collect::<Result<Vec<_>>>()?;
         let (n, stride, lines) = self.line_geometry(axis)?;
         let ready;
+        let chain;
         let input = match self.pending() {
             Some(node) => Input::Pending(node),
-            None => {
-                let (pin, bytes) = self.ready()?;
-                ready = pin;
-                Input::Buffer(Bound { buffer: ready.buffer(), bytes })
-            }
+            None => match self.structured().and_then(|value| value.reduction_chain(ctx)) {
+                Some(node) => {
+                    chain = node;
+                    Input::Pending(&chain)
+                }
+                None => {
+                    let (pin, bytes) = self.ready()?;
+                    ready = pin;
+                    Input::Buffer(Bound { buffer: ready.buffer(), bytes })
+                }
+            },
         };
         let targets: Vec<Bound<'_>> = pins.iter().zip(&outs).map(|(pin, out)| Bound { buffer: pin.buffer(), bytes: out.byte_len() }).collect();
         let operator = Operator { source: String::new(), scalar_tys: Vec::new(), scalars: Vec::new(), extremum: false };

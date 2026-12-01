@@ -851,6 +851,28 @@ impl Structured {
     }
 }
 
+/// Products up to this many elements, whose absorbed epilogue is at most [`REDUCTION_CHAIN_STEPS`] steps, are read as an expression by an
+/// axis reduction. A reduction over the buffer of an absorbed product is a product kernel with the epilogue at its stores plus a
+/// `ReduceRows`, and for a product this small (the scores of `attention/single`, T up to 512 d64: 4 to 14 % slower than with the chain
+/// fused into the reduction, RTX 3080 Laptop) the host work of the epilogue and of the second kernel costs more than the fused loads
+/// save. From 2^20 elements (T1024) the two routes measure the same, and the dense, softmax and logistic rows stay absorbed.
+const REDUCTION_CHAIN_ELEMS: usize = 1 << 20;
+const REDUCTION_CHAIN_STEPS: usize = 4;
+
+impl Structured {
+    /// The expression an axis reduction reads for this value instead of its buffer: a small product with a cheap absorbed epilogue (see
+    /// [`REDUCTION_CHAIN_ELEMS`]) that is not forced yet. The decision is made where the reader exists, at the first call of the site; the
+    /// product then runs plain and the reduction's kernel evaluates the chain (the route of 0.5.2: `FusedAxisReduce(Max: Mul)`).
+    pub(crate) fn reduction_chain(self: &Arc<Self>, ctx: &Context) -> Option<Arc<Node>> {
+        let RunState::Contraction(run) = &self.comp().run else { return None };
+        let absorbed = run.epilogue.as_ref()?;
+        if self.comp().meta.len > REDUCTION_CHAIN_ELEMS || absorbed.program.instrs.len() > REDUCTION_CHAIN_STEPS {
+            return None;
+        }
+        self.fused_chain(ctx, true, ELEMENTWISE_READS, NeedsHook::UnlessWide)
+    }
+}
+
 /// The array that is `this` with `op` applied, if `this` is a lazy product that can take it into its epilogue.
 #[inline(always)]
 pub(crate) fn absorb_unary<T: ScalarType, O: ScalarType>(this: &Array<T>, op: UnOp, location: &'static Location<'static>) -> Option<Array<O>> {
