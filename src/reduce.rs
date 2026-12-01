@@ -1014,13 +1014,11 @@ impl<T: ScalarType> Array<T> {
     /// `self op other` of two arrays where one of them is an axis reduction that waits (see [`Array::absorb_axis`]): `None` if neither is.
     #[inline(never)]
     pub(crate) fn absorb_axis_binary(&self, other: &Array<T>, op: BinOp, scalar_left: bool) -> Option<Array<T>> {
-        // Either side may be the reduction that waits: an operand that is an axis reduction already recorded (the parameter a step
-        // updated by absorbing its update, `p - g * lr`) must not keep the other one from absorbing, or the next step does not absorb
-        // and the one after does, a different set of kernels every other call.
-        if let Some(reduced) = self.structured().filter(|reduced| reduced.is_axis())
-            && let Some(absorbed) = self.absorb_axis(reduced, OpKind::Binary(op), !scalar_left, AxisRhs::Array(other))
-        {
-            return Some(absorbed);
+        // A reduction that already ran is an array like any other: it does not keep the other operand from absorbing (the parameter a
+        // step updated by absorbing its update, `p - g * lr`, is one in the next step, which then did not absorb, and the one after did:
+        // a different set of kernels every other call). One that waits is the one that absorbs, or nothing does.
+        if let Some(reduced) = self.structured().filter(|reduced| reduced.is_axis() && reduced.is_unforced()) {
+            return self.absorb_axis(reduced, OpKind::Binary(op), !scalar_left, AxisRhs::Array(other));
         }
         let reduced = other.structured().filter(|reduced| reduced.is_axis())?;
         other.absorb_axis(reduced, OpKind::Binary(op), scalar_left, AxisRhs::Array(self))
