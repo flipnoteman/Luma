@@ -99,7 +99,7 @@ pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8]) -> Result<Vec<u8
     link_cubin(ctx, ptx, None)
 }
 
-/// Starts, on the compile pool, the search for a better build of the kernel `function` (made by [`compile_cubin`] from `ptx`): when the
+/// Starts, on a thread of its own, the search for a better build of the kernel `function` (made by [`compile_cubin`] from `ptx`): when the
 /// worker has one it is set as the function's upgrade (launches take it from then on) and handed to `store` (the disk cache keeps it
 /// in place of the first, so a later process loads it directly). Nothing waits for it and no launch compiles: a kernel is used as it was
 /// built until the upgrade is there.
@@ -122,15 +122,17 @@ pub(crate) fn upgrade_later(ctx: &Arc<CudaContext>, function: &LoadedFunction, p
         return;
     }
     let (ctx, entry, slot) = (Arc::clone(ctx), entry.to_owned(), Arc::clone(&function.upgrade));
-    // The handle is dropped: the job runs to its end and nothing waits for it.
-    drop(luma_core::PoolJob::spawn(move || {
+    // A thread of its own, not the compile pool: the pool's workers build the kernels the next calls wait for, and a queue of relinks ahead
+    // of them was most of the cold cost it was meant to take away.
+    let spawned = std::thread::Builder::new().name("luma-relink".into()).spawn(move || {
         if let Some(cubin) = better_cubin(&ctx, &ptx, &entry, threads, regs, local)
             && let Ok(better) = load(&ctx, &cubin, &entry)
             && slot.set(Box::new(better)).is_ok()
         {
             store(&cubin);
         }
-    }));
+    });
+    drop(spawned);
 }
 
 /// Kernels the link gave this many registers or fewer are not compared with the module load (that costs a compile of the PTX): the load gave
