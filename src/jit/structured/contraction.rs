@@ -474,9 +474,6 @@ pub(crate) fn takes_epilogue_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f
     CONTRACTION_STRATEGIES.iter().find(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).is_ok()).is_some_and(|strategy| strategy.epilogue)
 }
 
-/// The store waste of a product split over K (see [`store_waste_here`]): more than any consumer recomputes it.
-pub(crate) const SPLIT_PRODUCT_WASTE: u32 = 1 << 20;
-
 /// How many times the strategy that would run the product repeats an absorbed epilogue per valid output when it applies it at its
 /// stores: 1 for any kernel but a tiled shader one. That one issues the epilogue for each warp that holds a valid output, so a product
 /// whose output is a column in a tile 32 wide repeats it 32 times (a `sigmoid` of the million outputs of a matrix-vector product cost
@@ -492,13 +489,6 @@ pub(crate) fn store_waste_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>
     let subject = Subject::Contraction(&view);
     let Some((strategy, Params::Contraction(params))) = CONTRACTION_STRATEGIES.iter().find_map(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).ok().map(|params| (strategy, params))) else { return 1 };
     let Some(Ok(plan)) = plan_of(&view, ctx, &params, [false; 2]) else { return 1 };
-    // A product split over K sums its slices in a kernel of its own, whose output is small (the K of a matrix-vector product
-    // that long): its consumers recompute the epilogue at no cost, and one that reads the plain product keeps the lazy chain of
-    // a loop of such steps as cheap as 0.5.2 made it (`classic/logreg` N1M: the 20 chain kernels cost 2.77 ms with the epilogue
-    // applied in the sum kernel, 2.53 ms without).
-    if plan.slices > 1 && ctx.backend() == luma_core::BackendKind::Cuda && !takes_epilogue(strategy.id) {
-        return SPLIT_PRODUCT_WASTE;
-    }
     if strategy.id != StrategyId::CONTRACTION_TILED || matches!(plan.tile, MatmulTile::Skinny { .. }) {
         return 1;
     }
