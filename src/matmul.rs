@@ -1256,13 +1256,13 @@ mod tests {
     }
 
     /// The kernels of the products without a triangular operand pay nothing for `TriangularK`: their text is that of the shader kernels
-    /// before the word `tri` existed (FNV-1a of every tile, `aligned` and `split` of `builtin_source` and `builtin_epilogue_source`, as `integ` @ `59b63118` made them).
+    /// before the word `tri` existed (FNV-1a of every tile, `aligned` and `split` of `builtin_source` and `builtin_epilogue_source`, as `integ` @ `59b63118` made them, but for the aligned `T128`/`T64` reading `b` as vec4s).
     #[test]
     fn plain_kernels_are_the_text_they_were_before_the_triangle_word() {
         let text = plain_sources();
         assert!(!text.contains("tri"), "a plain kernel names the triangle word");
         let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
-        assert_eq!(hash, 10_462_107_819_584_685_462, "the text of the plain kernels changed (len {})", text.len());
+        assert_eq!(hash, 1_085_656_283_807_171_790, "the text of the plain kernels changed (len {})", text.len());
     }
 
     #[test]
