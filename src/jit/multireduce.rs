@@ -225,6 +225,8 @@ pub(crate) struct AxisRead {
     leaves: SmallVec<[(u64, u64); 8]>,
     /// The id the next node had then.
     floor: u64,
+    /// The id the next node had when the iteration ended (`u64::MAX` while it has not).
+    end: u64,
 }
 
 /// Most nodes of an operand looked at for its leaves.
@@ -232,7 +234,7 @@ const READ_BUDGET: usize = 48;
 
 impl AxisRead {
     fn of(operand: Option<&Src>) -> AxisRead {
-        let mut read = AxisRead { leaves: SmallVec::new(), floor: super::next_node_id() };
+        let mut read = AxisRead { leaves: SmallVec::new(), floor: super::next_node_id(), end: u64::MAX };
         if let Some(src) = operand {
             let mut budget = READ_BUDGET;
             read.add(src, &mut budget);
@@ -269,10 +271,11 @@ impl AxisRead {
         }
     }
 
-    /// Whether what is read now is what `before` read, or was made since `before` looked: a buffer of both, or one that a node made
-    /// after `before.floor` produced (what the loop's last evaluation wrote).
+    /// Whether what is read now is what `before` read, or what its iteration made: a buffer of both, or one that a node made between
+    /// `before.floor` and the end of its iteration produced (what the loop's last evaluation wrote, not what another program set up
+    /// after it).
     fn continues(&self, before: &AxisRead) -> bool {
-        self.leaves.iter().any(|&(id, producer)| before.leaves.iter().any(|&(seen, _)| seen == id) || (producer != u64::MAX && producer >= before.floor))
+        self.leaves.iter().any(|&(id, producer)| before.leaves.iter().any(|&(seen, _)| seen == id) || (producer != u64::MAX && producer >= before.floor && producer < before.end))
     }
 }
 
@@ -387,7 +390,10 @@ impl JitState {
         let sites = std::mem::take(&mut *lock(&self.axis_iteration));
         let read = {
             let mut first = lock(&self.axis_first_read);
-            let read = first.cur.take();
+            let mut read = first.cur.take();
+            if let Some(read) = read.as_mut() {
+                read.end = super::next_node_id();
+            }
             first.prev.clone_from(&read);
             read
         };
