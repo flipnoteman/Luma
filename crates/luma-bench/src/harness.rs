@@ -47,6 +47,8 @@ pub struct Record {
     pub unit: &'static str,
     pub gpu_ms: Option<f64>,
     pub launches: Option<u32>,
+    /// The wall time of the call before the harness syncs (the host time of recording and submitting it), over its launches.
+    pub host_ms_per_launch: Option<f64>,
     /// Device memory the context holds after the case (resident plus pooled), MiB.
     pub mem_mib: f64,
 }
@@ -62,6 +64,18 @@ pub struct Harness {
     pub skipped: Vec<(String, String)>,
     /// `--iters N`: every case runs exactly N timed calls, no calibration or profile run.
     pub iters: Option<usize>,
+    /// `--group suite/group,...`: run only these units (see [`Harness::unit_of`]); `tools/benchab.sh` runs one unit per process.
+    pub groups: Option<Vec<String>>,
+    /// `--list-groups`: run nothing, collect the units of the selected suites in [`Harness::listed`].
+    pub list: bool,
+    /// The units seen in list mode, in order, without repeats.
+    pub listed: std::cell::RefCell<Vec<String>>,
+    /// Cases timed (or skipped) so far: a run whose `--only` / `--group` selected none is an error (see `main`).
+    pub selected: usize,
+    /// Inside a [`Harness::guarded`] group that was selected.
+    in_group: bool,
+    /// The GPU was warmed up by [`Harness::warm_up`].
+    pub warmed: bool,
     json: Option<std::io::BufWriter<std::fs::File>>,
     /// `LUMA_BENCH_DECISIONS`: the decision log (see [`Harness::log_decisions`]).
     decisions: Option<std::io::BufWriter<std::fs::File>>,
@@ -76,7 +90,7 @@ impl Harness {
             let loc = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
             *PANIC.lock().unwrap() = format!("{msg}{loc}");
         }));
-        Harness { ctx, quick, only, suite: String::new(), records: Vec::new(), skipped: Vec::new(), iters: None, json, decisions: None, header_printed: false }
+        Harness { ctx, quick, only, suite: String::new(), records: Vec::new(), skipped: Vec::new(), iters: None, groups: None, list: false, listed: Default::default(), selected: 0, in_group: false, warmed: false, json, decisions: None, header_printed: false }
     }
 
     /// Writes the decision log of every case that runs from now on to `path` (see
@@ -133,27 +147,74 @@ impl Harness {
         format!("{}/{}", self.suite, case)
     }
 
-    /// Whether `case` (of the current suite) is selected by `--only`.
+    /// The unit `tools/benchab.sh` alternates between the two binaries: the `suite/group` of a [`Harness::guarded`] group, and for a
+    /// case outside any group its full name without the last `/` component.
+    fn unit_of(full: &str) -> &str {
+        full.rsplit_once('/').map_or(full, |(unit, _)| unit)
+    }
+
+    fn note_unit(&self, unit: &str) {
+        let mut listed = self.listed.borrow_mut();
+        if !listed.iter().any(|u| u == unit) {
+            listed.push(unit.to_string());
+        }
+    }
+
+    /// Whether `case` (of the current suite) is selected by `--only` (a substring match, or an exact
+    /// match of the full name when the filter ends in `$`, what `tools/hosttime` passes) and `--group`.
+    /// In list mode nothing is selected: a case outside a group registers its unit instead.
     pub fn want(&self, case: &str) -> bool {
         let full = self.full(case);
-        self.only.as_deref().is_none_or(|f| full.contains(f))
+        let by_only = self.only.as_deref().is_none_or(|f| {
+            f.split(',').any(|f| match f.strip_suffix('$') {
+                Some(exact) => full == exact,
+                None => full.contains(f),
+            })
+        });
+        if !by_only {
+            return false;
+        }
+        if self.list {
+            self.note_unit(Self::unit_of(&full));
+            return false;
+        }
+        self.in_group || self.groups.as_ref().is_none_or(|g| g.iter().any(|g| g == Self::unit_of(&full)))
+    }
+
+    /// Whether `--only` selects the group `group` of the current suite. A filter selects a group by (a substring of) its
+    /// `suite/group` name, by a name that starts with it (`compute/matmul/square`, a case of the group), or by the short
+    /// `group/case` form (`matmul/square`), since the cases of a group are named `group/...`.
+    fn group_wanted(&self, group: &str) -> bool {
+        let full = self.full(group);
+        self.only.as_deref().is_none_or(|only| {
+            only.split(',').any(|f| {
+                let f = f.trim_end_matches('$');
+                full.contains(f) || f.strip_prefix(full.as_str()).is_some_and(|rest| rest.starts_with('/')) || f.strip_prefix(group).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+        })
     }
 
     /// Runs `f` (which verifies and times one or more cases) if `group` is selected; a panic is
     /// reported as a `SKIPPED` line and the run goes on. Case names inside a group should start
     /// with the group name (`"attention/forward"` in group `"attention"`), so that `--only`
-    /// picks a group by `suite/group` or one case by its full name.
+    /// picks a group by `suite/group` or one case by `suite/group/case` or `group/case`; `--only a,b` takes several.
     pub fn guarded(&mut self, group: &str, f: impl FnOnce(&mut Harness)) {
-        if let Some(only) = self.only.as_deref() {
-            let full = self.full(group);
-            if !full.contains(only) && !only.starts_with(&full) {
-                return;
-            }
+        if !self.group_wanted(group) {
+            return;
         }
+        let name = self.full(group);
+        if self.list {
+            self.note_unit(&name);
+            return;
+        }
+        if self.groups.as_ref().is_some_and(|g| !g.contains(&name)) {
+            return;
+        }
+        let outer = std::mem::replace(&mut self.in_group, true);
         let result = catch_unwind(AssertUnwindSafe(|| f(self)));
+        self.in_group = outer;
         if result.is_err() {
             let msg = PANIC.lock().unwrap().clone().replace('\n', " | ");
-            let name = self.full(group);
             println!("SKIPPED: {name}: {msg}");
             self.skipped.push((name, msg));
             let _ = self.ctx.finish_profiling();
@@ -161,9 +222,18 @@ impl Harness {
         }
     }
 
+    /// Keeps the GPU busy for a moment (once per process) so that the first cases do not time its clock ramp-up.
+    pub fn warm_up(&mut self) {
+        if !self.warmed && !self.list {
+            warm_gpu(&self.ctx, 400);
+        }
+        self.warmed = true;
+    }
+
     /// Records that `case` was not run, and why.
     pub fn skip(&mut self, case: &str, why: &str) {
         if self.want(case) {
+            self.selected += 1;
             let name = self.full(case);
             println!("SKIPPED: {name}: {why}");
             self.skipped.push((name, why.to_string()));
@@ -205,14 +275,18 @@ impl Harness {
         if !self.want(case) {
             return;
         }
+        self.selected += 1;
         self.header();
         let ctx = self.ctx.clone();
-        let run = |f: &mut dyn FnMut()| {
+        // (the call and its sync, the call alone: what the host spent recording and submitting)
+        let run_both = |f: &mut dyn FnMut()| {
             let t = Instant::now();
             f();
+            let host = t.elapsed().as_secs_f64() * 1e3;
             ctx.sync().expect("sync");
-            t.elapsed().as_secs_f64() * 1e3
+            (t.elapsed().as_secs_f64() * 1e3, host)
         };
+        let run = |f: &mut dyn FnMut()| run_both(f).0;
         let started = Instant::now();
         let first = run(f);
         if let Some(n) = self.iters {
@@ -248,9 +322,13 @@ impl Harness {
         } else {
             9
         };
-        let mut times: Vec<f64> = (0..reps).map(|_| run(f)).collect();
+        let both: Vec<(f64, f64)> = (0..reps).map(|_| run_both(f)).collect();
+        let mut times: Vec<f64> = both.iter().map(|t| t.0).collect();
+        let mut hosts: Vec<f64> = both.iter().map(|t| t.1).collect();
         times.sort_by(f64::total_cmp);
+        hosts.sort_by(f64::total_cmp);
         let (median, min) = (times[times.len() / 2], times[0]);
+        let host_median = hosts[hosts.len() / 2];
         let (rate, unit) = match work {
             Work::Bytes(b) => (Some(b / (median * 1e-3) / 1e9), "GB/s"),
             Work::Flops(n) => (Some(n / (median * 1e-3) / 1e9), "GFLOP/s"),
@@ -260,7 +338,18 @@ impl Harness {
         };
         let kernels = std::env::var_os("LUMA_BENCH_KERNELS").is_some();
         let mut profile = None;
-        let (launches, gpu_ms) = match self.ctx.profile(&mut *f) {
+        // `eval` postpones while the GPU is busy and the arrays the case drops are never computed, so
+        // the profiled call would launch nothing whenever the previous call's kernels still ran: treat
+        // the GPU as idle for this call only (a decision log has it so already for the whole run).
+        let pin = self.decisions.is_none();
+        if pin {
+            self.ctx.set_assume_idle(true);
+        }
+        let profiled = self.ctx.profile(&mut *f);
+        if pin {
+            self.ctx.set_assume_idle(false);
+        }
+        let (launches, gpu_ms) = match profiled {
             Ok(((), p)) => {
                 if kernels {
                     println!("  kernels of {} {size}:", self.full(case));
@@ -283,6 +372,7 @@ impl Harness {
         }
         let stats = self.ctx.memory_stats();
         let mem_mib = (stats.resident_bytes + stats.pooled_bytes) as f64 / (1 << 20) as f64;
+        let host_ms_per_launch = launches.filter(|&l| l > 0).map(|l| host_median / f64::from(l));
         let rec = Record {
             suite: self.suite.clone(),
             case: case.to_string(),
@@ -295,6 +385,7 @@ impl Harness {
             unit,
             gpu_ms,
             launches,
+            host_ms_per_launch,
             mem_mib,
         };
         let fmt = |v: Option<f64>| v.map_or("-".to_string(), |v| if v < 10.0 { format!("{v:.3}") } else { format!("{v:.1}") });
@@ -319,6 +410,24 @@ impl Harness {
     }
 }
 
+/// Keeps the GPU busy for `ms` milliseconds so that what follows does not time its clock ramp-up. The kernel shares nothing with
+/// the cases (so their first-call costs stay theirs).
+pub fn warm_gpu(ctx: &Context, ms: u64) {
+    if ctx.is_cpu() {
+        return;
+    }
+    let x = Array::<f32>::linspace_on(ctx, 0.0, 1.0, 1 << 24).unwrap();
+    let start = Instant::now();
+    while start.elapsed() < std::time::Duration::from_millis(ms) {
+        let mut z = x.clone();
+        for _ in 0..6 {
+            z = (z * 1.0001 + 0.1).tan().cos();
+        }
+        z.eval().unwrap();
+        ctx.sync().unwrap();
+    }
+}
+
 fn esc(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -329,7 +438,7 @@ impl Record {
         let num = |v: Option<f64>| v.map_or("null".to_string(), |v| format!("{v:.6}"));
         let _ = write!(
             s,
-            "\"suite\":\"{}\",\"case\":\"{}\",\"size\":\"{}\",\"backend\":\"{:?}\",\"device\":\"{}\",\"first_ms\":{:.6},\"median_ms\":{:.6},\"min_ms\":{:.6},\"reps\":{},\"rate\":{},\"unit\":\"{}\",\"gpu_ms\":{},\"launches\":{},\"mem_mib\":{:.3},\"ref\":\"{}\"",
+            "\"suite\":\"{}\",\"case\":\"{}\",\"size\":\"{}\",\"backend\":\"{:?}\",\"device\":\"{}\",\"first_ms\":{:.6},\"median_ms\":{:.6},\"min_ms\":{:.6},\"reps\":{},\"rate\":{},\"unit\":\"{}\",\"gpu_ms\":{},\"launches\":{},\"host_ms_per_launch\":{},\"mem_mib\":{:.3},\"ref\":\"{}\"",
             esc(&self.suite),
             esc(&self.case),
             esc(&self.size),
@@ -343,6 +452,7 @@ impl Record {
             self.unit,
             num(self.gpu_ms),
             self.launches.map_or("null".to_string(), |l| l.to_string()),
+            num(self.host_ms_per_launch),
             self.mem_mib,
             esc(&std::env::var("LUMA_BENCH_REF").unwrap_or_default())
         );
