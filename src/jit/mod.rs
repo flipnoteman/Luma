@@ -958,11 +958,6 @@ type NodeResult = std::result::Result<Arc<Storage>, Arc<LumaError>>;
 
 static NEXT_NODE_ID: AtomicU64 = AtomicU64::new(0);
 
-/// The id the next node gets: a buffer produced by a node of a later id was made after this was asked.
-pub(crate) fn next_node_id() -> u64 {
-    NEXT_NODE_ID.load(Ordering::Relaxed)
-}
-
 /// The ids of the [`JitState`]s.
 static NEXT_JIT_ID: AtomicU64 = AtomicU64::new(0);
 

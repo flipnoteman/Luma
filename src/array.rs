@@ -103,6 +103,11 @@ impl Drop for FileGuard {
 
 static NEXT_STORAGE_ID: AtomicU64 = AtomicU64::new(0);
 
+/// The id the next storage gets: a buffer of a later id was made after this was asked.
+pub(crate) fn next_storage_id() -> u64 {
+    NEXT_STORAGE_ID.load(Ordering::Relaxed)
+}
+
 /// Elements per full segment of arrays of `layout` on `ctx`.
 ///
 /// A power of two for every stride (`segment_bytes / stride` rounded down), so that the canonical blocks of a float reduction (a power
