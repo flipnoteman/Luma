@@ -246,6 +246,14 @@ impl Structured {
             && self.failure().is_none()
     }
 
+    /// Makes this reduction run on its own (see [`Structured::record_merged`]).
+    #[cfg(test)]
+    pub(crate) fn mark_solo(&self) {
+        if let RunState::Reduce { solo, .. } = &self.comp().run {
+            solo.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Whether this axis reduction can be recorded together with the axis reduction `seed` (itself mergeable): the same lines.
     #[inline(always)]
     pub(crate) fn axis_partners_with(&self, seed: &Structured) -> bool {
@@ -454,7 +462,7 @@ impl Structured {
         let ctx = emit.ctx();
         let all: Vec<&Structured> = std::iter::once(self).chain(partners.iter().map(|partner| &**partner)).collect();
         let operands: Vec<&Arc<Node>> = all.iter().map(|reduced| reduced.operand()).collect();
-        let Some(plan) = jit::axis_plan(ctx, &operands, all.len()) else { return Ok(None) };
+        let Some(plan) = jit::axis_plan(emit, &operands, all.len()) else { return Ok(None) };
         // The epilogues' inputs are bindings of the kernel: more than a few are left to the members' own kernels.
         if all.iter().filter_map(|reduced| reduced.epi()).map(|epi| epi.inputs.len()).sum::<usize>() > MAX_AXIS_EPI_INPUTS {
             return Ok(None);
@@ -473,6 +481,7 @@ impl Structured {
             return Ok(None);
         }
         ctx.jit().axis_merged_ran();
+        jit::plancache::group_launched(self, partners, &storages);
         for (reduced, storage) in all.iter().zip(&storages).skip(1) {
             reduced.adopt(Arc::clone(storage));
         }

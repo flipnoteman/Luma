@@ -2374,6 +2374,7 @@ pub(crate) fn reduce_many(emit: &mut Emit<'_>, members: &[Member<'_>], ty: ElemT
         ManyMode::BuildOnly if after > 0 && !ctx.jit().merged_due(structure, after, false) => return Ok(None),
         ManyMode::Run { deferred, .. } if after > 0 && !ctx.jit().merged_due(structure, after, true) => {
             deferred.set(true);
+            super::plancache::note_building();
             return Ok(None);
         }
         _ => {}
@@ -2389,6 +2390,7 @@ pub(crate) fn reduce_many(emit: &mut Emit<'_>, members: &[Member<'_>], ty: ElemT
             // Never a launch that waits for the compile of a kernel nothing needs yet.
             if after > 0 && !core.raw.is_ready() {
                 deferred.set(true);
+                super::plancache::note_building();
                 return Ok(None);
             }
         }
@@ -2810,7 +2812,8 @@ impl AxisPlan {
 /// Plans the first pass that reduces every operand of `operands` along an axis, with `outs` buffers bound for its results
 /// (the passes after it read what it writes): `None` if the program does not fit one kernel (see [`fusable`]), or an
 /// operand is not an `f32` expression that is still pending.
-pub(crate) fn axis_plan(ctx: &crate::context::Context, operands: &[&Arc<Node>], outs: usize) -> Option<AxisPlan> {
+pub(crate) fn axis_plan(emit: &crate::jit::structured::emit::Emit<'_>, operands: &[&Arc<Node>], outs: usize) -> Option<AxisPlan> {
+    let ctx = emit.ctx();
     // One root per distinct operand.
     let mut distinct: Vec<&Arc<Node>> = Vec::with_capacity(operands.len());
     let mut operand_root = Vec::with_capacity(operands.len());
@@ -2827,21 +2830,25 @@ pub(crate) fn axis_plan(ctx: &crate::context::Context, operands: &[&Arc<Node>], 
         };
         operand_root.push(at);
     }
-    let mut roots = Vec::with_capacity(distinct.len());
-    for node in &distinct {
-        roots.push((Arc::clone(node), node.operands()?));
-    }
-    let placeholder = crate::scan::AxisPass {
-        pass: crate::scan::Pass::Fold,
-        ops: ReduceList::new(&[ReduceOp::Sum]),
-        partial: false,
-        split: false,
-        line_major: false,
-        scan: false,
-        epi: None,
-    };
-    let fused = flatten_inner(&roots, Tail::AxisReduce(placeholder), &[]).ok()?;
-    drop(roots);
+    // The program is the flattening of the operands (a plan-cache replay hands back the one the recorded run flattened).
+    let fused = emit
+        .fused(distinct[0].len(), || {
+            let mut roots = Vec::with_capacity(distinct.len());
+            for node in &distinct {
+                roots.push((Arc::clone(node), node.operands().ok_or_else(|| Failure::New(LumaError::Gpu("an operand of an axis reduction is evaluated".into())))?));
+            }
+            let placeholder = crate::scan::AxisPass {
+                pass: crate::scan::Pass::Fold,
+                ops: ReduceList::new(&[ReduceOp::Sum]),
+                partial: false,
+                split: false,
+                line_major: false,
+                scan: false,
+                epi: None,
+            };
+            flatten_inner(&roots, Tail::AxisReduce(placeholder), &[])
+        })
+        .ok()?;
     let fits = fused.key.outputs.len() == distinct.len()
         && fused.key.outputs.iter().all(|&at| fused.key.instrs.get(at as usize).is_some_and(|instr| instr.op.out_ty() == ElemTy::F32))
         && (fused.key.subs.is_empty() || (fused.key.inlines() && fused.key.staging.is_none()))
@@ -2890,6 +2897,7 @@ impl AxisPlan {
         for node in &fused_nodes {
             node.fused.store(true, Ordering::Relaxed);
         }
+        super::plancache::fused_by_launch(&fused_nodes);
         drop((fused_nodes, instr_nodes, sub_roots));
         Ok(Some(PreparedAxis { key, inputs, scalars, core }))
     }

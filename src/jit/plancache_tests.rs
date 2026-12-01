@@ -744,3 +744,200 @@ fn an_unused_reduction_does_not_disable_the_cache() {
         assert!(after.hits - before.hits >= 3, "{before:?} -> {after:?}");
     }
 }
+
+// -- Axis reductions recorded together (`reduce::record_axis_merged`) --
+
+/// Rows and columns of the state of the merged axis tests: more cells than the host evaluates, so the reductions are left pending.
+const ROWS: usize = 4;
+const COLS: usize = 20_000;
+
+/// A context that defers every axis reduction and merges at once.
+fn axis_ctx() -> Context {
+    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| {
+        tuning.axis_defer_weight = 0;
+        tuning.axis_defer_cells = 0;
+        tuning.reduce_multi_after = 0;
+    })
+    .unwrap();
+    ctx.set_cost_model(CostModel::TEST);
+    ctx
+}
+
+/// Three axis reductions of one state that are recorded in one kernel, and what reads them.
+fn axis_step(u: &A, t: usize) -> A {
+    let a = u.sum_axis(1);
+    let b = (u * u).max_axis(1);
+    let c = (u * 0.5 + 1.0).min_axis(1);
+    (u * (0.9 + 0.001 * t as f32) - &a * 0.00001 + &b * 0.001 - &c * 0.001).clamp(-4.0, 4.0)
+}
+
+#[test]
+fn a_step_with_a_merged_axis_group_hits_and_matches() {
+    let ctx = axis_ctx();
+    let start = data(ROWS * COLS, 101);
+    let (want, _) = run_steps(&ctx, false, 10, &start, [ROWS, COLS], &axis_step);
+    let before = ctx.jit().plan_stats();
+    let (got, _) = run_steps(&ctx, true, 10, &start, [ROWS, COLS], &axis_step);
+    assert_eq!(got, want);
+    let after = ctx.jit().plan_stats();
+    assert!(after.hits - before.hits >= 6, "{before:?} -> {after:?}");
+}
+
+/// What a test does to the three reductions of [`axis_step_with`] at step `t`, before anything reads them.
+type Poke = dyn Fn(usize, &[A; 3]);
+
+/// [`axis_step`] where `poke` may change the reductions first.
+fn axis_step_with(u: &A, t: usize, poke: &Poke) -> A {
+    let a = u.sum_axis(1);
+    let b = (u * u).max_axis(1);
+    let c = (u * 0.5 + 1.0).min_axis(1);
+    // The consumers are absorbed into the reductions (derived values of their own): the members of the group.
+    let all = [&a * 0.00001, &b * 0.001, &c * 0.001];
+    poke(t, &all);
+    let [a, b, c] = all;
+    (u * (0.9 + 0.001 * t as f32) - &a + &b - &c).clamp(-4.0, 4.0)
+}
+
+/// Runs `steps` steps with `poke` with the cache on and off, on contexts of their own: the bits of every state must be the same.
+/// Returns what the cache did.
+fn axis_run_both(steps: usize, poke: &Poke) -> super::plancache::StatsSnapshot {
+    let start = data(ROWS * COLS, 103);
+    let step = |u: &A, t: usize| axis_step_with(u, t, poke);
+    let (cached, plain) = (axis_ctx(), axis_ctx());
+    let (want, _) = run_steps(&plain, false, steps, &start, [ROWS, COLS], &step);
+    let before = cached.jit().plan_stats();
+    let (got, _) = run_steps(&cached, true, steps, &start, [ROWS, COLS], &step);
+    for (t, (got, want)) in got.iter().zip(&want).enumerate() {
+        assert!(got == want, "step {t}: {} words differ", got.iter().zip(want).filter(|(a, b)| a != b).count());
+    }
+    let after = cached.jit().plan_stats();
+    super::plancache::StatsSnapshot { hits: after.hits - before.hits, recorded: after.recorded - before.recorded, uncacheable: after.uncacheable - before.uncacheable }
+}
+
+#[test]
+fn a_group_that_finds_other_members_than_the_plan_has_runs_the_normal_way() {
+    // The structure is the same every step, but at some steps one reduction runs alone (it is marked, as a tuned loop does): the group a
+    // replay finds is not the group the plan was recorded with, and the value runs as it would without the cache.
+    let stats = axis_run_both(14, &|t, all| {
+        if matches!(t, 5 | 6 | 11) {
+            all[1].structured().expect("a deferred reduction").mark_solo();
+        }
+    });
+    assert!(stats.hits >= 6, "{stats:?}");
+}
+
+#[test]
+fn a_reduction_forced_alone_in_the_middle_of_a_step_leaves_the_others_exact() {
+    // One member is read before the step's expression is evaluated, on its own: the others are another structure, with a plan of their own.
+    let stats = axis_run_both(14, &|t, all| {
+        if t % 5 == 3 {
+            all[1].structured().expect("a deferred reduction").mark_solo();
+            let _ = all[1].to_vec().unwrap();
+        }
+    });
+    assert!(stats.hits >= 5, "{stats:?}");
+}
+
+#[test]
+fn a_group_whose_members_come_and_go_matches_the_uncached_path() {
+    // A fourth reduction joins the group at some steps and the first one leaves at others.
+    let start = data(ROWS * COLS, 105);
+    let step = |u: &A, t: usize| {
+        let a = u.sum_axis(1);
+        let b = (u * u).max_axis(1);
+        let c = (u * 0.5 + 1.0).min_axis(1);
+        let mut v = u * (0.9 + 0.001 * t as f32) + &b * 0.001 - &c * 0.001;
+        if !t.is_multiple_of(3) {
+            v = &v - &a * 0.00001;
+        }
+        if t % 4 == 1 {
+            v = &v + &(u * 3.0).sum_axis(1) * 0.00001;
+        }
+        v.clamp(-4.0, 4.0)
+    };
+    let (cached, plain) = (axis_ctx(), axis_ctx());
+    let (want, _) = run_steps(&plain, false, 16, &start, [ROWS, COLS], &step);
+    let (got, _) = run_steps(&cached, true, 16, &start, [ROWS, COLS], &step);
+    for (t, (got, want)) in got.iter().zip(&want).enumerate() {
+        assert!(got == want, "step {t}: {} words differ", got.iter().zip(want).filter(|(a, b)| a != b).count());
+    }
+}
+
+/// Steps of [`axis_step`] where other arrays are pending while the step is evaluated: `held(u, x, t)` makes them from the state `u` and
+/// the step's intermediate `x` (which no root of the evaluation is), and they are forced `delay` steps later. Returns the bits of every
+/// state and of every held array, and what the cache did.
+fn outside_run(on: bool, steps: usize, delay: usize, held: &dyn Fn(&A, &A, usize) -> A) -> (Vec<Vec<u32>>, super::plancache::StatsSnapshot) {
+    let ctx = axis_ctx();
+    ctx.jit().set_plan_cache(on);
+    let before = ctx.jit().plan_stats();
+    let mut u = A::from_slice_on(&ctx, &data(ROWS * COLS, 107), [ROWS, COLS]).unwrap();
+    let mut seen = Vec::new();
+    let mut waiting: std::collections::VecDeque<A> = Default::default();
+    for t in 0..steps {
+        let x = &u * (1.0 + 0.001 * t as f32);
+        waiting.push_back(held(&u, &x, t));
+        let a = x.sum_axis(1) * 0.00001;
+        let b = (&x * &x).max_axis(1) * 0.001;
+        u = (&x * 0.5 - &a + &b).clamp(-4.0, 4.0);
+        u.eval().unwrap();
+        if waiting.len() > delay {
+            seen.push(bits(&waiting.pop_front().unwrap().to_vec().unwrap()));
+        }
+        seen.push(bits(&u.to_vec().unwrap()));
+    }
+    for rest in waiting {
+        seen.push(bits(&rest.to_vec().unwrap()));
+    }
+    let after = ctx.jit().plan_stats();
+    (seen, super::plancache::StatsSnapshot { hits: after.hits - before.hits, recorded: after.recorded - before.recorded, uncacheable: after.uncacheable - before.uncacheable })
+}
+
+fn outside_matches(delay: usize, held: &dyn Fn(&A, &A, usize) -> A) {
+    let (want, _) = outside_run(false, 12, delay, held);
+    let (got, stats) = outside_run(true, 12, delay, held);
+    assert_eq!(got.len(), want.len());
+    for (k, (got, want)) in got.iter().zip(&want).enumerate() {
+        assert!(got == want, "value {k}: {} words differ ({stats:?})", got.iter().zip(want).filter(|(a, b)| a != b).count());
+    }
+}
+
+#[test]
+fn a_pending_array_that_reads_an_intermediate_of_the_graph_is_right_after_a_replay() {
+    // (a) forced right after the evaluation, (b) forced after later replays.
+    outside_matches(0, &|_, x, t| x * (3.0 + t as f32));
+    outside_matches(3, &|_, x, t| x * (3.0 + t as f32) + 1.0);
+}
+
+#[test]
+fn a_pending_array_that_reads_a_buffer_the_graph_reads_is_right_after_a_replay() {
+    // (c) the state's buffer is read by the step, which could overwrite it in place, and by an array that is forced later.
+    outside_matches(0, &|u, _, t| u * (5.0 + t as f32));
+    outside_matches(2, &|u, _, t| u.abs() + 0.5 * t as f32);
+}
+
+#[test]
+fn an_outside_array_that_comes_to_read_the_graph_after_a_plan_was_made_is_right() {
+    // The same number of other arrays are pending at every step, unrelated to the graph while the plan is made and reading its
+    // intermediate and the state's buffer after.
+    for delay in [0, 2] {
+        outside_matches(delay, &|u, x, t| {
+            let other = A::from_slice_on(u.context(), &data(ROWS * COLS, 109), [ROWS, COLS]).unwrap();
+            if t < 6 { &other * (2.0 + t as f32) } else if t % 2 == 0 { x * (2.0 + t as f32) } else { u * (2.0 + t as f32) }
+        });
+    }
+}
+
+#[test]
+fn random_programs_with_deferred_reductions_match_the_uncached_path() {
+    // Where axis reductions are left pending (a GPU backend; the CPU backend leaves small ones to the host) they are recorded as groups.
+    let ctx = axis_ctx();
+    let mut total = super::plancache::StatsSnapshot::default();
+    for seed in 1000..1400 {
+        let states = 1 + (seed % 3) as usize;
+        let program = Program::random(seed, states, true);
+        let stats = compare(&ctx, &program, &|t| vec![0.7 + 0.1 * t as f32, -0.3, 1.5], 7, seed);
+        total.hits += stats.hits;
+        total.recorded += stats.recorded;
+    }
+    assert!(total.hits > 20, "plans were replayed {} times, recorded {}", total.hits, total.recorded);
+}

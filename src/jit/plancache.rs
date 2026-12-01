@@ -61,6 +61,9 @@ const MAX_NODES: usize = 1 << 14;
 /// Misses in a row after which the cache sits out evaluations (see `JitState::plan_skip`).
 const MISSES_BEFORE_SKIPPING: u32 = 6;
 
+/// Times an evaluation that found a kernel still being built is recorded again before what it made is kept.
+const MAX_RETRIES: u8 = 16;
+
 /// Most evaluations skipped after a run of misses.
 const MAX_SKIP: u32 = 64;
 
@@ -103,6 +106,8 @@ pub(super) struct Table {
     /// Evaluations in a row that found no plan (a new structure every time cannot be cached: the
     /// walk and the recording are then pure overhead).
     misses: u32,
+    /// Evaluations of a structure that were not recorded because a kernel was still being built (see [`Recorder::retry`]), by key.
+    retries: FxMap<[u64; 2], u8>,
 }
 
 impl std::fmt::Debug for Table {
@@ -136,9 +141,26 @@ impl Table {
         self.map.insert(key, Entry { plan, used: self.clock });
     }
 
+    /// Notes that the evaluation of `key` was not recorded because a kernel was still being built: whether it may be recorded again
+    /// ([`MAX_RETRIES`] at most; a kernel that stays unbuilt does not keep the structure from being remembered).
+    fn retry(&mut self, key: [u64; 2]) -> bool {
+        if self.retries.len() >= MAX_ENTRIES {
+            self.retries.clear();
+        }
+        let tries = self.retries.entry(key).or_insert(0);
+        *tries = tries.saturating_add(1);
+        *tries <= MAX_RETRIES
+    }
+
+    /// Drops the plan of `key`.
+    fn remove(&mut self, key: [u64; 2]) {
+        self.map.remove(&key);
+    }
+
     /// Drops every plan.
     pub(super) fn clear(&mut self) {
         self.map.clear();
+        self.retries.clear();
         self.misses = 0;
     }
 
@@ -180,7 +202,7 @@ impl Step {
     fn outputs(&self) -> usize {
         match self {
             Step::Store(step) => step.key.outputs.len(),
-            Step::Structured(_) => 1,
+            Step::Structured(step) => 1 + step.members.len(),
         }
     }
 
@@ -210,8 +232,11 @@ pub(super) struct StructuredStep {
     at: u32,
     /// The programs `lower` flattened, in the order it asked for them (a `StoreStep` without outputs): operands and epilogues.
     prepared: Vec<StoreStep>,
-    /// (0, node): the nodes the value became the result of.
+    /// (output, node): the nodes the value became the result of (output 0), and with a group the nodes of `members` (output k + 1).
     done: Vec<(u32, u32)>,
+    /// The nodes of the other values of an axis group this value was recorded with (`Structured::record_axis_merged`), in the order of
+    /// their outputs after the value's own: a replay runs the group only if the values it finds to record with this one are these.
+    members: Vec<u32>,
     /// The elementwise passes that follow the product when its strategy did not take the absorbed epilogue (`apply_separately`):
     /// the result of the value is the output of the last one.
     tail: Option<TailSteps>,
@@ -481,9 +506,14 @@ impl Walk {
         // that is cut is evaluated alongside it, and who reads a node decides whether it is
         // computed once): a replay is right only if there are none, that is if the graph is all
         // the pending nodes there are.
-        if jit.pending_nodes.load(Ordering::Relaxed) != self.nodes.len() as i64 {
+        // Where structured values wait (their operands are in the graph, the rest of the step that made them is not yet requested), the
+        // graph is not all the pending nodes there are: how many others there are is part of the key, and a replay launches what was
+        // recorded over the buffers of the graph, which does not read the others.
+        let outside = jit.pending_nodes.load(Ordering::Relaxed) - self.nodes.len() as i64;
+        if outside != 0 && (outside < 0 || !jit.deferred_seen.load(Ordering::Relaxed)) {
             return None;
         }
+        self.mix.word(outside as u64);
         self.mix.word(self.nodes.len() as u64);
         Some([self.mix.a, self.mix.b])
     }
@@ -616,7 +646,7 @@ fn enter_cold(value: &Structured) -> Entered {
         .with_borrow_mut(|recorder| {
             let recorder = recorder.as_mut()?;
             let at = *recorder.deferred_at.get(&ptr)?;
-            recorder.frames.push(Frame { at, prepared: Vec::new(), choice: None, ambiguous: false });
+            recorder.frames.push(Frame { at, prepared: Vec::new(), choice: None, ambiguous: false, group: None });
             Some(Entered::Frame)
         })
         .unwrap_or(Entered::No)
@@ -671,7 +701,7 @@ fn close(recorder: &mut Recorder, frame: Frame, ctx: &Context, value: &Structure
     }
     // What `select` read of the other values on the context (see `FitsInputs::LIVE`): a reduction that has partners is recorded with
     // them, and the key holds no partner that is not part of the graph.
-    if family == FamilyTag::Reduce && ctx.jit().may_have_partners(value) {
+    if family == FamilyTag::Reduce && frame.group.is_none() && ctx.jit().may_have_partners(value) {
         return Err("a reduction that has partners");
     }
     let tail = match tail {
@@ -683,7 +713,19 @@ fn close(recorder: &mut Recorder, frame: Frame, ctx: &Context, value: &Structure
     };
     let step = recorder.steps.len() as u32;
     recorder.produced.insert(storage.id(), (step, 0));
-    recorder.steps.push(Step::Structured(StructuredStep { strategy: id, params, at: frame.at, prepared: frame.prepared, done: Vec::new(), tail }));
+    let (members, done) = match frame.group {
+        Some(group) => {
+            if group.buffers.first() != Some(&storage.id()) {
+                return Err("a group whose own buffer is not the result of its value");
+            }
+            for (out, &buffer) in group.buffers.iter().enumerate().skip(1) {
+                recorder.produced.insert(buffer, (step, out as u32));
+            }
+            (group.members, group.done)
+        }
+        None => (Vec::new(), Vec::new()),
+    };
+    recorder.steps.push(Step::Structured(StructuredStep { strategy: id, params, at: frame.at, prepared: frame.prepared, done, members, tail }));
     Ok(())
 }
 
@@ -716,6 +758,38 @@ pub(crate) fn replay_choice(family: FamilyTag) -> Option<(StrategyId, Params)> {
     })
 }
 
+/// What a replayed step says of the group of the value `lower_axis_merged` is lowering.
+pub(crate) enum Group {
+    /// No step is being replayed for this value (or it is one that was recorded alone): find the partners as ever.
+    Search,
+    /// The values the step was recorded with, each still one that can be recorded with the value: the group.
+    Members(Vec<Arc<Structured>>),
+    /// A value of the group is gone or cannot be recorded with it now: the value runs the normal way (the step ended).
+    Mismatch,
+}
+
+/// Called by the strategy of an axis group (`lower_axis_merged`) before it looks for partners. A replayed step runs its group with the
+/// values it was recorded with, after checking each of them directly (no search of the registered values, no walk of operands): a value that
+/// is not one the group can take any more ends the replay.
+#[inline(always)]
+pub(crate) fn replayed_group(seed: &Structured) -> Group {
+    if structured_flags() & REPLAYING == 0 { Group::Search } else { replayed_group_cold(seed) }
+}
+
+#[cold]
+#[inline(never)]
+fn replayed_group_cold(seed: &Structured) -> Group {
+    REPLAY.with_borrow_mut(|cmd| {
+        let Some(cmd) = cmd.as_mut().filter(|cmd| cmd.owner == seed as *const Structured as usize && cmd.taken && cmd.nested == 0 && !cmd.members.is_empty()) else { return Group::Search };
+        if cmd.members.iter().all(|member| member.partner_of(seed)) {
+            Group::Members(cmd.members.clone())
+        } else {
+            cmd.diverged = true;
+            Group::Mismatch
+        }
+    })
+}
+
 /// The strategy of a replayed step declined: the value runs the normal way, and the plan stops here.
 #[cold]
 #[inline(never)]
@@ -734,7 +808,8 @@ pub(crate) fn replay_declined() {
 pub(super) fn fused_hook(len: usize, build: impl FnOnce() -> Result<Fused, crate::array::Failure>) -> Result<Fused, crate::array::Failure> {
     if structured_flags() & REPLAYING != 0 {
         let cached = REPLAY.with_borrow_mut(|cmd| {
-            let cmd = cmd.as_mut().filter(|cmd| cmd.taken && cmd.nested == 0)?;
+            // A step that diverged runs the normal way: what it flattens is not what was recorded.
+            let cmd = cmd.as_mut().filter(|cmd| cmd.taken && cmd.nested == 0 && !cmd.diverged)?;
             let fused = cmd.prepared.get_mut(cmd.next).and_then(Option::take);
             cmd.next += 1;
             fused
@@ -878,6 +953,9 @@ struct ReplayCmd {
     diverged: bool,
     /// The passes that follow the product, for a value that had an epilogue it applied separately.
     tail: Option<TailRun>,
+    /// The values an axis group was recorded with: the group is run with these, when each is still one that can be recorded with the value
+    /// (see [`replayed_group`]).
+    members: Vec<Arc<Structured>>,
 }
 
 /// Ends a replayed step, whatever happens.
@@ -926,6 +1004,89 @@ pub(super) fn taint_tape(why: &'static str) {
                 && recorder.tainted.is_none()
             {
                 recorder.tainted = Some(why);
+            }
+        });
+    }
+}
+
+/// Called by `Structured::record_axis_merged` once the kernel of the group `seed` and `partners` is launched (`buffers` hold their
+/// results, the seed's first), before the partners adopt theirs: a recorded step covers the whole group (the partners' nodes finish
+/// while the seed's value is still being recorded), and a trace being followed does not.
+#[inline(always)]
+pub(crate) fn group_launched(seed: &Structured, partners: &[Arc<Structured>], buffers: &[Arc<Storage>]) {
+    if RECORDING.with(Cell::get) & (WALKING | TAPING) != 0 {
+        group_cold(seed, partners, buffers);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn group_cold(seed: &Structured, partners: &[Arc<Structured>], buffers: &[Arc<Storage>]) {
+    taint_tape("a group of axis reductions was recorded in one kernel");
+    if !recording_has(WALKING) {
+        return;
+    }
+    RECORDER.with_borrow_mut(|recorder| {
+        let Some(recorder) = recorder.as_mut() else { return };
+        if recorder.tainted.is_some() {
+            return;
+        }
+        let Some(&at) = recorder.deferred_at.get(&(seed as *const Structured as usize)) else {
+            recorder.tainted = Some("a group of a value outside the graph");
+            return;
+        };
+        let mut members = Vec::with_capacity(partners.len());
+        for partner in partners {
+            match recorder.deferred_at.get(&(Arc::as_ptr(partner) as usize)) {
+                Some(&member) if member != at && !members.contains(&member) => members.push(member),
+                _ => {
+                    recorder.tainted = Some("a member of a group outside the graph");
+                    return;
+                }
+            }
+        }
+        let values = partners.iter().map(|partner| Arc::as_ptr(partner) as usize).collect();
+        let group = GroupRec { members, values, buffers: buffers.iter().map(|storage| storage.id()).collect(), done: Vec::new() };
+        match recorder.frames.last_mut() {
+            Some(frame) if frame.at == at && frame.group.is_none() => frame.group = Some(group),
+            _ => recorder.tainted = Some("a group launched outside the frame of its value"),
+        }
+    });
+}
+
+/// Called when a launch that is not a `run_store` (the first pass of an axis group) marked `nodes` fused: a recording notes the marks, so that
+/// the plan explains them.
+#[inline(always)]
+pub(super) fn fused_by_launch(nodes: &[Arc<Node>]) {
+    if RECORDING.with(Cell::get) & WALKING != 0 {
+        fused_cold(nodes);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn fused_cold(nodes: &[Arc<Node>]) {
+    RECORDER.with_borrow_mut(|recorder| {
+        let Some(recorder) = recorder.as_mut() else { return };
+        for node in nodes {
+            match recorder.node_at.get(&node.id) {
+                Some(&at) => recorder.fused_marks[at as usize] = true,
+                None => {
+                    recorder.tainted.get_or_insert("a node outside the graph was fused by a launch");
+                }
+            }
+        }
+    });
+}
+
+/// Called where a launch found the kernel it wants still being built and takes another route (see `JitState::kernel_ahead`): a plan
+/// made of this evaluation would hold that route.
+#[inline(always)]
+pub(crate) fn note_building() {
+    if RECORDING.with(Cell::get) & WALKING != 0 {
+        RECORDER.with_borrow_mut(|recorder| {
+            if let Some(recorder) = recorder {
+                recorder.retry = true;
             }
         });
     }
@@ -992,6 +1153,9 @@ pub(super) struct Recorder {
     frames: Vec<Frame>,
     /// The separate passes of the product on top of `frames` that are being recorded.
     tail: Option<TailRec>,
+    /// A kernel the evaluation wanted was still being built (a route it took instead is not the steady one): the structure is recorded again
+    /// by the next evaluation, whatever this one made of it.
+    retry: bool,
 }
 
 /// The passes `apply_separately` launches after a product, as they are recorded.
@@ -1012,6 +1176,21 @@ struct Frame {
     choice: Option<(StrategyId, Params)>,
     /// More than one execution chose a strategy while the value ran: it is not the one `lower` of one strategy replays.
     ambiguous: bool,
+    /// The axis group the value was recorded with, if it was.
+    group: Option<GroupRec>,
+}
+
+/// An axis group (`Structured::record_axis_merged`) as it is recorded: the values that hold a buffer of the kernel the value of the frame
+/// launched, which they are given before the value is recorded as a step.
+struct GroupRec {
+    /// The node of each other value, in the order of the group (the node of the walk that was found for the value: others may stand for it).
+    members: Vec<u32>,
+    /// The values themselves (addresses), in the same order.
+    values: Vec<usize>,
+    /// The buffers of the group, in order: the value's own, then the members'.
+    buffers: Vec<u64>,
+    /// (output, node) of the members' nodes that were finished so far (by their values adopting the buffers).
+    done: Vec<(u32, u32)>,
 }
 
 impl Recorder {
@@ -1035,6 +1214,7 @@ impl Recorder {
             deferred_at: FxMap::default(),
             frames: Vec::new(),
             tail: None,
+            retry: false,
         }
     }
 
@@ -1123,6 +1303,7 @@ impl Recorder {
             deferred_at: walk.nodes.iter().enumerate().filter_map(|(at, node)| Some((Arc::as_ptr(node.deferred_value()?) as usize, at as u32))).collect(),
             frames: Vec::new(),
             tail: None,
+            retry: false,
         }
     }
 
@@ -1295,6 +1476,23 @@ fn finished_recording(node: &Node, storage: &Storage) {
             {
                 return;
             }
+            // A member of an axis group takes its buffer while the value that launched the group is still being recorded.
+            if let Some(out) = recorder.frames.last().and_then(|frame| frame.group.as_ref()).and_then(|group| group.buffers.iter().position(|&id| id == storage.id()))
+                && out > 0
+            {
+                let at = recorder.node_at.get(&node.id).copied();
+                let group = recorder.frames.last_mut().and_then(|frame| frame.group.as_mut()).expect("a group");
+                // Any node of the walk that stands for the member's value takes its buffer.
+                let stands_for = node.deferred_value().is_some_and(|value| group.values.get(out - 1) == Some(&(Arc::as_ptr(value) as usize)));
+                match at {
+                    Some(at) if stands_for && !recorder.done[at as usize] => {
+                        group.done.push((out as u32, at));
+                        recorder.done[at as usize] = true;
+                    }
+                    _ => recorder.tainted = Some("a node took a buffer of a group that is not the buffer of its value"),
+                }
+                return;
+            }
             let (Some(&(step, out)), Some(&at)) = (recorder.produced.get(&storage.id()), recorder.node_at.get(&node.id)) else {
                 recorder.tainted = Some("a node finished with a buffer that no recorded launch wrote, or a node outside the graph");
                 return;
@@ -1383,7 +1581,7 @@ fn evaluate_planned(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Ve
             walk.clear();
             run(pending);
         }
-        Some((_, Some(Some(plan)))) if plan.nodes == walk.nodes.len() && plan.leaves == walk.leaves.len() && plan.classes == walk.classes.len() => {
+        Some((key, Some(Some(plan)))) if plan.nodes == walk.nodes.len() && plan.leaves == walk.leaves.len() && plan.classes == walk.classes.len() => {
             lock(&jit.plans).misses = 0;
             // A replay makes no planning decisions (the launches re-derive what the plan holds): it
             // records one `PlanReplay` instead.
@@ -1406,6 +1604,8 @@ fn evaluate_planned(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Ve
                 }
             } else {
                 taint_tape("the plan cache's replay failed");
+                // A plan that does not run again (a group that finds other members now) is made anew by the next evaluation of the structure.
+                lock(&jit.plans).remove(key);
                 // Whatever the plan finished is finished; the rest is evaluated as ever.
                 walk.clear();
                 run(pending.into_iter().filter(|node| node.is_pending()).collect());
@@ -1425,6 +1625,14 @@ fn evaluate_planned(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Ve
             let watching = Watching::begin(recorder);
             run(pending);
             if let Some(recorder) = watching.end() {
+                if recorder.retry && lock(&jit.plans).retry(key) {
+                    if trace() {
+                        eprintln!("luma plan cache: a kernel was still being built");
+                    }
+                    walk.clear();
+                    SCRATCH.with(|scratch| *scratch.borrow_mut() = Some(walk));
+                    return;
+                }
                 match recorder.finish() {
                     Ok(plan) => {
                         if trace() {
@@ -1543,9 +1751,17 @@ fn replay(ctx: &Context, plan: &Plan, walk: &Walk) -> Result<(), ()> {
 fn replay_structured(ctx: &Context, step: &StructuredStep, walk: &Walk, class_words: &[u32], outs: &mut Vec<Vec<Arc<Storage>>>) -> Result<(), ()> {
     let node = walk.nodes.get(step.at as usize).ok_or(())?;
     let value = node.deferred_value().ok_or(())?;
-    // The recorded run found no partners, and the key holds no value outside the graph.
-    if step.strategy.family() == FamilyTag::Reduce && ctx.jit().may_have_partners(value) {
+    // A value recorded alone found no partners, and the key holds no value outside the graph; one recorded in a group runs it only with
+    // the values it was recorded with (`replay_group`).
+    if step.strategy.family() == FamilyTag::Reduce && step.members.is_empty() && ctx.jit().may_have_partners(value) {
         return Err(());
+    }
+    let mut members = Vec::with_capacity(step.members.len());
+    let mut member_values = Vec::with_capacity(step.members.len());
+    for &at in &step.members {
+        let member = walk.nodes.get(at as usize).and_then(|node| node.deferred_value()).ok_or(())?;
+        members.push(Arc::clone(member));
+        member_values.push(member);
     }
     let mut prepared = Vec::with_capacity(step.prepared.len());
     for program in &step.prepared {
@@ -1588,7 +1804,7 @@ fn replay_structured(ctx: &Context, step: &StructuredStep, walk: &Walk, class_wo
         }
         None => None,
     };
-    let replaying = Replaying::begin(ReplayCmd { owner: Arc::as_ptr(value) as usize, strategy: step.strategy, params: step.params, prepared, next: 0, taken: false, nested: 0, diverged: false, tail });
+    let replaying = Replaying::begin(ReplayCmd { owner: Arc::as_ptr(value) as usize, strategy: step.strategy, params: step.params, prepared, next: 0, taken: false, nested: 0, diverged: false, tail, members });
     let result = {
         let _computing = super::Computing::enter(node.id());
         value.record_once(ctx).clone()
@@ -1598,10 +1814,19 @@ fn replay_structured(ctx: &Context, step: &StructuredStep, walk: &Walk, class_wo
         return Err(());
     }
     let storage = result.map_err(|_| ())?;
-    for &(_, at) in &step.done {
-        walk.nodes[at as usize].finish_shared(Arc::clone(&storage));
+    let mut outputs = Vec::with_capacity(1 + member_values.len());
+    outputs.push(storage);
+    // The members hold the buffers of the group's kernel by now.
+    for member in &member_values {
+        match member.result_if_recorded() {
+            Some(Ok(buffer)) => outputs.push(Arc::clone(buffer)),
+            _ => return Err(()),
+        }
     }
-    outs.push(vec![storage]);
+    for &(out, at) in &step.done {
+        walk.nodes[at as usize].finish_shared(Arc::clone(outputs.get(out as usize).ok_or(())?));
+    }
+    outs.push(outputs);
     Ok(())
 }
 
