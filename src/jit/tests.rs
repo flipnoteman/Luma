@@ -461,6 +461,68 @@ fn a_merged_axis_group_runs_on_its_members_kernels_until_its_own_are_built() {
 }
 
 #[test]
+fn a_merged_axis_group_whose_members_kernels_are_not_built_either_waits_for_its_own() {
+    // The members alone would build their own kernels (nothing has built them): the group builds its kernel on the call instead of
+    // taking the route that builds as many, so the first call is the merged kernel and the values are the bits of the members alone.
+    struct Waits;
+    impl Drop for Waits {
+        fn drop(&mut self) {
+            crate::jit::WAIT_FOR_AHEAD_BUILDS.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    crate::jit::WAIT_FOR_AHEAD_BUILDS.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _waits = Waits;
+    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| {
+        tuning.axis_defer_weight = 0;
+        tuning.axis_defer_cells = 0;
+    })
+    .unwrap();
+    ctx.set_cost_model(CostModel::TEST);
+    let arrays = axis_siblings(&ctx, &[4, 70_000], 1);
+    let before = ctx.jit().stats();
+    let _ = arrays[0].to_vec().unwrap();
+    let d = delta(before, ctx.jit().stats());
+    assert_eq!(d.reduce_launches, 1, "{d:?}");
+}
+
+#[test]
+fn what_a_loop_settled_on_is_not_asked_of_a_program_that_reads_other_buffers() {
+    use std::sync::atomic::Ordering;
+    // A loop that calls `eval_all` at one place with an axis reduction of one table settles on plain reductions; another program that
+    // makes the same sequence of reductions (the same library sites) over two buffers is not that loop, and gets none of its decisions.
+    let ctx = ctx();
+    let jit = ctx.jit();
+    let x = f32s(&ctx, &values(64, 3, 0.0, 1.0));
+    let w = f32s(&ctx, &values(64, 4, 0.0, 1.0));
+    let one = |x: &Array<f32>| (x * 2.0).src().ok().expect("a source");
+    let two = (&x * &w).src().ok().expect("a source");
+    let geom = crate::reduce::AxisGeom { n: 8, stride: 1, lines: 8 };
+    let site = std::panic::Location::caller();
+    let place = std::panic::Location::caller();
+    // The loop's first iterations: the reduction is made, `eval_all` ends the iteration.
+    assert!(!jit.note_axis_site(site, geom, Some(&one(&x))));
+    jit.loop_tune(place);
+    assert!(!jit.note_axis_site(site, geom, Some(&one(&x))));
+    // What the tuner settles on: the reductions of the sequence run plain.
+    let keys: Vec<u64> = crate::gpu::lock(&jit.axis_iteration).iter().map(|&(_, prefix)| prefix).collect();
+    {
+        let mut plains = crate::gpu::lock(&jit.axis_plain);
+        for key in keys {
+            plains.insert(key, std::time::Instant::now());
+        }
+        jit.axis_plain_sites.store(plains.len() as u32, Ordering::Relaxed);
+    }
+    // (The iteration that settled it is over; the next starts from the loop's sequence.)
+    crate::gpu::lock(&jit.axis_iteration).clear();
+    // The same loop again: what it settled on holds.
+    assert!(jit.note_axis_site(site, geom, Some(&one(&x))), "the loop reads what it read");
+    crate::gpu::lock(&jit.axis_iteration).clear();
+    // Another program, the same sequence over a table and a second array: nothing it did not measure is asked of it.
+    assert!(!jit.note_axis_site(site, geom, Some(&two)), "another program reads other buffers");
+    assert_eq!(jit.axis_plain_sites.load(Ordering::Relaxed), 0, "its decisions are dropped");
+}
+
+#[test]
 fn consumers_of_pending_reductions_record_them_as_a_group() {
     use crate::view::{concat_slice, stack_slice};
     let ctx = ctx();
