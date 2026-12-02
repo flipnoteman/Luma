@@ -591,6 +591,12 @@ pub(super) fn usable(jit: &JitState, ctx: &Context) -> bool {
         && !ctx.can_run_on_host()
 }
 
+/// The checks of [`usable`] that cost a load or a field (the others take a lock of the backend or of the context's recordings, which a step
+/// that is started in a thousand more should not pay for): a step that fails them is recorded in vain.
+pub(super) fn usable_cheap(jit: &JitState, ctx: &Context) -> bool {
+    jit.plan_cache.load(Ordering::Relaxed) == PLAN_CACHE_ON && !recording_has(WALKING) && !ctx.check_finite()
+}
+
 thread_local! {
     /// The words of the last [`stamp`] of this thread and what they made.
     static STAMP: Cell<Option<([u64; 11], u64)>> = const { Cell::new(None) };
