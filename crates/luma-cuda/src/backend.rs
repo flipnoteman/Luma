@@ -329,16 +329,11 @@ fn compile_native(shared: &CudaShared, module: &KernelModule, used: Option<&[boo
     // `with_bounds_checks` already guards every workgroup-array index it cannot prove in range,
     // so the emitter's own clamp (a `min` per access) would only repeat it.
     let translated = codegen::emit_with_options(&optimized, used, trust.zero_workgroup_memory(), false);
-    // A kernel with counted loops exists in two builds; the one that uses more registers is the one NVVM unrolled more.
-    let plain = translated.counted.then(|| codegen::emit_counted(&optimized, used, trust.zero_workgroup_memory(), false, false));
     let codegen_time = started.elapsed();
     let strides: Vec<u32> = translated.array_lengths.iter().map(|&b| optimized.bindings.get(b as usize).and_then(|d| d.element_stride).unwrap_or(1)).collect();
 
     shared.ctx.bind_to_thread().map_err(gpu)?;
-    let (func, phases) = match &plain {
-        Some(plain) => shared.build_best(&translated.source, &plain.source, label)?,
-        None => shared.build_function(&translated.source, label)?,
-    };
+    let (func, phases) = if translated.counted { shared.build_best(&translated.source, label)? } else { shared.build_function(&translated.source, label)? };
     log::debug!(
         "luma-cuda: kernel `{label}`: codegen {:.1} ms ({} bytes of IR), {}",
         codegen_time.as_secs_f64() * 1e3,
@@ -958,23 +953,25 @@ impl CudaShared {
         Ok((func, Phases { nvvm: Some(nvvm), load: started.elapsed(), ptx_bytes }))
     }
 
-    /// The faster of two builds of one kernel: `counted` (loop increments marked `add nuw`, so NVVM can unroll them) and `plain`.
+    /// The faster of two builds of one kernel: `counted` (loop increments marked `add nuw`, so NVVM can unroll them) and the plain one
+    /// (the same source without the `nuw`, see [`codegen::without_nuw`]).
     /// Unrolling pays where it is the only thing that gives a loop several loads in flight (a staging loop of a broadcast reduction
     /// 3x faster) and costs where NVVM unrolled the plain build as well (the prologue and remainder of the counted one: argmax 7%
     /// slower), and the registers tell them apart: the counted build uses more of them exactly when it unrolled more. The builds
     /// are compiled at once, on this thread and one more.
-    fn build_best(&self, counted: &str, plain: &str, label: &str) -> Result<(crate::jit::LoadedFunction, Phases), BackendError> {
-        // The choice is kept next to the cubins: a kernel built before costs one build.
+    fn build_best(&self, counted: &str, label: &str) -> Result<(crate::jit::LoadedFunction, Phases), BackendError> {
+        // The choice is kept next to the cubins: a kernel built before costs one build (and one emission).
         let pick_stem = format!("pick-{:016x}", cache::fnv1a(counted.as_bytes()) ^ cuda_code_revision().rotate_left(31));
+        let plain = codegen::without_nuw(counted);
         match self.disk.load_blob(&pick_stem, PTX_MAGIC).as_deref() {
             Some([1]) => return self.build_function(counted, label),
-            Some([0]) => return self.build_function(plain, label),
+            Some([0]) => return self.build_function(&plain, label),
             _ => {}
         }
         let (second, first) = std::thread::scope(|scope| {
             let other = scope.spawn(|| {
                 self.ctx.bind_to_thread().map_err(gpu)?;
-                self.build_function(plain, label)
+                self.build_function(&plain, label)
             });
             let first = self.build_function(counted, label);
             (other.join().unwrap_or_else(|_| Err(BackendError::ShaderCompile(format!("kernel `{label}`: the second build panicked")))), first)

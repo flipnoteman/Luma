@@ -2006,6 +2006,12 @@ pub fn emit_with_options(module: &KernelModule, used: Option<&[bool]>, initializ
     emit_counted(module, used, initialize, clamp_shared, true)
 }
 
+/// The source of the plain build of `counted_source` (what [`emit_counted`] with `nuw` false makes of the same kernel): the counted loop
+/// increments are the only `add nuw i32` the emitter writes, so the plain build needs no second pass over the kernel.
+pub fn without_nuw(counted_source: &str) -> String {
+    counted_source.replace("= add nuw i32 ", "= add i32 ")
+}
+
 /// Like [`emit_with_options`]; `nuw` false leaves the counted loop increments unmarked (the kernel the optimizer makes of it can be
 /// faster than the unrolled one, see `CudaShared::build_best`).
 pub fn emit_counted(module: &KernelModule, used: Option<&[bool]>, initialize: bool, clamp_shared: bool, nuw: bool) -> CudaTranslated {
