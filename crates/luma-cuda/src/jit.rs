@@ -111,7 +111,7 @@ pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8]) -> Result<Vec<u8
 /// kernels spill when capped further than the load does). Kernels the link serves as well keep their first cubin: the compute-bound
 /// dense products lose 5 % relinked (89 registers against 78). Comparing and relinking cost two more compiles of the PTX, which is why
 /// they run behind the first launch (on a cold cache `classic/kmeans_matmul` paid 34 ms for them in its first call).
-pub(crate) fn upgrade_later(ctx: &Arc<CudaContext>, function: &LoadedFunction, ptx: Vec<u8>, entry: &str, store: impl FnOnce(&[u8]) + Send + 'static) {
+pub(crate) fn upgrade_later(ctx: &Arc<CudaContext>, function: &LoadedFunction, ptx: Vec<u8>, entry: &str, store: impl FnOnce(Upgrade<'_>) + Send + 'static) {
     if std::env::var_os("LUMA_DBG_NORELINK").is_some() {
         return;
     }
@@ -121,18 +121,44 @@ pub(crate) fn upgrade_later(ctx: &Arc<CudaContext>, function: &LoadedFunction, p
     if regs <= RELINK_MIN_REGS {
         return;
     }
+    // The blocks per SM this build fills, and its workgroup memory: a kernel the link gave fewer resident blocks than the module load fills, in
+    // an SM whose workgroup memory the load's blocks fill, is a candidate whatever the ratio of the registers.
+    let blocks = function.occupancy(threads, 0).unwrap_or(0);
+    let shared = function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES).ok().and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
     let (ctx, entry, slot) = (Arc::clone(ctx), entry.to_owned(), Arc::clone(&function.upgrade));
     // A thread of its own, not the compile pool: the pool's workers build the kernels the next calls wait for, and a queue of relinks ahead
     // of them was most of the cold cost it was meant to take away.
     let spawned = std::thread::Builder::new().name("luma-relink".into()).spawn(move || {
-        if let Some(cubin) = better_cubin(&ctx, &ptx, &entry, threads, regs, local)
-            && let Ok(better) = load(&ctx, &cubin, &entry)
-            && slot.set(Box::new(better)).is_ok()
-        {
-            store(&cubin);
+        match better_build(&ctx, &ptx, &entry, Build { threads, regs, local, blocks, shared }) {
+            Some(Better::Cubin(cubin)) => {
+                if let Ok(better) = load(&ctx, &cubin, &entry)
+                    && slot.set(Box::new(better)).is_ok()
+                {
+                    store(Upgrade::Cubin(&cubin));
+                }
+            }
+            Some(Better::Module(module)) => {
+                if slot.set(Box::new(module)).is_ok() {
+                    store(Upgrade::Module);
+                }
+            }
+            None => {}
         }
     });
     drop(spawned);
+}
+
+/// What [`upgrade_later`] hands to its `store`: the cubin of the better build, or that the module load of the PTX is the better build (the
+/// disk cache then keeps the PTX for the module load, as no cubin can be taken from it).
+pub(crate) enum Upgrade<'a> {
+    Cubin(&'a [u8]),
+    Module,
+}
+
+/// The better build of a kernel: a relinked cubin, or the module load of the PTX itself.
+enum Better {
+    Cubin(Vec<u8>),
+    Module(LoadedFunction),
 }
 
 /// Kernels the link gave this many registers or fewer are not compared with the module load (that costs a compile of the PTX): the load gave
@@ -146,24 +172,48 @@ const RELINK_FLOOR_REGS: i32 = 48;
 /// the link gave a little more are compute-bound and lose (`dense/relu` 1024^3: 89 against 78, 5 % slower relinked).
 const RELINK_RATIO: (i32, i32) = (7, 4);
 
-/// The relinked cubin of `ptx` if it is worth having over the first one (`regs` registers, `local` bytes of spill, `threads` per block).
-fn better_cubin(ctx: &Arc<CudaContext>, ptx: &[u8], entry: &str, threads: u32, regs: i32, local: i32) -> Option<Vec<u8>> {
+/// The first build of a kernel: its threads per block, registers, bytes of spill, resident blocks per SM and bytes of workgroup memory.
+struct Build {
+    threads: u32,
+    regs: i32,
+    local: i32,
+    blocks: u32,
+    shared: u32,
+}
+
+/// The relinked cubin of `ptx`, or its module load, if it is worth having over the first cubin (`regs` registers, `local` bytes of spill,
+/// `threads` per block). A kernel the link gave 7/4 of the load's registers that the capped link cannot match without spilling (the radix
+/// sweeps of `sort`: 233 registers from the link, one block of an SM, against 128 from the load, two blocks, the most their 42 KiB of
+/// workgroup memory allows; capped to 128 the link spills 208 bytes) runs as the module load makes it: 2.3x faster than the link's.
+fn better_build(ctx: &Arc<CudaContext>, ptx: &[u8], entry: &str, first: Build) -> Option<Better> {
+    let Build { threads, regs, local, blocks: first_blocks, shared } = first;
     let attributes = |function: &LoadedFunction| Some((function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_NUM_REGS).ok()?, function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES).ok()?));
     // What the module load makes of the same PTX.
     let mut image = ptx.to_vec();
     if image.last() != Some(&0) {
         image.push(0);
     }
-    let (direct_regs, direct_local) = attributes(&load_ptx(ctx, &image, entry).ok()?)?;
-    if regs * RELINK_RATIO.1 < direct_regs * RELINK_RATIO.0 || direct_local > local {
+    let direct = load_ptx(ctx, &image, entry).ok()?;
+    let (direct_regs, direct_local) = attributes(&direct)?;
+    let direct_blocks = direct.occupancy(threads, 0).unwrap_or(0);
+    let shared_per_sm = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_MULTIPROCESSOR).ok().and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
+    // Workgroup memory is what keeps the load's blocks from being more (the sweeps of `sort` with a payload: 26 KiB, three blocks, against 138
+    // registers of the link, which is 1.7 times the load's 80 and one block less).
+    let memory_bound = shared > 0 && direct_blocks > 0 && direct_blocks <= shared_per_sm / shared;
+    let fewer_blocks = memory_bound && first_blocks < direct_blocks;
+    if (regs * RELINK_RATIO.1 < direct_regs * RELINK_RATIO.0 && !fewer_blocks) || direct_local > local {
         return None;
     }
     let per_sm = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR).ok().and_then(|v| u32::try_from(v).ok()).unwrap_or(65536);
     let max_blocks = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_BLOCKS_PER_MULTIPROCESSOR).ok().and_then(|v| u32::try_from(v).ok()).unwrap_or(16);
     let blocks = (per_sm / (threads * direct_regs.max(RELINK_FLOOR_REGS) as u32)).clamp(1, max_blocks.max(1));
-    let capped = link_cubin(ctx, &image, Some(blocks)).ok()?;
-    let (_, capped_local) = attributes(&load(ctx, &capped, entry).ok()?)?;
-    (capped_local <= local).then_some(capped)
+    if let Some(capped) = link_cubin(ctx, &image, Some(blocks)).ok()
+        && let Some((_, capped_local)) = load(ctx, &capped, entry).ok().as_ref().and_then(attributes)
+        && capped_local <= local
+    {
+        return Some(Better::Cubin(capped));
+    }
+    Some(Better::Module(direct))
 }
 
 /// One `cuLink` of `ptx`, with `min_blocks` blocks per SM as a lower bound for the register allocation if given.
