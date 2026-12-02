@@ -69,17 +69,23 @@ const ALONE_LIMIT: u8 = 16;
 /// The most calls between two probes (`calls` is a byte).
 pub(crate) const MAX_PROBE_EVERY: u32 = 256;
 
-/// One site's state, packed in a word: `tag:u32 | absorbed:u8 | partnered:u8 | alone:u8 | calls:u8` (low byte last).
+/// From its fourth probe on, a probe that finds nothing to attach to doubles the number of probe periods the site waits for the next one, `MAX_BACKOFF` times
+/// (a probe forces a lazy product alone, and the buffer it takes late at the force shifts the pool order of a loop of products: on
+/// wgpu every launch after it binds other buffers than the iteration before, a bind group each).
+const MAX_BACKOFF: u8 = 3;
+
+/// One site's state, packed in a word: `tag:u16 | idle:u8 | waited:u8 | absorbed:u8 | partnered:u8 | alone:u8 | calls:u8` (low byte
+/// last). `idle` counts the probes that found nothing (up to [`MAX_BACKOFF`]) and `waited` the probe periods passed since the last.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct State(u64);
 
 impl State {
     const fn fresh(tag: u32) -> State {
-        State((tag as u64) << 32)
+        State(((tag & 0xffff) as u64) << 48)
     }
 
     const fn tag(self) -> u32 {
-        (self.0 >> 32) as u32
+        (self.0 >> 48) as u32
     }
 
     const fn byte(self, at: u32) -> u8 {
@@ -94,6 +100,8 @@ impl State {
     const ALONE: u32 = 8;
     const PARTNERED: u32 = 16;
     const ABSORBED: u32 = 24;
+    const WAITED: u32 = 32;
+    const IDLE: u32 = 40;
 
     const fn calls(self) -> u8 {
         self.byte(Self::CALLS)
@@ -132,7 +140,7 @@ impl SiteKey {
     #[inline]
     pub(crate) fn of(location: &'static Location<'static>) -> SiteKey {
         let at = (std::ptr::from_ref(location) as usize as u64) >> 3;
-        SiteKey { slot: (at.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as u16, tag: at as u32 }
+        SiteKey { slot: (at.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as u16, tag: (at & 0xffff) as u32 }
     }
 }
 
@@ -193,7 +201,12 @@ impl Sites {
         let seen = State(cell.load(Ordering::Relaxed));
         // A slot of another site is reset: collisions cost speed, not correctness.
         let state = if seen.tag() == key.tag { seen } else { State::fresh(key.tag) };
-        let probe = probe_every != 0 && u32::from(state.calls()) & (probe_every - 1) == 0;
+        let period = probe_every != 0 && u32::from(state.calls()) & (probe_every - 1) == 0;
+        // A site whose first three probes found nothing waits for every second, fourth, eighth period (see `MAX_BACKOFF`): an early
+        // probe may find the kernel of an epilogue still compiling.
+        let waited = state.byte(State::WAITED);
+        let probe = period && u16::from(waited) + 1 >= 1 << state.byte(State::IDLE).saturating_sub(2);
+        let state = if period { state.with(State::WAITED, if probe { 0 } else { waited + 1 }) } else { state };
         let lazy = state.attached() || probe;
         cell.store(state.with(State::CALLS, state.calls().wrapping_add(1)).0, Ordering::Relaxed);
         (if lazy { Laziness::Lazy } else { Laziness::Eager }, SiteSlot(key.slot))
@@ -204,6 +217,8 @@ impl Sites {
         let Some(cell) = self.slots.get(usize::from(slot.0)) else { return };
         let state = State(cell.load(Ordering::Relaxed));
         let alone = state.alone().saturating_add(1);
+        // A probe that found nothing to attach to makes the next one wait longer (`MAX_BACKOFF`).
+        let state = if state.attached() { state } else { state.with(State::IDLE, state.byte(State::IDLE).saturating_add(1).min(MAX_BACKOFF + 2)) };
         let next = if alone >= ALONE_LIMIT { state.with(State::ALONE, 0).with(State::ABSORBED, 0).with(State::PARTNERED, 0) } else { state.with(State::ALONE, alone | (state.byte(State::ALONE) & State::WASTED)) };
         cell.store(next.0, Ordering::Relaxed);
     }
@@ -236,7 +251,7 @@ impl Sites {
         let Some(cell) = self.slots.get(usize::from(slot.0)) else { return };
         let state = State(cell.load(Ordering::Relaxed));
         // The slot may belong to another site by now: a wrong answer costs speed, never correctness.
-        cell.store(state.with(at, state.byte(at).saturating_add(1)).with(State::ALONE, state.byte(State::ALONE) & State::WASTED).0, Ordering::Relaxed);
+        cell.store(state.with(at, state.byte(at).saturating_add(1)).with(State::ALONE, state.byte(State::ALONE) & State::WASTED).with(State::IDLE, 0).0, Ordering::Relaxed);
     }
 
     /// Marks the slot of `key` as one that absorbed `absorbed` epilogues and took `partnered` partners (what W3-U4 and R4 write).
@@ -372,6 +387,34 @@ mod tests {
     #[test]
     fn the_call_counter_wraps_at_the_probe_period_of_256() {
         assert_eq!(lazy_calls(256, 600), [1, 257, 513]);
+    }
+
+    #[test]
+    fn a_probe_that_found_nothing_three_times_makes_the_next_ones_wait_longer_up_to_eight_periods() {
+        let sites = Sites::default();
+        let mut lazy = Vec::new();
+        for call in 1..=130 {
+            let (laziness, slot) = sites.decide_site(KEY, 4);
+            if laziness == Laziness::Lazy {
+                lazy.push(call);
+                sites.note_forced_alone(slot);
+            }
+        }
+        assert_eq!(lazy, [1, 5, 9, 17, 33, 65, 97, 129]);
+    }
+
+    #[test]
+    fn a_site_that_attached_probes_again_at_once() {
+        let sites = Sites::default();
+        for _ in 0..3 {
+            let (_, slot) = sites.decide_site(KEY, 4);
+            sites.note_forced_alone(slot);
+        }
+        sites.note_absorbed(SiteSlot(KEY.slot));
+        sites.set_attached(KEY, 0, 0);
+        // The state it had is kept by `set_attached`, so the site is as it was but for the absorption: a bump clears the wait.
+        sites.note_absorbed(SiteSlot(KEY.slot));
+        assert_eq!(sites.decide_site(KEY, 4).0, Laziness::Lazy);
     }
 
     #[test]
