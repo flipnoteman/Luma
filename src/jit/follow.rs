@@ -775,9 +775,9 @@ impl State {
             return Entered::Done(Begun::Go(Go::Skip));
         }
         // A step the plan cache cannot be used at the end of is recorded in vain (`record_end` gives it up): without the cache (`LUMA_PLAN_CACHE=off`,
-        // `set_plan_cache`), while profiling, on a host that runs the operations itself. Recording it costs about half of what the step costs
+        // `set_plan_cache`) or checking results. (Profiling and a host that runs the operations itself are not asked: that takes a lock of the backend.) Recording it costs about half of what the step costs
         // and counts as a failure, so leave it alone, and leave the backoff of the other steps as it is.
-        if !plancache::usable(jit, ctx) {
+        if !plancache::usable_cheap(jit, ctx) {
             self.set(Phase::Skip);
             return Entered::Done(Begun::Go(Go::Skip));
         }
