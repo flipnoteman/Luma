@@ -886,8 +886,17 @@ impl CudaShared {
     /// in place of the cubin of `stem` when there is one.
     fn upgrade_later(&self, func: &crate::jit::LoadedFunction, image: Vec<u8>, entry: &str, stem: &str) {
         let (disk, stem) = (Arc::clone(&self.disk), stem.to_owned());
-        crate::jit::upgrade_later(&self.ctx, func, image, entry, move |cubin| {
-            disk.store_blob(&stem, CUBIN_MAGIC, cubin);
+        crate::jit::upgrade_later(&self.ctx, func, image.clone(), entry, move |upgrade| match upgrade {
+            crate::jit::Upgrade::Cubin(cubin) => {
+                disk.store_blob(&stem, CUBIN_MAGIC, cubin);
+            }
+            // The module load is the better build: the next process loads the PTX (no cubin of it exists).
+            crate::jit::Upgrade::Module => {
+                let mut ptx = image;
+                ptx.pop();
+                disk.remove_blob(&stem);
+                disk.store_blob(&format!("cumod-{}", stem.trim_start_matches("cubin-")), PTX_MAGIC, &ptx);
+            }
         });
     }
 
@@ -902,6 +911,14 @@ impl CudaShared {
                 Ok(func) => return Ok((func, Phases { nvvm: None, load: started.elapsed(), ptx_bytes: 0 })),
                 // A stale cache entry: rebuild it.
                 Err(_) => self.disk.remove_blob(stem),
+            }
+        }
+        // A PTX whose module load beat every cubin of it (see `jit::Upgrade::Module`): loaded as it was.
+        if let Some(mut image) = self.disk.load_blob(&format!("cumod-{}", stem.trim_start_matches("cubin-")), PTX_MAGIC).filter(|bytes| !bytes.contains(&0)) {
+            image.push(0);
+            let started = Instant::now();
+            if let Ok(func) = crate::jit::load_ptx(&self.ctx, &image, entry) {
+                return Ok((func, Phases { nvvm: None, load: started.elapsed(), ptx_bytes: 0 }));
             }
         }
         // A PTX a lone build kept: the cubin is made now (no thread waits for it) and replaces it.
