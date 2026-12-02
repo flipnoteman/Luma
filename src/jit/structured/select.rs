@@ -669,7 +669,7 @@ impl StagedKey {
 }
 
 #[inline]
-fn staged_key(entries: &'static [Strategy], ctx: &Context, subject: &Subject<'_>, res: &Residencies) -> Option<StagedKey> {
+fn staged_key(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &Residencies) -> Option<StagedKey> {
     let Subject::Contraction(view) = subject else { return None };
     let state = &ctx.jit().selcache;
     if state.gate.load(Ordering::Relaxed) != 0
@@ -697,6 +697,21 @@ fn staged_key(entries: &'static [Strategy], ctx: &Context, subject: &Subject<'_>
         dims: view.dims(),
         res: res.class,
     })
+}
+
+thread_local! {
+    /// The first entry of a plain table that fitted a key, and its parameters.
+    static PICKED: std::cell::RefCell<[Option<(StagedKey, usize, Params)>; STAGED_SLOTS]> = const { std::cell::RefCell::new([None; STAGED_SLOTS]) };
+}
+
+#[inline]
+fn picked_probe(key: &StagedKey) -> Option<(usize, Params)> {
+    PICKED.with(|slots| slots.borrow()[key.slot()].as_ref().filter(|(held, _, _)| held == key).map(|&(_, at, params)| (at, params)))
+}
+
+#[inline(never)]
+fn picked_store(key: &StagedKey, at: usize, params: Params) {
+    PICKED.with(|slots| slots.borrow_mut()[key.slot()] = Some((*key, at, params)));
 }
 
 #[inline]
@@ -1104,9 +1119,38 @@ const fn plain(entries: &[Strategy]) -> bool {
 fn execute_plain<const NOTE: bool>(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &Residencies) -> Result<Output, Failure> {
     use super::strategy::Lowered;
     let telemetry = &ctx.jit().telemetry;
-    for strategy in entries {
+    // The first entry that fits is the same for a product of stored operands with the key of `staged_key` (see the staged selections).
+    // It is tried first; where it declines the others follow, as they would have after it.
+    let key = staged_key(entries, ctx, subject, res);
+    let mut tried = usize::MAX;
+    if let Some((at, params)) = key.as_ref().and_then(picked_probe) {
+        let strategy = &entries[at];
+        if let Some(lower) = strategy.lower {
+            tried = at;
+            let mut begun = telemetry.begin(ctx, subject, strategy.id, strategy.needs.contains(Caps::HOST_PATH));
+            let result = lower(subject, &params, &mut begun.emit);
+            telemetry.finish(ctx, begun, matches!(result, Ok(Lowered::Done(_))));
+            if let Lowered::Done(output) = result? {
+                if NOTE {
+                    crate::jit::plancache::note_chosen(strategy.id, &params);
+                }
+                return Ok(output);
+            }
+        }
+    }
+    let mut first_fit = true;
+    for (at, strategy) in entries.iter().enumerate() {
         let Some(lower) = strategy.lower else { continue };
+        if at == tried {
+            continue;
+        }
         let Ok(params) = admit(strategy, subject, ctx, res) else { continue };
+        if first_fit {
+            first_fit = false;
+            if let Some(key) = key.as_ref().filter(|_| tried == usize::MAX) {
+                picked_store(key, at, params);
+            }
+        }
         let mut begun = telemetry.begin(ctx, subject, strategy.id, strategy.needs.contains(Caps::HOST_PATH));
         let result = lower(subject, &params, &mut begun.emit);
         telemetry.finish(ctx, begun, matches!(result, Ok(Lowered::Done(_))));
