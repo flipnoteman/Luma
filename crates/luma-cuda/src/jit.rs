@@ -109,7 +109,8 @@ pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8]) -> Result<Vec<u8
 /// A kernel the link gave at least 7/4 of the registers the load gives it is linked again with the blocks per SM those registers (at
 /// least [`RELINK_FLOOR_REGS`]) allow as a minimum, and the second cubin is kept if it spills no more than the first (the attention
 /// kernels spill when capped further than the load does). Kernels the link serves as well keep their first cubin: the compute-bound
-/// dense products lose 5 % relinked (89 registers against 78). Comparing and relinking cost two more compiles of the PTX, which is why
+/// dense products lose 5 % relinked (89 registers against 78). A kernel the load gave 64 registers or fewer is relinked (or runs as the load)
+/// where the link leaves fewer blocks per SM resident than the load, whatever the ratio of the registers. Comparing and relinking cost two more compiles of the PTX, which is why
 /// they run behind the first launch (on a cold cache `classic/kmeans_matmul` paid 34 ms for them in its first call).
 pub(crate) fn upgrade_later(ctx: &Arc<CudaContext>, function: &LoadedFunction, ptx: Vec<u8>, entry: &str, store: impl FnOnce(Upgrade<'_>) + Send + 'static) {
     if std::env::var_os("LUMA_DBG_NORELINK").is_some() {
@@ -118,7 +119,7 @@ pub(crate) fn upgrade_later(ctx: &Arc<CudaContext>, function: &LoadedFunction, p
     let Some(threads) = block_threads(&ptx) else { return };
     let Ok(regs) = function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_NUM_REGS) else { return };
     let Ok(local) = function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES) else { return };
-    if regs <= RELINK_MIN_REGS {
+    if regs <= RELINK_LOW_REGS {
         return;
     }
     // The blocks per SM this build fills, and its workgroup memory: a kernel the link gave fewer resident blocks than the module load fills, in
@@ -162,8 +163,11 @@ enum Better {
 }
 
 /// Kernels the link gave this many registers or fewer are not compared with the module load (that costs a compile of the PTX): the load gave
-/// no kernel of the benchmark suites fewer than 38, so 7/4 of its registers is more than 66.
-const RELINK_MIN_REGS: i32 = 69;
+/// no kernel of the benchmark suites fewer than 38, so the link is not behind it in registers or blocks there.
+const RELINK_LOW_REGS: i32 = 40;
+/// A kernel the module load gave this many registers or fewer is a candidate whenever the link leaves fewer blocks per SM resident than the
+/// load (all-pairs forces and the nearest-neighbour searches: 46-48 registers from the link against 40, 10 blocks against 12, 25-30 % slower).
+const RELINK_OCCUPANCY_REGS: i32 = 64;
 /// The fewest registers a relinked kernel is held to: the module load's 40 of the tiled GEMM kernels is 4 to 7 % slower than 48 on the
 /// dense products that do not wait for memory (`dense/relu` 1024^3), and 48 is as fast as 40 where they do (`classic/logreg`).
 const RELINK_FLOOR_REGS: i32 = 48;
@@ -201,15 +205,22 @@ fn better_build(ctx: &Arc<CudaContext>, ptx: &[u8], entry: &str, first: Build) -
     // registers of the link, which is 1.7 times the load's 80 and one block less).
     let memory_bound = shared > 0 && direct_blocks > 0 && direct_blocks <= shared_per_sm / shared;
     let fewer_blocks = memory_bound && first_blocks < direct_blocks;
-    if (regs * RELINK_RATIO.1 < direct_regs * RELINK_RATIO.0 && !fewer_blocks) || direct_local > local {
+    // Few registers, but fewer blocks resident than the load fills: the link's extra registers cost occupancy in a kernel that waits for memory.
+    let low_occupancy = direct_regs <= RELINK_OCCUPANCY_REGS && direct_blocks > first_blocks;
+    if (regs * RELINK_RATIO.1 < direct_regs * RELINK_RATIO.0 && !fewer_blocks && !low_occupancy) || direct_local > local {
         return None;
     }
     let per_sm = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR).ok().and_then(|v| u32::try_from(v).ok()).unwrap_or(65536);
     let max_blocks = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_BLOCKS_PER_MULTIPROCESSOR).ok().and_then(|v| u32::try_from(v).ok()).unwrap_or(16);
-    let blocks = (per_sm / (threads * direct_regs.max(RELINK_FLOOR_REGS) as u32)).clamp(1, max_blocks.max(1));
+    // The occupancy path asks for the load's own blocks (its registers are already few: no floor).
+    let floor = if low_occupancy { 0 } else { RELINK_FLOOR_REGS };
+    let blocks = (per_sm / (threads * direct_regs.max(floor).max(1) as u32)).clamp(1, max_blocks.max(1));
     if let Some(capped) = link_cubin(ctx, &image, Some(blocks)).ok()
-        && let Some((_, capped_local)) = load(ctx, &capped, entry).ok().as_ref().and_then(attributes)
+        && let Some(loaded) = load(ctx, &capped, entry).ok()
+        && let Some((_, capped_local)) = attributes(&loaded)
         && capped_local <= local
+        // The occupancy path keeps the capped link only where it fills the load's blocks (else the load itself runs).
+        && (!low_occupancy || loaded.occupancy(threads, 0).unwrap_or(0) >= direct_blocks)
     {
         return Some(Better::Cubin(capped));
     }
