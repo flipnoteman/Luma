@@ -61,12 +61,36 @@ impl Cmd {
             .collect()
     }
 
+    /// [`Cmd::raw_args`] with the substitution as a map by buffer id (for a long one, which the linear search would take a good part of
+    /// a launch to go through for every argument).
+    pub(crate) fn raw_args_mapped<'a>(&'a self, subst: &'a FxMap<u64, &'a Buffer>) -> Vec<RawArg<'a>> {
+        self.args
+            .iter()
+            .map(|arg| match arg {
+                CmdArg::Storage { buffer, bytes, writable } => {
+                    let buffer = subst.get(&buffer.id()).copied().unwrap_or(buffer);
+                    RawArg::Storage { buffer, bytes: *bytes, writable: *writable }
+                }
+                CmdArg::Uniform(data) => RawArg::Uniform(data),
+            })
+            .collect()
+    }
+
     /// The workgroups of the launch: the recorded counts, or the ones read from `indirect`
     /// (buffer, byte offset) with the recorded counts as their bound.
     pub(crate) fn dispatch<'a>(&self, indirect: Option<(&'a Buffer, u64)>) -> Dispatch<'a> {
         match indirect {
             Some((buffer, offset)) => Dispatch::Indirect { buffer, offset, max_workgroups: self.workgroups },
             None => Dispatch::Direct(self.workgroups),
+        }
+    }
+
+    /// [`Cmd::encode`] with the substitution as a map (see [`Cmd::raw_args_mapped`]).
+    pub(crate) fn encode_mapped(&self, ctx: &Context, subst: &FxMap<u64, &Buffer>, indirect: Option<(&Buffer, u64)>) -> Result<()> {
+        let args = self.raw_args_mapped(subst);
+        match indirect {
+            Some((buffer, offset)) => ctx.launch_indirect(&self.kernel, buffer, offset, self.size, self.workgroups, &args),
+            None => ctx.launch(&self.kernel, self.workgroups, self.size, &args),
         }
     }
 
@@ -109,6 +133,11 @@ pub(crate) struct Recording {
     /// of commands captured at every hand-out: the commands before a hand-out are those of the
     /// earlier intermediates the buffer held.
     generations: FxMap<u64, Vec<usize>>,
+    /// Every launch runs as it is captured (see [`Context::begin_recording_running`]): nothing is held back, and an aborted
+    /// recording has nothing left to encode.
+    pub runs: bool,
+    /// Of a recording that runs: the buffers (by id) of the arrays pinned that existed before it.
+    pub foreign: Vec<u64>,
 }
 
 /// The state of this thread's recording on a context; a thread without an entry has none.
@@ -162,6 +191,16 @@ impl Context {
     /// recording (active or aborted) on the context already. Other threads' recordings do not
     /// matter.
     pub(crate) fn begin_recording(&self, seed: Vec<(Arc<Storage>, Arc<Storage>)>) -> bool {
+        self.begin_recording_as(seed, false)
+    }
+
+    /// [`Context::begin_recording`] for a recording whose launches also run as they are captured: the traced code is the real call, and
+    /// the commands are kept for replays of it (no seeds: nothing is replayed into probes).
+    pub(crate) fn begin_recording_running(&self) -> bool {
+        self.begin_recording_as(Vec::new(), true)
+    }
+
+    fn begin_recording_as(&self, seed: Vec<(Arc<Storage>, Arc<Storage>)>, runs: bool) -> bool {
         // A recording starts from committed state: deferred steps would otherwise run after it started and be captured.
         if self.commit_schedules().is_err() {
             return false;
@@ -185,6 +224,8 @@ impl Context {
                         resident: Accounted::new(self, 0),
                         kernels: FxMap::default(),
                         generations: FxMap::default(),
+                        runs,
+                        foreign: Vec::new(),
                     })),
                 ));
                 true
@@ -252,6 +293,12 @@ impl Context {
 
     /// Ends this thread's recording and returns it, or `None` if it was aborted (or there is none).
     pub(crate) fn end_recording(&self) -> Option<Recording> {
+        self.end_recording_keeping(&[])
+    }
+
+    /// [`Context::end_recording`] for a recording that runs its launches, whose results are `keep`: the buffers that are not
+    /// intermediates (a result stays what it is, and no intermediate becomes it).
+    pub(crate) fn end_recording_keeping(&self, keep: &[Buffer]) -> Option<Recording> {
         let id = self.inner.id;
         let state = RECORDINGS
             .try_with(|all| {
@@ -265,6 +312,29 @@ impl Context {
             self.jit().selcache.recording_closed();
         }
         match state {
+            Some(RecState::Active(mut recording)) if recording.runs => {
+                // Everything ran as it was captured, with the pool's buffers: the intermediates are the fresh buffers the commands name
+                // (they are free again, or held by a result, which the caller tells apart).
+                let mut seen: FxSet<u64> = keep.iter().map(Buffer::id).collect();
+                let mut intermediates = Vec::new();
+                for cmd in &recording.cmds {
+                    for arg in &cmd.args {
+                        if let CmdArg::Storage { buffer, .. } = arg
+                            && recording.fresh.contains(&buffer.id())
+                            && seen.insert(buffer.id())
+                        {
+                            intermediates.push(buffer.clone());
+                        }
+                    }
+                }
+                // As for any recording, the intermediates whose live intervals do not overlap are one buffer in the plan; the pool
+                // has them all already (nothing was held back), so what the merge frees and what it keeps are the pool's, not the plan's.
+                recording.retired = intermediates;
+                drop(recording.share_transients());
+                recording.retired.clear();
+                recording.resident.clear();
+                Some(*recording)
+            }
             Some(RecState::Active(mut recording)) => {
                 // A buffer handed out again during the recording that a result, state or probe
                 // now owns keeps its identity, as every buffer outside the plan does (see
@@ -300,7 +370,12 @@ impl Context {
     /// A buffer of exactly `size` bytes and `usage` that this thread's recording has finished
     /// with (see [`Recording::reuse`]), if it has one.
     pub(super) fn reuse_recorded(&self, size: u64, usage: BufferUsage) -> Option<Buffer> {
-        self.with_recording(|recording| recording.reuse(size, usage)).flatten()
+        self.with_recording(|recording| if recording.runs { None } else { recording.reuse(size, usage) }).flatten()
+    }
+
+    /// Whether this thread's active recording runs the launches it captures.
+    pub(super) fn recording_runs(&self) -> bool {
+        self.with_recording(|recording| recording.runs).unwrap_or(false)
     }
 
     /// Captures a launch if this thread is recording.
@@ -328,13 +403,21 @@ impl Context {
     /// thread is not recording.
     pub(super) fn retire(&self, buffer: Buffer) -> Option<Buffer> {
         let mut buffer = Some(buffer);
-        self.with_recording(|recording| recording.retire_buffer(&mut buffer));
+        // A recording that runs its launches holds nothing back: the pool hands the buffer out again as it would without one.
+        self.with_recording(|recording| if !recording.runs { recording.retire_buffer(&mut buffer) });
         buffer
     }
 
     /// Keeps `pin`'s segment resident until the recording is dropped.
     pub(crate) fn keep_pin(&self, pin: &Pin) {
-        self.with_recording(|recording| recording.pins.push(pin.dup()));
+        self.with_recording(|recording| {
+            if !recording.runs {
+                recording.pins.push(pin.dup());
+            } else if !recording.fresh.contains(&pin.buffer().id()) && !recording.foreign.contains(&pin.buffer().id()) {
+                // Noted, not held: the array's buffer is not the recording's to keep alive.
+                recording.foreign.push(pin.buffer().id());
+            }
+        });
     }
 
     /// Ends the recording of this thread, if any, as if it had never been held back: the seeds
@@ -358,7 +441,8 @@ impl Context {
         // A buffer handed out again that something outside the recording holds (a probe, a result) keeps the commands of its earlier
         // life on a buffer of their own, as at the end of a recording (see `end_recording`): the seeds are copied before every command,
         // so a probe that took over a released buffer would else be overwritten by the commands of that buffer's earlier owner.
-        for (from, size, usage, before) in recording.reused_and_kept() {
+        let kept = if recording.runs { Vec::new() } else { recording.reused_and_kept() };
+        for (from, size, usage, before) in kept {
             match self.alloc_buffer(size, usage) {
                 Ok(to) => recording.split(from, before, to),
                 Err(error) => {
@@ -375,6 +459,10 @@ impl Context {
     /// buffers back: what running the traced code without recording would have done.
     fn encode_recording(&self, recording: Recording) -> Result<()> {
         let result = (|| {
+            // A recording that runs its launches has encoded them already.
+            if recording.runs {
+                return Ok(());
+            }
             for (from, to) in &recording.seed {
                 self.copy_storage(from, to)?;
             }

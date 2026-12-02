@@ -30,7 +30,6 @@ use crate::context::Context;
 use crate::error::{LumaError, Result};
 use crate::gpu::hash::{FxHasher, FxMap};
 use crate::gpu::lock;
-use crate::gpu::pager::Accounted;
 use crate::jit::replay::Plan;
 use crate::jit::structured::boundary::FactorKind;
 use crate::jit::structured::families::factor::{boundary_flags, chol_stage, eigh_stage, lu_stage, qr_stage, refined_stage, svd_stage, tri_stage};
@@ -267,13 +266,11 @@ pub(crate) struct FactorPlan {
     /// What the commands call each input.
     inputs: Vec<Buffer>,
     outs: Vec<OutSpec>,
-    /// The workspace the plan holds (its transient buffers and the placeholders).
+    /// The workspace the plan holds: none, its intermediates are taken from the pool for each replay (the plan's own buffers are the
+    /// context's shared names).
     bytes: u64,
-    /// The plan's transient buffers are shared by its commands: one replay at a time.
-    running: Mutex<()>,
-    /// Counts the placeholders against the memory budget.
-    #[allow(dead_code, reason = "held for its drop")]
-    placeholders: Accounted,
+    /// The intermediates of the commands: the name they bear, and the size and usage of the pool buffer a replay binds to it.
+    transients: Vec<(Buffer, u64, luma_core::BufferUsage)>,
 }
 
 enum Slot {
@@ -282,7 +279,7 @@ enum Slot {
     NotRecordable,
 }
 
-/// The plans of a context by key: recorded the second time a key is asked for, replayed from then on (see [`FactorPlans::call`]).
+/// The plans of a context by key: recorded (while the call runs) the second time a key is asked for, replayed from then on (see [`FactorPlans::call`]).
 pub(crate) struct FactorPlans {
     state: Mutex<PlanTable>,
     device: OnceLock<u64>,
@@ -290,12 +287,14 @@ pub(crate) struct FactorPlans {
     on: AtomicBool,
     hits: AtomicU64,
     recorded: AtomicU64,
+    /// The names plans give the buffers their commands bind (see [`FactorPlans::names`]).
+    names: Mutex<Vec<(luma_core::BufferUsage, Vec<Buffer>)>>,
 }
 
 impl Default for FactorPlans {
     fn default() -> Self {
         let on = !std::env::var(FACTOR_GRAPHS_ENV).is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"));
-        FactorPlans { state: Mutex::default(), device: OnceLock::new(), on: AtomicBool::new(on), hits: AtomicU64::new(0), recorded: AtomicU64::new(0) }
+        FactorPlans { state: Mutex::default(), device: OnceLock::new(), on: AtomicBool::new(on), hits: AtomicU64::new(0), recorded: AtomicU64::new(0), names: Mutex::default() }
     }
 }
 
@@ -312,6 +311,36 @@ struct PlanTable {
     clock: u64,
     /// The `plan_epoch` the slots were made under: a test hook that changes the planning clears them.
     epoch: u64,
+}
+
+/// Plans being dropped by their threads (see [`FactorPlans::let_go`]).
+static DROPPING: AtomicU64 = AtomicU64::new(0);
+
+/// Plans of fewer launches than this are dropped by the call that evicts them.
+const DROP_INLINE_LAUNCHES: usize = 64;
+
+/// How long exit waits for the plans being dropped.
+const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+unsafe extern "C" {
+    fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
+}
+
+/// A plan being dropped holds kernels the driver's own exit handler unloads: this handler, registered after the driver's (so that it
+/// runs first), waits for the drops. It is registered again whenever a drop starts, as the compile pool's is (the driver registers
+/// its handlers while it works).
+extern "C" fn at_exit() {
+    let deadline = std::time::Instant::now() + EXIT_WAIT;
+    while DROPPING.load(Ordering::Acquire) != 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+fn hook_exit() {
+    // SAFETY: `at_exit` is a plain `extern "C"` function that does not unwind.
+    unsafe {
+        atexit(at_exit);
+    }
 }
 
 impl FactorPlans {
@@ -334,6 +363,38 @@ impl FactorPlans {
         (self.hits.load(Ordering::Relaxed), self.recorded.load(Ordering::Relaxed))
     }
 
+    /// Distinct buffers to name the buffers of `usages`, one each. A name is replaced by a real buffer at every replay and never bound
+    /// itself, so plans share them: a plan takes the names it needs from what earlier plans made, and a context makes a few small
+    /// buffers in all (a buffer of a device costs microseconds, which the call that records would pay for each of its buffers).
+    fn names(&self, ctx: &Context, usages: &[luma_core::BufferUsage]) -> Result<Vec<Buffer>> {
+        let mut table = lock(&self.names);
+        let mut used: Vec<(luma_core::BufferUsage, usize)> = Vec::new();
+        let mut out = Vec::with_capacity(usages.len());
+        for &usage in usages {
+            let at = match used.iter().position(|(known, _)| *known == usage) {
+                Some(at) => at,
+                None => {
+                    used.push((usage, 0));
+                    used.len() - 1
+                }
+            };
+            let n = used[at].1;
+            used[at].1 += 1;
+            let slot = match table.iter().position(|(known, _)| *known == usage) {
+                Some(slot) => slot,
+                None => {
+                    table.push((usage, Vec::new()));
+                    table.len() - 1
+                }
+            };
+            while table[slot].1.len() <= n {
+                table[slot].1.push(ctx.alloc_buffer(16, usage)?);
+            }
+            out.push(table[slot].1[n].clone());
+        }
+        Ok(out)
+    }
+
     /// The key of a call on this context.
     pub(crate) fn key(&self, ctx: &Context, kind: FactorKind, d: Dims, rhs: usize) -> FactorKey {
         FactorKey::for_call_on(ctx, kind, d, rhs, *self.device.get_or_init(|| device_hash(ctx)))
@@ -341,8 +402,8 @@ impl FactorPlans {
 
     /// The results of the call `key` describes on `inputs` (evaluated buffers of their own), from a plan: `None` where the caller runs the
     /// call itself (the first time a key is asked for, a call that cannot be recorded or replayed, a context the cache does not serve).
-    /// The second time a key is asked for, `body` runs once over probe arrays, recording its launches (nothing runs), and the plan is
-    /// replayed over the real inputs, so that the call's work is the replay. The results are bit for bit the call's own: the same
+    /// The second time a key is asked for, `body` runs over the real inputs while the context records its launches, and what it recorded
+    /// runs once over them (see [`FactorPlan::record`]): that call costs one call, and the plan is replayed from the next on. The results are bit for bit the call's own: the same
     /// kernels run over the same words, in the same order.
     pub(crate) fn call(&self, ctx: &Context, key: FactorKey, inputs: &[&Array<f32>], body: &dyn Fn(&[Array<f32>]) -> Vec<Out>) -> Option<Vec<Out>> {
         if ctx.recording_open() || ctx.is_profiling() || ctx.check_finite() || ctx.can_run_on_host() {
@@ -378,30 +439,29 @@ impl FactorPlans {
             Some(plan) => plan,
             None => {
                 // Recorded outside the lock: the call runs the whole library.
-                let made = FactorPlan::record(ctx, &key, inputs, body);
+                let (made, outs) = FactorPlan::record(self, ctx, &key, inputs, body);
                 let mut table = lock(&self.state);
+                let mut evicted = Vec::new();
                 match made {
-                    // A plan that alone holds more than the cap would be evicted by the next record and made again: it is replayed
-                    // this once and the key is left to the call.
+                    // A plan that alone holds more than the cap would be evicted by the next record and made again: this call's results
+                    // stand and the key is left to the call.
                     Ok(plan) if plan.bytes > workspace_cap(ctx) => {
                         table.slots.insert(at, Slot::NotRecordable);
-                        let plan = Arc::new(plan);
-                        let outs = plan.replay(ctx, &storages).ok();
-                        return outs;
                     }
                     Ok(plan) => {
-                        let plan = Arc::new(plan);
                         self.recorded.fetch_add(1, Ordering::Relaxed);
+                        self.hits.fetch_add(1, Ordering::Relaxed);
                         let clock = table.clock;
-                        table.slots.insert(at, Slot::Ready { plan: Arc::clone(&plan), used: clock });
-                        self.evict(&mut table, workspace_cap(ctx));
-                        plan
+                        table.slots.insert(at, Slot::Ready { plan: Arc::new(plan), used: clock });
+                        evicted = self.evict(&mut table, workspace_cap(ctx));
                     }
                     Err(_) => {
                         table.slots.insert(at, Slot::NotRecordable);
-                        return None;
                     }
                 }
+                drop(table);
+                Self::let_go(evicted);
+                return outs;
             }
         };
         let outs = plan.replay(ctx, &storages).ok()?;
@@ -410,22 +470,54 @@ impl FactorPlans {
     }
 
     /// Drops the least recently used plans while there are more than [`MAX_PLANS`] or they hold more than `cap` bytes.
-    fn evict(&self, table: &mut PlanTable, cap: u64) {
+    fn evict(&self, table: &mut PlanTable, cap: u64) -> Vec<Slot> {
+        let mut dropped = Vec::new();
         loop {
             let ready = table.slots.values().filter(|slot| matches!(slot, Slot::Ready { .. })).count();
             let bytes: u64 = table.slots.values().map(|slot| if let Slot::Ready { plan, .. } = slot { plan.bytes } else { 0 }).sum();
             if ready <= MAX_PLANS && bytes <= cap {
-                return;
+                return dropped;
             }
             let oldest = table.slots.iter().filter_map(|(key, slot)| if let Slot::Ready { used, .. } = slot { Some((*used, *key)) } else { None }).min_by_key(|(used, _)| *used);
             match oldest {
                 Some((_, key)) => {
-                    table.slots.remove(&key);
+                    dropped.extend(table.slots.remove(&key));
                     // Asked again from the start: a plan that was too big for the cap is not made over and over.
                     table.asked.remove(&key);
                 }
-                None => return,
+                None => return dropped,
             }
+        }
+    }
+
+    /// Lets go of plans the call that evicted them does not wait for: a plan of many launches takes a good fraction of a
+    /// millisecond to drop (every command's arguments), which the call that records a plan next to it would pay. A big one is dropped
+    /// by a thread of its own; the process waits for it at exit (see [`hook_exit`]).
+    fn let_go(evicted: Vec<Slot>) {
+        let launches: usize = evicted.iter().map(|slot| if let Slot::Ready { plan, .. } = slot { plan.plan.launches() } else { 0 }).sum();
+        if launches < DROP_INLINE_LAUNCHES {
+            return;
+        }
+        static DROPPER: OnceLock<Option<std::sync::mpsc::Sender<Vec<Slot>>>> = OnceLock::new();
+        let sender = DROPPER.get_or_init(|| {
+            let (sender, receiver) = std::sync::mpsc::channel::<Vec<Slot>>();
+            // One thread for all: starting one costs more than dropping a small plan.
+            let started = std::thread::Builder::new().name("luma-plan-drop".into()).spawn(move || {
+                for dropped in receiver {
+                    drop(dropped);
+                    DROPPING.fetch_sub(1, Ordering::AcqRel);
+                }
+            });
+            started.is_ok().then_some(sender)
+        });
+        hook_exit();
+        DROPPING.fetch_add(1, Ordering::AcqRel);
+        if let Some(Err(error)) = sender.as_ref().map(|sender| sender.send(evicted)) {
+            // The thread is gone: dropped here.
+            drop(error.0);
+            DROPPING.fetch_sub(1, Ordering::AcqRel);
+        } else if sender.is_none() {
+            DROPPING.fetch_sub(1, Ordering::AcqRel);
         }
     }
 
@@ -443,64 +535,84 @@ fn plain(input: &Array<f32>) -> Option<Arc<Storage>> {
 }
 
 impl FactorPlan {
-    /// Records `body` over probes of the inputs. `Err` says why the call cannot be recorded.
-    fn record(ctx: &Context, key: &FactorKey, inputs: &[&Array<f32>], body: &dyn Fn(&[Array<f32>]) -> Vec<Out>) -> std::result::Result<FactorPlan, &'static str> {
-        refuse_readbacks(ctx, key).map_err(|_| "the call reads back")?;
-        let probes: Vec<Array<f32>> = inputs.iter().map(|input| Array::<f32>::alloc(ctx, input.shape())).collect::<Result<_>>().map_err(|_| "no memory for the probes")?;
-        if !ctx.begin_recording(Vec::new()) {
-            return Err("another recording is open");
+    /// Runs `body` over the real inputs while the context records and runs its launches as it goes: the second ask of a key costs one call
+    /// (the call, the analysis of its commands), not a call over probes and then the replay. The results
+    /// are the call's own and come back whatever the plan's fate. `Err` says why the call cannot be replayed; the results are `None`
+    /// only where nothing is to be trusted and the caller runs the call itself.
+    fn record(plans: &FactorPlans, ctx: &Context, key: &FactorKey, inputs: &[&Array<f32>], body: &dyn Fn(&[Array<f32>]) -> Vec<Out>) -> (std::result::Result<FactorPlan, &'static str>, Option<Vec<Out>>) {
+        if refuse_readbacks(ctx, key).is_err() {
+            return (Err("the call reads back"), None);
         }
-        let outs = body(&probes);
+        let real: Vec<Array<f32>> = inputs.iter().map(|input| (*input).clone()).collect();
+        if !ctx.begin_recording_running() {
+            return (Err("another recording is open"), None);
+        }
+        let outs = body(&real);
         let forced = outs.iter().try_for_each(Out::request);
         ctx.jit().evaluate_requested();
-        let recording = ctx.end_recording();
-        forced.map_err(|_| "a result failed")?;
-        let recording = recording.ok_or("the call does something a recording cannot hold")?;
+        let keep: Vec<Buffer> = outs.iter().filter_map(|out| out.buffer()?.pin_quiet(0).ok().map(|pin| pin.buffer().clone())).collect();
+        let recording = ctx.end_recording_keeping(&keep);
+        if forced.is_err() {
+            return (Err("a result failed"), None);
+        }
+        // A recording that was aborted (a clear, a copy, a readback) ran the call as it went: the results are the call's.
+        let Some(recording) = recording else {
+            return (Err("the call does something a recording cannot hold"), Some(outs));
+        };
         let plan = Plan::new(ctx, recording);
-        // The commands name probe buffers: the call's inputs and results are what a replay swaps.
-        let mut names = Vec::with_capacity(probes.len());
-        for probe in &probes {
-            let storage = probe.storage_if_valid().ok_or("a probe was replaced")?;
-            names.push(storage.pin_quiet(0).map_err(|_| "a probe cannot be pinned")?);
+        let made = Self::plan_of(plans, ctx, plan, inputs, &outs);
+        (made, Some(outs))
+    }
+
+    /// The replayable form of `plan`, recorded over the real `inputs` and `outs` (which it names): placeholders take their names.
+    fn plan_of(plans: &FactorPlans, ctx: &Context, plan: Plan, inputs: &[&Array<f32>], outs: &[Out]) -> std::result::Result<FactorPlan, &'static str> {
+        // The commands name the inputs' buffers and the results': a replay swaps them.
+        let mut in_pins = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            let storage = input.storage_if_valid().ok_or("an input was replaced")?;
+            in_pins.push(storage.pin_quiet(0).map_err(|_| "an input cannot be pinned")?);
         }
         let mut out_pins = Vec::with_capacity(outs.len());
         let mut out_storages = Vec::with_capacity(outs.len());
-        for out in &outs {
+        for out in outs {
             let storage = out.buffer().ok_or("a result is not a buffer of its own")?;
             out_pins.push(storage.pin_quiet(0).map_err(|_| "a result cannot be pinned")?);
             out_storages.push(storage);
         }
-        let in_buffers: Vec<Buffer> = names.iter().map(|pin| pin.buffer().clone()).collect();
+        let in_buffers: Vec<Buffer> = in_pins.iter().map(|pin| pin.buffer().clone()).collect();
         let out_buffers: Vec<Buffer> = out_pins.iter().map(|pin| pin.buffer().clone()).collect();
+        // A recording that ran its launches finds the results among the buffers it made.
+        let mut plan = plan;
+        plan.keep_out_of_transients(&out_buffers);
         let distinct = out_buffers.iter().enumerate().all(|(j, out)| out_buffers[..j].iter().all(|other| other != out) && in_buffers.iter().all(|other| other != out));
         let written = out_buffers.iter().all(|out| plan.writes(out) && !plan.is_transient(out));
         if !distinct || !written || in_buffers.iter().any(|input| plan.writes(input) || plan.is_transient(input)) {
             return Err("the results are not buffers the commands write, or an input is written");
         }
-        // Placeholders take the probes' names, and the probes' memory goes with the arrays that hold them.
-        let mut counted = Accounted::new(ctx, 0);
-        let mut placeholder_bytes = 0u64;
-        let mut make = |buffer: &Buffer| -> std::result::Result<Buffer, &'static str> {
-            let placeholder = ctx.alloc_buffer(16, buffer.usage()).map_err(|_| "no memory for a placeholder")?;
-            placeholder_bytes += placeholder.size();
-            counted.add(placeholder.size());
-            Ok(placeholder)
-        };
-        let in_names: Vec<Buffer> = in_buffers.iter().map(&mut make).collect::<std::result::Result<_, _>>()?;
-        let out_names: Vec<Buffer> = out_buffers.iter().map(&mut make).collect::<std::result::Result<_, _>>()?;
-        let mut plan = plan;
+        // Placeholders take the real buffers' names, and the plan lets go of the arrays it was recorded over.
+        let kinds = plan.transient_kinds();
+        let usages: Vec<luma_core::BufferUsage> = in_buffers.iter().chain(&out_buffers).map(Buffer::usage).chain(kinds.iter().map(|&(_, usage)| usage)).collect();
+        let mut names = plans.names(ctx, &usages).map_err(|_| "no memory for a placeholder")?.into_iter();
+        let in_names: Vec<Buffer> = names.by_ref().take(in_buffers.len()).collect();
+        let out_names: Vec<Buffer> = names.by_ref().take(out_buffers.len()).collect();
+        let transient_names: Vec<Buffer> = names.collect();
         plan.forget_probes(&in_buffers, &in_names);
         plan.forget_probes(&out_buffers, &out_names);
+        // The intermediates go back to the pool: the memory a plan keeps is not held against the calls between its replays.
+        let released = plan.release_transients(&transient_names);
+        for buffer in released.into_iter().rev() {
+            ctx.recycle(buffer);
+        }
+        let transients: Vec<(Buffer, u64, luma_core::BufferUsage)> = transient_names.into_iter().zip(kinds).map(|(name, (size, usage))| (name, size, usage)).collect();
         // What else the plan pins (an array that existed before the recording) would keep the context open.
-        if plan.pinned_bytes() != 0 {
+        if plan.pinned_bytes() != 0 || plan.read_arrays_other_than(&in_buffers) {
             return Err("the call reads arrays that existed before it");
         }
-        let outs: Vec<OutSpec> = outs.into_iter().zip(&out_storages).zip(out_names).map(|((model, storage), name)| {
+        let specs: Vec<OutSpec> = outs.iter().zip(&out_storages).zip(out_names).map(|((model, storage), name)| {
             let (kind, shape) = model.kind();
             OutSpec { len: storage.len(), layout: storage.layout(), kind, shape, name }
         }).collect();
-        let bytes = plan.transient_bytes() + placeholder_bytes;
-        Ok(FactorPlan { plan, inputs: in_names, outs, bytes, running: Mutex::new(()), placeholders: counted })
+        Ok(FactorPlan { plan, inputs: in_names, outs: specs, bytes: 0, transients })
     }
 
     /// Runs the commands over `inputs`, into new buffers: the results of the call.
@@ -521,10 +633,28 @@ impl FactorPlan {
             subst.push((out.name.clone(), pin.buffer().clone()));
             pins.push(pin);
         }
-        {
-            let _one = lock(&self.running);
-            self.plan.replay(&subst, None)?;
+        // The intermediates come from the pool, in the order they go back to it: a replay binds the buffers the last one did.
+        let mut taken = Vec::with_capacity(self.transients.len());
+        let mut result = Ok(());
+        for (name, size, usage) in &self.transients {
+            match ctx.alloc_buffer(*size, *usage) {
+                Ok(buffer) => {
+                    subst.push((name.clone(), buffer.clone()));
+                    taken.push(buffer);
+                }
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
         }
+        if result.is_ok() {
+            result = self.plan.replay(&subst, None);
+        }
+        for buffer in taken.into_iter().rev() {
+            ctx.recycle(buffer);
+        }
+        result?;
         drop(pins);
         Ok(self.outs.iter().zip(fresh).map(|(out, storage)| out.kind.array(ctx, out.shape, storage)).collect())
     }
