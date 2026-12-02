@@ -473,7 +473,7 @@ impl Structured {
         let epi = axis_epilogue(&all)?;
         let bytes = geom.lines as u64 * 4;
         let storages: Vec<Arc<Storage>> = all.iter().map(|reduced| Arc::new(Storage::new(ctx, geom.lines as usize, reduced.layout()))).collect();
-        let pins = storages.iter().map(|storage| storage.pin(0)).collect::<Result<Vec<_>>>()?;
+        let pins = storages.iter().map(|storage| storage.pin_single()).collect::<Result<Vec<_>>>()?;
         let outs: Vec<crate::scan::Bound<'_>> = pins.iter().map(|pin| crate::scan::Bound { buffer: pin.buffer(), bytes }).collect();
         let ops: Vec<ReduceOp> = all.iter().map(|reduced| reduced.ops().as_slice()[0]).collect();
         // The merged kernel is built on the pool on the first call, which takes the members' own routes (W4).
@@ -495,7 +495,7 @@ impl Structured {
     pub(crate) fn record_axis_lines(&self, emit: &mut Emit<'_>, geom: AxisGeom) -> std::result::Result<Arc<Storage>, Failure> {
         let ctx = emit.ctx();
         let storage = Arc::new(Storage::new(ctx, geom.lines as usize, self.layout()));
-        let pin = storage.pin(0)?;
+        let pin = storage.pin_single()?;
         let out = crate::scan::Bound { buffer: pin.buffer(), bytes: geom.lines as u64 * 4 };
         let epi = axis_epilogue(&[self])?;
         let with_epilogue = epi.is_some();

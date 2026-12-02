@@ -1,0 +1,2 @@
+# eow gate seed
+cc 1842da26c83747cae3dc105fd13ecd00cbe173c46c669aef45e17f121f03e148
