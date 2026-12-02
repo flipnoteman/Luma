@@ -434,6 +434,9 @@ impl CpuBackend {
                 // SAFETY: just checked: the storage holds the eight words.
                 let words = unsafe { uniform.cast::<[u32; crate::gemm::UNIFORM_WORDS]>().read() };
                 product.validate(&binding_bytes, words, workgroups)?;
+                if product.cost.unlearned() {
+                    product.cost.set_prior(product.prior_ns(words));
+                }
                 let start = Instant::now();
                 self.pool.dispatch_native(
                     product.func,

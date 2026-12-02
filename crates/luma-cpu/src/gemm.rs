@@ -65,6 +65,15 @@ impl NativeMatmul {
         Some(product)
     }
 
+    /// The nanoseconds one workgroup (a tile over the slice of K) is expected to take before any launch of the product was measured:
+    /// its multiply-adds at a rate every core of the machines measured passes (a tile of `sgemm` runs at 40 to 50 a nanosecond).
+    pub(crate) fn prior_ns(&self, words: [u32; UNIFORM_WORDS]) -> u64 {
+        const FMA_PER_NS: u64 = 16;
+        let [_, _, k, kc, ..] = words.map(u64::from);
+        let edge = u64::from(self.spec.edge);
+        edge * edge * kc.min(k) / FMA_PER_NS
+    }
+
     /// Checks that the buffers of a launch hold every element the product touches (it trusts
     /// them): `bytes` are the sizes of the bindings, `words` the uniform `{m, n, k, kc, lda, ldb,
     /// a_off, b_off}` and `workgroups` the grid.
