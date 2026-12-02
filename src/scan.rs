@@ -1091,6 +1091,18 @@ pub(crate) fn reduce_axis_node(emit: &mut Emit<'_>, node: &Arc<Node>, geom: crat
     result.map(|()| !run.deferred)
 }
 
+/// Reduces the lines `geom` of the `f32` expression `node` with every op of `ops` in one kernel (the passes of [`Array::reduce_axis`] of
+/// several ops), op `j` into `outs[j]`: the route of a group of axis reductions of one operand that runs as a plain group. `false`,
+/// having launched nothing, if a kernel it needs is being built.
+pub(crate) fn reduce_axis_node_many(emit: &mut Emit<'_>, node: &Arc<Node>, geom: crate::reduce::AxisGeom, ops: &[ReduceOp], outs: &[Bound<'_>]) -> Outcome<bool> {
+    let operator = no_operator();
+    let mut run = Lines::new(emit.ctx(), &operator, "f32");
+    run.emit = emit.clone();
+    let result = run.reduce(Input::Pending(node), Cells { n: geom.n, stride: geom.stride, lines: geom.lines }, ReduceList::new(ops), false, outs);
+    emit.absorb(&run.emit);
+    result.map(|()| !run.deferred)
+}
+
 /// Reduces the lines `geom` of the operands of `plan` in the passes of [`Array::reduce_axis`]: op `j` of `ops` reduces its own
 /// operand (see [`jit::AxisPlan::roots`]) into `outs[j]`, every op combining the cells of its lines in the order a reduction
 /// of that operand alone does, so the values are the same bits. One kernel computes the operands together (once what they share).
