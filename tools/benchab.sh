@@ -69,8 +69,18 @@ cp "$here/tools/benchab-job.sh" "$snap/job.sh"
 git -C "$snap" init -q && git -C "$snap" add -A >/dev/null && git -C "$snap" -c user.name=b -c user.email=b@b commit -qm "ab $la $lb" >/dev/null
 
 if [ -n "$only" ]; then
-  n=$(LUMA_DEVICE=cpu CUDA_VISIBLE_DEVICES=-1 VK_ICD_FILENAMES=/nonexistent "$snap/bin/b" --suite "$suites" --only "$only" --list-groups 2>/dev/null | grep -c -E '^[a-z0-9_]+/' || true)
-  [ "${n:-0}" -gt 0 ] || echo "benchab: warning: --only '$only' selects no group of $suites on the CPU backend (the job fails if it selects none on the GPU either)" >&2
+  # Every listed filter must select a unit by itself (a list is several filters: one that selects nothing is a lost measurement).
+  # The listing is the CPU backend's: BENCHAB_ONLY_CHECK=0 skips the check for a GPU-only group.
+  units=$(LUMA_DEVICE=cpu CUDA_VISIBLE_DEVICES=-1 VK_ICD_FILENAMES=/nonexistent "$snap/bin/b" --suite "$suites" --only "$only" --list-groups 2>/dev/null | grep -E '^[a-z0-9_]+/' || true)
+  [ -n "$units" ] || echo "benchab: warning: --only '$only' selects no group of $suites on the CPU backend (the job fails if it selects none on the GPU either)" >&2
+  if [ -n "$units" ] && [ "${BENCHAB_ONLY_CHECK:-1}" != 0 ]; then
+    IFS=, read -ra filters <<<"$only"
+    for f in "${filters[@]}"; do
+      f=${f%\$}
+      hit=$(LUMA_DEVICE=cpu CUDA_VISIBLE_DEVICES=-1 VK_ICD_FILENAMES=/nonexistent "$snap/bin/b" --suite "$suites" --only "$f" --list-groups 2>/dev/null | grep -c -E '^[a-z0-9_]+/' || true)
+      [ "${hit:-0}" -gt 0 ] || { echo "benchab: --only filter '$f' selects no unit of $suites (BENCHAB_ONLY_CHECK=0 skips this check for a GPU-only group)" >&2; exit 2; }
+    done
+  fi
 fi
 if [ "$host" = cpu ]; then
   echo "benchab: cpu A/B of $la vs $lb in $snap"
