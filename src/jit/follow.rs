@@ -563,8 +563,6 @@ struct State {
     stats: Option<Arc<Stats>>,
     kinds: Vec<StepKind>,
     clock: u64,
-    /// How many calls the last step that was recorded to its end made (what the recording of a kind not seen before makes room for).
-    calls: usize,
     /// Steps of any kind recorded or followed in vain in a row; `QUIET` counts the steps still to leave alone because of
     /// them (a program whose steps are never the same, a new kind each time, would otherwise never back off: each kind has
     /// its own backoff).
@@ -574,7 +572,7 @@ struct State {
 }
 
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { jit: 0, stats: None, kinds: Vec::new(), clock: 0, calls: 0, streak: 0, phase: Phase::Idle }) };
+    static STATE: RefCell<State> = const { RefCell::new(State { jit: 0, stats: None, kinds: Vec::new(), clock: 0, streak: 0, phase: Phase::Idle }) };
     /// Whether the calls of this thread need to be looked at: false while the step is neither
     /// recorded nor followed, which is all a call costs then.
     static GATE: Cell<bool> = const { Cell::new(true) };
@@ -642,7 +640,6 @@ impl State {
         {
             oldest.tape = None;
         }
-        self.calls = tape.entries.len();
         let kind = self.kind(key);
         kind.calls = tape.entries.len();
         kind.tape = Some(tape);
@@ -812,7 +809,7 @@ impl State {
             return self.follow(ctx, len, op, args, arity, name, location);
         }
         // The tape of the step before stays until a step makes another.
-        let calls = if kind.calls > 0 { kind.calls } else { self.calls }.min(RESERVE_CALLS);
+        let calls = kind.calls.min(RESERVE_CALLS);
         plancache::tape_begin(calls);
         let rec = Rec {
             jit: jit.id,

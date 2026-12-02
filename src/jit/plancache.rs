@@ -1159,8 +1159,10 @@ pub(super) struct Recorder {
     node_at: FxMap<u64, u32>,
     leaf_at: FxMap<u64, u32>,
     classes: Vec<Class>,
-    /// The first class of each type and 32-bit word (what a launch's uniform words are matched against).
+    /// The first class of each type and 32-bit word (what a launch's uniform words are matched against), for the first `class_indexed` classes;
+    /// only a recording of more than [`CLASS_SCAN`] classes makes it.
     class_of_word: FxMap<(ElemTy, u32), u32>,
+    class_indexed: usize,
     lens: Vec<u64>,
     fused_before: Vec<bool>,
     steps: Vec<Step>,
@@ -1228,6 +1230,7 @@ impl Recorder {
             leaf_at: FxMap::default(),
             classes: Vec::new(),
             class_of_word: FxMap::default(),
+            class_indexed: 0,
             lens: Vec::new(),
             fused_before: Vec::with_capacity(calls),
             steps: Vec::new(),
@@ -1295,9 +1298,7 @@ impl Recorder {
 
     pub(super) fn note_class(&mut self, class: Class) -> u32 {
         self.classes.push(class);
-        let at = self.classes.len() as u32 - 1;
-        self.class_of_word.entry((class.0, class.1 as u32)).or_insert(at);
-        at
+        self.classes.len() as u32 - 1
     }
 
     /// How many references each node noted so far holds (0 for a call that made none).
@@ -1319,7 +1320,8 @@ impl Recorder {
             node_at: walk.nodes.iter().enumerate().map(|(at, node)| (node.id, at as u32)).collect(),
             leaf_at: walk.leaf_at.clone(),
             classes: walk.classes.clone(),
-            class_of_word: walk.classes.iter().enumerate().rev().map(|(at, &(ty, bits))| ((ty, bits as u32), at as u32)).collect(),
+            class_of_word: FxMap::default(),
+            class_indexed: 0,
             lens,
             fused_before: walk.nodes.iter().map(|node| node.fused.load(Ordering::Relaxed)).collect(),
             steps: Vec::new(),
@@ -1353,10 +1355,22 @@ impl Recorder {
                     .ok_or("an input that is neither a buffer of the graph nor a result of the evaluation"),
             })
             .collect::<Result<Vec<_>, _>>()?;
+        if self.classes.len() > CLASS_SCAN {
+            for at in self.class_indexed..self.classes.len() {
+                let (ty, bits) = self.classes[at];
+                self.class_of_word.entry((ty, bits as u32)).or_insert(at as u32);
+            }
+            self.class_indexed = self.classes.len();
+        }
         let mut scalars = fused.scalars.clone();
         let mut patches = Vec::new();
         for (slot, (&word, &ty)) in fused.scalars.iter().zip(&key.scalar_tys).enumerate() {
-            match self.class_of_word.get(&(ty, word)).copied().filter(|_| ty.slots() == 1) {
+            let found = if self.class_indexed > 0 {
+                self.class_of_word.get(&(ty, word)).copied()
+            } else {
+                self.classes.iter().position(|&(class_ty, bits)| class_ty == ty && bits as u32 == word).map(|at| at as u32)
+            };
+            match found.filter(|_| ty.slots() == 1) {
                 Some(class) => {
                     scalars[slot] = 0;
                     patches.push((slot as u32, class));
