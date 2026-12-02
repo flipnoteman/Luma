@@ -543,11 +543,16 @@ struct StepKind {
     /// Steps of this kind still to leave alone.
     cooldown: u32,
     used: u64,
+    /// How many calls the last step of this kind that was recorded to its end made (what the next recording makes room for).
+    calls: usize,
 }
 
 /// Kinds of steps a thread keeps (the one longest unused goes first). A kind without a tape is
 /// a few words: what it remembers is that it did not work.
 const MAX_KINDS: usize = 64;
+
+/// Most calls a recording makes room for before they are made.
+const RESERVE_CALLS: usize = 2048;
 
 /// Tapes a thread keeps (the one longest unused goes first).
 const MAX_TAPES: usize = 8;
@@ -558,6 +563,8 @@ struct State {
     stats: Option<Arc<Stats>>,
     kinds: Vec<StepKind>,
     clock: u64,
+    /// How many calls the last step that was recorded to its end made (what the recording of a kind not seen before makes room for).
+    calls: usize,
     /// Steps of any kind recorded or followed in vain in a row; `QUIET` counts the steps still to leave alone because of
     /// them (a program whose steps are never the same, a new kind each time, would otherwise never back off: each kind has
     /// its own backoff).
@@ -567,7 +574,7 @@ struct State {
 }
 
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { jit: 0, stats: None, kinds: Vec::new(), clock: 0, streak: 0, phase: Phase::Idle }) };
+    static STATE: RefCell<State> = const { RefCell::new(State { jit: 0, stats: None, kinds: Vec::new(), clock: 0, calls: 0, streak: 0, phase: Phase::Idle }) };
     /// Whether the calls of this thread need to be looked at: false while the step is neither
     /// recorded nor followed, which is all a call costs then.
     static GATE: Cell<bool> = const { Cell::new(true) };
@@ -619,7 +626,7 @@ impl State {
                     let oldest = (0..self.kinds.len()).min_by_key(|&at| self.kinds[at].used).unwrap_or(0);
                     self.kinds.swap_remove(oldest);
                 }
-                self.kinds.push(StepKind { key, tape: None, fails: 0, cooldown: 0, used: 0 });
+                self.kinds.push(StepKind { key, tape: None, fails: 0, cooldown: 0, used: 0, calls: 0 });
                 self.kinds.len() - 1
             }
         };
@@ -635,7 +642,10 @@ impl State {
         {
             oldest.tape = None;
         }
-        self.kind(key).tape = Some(tape);
+        self.calls = tape.entries.len();
+        let kind = self.kind(key);
+        kind.calls = tape.entries.len();
+        kind.tape = Some(tape);
     }
 
     /// A step of kind `key` was recorded or followed in vain: the next ones of its kind are left
@@ -767,6 +777,13 @@ impl State {
             self.set(Phase::Skip);
             return Entered::Done(Begun::Go(Go::Skip));
         }
+        // A step the plan cache cannot be used at the end of is recorded in vain (`record_end` gives it up): without the cache (`LUMA_PLAN_CACHE=off`,
+        // `set_plan_cache`), while profiling, on a host that runs the operations itself. Recording it costs about half of what the step costs
+        // and counts as a failure, so leave it alone, and leave the backoff of the other steps as it is.
+        if !plancache::usable(jit, ctx) {
+            self.set(Phase::Skip);
+            return Entered::Done(Begun::Go(Go::Skip));
+        }
         let key = step_key(op, len, args, arity);
         let kind = self.kind(key);
         if kind.cooldown > 0 {
@@ -795,7 +812,8 @@ impl State {
             return self.follow(ctx, len, op, args, arity, name, location);
         }
         // The tape of the step before stays until a step makes another.
-        plancache::tape_begin();
+        let calls = if kind.calls > 0 { kind.calls } else { self.calls }.min(RESERVE_CALLS);
+        plancache::tape_begin(calls);
         let rec = Rec {
             jit: jit.id,
             kind: key,
@@ -803,13 +821,13 @@ impl State {
             pending_start: pending,
             write_epoch: jit.write_epoch.load(Ordering::Relaxed),
             poisoned: None,
-            entries: Vec::new(),
+            entries: Vec::with_capacity(calls),
             leaves: Vec::new(),
             leaf_sigs: Vec::new(),
             classes: Vec::new(),
             class_sigs: Vec::new(),
             class_at: FxMap::default(),
-            cons: FxMap::default(),
+            cons: FxMap::with_capacity_and_hasher(calls, Default::default()),
             boundary: None,
             call: None,
         };
