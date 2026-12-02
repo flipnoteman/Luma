@@ -140,7 +140,16 @@ impl Fb {
             return folded;
         }
         let t = self.fresh();
-        self.ins(&format!("{t} = {rhs}"));
+        if self.terminated {
+            let l = self.label();
+            self.start(&l);
+        }
+        // `ins` of `{t} = {rhs}` without the string it would be given.
+        self.body.push_str("  ");
+        self.body.push_str(&t);
+        self.body.push_str(" = ");
+        self.body.push_str(rhs);
+        self.body.push('\n');
         t
     }
 
@@ -368,7 +377,11 @@ impl Fb {
 
     /// The function body: the prologue, then the blocks, without the instructions nothing uses.
     pub fn finish(self) -> String {
-        dce(&format!("entry:\n{}{}", self.allocas, self.body), self.next as usize)
+        let mut text = String::with_capacity(7 + self.allocas.len() + self.body.len());
+        text.push_str("entry:\n");
+        text.push_str(&self.allocas);
+        text.push_str(&self.body);
+        dce(&text, self.next as usize)
     }
 }
 
@@ -421,8 +434,9 @@ fn dce(text: &str, names: usize) -> String {
         let n: usize = rest[..end].parse().ok()?;
         rest[end..].starts_with(" = ").then_some((n, 4 + end + 3))
     };
-    for line in &lines {
-        let from = defined(line).map_or(0, |(_, at)| at);
+    let defs: Vec<Option<(usize, usize)>> = lines.iter().map(|line| defined(line)).collect();
+    for (line, def) in lines.iter().zip(&defs) {
+        let from = def.map_or(0, |(_, at)| at);
         for_each_use(&line[from..], |n| {
             if let Some(u) = uses.get_mut(n) {
                 *u += 1;
@@ -431,7 +445,7 @@ fn dce(text: &str, names: usize) -> String {
     }
     let mut keep = vec![true; lines.len()];
     for (k, line) in lines.iter().enumerate().rev() {
-        let Some((n, at)) = defined(line) else { continue };
+        let Some((n, at)) = defs[k] else { continue };
         if uses[n] == 0 && is_pure(&line[at..]) {
             keep[k] = false;
             for_each_use(&line[at..], |m| {
@@ -463,6 +477,11 @@ fn lit(op: &str) -> Option<i64> {
 /// The value of `rhs` when it is a constant or an identity (`x + 0`, `x * 1`, `select true, a, b`):
 /// the operand to use in its place.
 fn fold(rhs: &str) -> Option<Op> {
+    // Most instructions are none of these: no split, no allocation.
+    let first = rhs.split(' ').next().unwrap_or("");
+    if !matches!(first, "select" | "zext" | "icmp" | "add" | "sub" | "mul" | "and" | "or" | "xor" | "shl" | "lshr" | "ashr" | "udiv" | "sdiv") {
+        return None;
+    }
     let w: Vec<&str> = rhs.split(' ').collect();
     match *w.first()? {
         "select" if w.len() == 7 => {
