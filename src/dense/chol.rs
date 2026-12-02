@@ -511,7 +511,9 @@ fn blocked(a: &Array<f32>, loc: &'static Location<'static>) -> Array<f32> {
     // only fills a fifth of the multiprocessors, one of 512 runs about twice as fast.
     let wide = wide(nb);
     let shape = Shape::from([n, n]);
-    let setup = (Array::<f32>::zeros_on(ctx, shape), Array::<f32>::alloc(ctx, Shape::from([nb, nb])), Array::<f32>::alloc(ctx, Shape::from(1)));
+    // `dummy` stands in for an absent `T` or `C`: the kernels still load its element (the index is a `select`, not a branch), so it is
+    // zeroed rather than left uninitialised (the sanitizer's initcheck reads it as 721836 uninitialised reads).
+    let setup = (Array::<f32>::zeros_on(ctx, shape), Array::<f32>::alloc(ctx, Shape::from([nb, nb])), Array::<f32>::zeros_on(ctx, Shape::from(1)));
     let (mut out, mut dk, dummy) = match setup {
         (Ok(o), Ok(d), Ok(m)) => (o, d, m),
         (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return fail(ctx, a.shape(), e, "cholesky", loc),
