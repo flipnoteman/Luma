@@ -34,6 +34,10 @@ pub(crate) struct Plan {
     /// The buffers of `retired` that the plan made up for its intermediates and shares between
     /// them (see `Recording::share_transients`); no state, probe or result is one.
     transient: Vec<Buffer>,
+    /// The plan owns its `transient` buffers (a recording that ran its launches did not hold them: they are the pool's again).
+    owns_transient: bool,
+    /// Of a recording that ran its launches: the buffers (by id) of the arrays it pinned that existed before it.
+    foreign: Vec<u64>,
     /// Counts the bytes of `retired` against the memory budget while the plan lives.
     #[allow(dead_code)]
     resident: Accounted,
@@ -48,6 +52,8 @@ impl Plan {
             pins: recording.pins,
             retired: recording.retired,
             transient: recording.transient,
+            owns_transient: !recording.runs,
+            foreign: recording.foreign,
             resident: recording.resident,
         }
     }
@@ -135,6 +141,15 @@ impl Plan {
     /// dispatches come from `indirect` at byte offset `12 * l` for command `l` when given, else
     /// from the recorded workgroups.
     pub(crate) fn replay(&self, subst: &[(Buffer, Buffer)], indirect: Option<&Buffer>) -> Result<()> {
+        if subst.len() > 12 {
+            // Reversed: the first pair for a buffer wins, as in the linear search.
+            let map: crate::gpu::hash::FxMap<u64, &Buffer> = subst.iter().rev().map(|(from, to)| (from.id(), to)).collect();
+            let ctx = self.context();
+            for (l, cmd) in self.cmds.iter().enumerate() {
+                cmd.encode_mapped(&ctx, &map, indirect.map(|buffer| (buffer, 12 * l as u64)))?;
+            }
+            return Ok(());
+        }
         for (l, cmd) in self.cmds.iter().enumerate() {
             cmd.encode(&self.context(), subst, indirect.map(|buffer| (buffer, 12 * l as u64)))?;
         }
@@ -147,6 +162,35 @@ impl Plan {
             self.context().copy_storage(from, to)?;
         }
         self.replay(&[], None)
+    }
+
+    /// The size and usage of each buffer the plan made up for its intermediates.
+    pub(crate) fn transient_kinds(&self) -> Vec<(u64, luma_core::BufferUsage)> {
+        self.transient.iter().map(|buffer| (buffer.size(), buffer.usage())).collect()
+    }
+
+    /// Lets go of the buffers the plan made up for its intermediates: the commands name `names[j]` where they named the `j`-th of them
+    /// (in [`Plan::transient_kinds`] order), for a replay to bind buffers of that kind from the pool. Returns the buffers, which the
+    /// caller gives back to the pool.
+    pub(crate) fn release_transients(&mut self, names: &[Buffer]) -> Vec<Buffer> {
+        let transient = std::mem::take(&mut self.transient);
+        self.forget_probes(&transient, names);
+        if !self.owns_transient {
+            return Vec::new();
+        }
+        self.retired.retain(|buffer| !transient.contains(buffer));
+        self.resident.sub(transient.iter().map(Buffer::size).sum());
+        transient
+    }
+
+    /// Takes `buffers` (results, which a recording that ran its launches finds among the buffers it made) out of the intermediates.
+    pub(crate) fn keep_out_of_transients(&mut self, buffers: &[Buffer]) {
+        self.transient.retain(|buffer| !buffers.contains(buffer));
+    }
+
+    /// Whether a recording that ran its launches pinned an array that existed before it other than the ones of `buffers`.
+    pub(crate) fn read_arrays_other_than(&self, buffers: &[Buffer]) -> bool {
+        self.foreign.iter().any(|id| !buffers.iter().any(|buffer| buffer.id() == *id))
     }
 
     /// Makes the commands bind `to[j]` wherever they bind `from[j]`, and lets go of what kept

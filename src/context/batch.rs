@@ -204,7 +204,7 @@ impl Context {
             if args.iter().any(|arg| matches!(arg, RawArg::Storage { buffer, .. } if buffer.offset() != 0)) {
                 self.abort_recording_for("launch over part of a buffer")?;
             }
-            if self.capture(kernel, workgroups, size, args) {
+            if self.capture(kernel, workgroups, size, args) && !self.recording_runs() {
                 return Ok(());
             }
             if tag.is_none() && self.jit().telemetry.is_armed() {
