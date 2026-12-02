@@ -635,8 +635,91 @@ pub(crate) fn select(ctx: &Context, subject: &Subject<'_>, res: &Residencies) ->
     select_in(table(subject.family()), ctx, subject, res, ctx.strategy_override(subject.family()))
 }
 
-/// [`select`] over `entries`, with `forced` as the override (tests give their own table).
-pub(crate) fn select_in(entries: &'static [Strategy], ctx: &Context, subject: &Subject<'_>, res: &Residencies, forced: Option<StrategyId>) -> Option<Selection> {
+// -- The staged selections of stored products --
+//
+// The `fits` of a product whose operands are both stored (no pending expression, no epilogue, no partners) read only what the key
+// below holds: the extents (a stored operand's leading dimension, offset and alignment follow from them), the precision asked for and
+// the context (fixed when it opens, and its generation, see the selection cache above). The key also holds the epoch of the telemetry
+// (a measurement changes the ranking). A call with that key reuses the entries that fit, their parameters and their order. It is
+// not used where the tuning file or exploration measures, a recording is open or `LUMA_SELCACHE` is not `on`; the gate of step 6 (a
+// kernel still compiling, the variant budget) is live. Debug builds compare 1 hit in 16 with the full `fits`.
+
+const STAGED_SLOTS: usize = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StagedKey {
+    generation: u64,
+    epoch: u64,
+    table: usize,
+    attrs: u64,
+    dims: [u32; 4],
+    res: ResClass,
+}
+
+thread_local! {
+    static STAGED: std::cell::RefCell<[Option<(StagedKey, Staged)>; STAGED_SLOTS]> = const { std::cell::RefCell::new([None; STAGED_SLOTS]) };
+}
+
+impl StagedKey {
+    #[inline(always)]
+    fn slot(&self) -> usize {
+        let h = u64::from(self.dims[0]) ^ u64::from(self.dims[1]).rotate_left(21) ^ u64::from(self.dims[2]).rotate_left(42) ^ self.attrs ^ self.table as u64;
+        (h.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 60) as usize
+    }
+}
+
+#[inline]
+fn staged_key(entries: &'static [Strategy], ctx: &Context, subject: &Subject<'_>, res: &Residencies) -> Option<StagedKey> {
+    let Subject::Contraction(view) = subject else { return None };
+    let state = &ctx.jit().selcache;
+    if state.gate.load(Ordering::Relaxed) != 0
+        || view.epilogue.is_some()
+        || !view.partners.is_empty()
+        || view.lhs.pending().is_some()
+        || view.rhs.pending().is_some()
+        || !view.lhs.context().same_as(ctx)
+        || !view.rhs.context().same_as(ctx)
+        || ctx.jit().explorer.measuring()
+    {
+        return None;
+    }
+    #[cfg(test)]
+    if crate::linalg::tuning_forced() {
+        return None;
+    }
+    let mut hasher = FxHasher::default();
+    view.attrs.hash(&mut hasher);
+    Some(StagedKey {
+        generation: state.generation.load(Ordering::Acquire),
+        epoch: ctx.jit().telemetry.epoch(),
+        table: entries.as_ptr() as usize,
+        attrs: hasher.finish(),
+        dims: view.dims(),
+        res: res.class,
+    })
+}
+
+#[inline]
+fn staged_probe(key: &StagedKey) -> Option<Staged> {
+    STAGED.with(|slots| slots.borrow()[key.slot()].as_ref().filter(|(held, _)| held == key).map(|(_, staged)| *staged))
+}
+
+#[inline(never)]
+fn staged_store(key: &StagedKey, staged: &Staged) {
+    STAGED.with(|slots| slots.borrow_mut()[key.slot()] = Some((*key, *staged)));
+}
+
+/// What steps 1-5 of [`select_in`] decide.
+#[derive(Clone, Copy)]
+struct Staged {
+    skipped: [Skip; MAX_PER_FAMILY],
+    params: [Option<Params>; MAX_PER_FAMILY],
+    fitted: usize,
+    order: [u8; MAX_PER_FAMILY],
+}
+
+/// Steps 1-5 of [`select_in`]: the override, the entries that fit, their order.
+fn stage(entries: &'static [Strategy], ctx: &Context, subject: &Subject<'_>, res: &Residencies, forced: Option<StrategyId>) -> Option<Staged> {
     let count = entries.len();
     debug_assert!(count <= MAX_PER_FAMILY, "a family's table has at most {MAX_PER_FAMILY} entries");
     let mut skipped = [Skip::None; MAX_PER_FAMILY];
@@ -699,6 +782,35 @@ pub(crate) fn select_in(entries: &'static [Strategy], ctx: &Context, subject: &S
             ctx.jit().explorer.reorder(ctx, subject, entries, fitted, &mut order);
         }
     }
+    Some(Staged { skipped, params, fitted, order })
+}
+
+/// [`select`] over `entries`, with `forced` as the override (tests give their own table).
+pub(crate) fn select_in(entries: &'static [Strategy], ctx: &Context, subject: &Subject<'_>, res: &Residencies, forced: Option<StrategyId>) -> Option<Selection> {
+    // A product of stored operands asks what it asked before: the entries that fit, their parameters and their order (steps 1-5)
+    // are a function of the key of `staged_key`, so they are looked up. The gate of step 6 is live.
+    let key = if forced.is_none() { staged_key(entries, ctx, subject, res) } else { None };
+    let Staged { mut skipped, params, fitted, order, .. } = match key.and_then(|key| staged_probe(&key)) {
+        Some(staged) => {
+            #[cfg(debug_assertions)]
+            if sampled() {
+                let live = stage(entries, ctx, subject, res, forced).expect("a staged selection that fitted fits");
+                assert!(
+                    live.order == staged.order && live.params == staged.params,
+                    "a staged selection differs from the live one at {}",
+                    subject.site().0
+                );
+            }
+            staged
+        }
+        None => {
+            let live = stage(entries, ctx, subject, res, forced)?;
+            if let Some(key) = key.filter(|_| !ctx.jit().explorer.measuring()) {
+                staged_store(&key, &live);
+            }
+            live
+        }
+    };
 
     // 6. The first candidate may not be one a call can wait for (see the module documentation).
     let mut at = usize::from(order[0]);
