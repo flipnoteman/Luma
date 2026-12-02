@@ -777,6 +777,8 @@ impl State {
         // A step the plan cache cannot be used at the end of is recorded in vain (`record_end` gives it up): without the cache (`LUMA_PLAN_CACHE=off`,
         // `set_plan_cache`) or checking results. (Profiling and a host that runs the operations itself are not asked: that takes a lock of the backend.) Recording it costs about half of what the step costs
         // and counts as a failure, so leave it alone, and leave the backoff of the other steps as it is.
+        // `usable_cheap` is `usable` without its locks: whatever `usable` accepts it accepts (it may accept more, and the end of the recording asks the rest).
+        debug_assert!(!plancache::usable(jit, ctx) || plancache::usable_cheap(jit, ctx));
         if !plancache::usable_cheap(jit, ctx) {
             self.set(Phase::Skip);
             return Entered::Done(Begun::Go(Go::Skip));
