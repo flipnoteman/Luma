@@ -281,6 +281,10 @@ impl AxisRead {
 
 /// Iterations a window of one route measures.
 const TUNE_WINDOW: usize = 12;
+/// Samples (after the dropped ones) of a plain window that are enough to see it is far behind.
+const TUNE_EARLY: usize = 2;
+/// How many times slower than the merged route a plain window must measure to end early.
+const TUNE_BEHIND: f64 = 1.25;
 /// Iterations at the start of a window that are dropped (the one that switches route pays for the switch).
 const TUNE_SKIP: usize = 2;
 /// How much faster than the merged route the plain one has to measure to replace it (in both of two rounds). The windows' medians
@@ -451,7 +455,12 @@ impl JitState {
                 if !tune.want_plain && full(&tune.merged) {
                     tune.want_plain = true;
                 }
-                if tune.want_plain && full(&tune.alone) {
+                // A plain window that is clearly behind (all-pairs forces: the plain route is 3x slower) ends after a few samples: the
+                // loop would otherwise spend a window of iterations at the slow route, which a short benchmark's median sees.
+                let behind = tune.want_plain
+                    && tune.alone.len() >= TUNE_SKIP + TUNE_EARLY
+                    && median(&tune.alone[TUNE_SKIP..]) > median(&tune.merged[TUNE_SKIP..]) * TUNE_BEHIND;
+                if tune.want_plain && (full(&tune.alone) || behind) {
                     let (m, a) = (median(&tune.merged[TUNE_SKIP..]), median(&tune.alone[TUNE_SKIP..]));
                     tune.wins += u8::from(a < m * TUNE_MARGIN);
                     tune.round += 1;
