@@ -477,12 +477,25 @@ impl Structured {
         let outs: Vec<crate::scan::Bound<'_>> = pins.iter().map(|pin| crate::scan::Bound { buffer: pin.buffer(), bytes }).collect();
         let ops: Vec<ReduceOp> = all.iter().map(|reduced| reduced.ops().as_slice()[0]).collect();
         // The merged kernel is built on the pool on the first call, which takes the members' own routes (W4).
+        // Members that read one operand with no epilogue have the plain group to fall back on: one kernel of all their ops, which a
+        // call that evaluated them in one (a check) has built, where the members' own kernels may be none.
+        let plain = epi.is_none() && operands.iter().all(|operand| Arc::ptr_eq(operand, operands[0]));
         let launched = crate::scan::reduce_axis_planned(emit, &plan, geom, &ops, &outs, epi)?;
+        if !launched {
+            // The merged kernel is being built (W4): the group runs in the plain kernel of its ops, as a call that did not leave the group pending does.
+            let ran = plain && crate::scan::reduce_axis_node_many(emit, operands[0], geom, &ops, &outs)?;
+            drop(outs);
+            drop(pins);
+            if !ran {
+                return Ok(None);
+            }
+            for (reduced, storage) in all.iter().zip(&storages).skip(1) {
+                reduced.adopt(Arc::clone(storage));
+            }
+            return Ok(Some(Arc::clone(&storages[0])));
+        }
         drop(outs);
         drop(pins);
-        if !launched {
-            return Ok(None);
-        }
         ctx.jit().axis_merged_ran();
         jit::plancache::group_launched(self, partners, &storages);
         for (reduced, storage) in all.iter().zip(&storages).skip(1) {
