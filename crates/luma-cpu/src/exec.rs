@@ -308,13 +308,14 @@ impl Drop for ExecBlob {
     }
 }
 
-/// Learned execution cost of one kernel, in 1/1024 ns per workgroup (`0` = not measured yet).
+/// Learned execution cost of one kernel, in 1/1024 ns per workgroup (`0` = not measured yet), and the prior the first launch of a
+/// kernel that knows its work uses instead (nanoseconds per workgroup, `0` = none: [`CostHint::set_prior`]).
 ///
 /// Every dispatch times the work each participant does and folds it in, so [`WorkgroupPool`] can
 /// run launches too small to pay for a hand-off inline and wake only as many workers as the
 /// launch can keep busy.
 #[derive(Debug, Default)]
-pub struct CostHint(AtomicU64);
+pub struct CostHint(AtomicU64, AtomicU64);
 
 /// Nanoseconds of work one already-running (spinning) helper must get to be worth enlisting.
 const HOT_NS: u64 = 5_000;
@@ -352,10 +353,25 @@ impl CostHint {
         }
     }
 
+    /// Whether no launch has been measured yet (the prior of [`CostHint::set_prior`] is what the next one is planned by).
+    #[inline]
+    pub(crate) fn unlearned(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == 0
+    }
+
+    /// The nanoseconds a workgroup is expected to take, for the launches before the first measurement: a product knows its work
+    /// (tile, depth), where the prior of one invocation a nanosecond would plan the first launch of a long product on one thread.
+    pub(crate) fn set_prior(&self, ns_per_workgroup: u64) {
+        self.1.store(ns_per_workgroup, Ordering::Relaxed);
+    }
+
     /// Estimated nanoseconds of work for `total` workgroups of `invocations` invocations.
     fn estimate_ns(&self, total: u64, invocations: u64) -> u64 {
         match self.0.load(Ordering::Relaxed) {
-            0 => invocations.saturating_mul(PRIOR_NS_PER_INVOCATION),
+            0 => match self.1.load(Ordering::Relaxed) {
+                0 => invocations.saturating_mul(PRIOR_NS_PER_INVOCATION),
+                prior => prior.saturating_mul(total),
+            },
             fixed => {
                 ((u128::from(fixed) * u128::from(total)) >> 10).min(u128::from(u64::MAX)) as u64
             }
@@ -905,7 +921,7 @@ mod tests {
 
     /// A hint that makes every launch look like `ns` nanoseconds per workgroup.
     fn hint(ns: u64) -> CostHint {
-        CostHint(AtomicU64::new(ns << 10))
+        CostHint(AtomicU64::new(ns << 10), AtomicU64::new(0))
     }
 
     fn check(data: &[u32], wg: [u32; 3]) {
