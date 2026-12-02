@@ -1367,7 +1367,7 @@ impl<'a> Lines<'a> {
     #[track_caller]
     pub(crate) fn scan_input(&mut self, input: Input<'_>, n: u32, stride: u32, lines: u32, out: Bound<'_>) -> Outcome<()> {
         let operand = match input {
-            Input::Pending(node) if crate::jit::worth_storing(node) => ScanOperand::Costly,
+            Input::Pending(node) if crate::jit::worth_storing(node) || crate::jit::reads_gathered(node) => ScanOperand::Costly,
             Input::Pending(_) => ScanOperand::Cheap,
             Input::Buffer(_) | Input::Plan(_) => ScanOperand::Buffer,
         };

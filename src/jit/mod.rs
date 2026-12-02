@@ -3162,6 +3162,35 @@ pub(crate) fn worth_storing_at(node: &Node, weight: f64) -> bool {
     weight * len / cost.f32_ops_per_ns > cost::kernel_ns(&cost, len * node.op().out_ty().traffic() * 2.0, 0.0)
 }
 
+/// Whether the pending expression of `node` gathers (`take`): each evaluation of it reads whole memory sectors for single
+/// elements, so one that reads it twice pays for that twice and storing it is cheaper than the model's operation count says.
+/// An expression this big (or one that cannot be walked) counts as gathering.
+pub(crate) fn reads_gathered(node: &Node) -> bool {
+    const WALK_BUDGET: usize = 64;
+    let gathers = |node: &Node| matches!(node.op.kind, OpKind::Shift(ShiftKind::Take { .. } | ShiftKind::ParamTake { .. }));
+    if gathers(node) {
+        return true;
+    }
+    let mut seen: std::collections::HashSet<*const Node> = std::collections::HashSet::new();
+    let mut stack: Vec<Arc<Node>> = Vec::new();
+    let push = |from: &Node, stack: &mut Vec<Arc<Node>>| {
+        if let Some(args) = from.operands() {
+            stack.extend(args.iter().take(from.op.kind.arity()).filter_map(|arg| if let Src::Node(operand) = arg { Some(Arc::clone(operand)) } else { None }));
+        }
+    };
+    push(node, &mut stack);
+    while let Some(next) = stack.pop() {
+        if next.result.get().is_some() || !seen.insert(Arc::as_ptr(&next)) {
+            continue;
+        }
+        if seen.len() > WALK_BUDGET || gathers(&next) {
+            return true;
+        }
+        push(&next, &mut stack);
+    }
+    false
+}
+
 /// Whether a view or gather of the pending `node` reads its expression lazily (as a sub-program
 /// computed at the read index) instead of evaluating it: whenever it fits one buffer, which is
 /// what a kernel computing sub-programs needs. Arithmetic costs far less than the memory traffic
