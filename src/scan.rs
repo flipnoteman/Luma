@@ -1535,13 +1535,14 @@ impl<'a> Lines<'a> {
         Ok(ready)
     }
 
-    /// [`Lines::reduce_core`] for a call that has another route while the kernel is not built (see [`jit::JitState::stencil_ahead`]).
+    /// [`Lines::reduce_core`] for a call that has another route while the kernel is not built (see [`jit::JitState::reduce_kernel_ahead`]).
     fn reduce_core_ahead(&mut self, pass: AxisPass) -> Result<bool> {
         if self.reduce_cores.iter().any(|(p, _)| *p == pass) {
             return Ok(true);
         }
         let workgroup = self.ctx.tuning().elementwise_workgroup;
-        let Some(core) = self.ctx.jit().reduce_kernel_ahead(self.ctx, pass, self.ty, workgroup, pass.label(), || reduce_source(pass, self.ty, workgroup))? else { return Ok(false) };
+        let ty = self.ty;
+        let Some(core) = self.ctx.jit().reduce_kernel_ahead(self.ctx, pass, ty, workgroup, pass.label(), move || reduce_source(pass, ty, workgroup))? else { return Ok(false) };
         self.reduce_cores.push((pass, core));
         Ok(true)
     }

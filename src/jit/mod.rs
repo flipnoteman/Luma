@@ -4422,30 +4422,6 @@ impl JitState {
         })
     }
 
-    /// [`JitState::stencil_kernel`] for a call that has another route while the kernel is not built (W4): a kernel that is not built
-    /// is built on the compile pool and `None` is returned, until a call finds it built.
-    pub(crate) fn stencil_ahead(&self, ctx: &Context, source: String, label: &str) -> Result<Option<Arc<KernelCore>>> {
-        let ready = |this: &Self, source: &String| this.stencils.try_get(source).filter(|core| core.raw.is_ready());
-        if let Some(core) = ready(self, &source) {
-            return Ok(Some(core));
-        }
-        let hash = {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = FxHasher::default();
-            source.hash(&mut hasher);
-            hasher.finish()
-        };
-        let done = self.ahead_done(hash, || {
-            let (ctx, source, label) = (ctx.clone(), source.clone(), label.to_string());
-            luma_core::PoolJob::spawn(move || {
-                if let Ok(core) = ctx.jit().stencil_kernel(&ctx, source, &label) {
-                    let _ = core.raw.resolve_any();
-                }
-            })
-        });
-        Ok(done.then(|| ready(self, &source)).flatten())
-    }
-
     /// The product kernel `Builtin::matmul(tile, aligned, split, tri)` (with the epilogue `form`, if it is not 0) for a call that has another
     /// route while the kernel is not built (W4): a kernel that is not built is made (source, parse and compile) on the compile pool and
     /// `None` is returned, until a call finds it built. (Keyed by its parts, not the `Builtin`: the kernel cache hashes that, and a second
@@ -4750,7 +4726,7 @@ impl JitState {
         Ok(core)
     }
 
-    /// [`JitState::reduce_kernel`] for a call that has another route while the kernel is not built (see [`JitState::stencil_ahead`]):
+    /// [`JitState::reduce_kernel`] for a call that has another route while the kernel is not built (see [`JitState::ahead_done`]):
     /// a kernel found built by its key costs a lookup, with no WGSL generated (a pass of a merged reduction asks on every call).
     pub(crate) fn reduce_kernel_ahead(
         &self,
@@ -4759,15 +4735,29 @@ impl JitState {
         ty: &'static str,
         workgroup: u32,
         label: &str,
-        source: impl FnOnce() -> String,
+        source: impl FnOnce() -> String + Send + 'static,
     ) -> Result<Option<Arc<KernelCore>>> {
         let key = (pass, ty, workgroup);
         if let Some(core) = lock(&self.reduce_kernels).get(&key).filter(|core| core.raw.is_ready()) {
             return Ok(Some(Arc::clone(core)));
         }
-        let Some(core) = self.stencil_ahead(ctx, source(), label)? else { return Ok(None) };
-        lock(&self.reduce_kernels).insert(key, Arc::clone(&core));
-        Ok(Some(core))
+        // The WGSL is generated (some 190k instructions for a merged pass) and the kernel built on the compile pool, keyed by the
+        // kernel's key: a call that finds it not built asks again without generating anything.
+        let hash = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = FxHasher::default();
+            ("reduce", key).hash(&mut hasher);
+            hasher.finish()
+        };
+        let done = self.ahead_done(hash, || {
+            let (ctx, label) = (ctx.clone(), label.to_string());
+            luma_core::PoolJob::spawn(move || {
+                if let Ok(core) = ctx.jit().reduce_kernel(&ctx, pass, ty, workgroup, &label, source) {
+                    let _ = core.raw.resolve_any();
+                }
+            })
+        });
+        Ok(done.then(|| lock(&self.reduce_kernels).get(&key).filter(|core| core.raw.is_ready()).cloned()).flatten())
     }
 
     /// The kernel built as Kernel IR by `build`, compiled on first use; `key` names what the
