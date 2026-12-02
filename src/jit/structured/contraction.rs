@@ -1760,7 +1760,9 @@ fn tiled_plan_with(tuning: &Tuning, m: u32, n: u32, k: u32, max_groups: u32, max
     let big = (m >= 128 && n >= 128).then(|| m.div_ceil(128).saturating_mul(n.div_ceil(128)));
     let tile = match (m >= 128, n >= 128) {
         // Fewer 128x128 tiles than the device has multiprocessors: 64x64 ones fill it (same fma chain per output, so the same bits).
-        (true, true) if small && big.is_some_and(|tiles| tiles * T64_MAX_TILES_DIVISOR < tuning.compute_units.max(1)) => MatmulTile::T64,
+        // A long K that splits fills the device with the 128x128 tiles' slices already (the 64x64 tile reads twice the operand per fma:
+        // a 256x256 Gram matrix over 100000 samples took 1.4x longer on it, `datasci/table/cov_wide`).
+        (true, true) if small && big.is_some_and(|tiles| tiles * T64_MAX_TILES_DIVISOR < tuning.compute_units.max(1) && split_of(tuning, tiles, k).is_none()) => MatmulTile::T64,
         (true, true) => MatmulTile::T128,
         (true, false) => MatmulTile::T128x32,
         (false, true) => MatmulTile::T32x128,
@@ -2152,6 +2154,9 @@ mod tests {
         assert_eq!((p.tile, p.aligned, p.slices, p.groups), (MatmulTile::T64, true, 1, [32, 2, 1]));
         let p = plan(&t, 1024, 1024, 1024, false, 65535, u64::MAX).unwrap();
         assert_eq!(p.tile, MatmulTile::T128);
+        // ... unless a long K splits: the slices of the 128x128 tiles fill the device.
+        let p = plan(&t, 256, 256, 100_000, false, 65535, u64::MAX).unwrap();
+        assert_eq!((p.tile, p.split), (MatmulTile::T128, true));
         let p = plan(&t, 64, 64, 1024, false, 65535, u64::MAX).unwrap();
         assert_eq!((p.tile, p.aligned, p.slices, p.groups), (MatmulTile::T32, true, 1, [2, 2, 1]));
         // Tall products stay on the rectangular tile; the grid folds once row tiles exceed it.
