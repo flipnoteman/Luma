@@ -1317,6 +1317,10 @@ impl<'a> Lines<'a> {
                 // Every kernel of the reduction is built first (on the compile pool, W4): a first call that built them here was
                 // 1.4 to 2.9 ms where 0.5.2 ran the reductions one by one in 0.27 ms. Nothing is launched until all are.
                 let Some(prepared) = plan.prepare(self.ctx, pass)? else {
+                    // The kernels of the later passes are asked for now, beside the first pass's: a call that finds the first pass built
+                    // then finds the rest built too (the later kernels were asked for only by that call, which then ran the members
+                    // alone once more: describe_4ops first call 0.9 -> 1.5 ms on cuda, 0.33 -> 1.1 ms on wgpu).
+                    self.later_ready()?;
                     self.deferred = true;
                     if !self.build_only {
                         crate::jit::plancache::note_building();
