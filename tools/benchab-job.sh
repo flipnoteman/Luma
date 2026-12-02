@@ -47,7 +47,8 @@ sample_run() {
   LUMA_BACKEND=$be LUMA_CACHE_DIR=$(cache_of "$side") LUMA_BENCH_REF=$lab "${pin[@]}" "$(bin_of "$side")" --suite "$suite" "${extra[@]}" "${sel[@]}" \
     --json "$tmp/j" > "$tmp/t" 2>> out/stderr-"$side".log
   rc=$?
-  if [ $rc -eq 3 ]; then rm -rf "$tmp"; return 0; fi   # no case in this unit on this side (the other side has it)
+  # no case in this unit on this side (the other side may have it; a unit that neither side ran fails the job at the end)
+  if [ $rc -eq 3 ]; then rm -rf "$tmp"; echo "$side $units" >> out/empty-units.txt; return 0; fi
   [ $rc -eq 0 ] || [ $rc -eq 1 ] || { echo "benchab: $side $be $suite sample $n exit $rc (${units:-whole suite})"; failed=$((failed + 1)); }
   [ -f "$tmp/j" ] && cat "$tmp/j" >> "$f.jsonl"
   { [ -n "$units" ] && echo "== $units"; cat "$tmp/t"; } >> "$f.txt"
@@ -131,6 +132,15 @@ grep -H -E '^(SKIPPED|FAILED): ' out/*.txt 2>/dev/null | sed -E 's|^out/(.*)-[ab
 if [ "$failed" -gt 0 ]; then
   echo "benchab: $failed run(s) crashed (see out/stderr-*.log): the results are incomplete"
   exit 1
+fi
+# A requested unit that selects no case on either side is a lost measurement (an --only list that matches the group names but not
+# its cases): fail loudly, never drop it silently.
+if [ -s out/empty-units.txt ]; then
+  both=$(awk '{k=$1; $1=""; s[$0]=s[$0] k} END {for (u in s) if (s[u] ~ /a/ && s[u] ~ /b/) print u}' out/empty-units.txt)
+  if [ -n "$both" ]; then
+    echo "benchab: FAILED: these requested unit(s) selected no case on either side (--only '${ONLY:-}'):"; echo "$both"
+    exit 1
+  fi
 fi
 if [ "$ran" -eq 0 ]; then
   echo "benchab: nothing ran: no suite/group matched${ONLY:+ --only '$ONLY'} (a group is picked by suite/group, a case by suite/group/case or group/case)"

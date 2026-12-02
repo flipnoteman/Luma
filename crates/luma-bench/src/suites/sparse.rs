@@ -64,8 +64,16 @@ fn scale(h: &Harness, quick: usize, cpu: usize, gpu: usize) -> usize {
 
 /// Whether any case of `prefix` (`"spmv/banded"`) can be selected by `--only`.
 fn wants(h: &Harness, prefix: &str) -> bool {
-    let full = format!("{}/{}", h.suite, prefix);
-    h.only.as_deref().is_none_or(|only| full.contains(only) || only.starts_with(&full))
+    prefix_wanted(h.only.as_deref(), &format!("{}/{}", h.suite, prefix))
+}
+
+/// Whether the `--only` filter (a comma list, `X$` for an exact name) selects the prefix `full` (`suite/group`): the filter is a
+/// substring of it or starts with it. Each listed filter counts on its own: the list as a whole is no name.
+fn prefix_wanted(only: Option<&str>, full: &str) -> bool {
+    only.is_none_or(|only| only.split(',').any(|f| {
+        let f = f.trim_end_matches('$');
+        full.contains(f) || f.starts_with(full)
+    }))
 }
 
 fn label(n: usize) -> String {
@@ -127,4 +135,21 @@ fn check_flat(name: &str, got: &[f32], want: &[f64], scale: f64, rel: f64, abs: 
 
 fn to_f32(v: &[f64]) -> Vec<f32> {
     v.iter().map(|&x| x as f32).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prefix_wanted;
+
+    /// `--only 'a,b,c,d'` selects every listed group, not only the ones the whole list happens to contain or start with.
+    #[test]
+    fn a_comma_list_selects_each_listed_group() {
+        let only = Some("sparse/pagerank,sparse/bfs,sparse/cc,sparse/degree");
+        for group in ["pagerank", "bfs", "cc", "degree"] {
+            assert!(prefix_wanted(only, &format!("sparse/{group}")), "{group}");
+        }
+        assert!(!prefix_wanted(only, "sparse/sssp"));
+        assert!(prefix_wanted(Some("sparse/cc/powerlaw$"), "sparse/cc"));
+        assert!(prefix_wanted(None, "sparse/cc"));
+    }
 }
