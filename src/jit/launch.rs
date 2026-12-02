@@ -411,11 +411,17 @@ pub(crate) fn evaluate_group(nodes: &[Arc<Node>]) {
         evaluate_group(&later);
         return;
     }
+    let mut deferred = false;
     let grouped = roots.len() > 1
         && roots.iter().all(|(node, _)| node.len() == roots[0].0.len())
         && match flatten_packed(&roots) {
             // Outputs that would make the kernel bind too many buffers share one (see `run_packed`).
             Ok(fused) if fused.inputs.len() + roots.len() > roots[0].0.context().jit().max_inputs() + 1 => run_packed(&roots, fused),
+            // The group's kernel is not built, the kernels of its roots one by one are: they run, and the group's is built on the pool.
+            Ok(fused) if defers_to_roots(&roots, &fused) => {
+                deferred = true;
+                false
+            }
             Ok(fused) => {
                 let (first, _) = &roots[0];
                 match run_store(first.context(), first.len(), fused) {
@@ -435,10 +441,87 @@ pub(crate) fn evaluate_group(nodes: &[Arc<Node>]) {
         };
     if !grouped {
         // One kernel each; this also reports every failure at its own node.
+        if deferred {
+            // The operands the roots were read with go first: a buffer that only a root's expression holds is taken over by its kernel,
+            // as it is when the root is evaluated alone (the kernels that are built).
+            let nodes: Vec<Arc<Node>> = roots.into_iter().map(|(node, _)| node).collect();
+            for node in &nodes {
+                let _ = node.force();
+            }
+            return;
+        }
         for (node, _) in &roots {
             let _ = node.force();
         }
     }
+}
+
+/// The most roots of a group that [`defers_to_roots`] runs one by one.
+const MAX_DEFERRED_ROOTS: usize = 8;
+
+/// The kernel key and scalars that [`run_store`] would ask for with `fused` (the buffer of input `in_place` taken over, if given), made
+/// as it makes them but without running or deciding anything: `None` where the launch takes a route of its own (a transpose, a plan over
+/// segments) or the key cannot be made.
+fn store_key(ctx: &crate::context::Context, len: usize, fused: &Fused, in_place: Option<usize>) -> Option<(FusedKey, Vec<u32>)> {
+    let mut key = fused.key.clone();
+    let mut inputs = fused.inputs.clone();
+    let scalars = fused.scalars.clone();
+    if let Some(k) = in_place {
+        inputs.remove(k);
+        key.in_place = vec![(k as u32, 0)];
+    }
+    if super::transpose::may_fuse(&key, len) || super::transpose::plan(ctx, &key, &inputs, len).is_some() {
+        return None;
+    }
+    if plan_shifts(ctx, &mut key, &inputs, &scalars, len).ok()?.is_some() {
+        return None;
+    }
+    settle_staging(&mut key, len);
+    if key.staging.is_none() {
+        key.tile = super::codegen::plan_tile(&key, &scalars, len, ctx.tuning());
+    }
+    let single = Storage::segment_count_of(ctx, len, ElemTy::F32.layout()) == 1 && inputs.iter().all(|input| input.as_seg().segment_count() == 1);
+    (key.coarsen, key.vec) = super::coarsen::plan(ctx, &key, single, len);
+    Some((key, scalars))
+}
+
+/// Whether the group `roots` (program `fused`, several outputs) runs as its roots one by one for now (W4): its kernel is not built,
+/// every root's kernel is (a root evaluated alone before, or a group that ran before in another shape), so each runs as the kernel it
+/// has and the group's kernel is built on the compile pool, to be taken from the call that finds it ready. A group whose kernel is
+/// built, or one of whose roots has none, takes the route it always took (the kernel is built here, and one build is what it costs: the
+/// roots' kernels one by one would be several). The first call of a mean and variance, a group of two outputs, was 0.15 ms of
+/// building its two-output kernel.
+fn defers_to_roots(roots: &[(Arc<Node>, Args)], fused: &Fused) -> bool {
+    let ctx = roots[0].0.context();
+    let len = roots[0].0.len();
+    // A step that is being recorded (see `plancache`) is replayed as it ran: the probe below would be taken for what the step reads.
+    if roots.len() > MAX_DEFERRED_ROOTS || ctx.recording_here() || super::plancache::recording() {
+        return false;
+    }
+    let jit = ctx.jit();
+    let Some((mut key, mut scalars)) = store_key(ctx, len, fused, None) else { return false };
+    if jit.kernel_built(&key) {
+        return false;
+    }
+    let mut instrs = 0;
+    for (node, args) in roots {
+        let Ok(single) = flatten(&[(Arc::clone(node), args.clone())], Tail::Store) else { return false };
+        instrs += single.key.instrs.len();
+        // The kernel of the root alone is the one that takes over the buffer of an input that nothing else holds, if it can (see `run_store`).
+        let built = |in_place| store_key(ctx, len, &single, in_place).is_some_and(|(key, _)| jit.kernel_built(&key));
+        let taken = |k: &usize| {
+            let input = &single.inputs[*k];
+            !input.is_alias() && !input.is_window() && !input.is_homed() && in_place_eligible(&single.key, *k as u32)
+        };
+        if !(built(None) || (0..single.inputs.len()).filter(taken).any(|k| built(Some(k)))) {
+            return false;
+        }
+    }
+    // The roots do not share what the group computes once: not where that is most of it.
+    if instrs > 2 * fused.key.instrs.len() {
+        return false;
+    }
+    matches!(jit.kernel_ahead(ctx, &mut key, &mut scalars), Ok(None))
 }
 
 /// [`flatten`] of `roots` as a store, after packing the buffers it reads if it binds more than a

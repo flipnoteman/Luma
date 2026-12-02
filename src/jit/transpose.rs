@@ -241,6 +241,13 @@ fn cache_hash(key: &FusedKey) -> u64 {
     hasher.finish()
 }
 
+/// Whether [`plan_fused`] looks further at the store program `key` over `len` elements: it has a transposed operand and is long enough.
+pub(super) fn may_fuse(key: &FusedKey, len: usize) -> bool {
+    len >= MIN_FUSED_LEN
+        && key.tail == Tail::Store
+        && key.instrs.iter().any(|instr| matches!(instr.op.kind, OpKind::Shift(ShiftKind::View { map, edge: Edge::None }) if map.axes[0].from != 0 && map.out_len() == len))
+}
+
 /// Whether the store program `key` over `inputs` (without those `key.in_place` names), computing
 /// `len` elements with the scalar words `scalars`, is an elementwise expression of operands that
 /// are read at the element computed, through views (broadcasts, slices) and through transposes
@@ -251,10 +258,7 @@ fn cache_hash(key: &FusedKey) -> u64 {
 /// geometry than the others) is left to the generic kernel, which is also what the CPU backend runs.
 pub(super) fn plan_fused(ctx: &Context, key: &FusedKey, inputs: &[Arc<Storage>], scalars: &[u32], len: usize, op: &'static str, location: &'static std::panic::Location<'static>) -> Result<Option<FusedPlan>, LumaError> {
     // The cheap tests first: most store programs have no transposed operand.
-    if len < MIN_FUSED_LEN
-        || key.tail != Tail::Store
-        || !key.instrs.iter().any(|instr| matches!(instr.op.kind, OpKind::Shift(ShiftKind::View { map, edge: Edge::None }) if map.axes[0].from != 0 && map.out_len() == len))
-    {
+    if !may_fuse(key, len) {
         return Ok(None);
     }
     // The CPU backend runs the generic kernel faster (a tile and a barrier cost more than the strided reads do).

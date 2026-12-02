@@ -461,6 +461,39 @@ fn a_merged_axis_group_runs_on_its_members_kernels_until_its_own_are_built() {
 }
 
 #[test]
+fn a_group_whose_kernel_is_not_built_runs_its_roots_that_are_and_gives_the_same_bits() {
+    // The mean and variance of a table are a group of two outputs. After each was evaluated alone, a call finds the kernels of the roots
+    // built and that of the group not: it runs the roots, and the group's kernel is built on the pool (W4). Every call gives the bits of the
+    // roots run alone.
+    struct Waits;
+    impl Drop for Waits {
+        fn drop(&mut self) {
+            crate::jit::WAIT_FOR_AHEAD_BUILDS.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    crate::jit::WAIT_FOR_AHEAD_BUILDS.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _waits = Waits;
+    let ctx = ctx();
+    let x = Array::from_slice_on(&ctx, &values(64 * 300, 41, 0.0, 1.0), crate::shape::Shape::from([64usize, 300])).unwrap();
+    let bits = |array: &Array<f32>| array.to_vec().unwrap().into_iter().map(f32::to_bits).collect::<Vec<_>>();
+    let (mean, var) = x.meanvar_axis(1, crate::stats::Bias::Population);
+    let (want_mean, want_var) = (bits(&mean), bits(&var));
+    for _ in 0..200 {
+        let (mean, var) = x.meanvar_axis(1, crate::stats::Bias::Population);
+        crate::eval_all(&[&mean, &var]).unwrap();
+        let (got_mean, got_var) = (bits(&mean), bits(&var));
+        if ctx.is_cpu() {
+            assert_eq!((got_mean, got_var), (want_mean.clone(), want_var.clone()));
+        } else {
+            let close = |got: &[u32], want: &[u32]| assert_close(&got.iter().map(|&b| f32::from_bits(b)).collect::<Vec<_>>(), &want.iter().map(|&b| f32::from_bits(b)).collect::<Vec<_>>(), 1e-5, 1e-6);
+            close(&got_mean, &want_mean);
+            close(&got_var, &want_var);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[test]
 fn what_a_loop_settled_on_is_not_asked_of_a_program_that_reads_other_buffers() {
     use std::sync::atomic::Ordering;
     // A loop that calls `eval_all` at one place with an axis reduction of one table settles on plain reductions; another program that
