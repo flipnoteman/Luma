@@ -282,6 +282,9 @@ pub(super) struct Plan {
 /// A scalar the walk met: its type and bits.
 type Class = (ElemTy, u64);
 
+/// Distinct scalars up to which a walk finds one by looking at them all.
+const CLASS_SCAN: usize = 16;
+
 /// The evaluation of a graph, as the key that tells its structure and what a replay rebinds.
 #[derive(Default)]
 struct Walk {
@@ -292,6 +295,9 @@ struct Walk {
     leaf_at: FxMap<u64, u32>,
     /// The distinct scalar values (by type and bits) in the order they were met.
     classes: Vec<Class>,
+    /// Where each of `classes` is, once there are more than [`CLASS_SCAN`] of them (a graph of a thousand operations with a scalar of its own each
+    /// would scan them all for every scalar met).
+    class_at: FxMap<Class, u32>,
     stack: Vec<u32>,
     base: u64,
     dense: Vec<u32>,
@@ -307,6 +313,7 @@ impl Walk {
         self.leaves.clear();
         self.leaf_at.clear();
         self.classes.clear();
+        self.class_at.clear();
         self.stack.clear();
         self.dense.clear();
         self.spill.clear();
@@ -457,6 +464,28 @@ impl Walk {
         Some(())
     }
 
+    /// The class of a scalar value: where it is in `classes`, which it joins if it is new.
+    #[inline(always)]
+    fn class(&mut self, ty: ElemTy, bits: u64) -> usize {
+        let class = (ty, bits);
+        if self.classes.len() <= CLASS_SCAN {
+            if let Some(at) = self.classes.iter().position(|known| *known == class) {
+                return at;
+            }
+            self.classes.push(class);
+            if self.classes.len() > CLASS_SCAN {
+                self.class_at.extend(self.classes.iter().enumerate().map(|(at, &known)| (known, at as u32)));
+            }
+            return self.classes.len() - 1;
+        }
+        let next = self.classes.len() as u32;
+        let at = *self.class_at.entry(class).or_insert(next);
+        if at == next {
+            self.classes.push(class);
+        }
+        at as usize
+    }
+
     /// The word of an operand in the key: a node still to be visited (added), a buffer (a leaf), or a scalar (its class).
     #[inline(always)]
     fn wire(&mut self, arg: &Src) -> Option<u64> {
@@ -473,14 +502,7 @@ impl Walk {
                 if scalar.ty.slots() != 1 {
                     return None;
                 }
-                let class = (scalar.ty, scalar.bits);
-                let at = match self.classes.iter().position(|known| *known == class) {
-                    Some(at) => at,
-                    None => {
-                        self.classes.push(class);
-                        self.classes.len() - 1
-                    }
-                };
+                let at = self.class(scalar.ty, scalar.bits);
                 3 << 60 | (scalar.ty as u64) << 32 | at as u64
             }
         })
@@ -1101,8 +1123,9 @@ pub(super) struct StoreToken {
 }
 
 /// Starts the recording of a step for trace following.
-pub(super) fn tape_begin() {
-    TAPE.with_borrow_mut(|slot| *slot = Some(Recorder::open()));
+/// `calls`: how many nodes it is expected to note (what the last step of its kind made).
+pub(super) fn tape_begin(calls: usize) {
+    TAPE.with_borrow_mut(|slot| *slot = Some(Recorder::open(calls)));
     recording_set(TAPING, true);
 }
 
@@ -1136,6 +1159,8 @@ pub(super) struct Recorder {
     node_at: FxMap<u64, u32>,
     leaf_at: FxMap<u64, u32>,
     classes: Vec<Class>,
+    /// The first class of each type and 32-bit word (what a launch's uniform words are matched against).
+    class_of_word: FxMap<(ElemTy, u32), u32>,
     lens: Vec<u64>,
     fused_before: Vec<bool>,
     steps: Vec<Step>,
@@ -1196,18 +1221,19 @@ struct GroupRec {
 impl Recorder {
     /// A recorder for a whole step of trace following: nodes, buffers and scalars are told to it as
     /// the step makes them, in the order of the tape.
-    fn open() -> Recorder {
+    fn open(calls: usize) -> Recorder {
         Recorder {
-            nodes: Vec::new(),
-            node_at: FxMap::default(),
+            nodes: Vec::with_capacity(calls),
+            node_at: FxMap::with_capacity_and_hasher(calls, Default::default()),
             leaf_at: FxMap::default(),
             classes: Vec::new(),
+            class_of_word: FxMap::default(),
             lens: Vec::new(),
-            fused_before: Vec::new(),
+            fused_before: Vec::with_capacity(calls),
             steps: Vec::new(),
             produced: FxMap::default(),
-            done: Vec::new(),
-            fused_marks: Vec::new(),
+            done: Vec::with_capacity(calls),
+            fused_marks: Vec::with_capacity(calls),
             pending_fused: Vec::new(),
             leaves: 0,
             tainted: None,
@@ -1269,7 +1295,9 @@ impl Recorder {
 
     pub(super) fn note_class(&mut self, class: Class) -> u32 {
         self.classes.push(class);
-        self.classes.len() as u32 - 1
+        let at = self.classes.len() as u32 - 1;
+        self.class_of_word.entry((class.0, class.1 as u32)).or_insert(at);
+        at
     }
 
     /// How many references each node noted so far holds (0 for a call that made none).
@@ -1291,6 +1319,7 @@ impl Recorder {
             node_at: walk.nodes.iter().enumerate().map(|(at, node)| (node.id, at as u32)).collect(),
             leaf_at: walk.leaf_at.clone(),
             classes: walk.classes.clone(),
+            class_of_word: walk.classes.iter().enumerate().rev().map(|(at, &(ty, bits))| ((ty, bits as u32), at as u32)).collect(),
             lens,
             fused_before: walk.nodes.iter().map(|node| node.fused.load(Ordering::Relaxed)).collect(),
             steps: Vec::new(),
@@ -1327,10 +1356,10 @@ impl Recorder {
         let mut scalars = fused.scalars.clone();
         let mut patches = Vec::new();
         for (slot, (&word, &ty)) in fused.scalars.iter().zip(&key.scalar_tys).enumerate() {
-            match self.classes.iter().position(|&(class_ty, bits)| class_ty == ty && bits as u32 == word && ty.slots() == 1) {
+            match self.class_of_word.get(&(ty, word)).copied().filter(|_| ty.slots() == 1) {
                 Some(class) => {
                     scalars[slot] = 0;
-                    patches.push((slot as u32, class as u32));
+                    patches.push((slot as u32, class));
                 }
                 // The guard of the double-float library and what the flattening makes up.
                 None if ty == ElemTy::U32 && (word == 0 || self.lens.binary_search(&u64::from(word)).is_ok()) => {}
