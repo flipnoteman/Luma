@@ -1269,3 +1269,59 @@ fn a_recording_captures_whole_buffers_under_a_small_chunk_size() {
         ],
     });
 }
+
+/// Found by `programs` (cuda, persisted seed `374fb28e`): a chunked store of a clamped shift over an axis reduction of a broadcast `Minimum`.
+#[test]
+fn a_clamped_shift_over_an_axis_reduction_with_small_chunks_is_exact() {
+    check(Program {
+        config: Config { chunk_bytes: Some(1024), ..Config::default_engine() },
+        math: false,
+        stmts: vec![
+            Input { dims: [7, 5, 1, 1], ty: F32, seed: 0 },
+            Input { dims: [8, 8, 1, 1], ty: F32, seed: 0 },
+            Unary { src: 1, op: Trunc },
+            View { src: 0, view: Permute { perm: [2, 3, 1, 0] } },
+            Binary { lhs: Var(2), rhs: Var(3), op: Minimum },
+            AxisReduce { src: 4, axis: 0, op: Max },
+            View { src: 5, view: ShiftClamp { offs: vec![0, -2] } },
+        ],
+    });
+}
+
+/// Found by `traced_programs` (cuda and wgpu, persisted seed `1842da26`), a harness bug, not a shift bug: the other data of the second call drew `i32::MIN`, which the first
+/// data did not, so `cos(not(x))` was built on a bound of the first data and ran on 2^31 (the GPU's `cos` is off there). The other data stays within the range of the first.
+#[test]
+fn a_traced_clamped_shift_beside_a_slice_assign_and_a_sum_is_exact_on_the_second_call() {
+    let program = Program {
+        config: Config { max_nodes: 2, max_inlined: Some(16), max_live: Some(8), max_inputs: Some(4), assume_busy: false, speculate: false, simplify: false, staging: false, fast_math: false, df_split: false, chunk_bytes: None, memory_budget: None, slab_bytes: None, split: false, file_leaves: false, cost: Test },
+        math: true,
+        stmts: vec![
+            Input { dims: [12, 1, 1, 1], ty: U32, seed: 0 },
+            Input { dims: [12, 1, 1, 1], ty: I32, seed: 14992597568199328764 },
+            Input { dims: [12, 1, 1, 1], ty: F32, seed: 0 },
+            Unary { src: 1, op: Not },
+            Reduce { src: 3, op: Sum },
+            View { src: 2, view: Permute { perm: [1, 2, 3, 0] } },
+            Unary { src: 3, op: ToF32 },
+            Range { dims: [12, 1, 1, 1], axis: 0, ty: F32 },
+            Binary { lhs: Var(6), rhs: Var(6), op: Maximum },
+            Scan { src: 4, axis: 0, op: ScanMin },
+            Unary { src: 6, op: Tanh },
+            View { src: 8, view: Slice { axis: 0, lo: 8, hi: 9 } },
+            Release { var: 11 },
+            Range { dims: [12, 1, 1, 1], axis: 0, ty: U32 },
+            Unary { src: 10, op: Expm1 },
+            Assign { target: 10, path: vec![], rhs: Var(5) },
+            View { src: 8, view: ShiftClamp { offs: vec![-3] } },
+            Input { dims: [24, 20, 1, 1], ty: I32, seed: 13366219578919247927 },
+            Input { dims: [12, 1, 1, 1], ty: U32, seed: 9194923420736636799 },
+            Reduce { src: 15, op: Min },
+            Unary { src: 14, op: Cos },
+            Assign { target: 17, path: vec![InjSlice { axis: 0, lo: 0, hi: 1 }], rhs: Var(9) },
+            Reduce { src: 18, op: Sum },
+        ],
+    };
+    if let Err(failure) = super::run_traced(&program) {
+        panic!("{failure}");
+    }
+}

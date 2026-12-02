@@ -1691,12 +1691,38 @@ fn leaf_ty(stmt: &Stmt) -> Option<Ty> {
     }
 }
 
-/// `program` with other data: every input has another seed (the structure is the same).
+/// `program` with other data: every input has another seed (the structure is the same). The builder bounded every value by the
+/// data of the program (`Info`: the range of an integer or mask input, which `not`, `neg` and the casts carry on, and which `cos` and
+/// the like are built on only below a bound), so an integer or mask input takes the first other seed whose values stay within the
+/// range of the first (a seed that draws the edge value `i32::MIN` would send `cos(not(x))` far past the bound it was built on); the
+/// same seed if none of a few does.
 fn with_other_data(program: &Program) -> Program {
     let mut other = program.clone();
     for stmt in &mut other.stmts {
-        if let Stmt::Input { seed, .. } = stmt {
-            *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        if let Stmt::Input { dims, ty, seed } = stmt {
+            let range = |seed: u64| {
+                let vals = generator::values(seed, *ty, oracle::len_of(*dims), program.math);
+                (vals.iter().copied().fold(f32::INFINITY, f32::min), vals.iter().copied().fold(f32::NEG_INFINITY, f32::max))
+            };
+            let next = |seed: u64| seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let first = range(*seed);
+            let mut candidate = next(*seed);
+            if matches!(ty, Ty::U32 | Ty::I32 | Ty::Bool) {
+                let fits = |c: u64| {
+                    let (lo, hi) = range(c);
+                    lo >= first.0 && hi <= first.1
+                };
+                for _ in 0..64 {
+                    if fits(candidate) {
+                        break;
+                    }
+                    candidate = next(candidate);
+                }
+                if !fits(candidate) {
+                    candidate = *seed;
+                }
+            }
+            *seed = candidate;
         }
     }
     other
