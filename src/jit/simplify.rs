@@ -49,7 +49,7 @@ fn const_bits(ty: ElemTy, value: f64) -> u64 {
 /// rule that looks at the *value* of a scalar looks for one of these). A step that makes the same
 /// operations on scalars that are not sensitive gets the same rewrites (none, or those the
 /// operands decide), which is what trace following relies on to skip [`rewrite`] (see
-/// `LUMA_TRACE_FOLLOW`). The rules of the flagged passes read any value: they are not covered, following always runs
+/// `follow`). The rules of the flagged passes read any value: they are not covered, following always runs
 /// [`rewrite`] in a context whose numerics allow one of them.
 pub(super) fn sensitive(ty: ElemTy, bits: u64) -> bool {
     let bits = bits & 0xffff_ffff;

@@ -1,6 +1,5 @@
-//! Scenarios for trace following (W1-U1b). Prints one bit hash per scenario; the hashes must not
-//! depend on `LUMA_TRACE_FOLLOW` (`tools/followcheck` runs it with following on, off and with
-//! `+verify` and compares).
+//! Scenarios for trace following (W1-U1b). Prints one bit hash per scenario; the hashes are the
+//! reference to compare two builds with.
 use luma::*;
 
 const N: usize = 2048;

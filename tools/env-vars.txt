@@ -88,7 +88,6 @@ LUMA_TUNING	tuning	W0	never	auto by device
 LUMA_VARIANT_BUDGET	user	W2-U2	never	48 (kernels of non-baseline strategies a family may build per context)
 LUMA_VECTOR	user	W4-RESPEC	never	off (off | auto | 4: vec4 loads and stores of eligible plain elementwise kernels)
 LUMA_WGPU_DUMP	user	W0	never	unset
-LUMA_TRACE_FOLLOW	dev	W1-U1b	before-release	on (on | off, optional +verify: check every replay against a walk of the graph, +trace: print why a step was not followed, +stats: print the counters at the end of each profiled bench case)
 LUMA_TEST_WIDE	test	W2-P5a	never	unset
 LUMA_DBG_NOPTXJIT	diagnostic	w4-culink	never	unset (set: CUDA compiles PTX through cuLink as before, not the driver's PTX JIT compiler library; a debugging aid)
 LUMA_DBG_NORELINK	diagnostic	w4-cuda-compile	never	unset (set: CUDA never relinks a kernel with a register cap behind its first launch; a debugging aid)

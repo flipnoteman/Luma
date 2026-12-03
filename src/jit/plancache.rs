@@ -2222,12 +2222,3 @@ pub(super) fn run_step(ctx: &Context, step: &Step, outs: &mut Vec<Vec<Arc<Storag
     outs.push(outputs);
     Ok(())
 }
-
-/// The key a walk of `pending` makes (what `follow` checks its tapes against, see `LUMA_TRACE_FOLLOW=verify`).
-pub(super) fn walk_key(jit: &JitState, ctx: &Context, pending: &[Arc<Node>]) -> Option<[u64; 2]> {
-    let mut walk = SCRATCH.with(|scratch| scratch.borrow_mut().take()).unwrap_or_default();
-    let key = walk.run(jit, ctx, pending);
-    walk.clear();
-    SCRATCH.with(|scratch| *scratch.borrow_mut() = Some(walk));
-    key
-}
