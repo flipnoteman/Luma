@@ -1,0 +1,17 @@
+# Removed before v0.6.0 (W4-RELEASE section 1): the temporary switches and their old paths, and the 0.5.2 deprecations.
+# One regular expression per line; `tools/envaudit.py --release` fails if one matches anywhere outside CHANGELOG.md and
+# guide/src/migration.md. A removal adds the variable name and the identifiers it deleted (mode enum, option field, old-path function).
+# 0.5.2 deprecations (Breaking B1, B2)
+\bLUMA_FAST_MATH\b
+\bLUMA_TF32_MATMUL\b
+\bLUMA_LINALG_TF32\b
+\bFusionSplit\b
+\beffective_numerics\b
+\bdeprecated_env\b
+\.fast_math\(true\)|\.fast_math\(false\)
+\.tf32_matmul\(true\)|\.tf32_matmul\(false\)
+ctx\.tf32_matmul\(\)
+finish_profiling\(splits
+# LUMA_FACTOR_GRAPHS (W3-U5)
+\bLUMA_FACTOR_GRAPHS\b
+\bFACTOR_GRAPHS_ENV\b

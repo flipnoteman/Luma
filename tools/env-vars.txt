@@ -1,5 +1,6 @@
 # NAME<TAB>kind<TAB>owner<TAB>removal<TAB>default
-# kind: user | dev (removed before 0.6.0) | test | internal. owner: spec id or RELEASE. removal: never | before-release | spec id.
+# kind: user (public or configuration: semver surface) | tuning | diagnostic (documented, may change in a minor release) | test | internal | dev (temporary: removed before a release; `envaudit.py --release` fails on any). owner: spec id or RELEASE. removal: never | before-release | spec id.
+# Removed variables are not listed here: their names and the identifiers of their old paths are in tools/removed-symbols.txt.
 # A spec that adds or removes a LUMA_* variable edits its line here in the same PR; tools/envaudit.py checks.
 LUMA_ALGEBRA	dev	W2-R0	before-release	on (off | api | t1 | on: off builds no forms, api builds forms and lets only API origins lower, t1 adds the rules of tier 1 that run when a form is built, on adds recognition and the normaliser that runs when a value is forced)
 LUMA_BACKEND	user	W0	never	auto
@@ -16,81 +17,83 @@ LUMA_CACHE_DIR	user	W0	never	platform cache dir
 LUMA_CALIBRATE	user	W0	never	on
 LUMA_CHECK_FINITE	user	W0	never	off
 LUMA_CHOL_	internal	W0	never	prefix wildcard in docs (LUMA_CHOL_*)
-LUMA_CHOL_NB	dev	W0	before-release	auto
-LUMA_CHOL_WIDE	dev	W0	before-release	4*nb
+LUMA_CHOL_NB	tuning	W0	never	auto
+LUMA_CHOL_WIDE	tuning	W0	never	4*nb
 LUMA_CHUNK_BYTES	user	W0	never	auto
-LUMA_COARSEN	dev	W0	before-release	auto
+LUMA_COARSEN	tuning	W0	never	auto
 LUMA_COMPILE_THREADS	user	W0	never	auto
 LUMA_COOP	user	W3-R7	never	on (off | 0 disables the wgpu cooperative-matrix f16 unit, GemmUnit::CoopF16)
 LUMA_CPU_SPIN_US	user	W0	never	auto
 LUMA_CPU_THREADS	user	W0	never	all cores
 LUMA_CUDA_DUMP	user	W0	never	unset
 LUMA_DEVICE	user	W0	never	auto
-LUMA_DF_FMA	dev	W0	before-release	auto
+LUMA_DF_FMA	tuning	W0	never	auto
 LUMA_EXIT_ORDER_CHILD	test	W0	never	unset
 LUMA_EXIT_WAIT	user	W0	never	on
-LUMA_EXPLORE	dev	W4-U7	W4-RELEASE	off (off|<m>|<m>,cross: one execution in m runs a rival until it has samples, verified by a shadow trial first; cross also tries other bit classes, shadow only)
+LUMA_EXPLORE	tuning	W4-U7	never	off (off|<m>|<m>,cross: one execution in m runs a rival until it has samples, verified by a shadow trial first; cross also tries other bit classes, shadow only)
 LUMA_FACTOR_ENV_OP	test	W2-U3b	never	unset (the operation a factor_env child process runs)
 LUMA_FUSION_	internal	W0	never	prefix wildcard in docs (LUMA_FUSION_*)
-LUMA_FUSION_MAX_INLINED	dev	W0	before-release	built-in limit
-LUMA_FUSION_MAX_INPUTS	dev	W0	before-release	built-in limit
-LUMA_FUSION_MAX_LIVE	dev	W0	before-release	built-in limit
-LUMA_FUSION_MAX_NODES	dev	W0	before-release	built-in limit
+LUMA_FUSION_MAX_INLINED	tuning	W0	never	built-in limit
+LUMA_FUSION_MAX_INPUTS	tuning	W0	never	built-in limit
+LUMA_FUSION_MAX_LIVE	tuning	W0	never	built-in limit
+LUMA_FUSION_MAX_NODES	tuning	W0	never	built-in limit
 LUMA_FUZZ_CASES	test	W0	never	per-test default
 LUMA_FUZZ_SEED	test	W0	never	random
 LUMA_FUZZ_VERBOSE	test	W0	never	unset
 LUMA_HAND_UNCHECKED	test	W0	never	unset (examples/datasci/hand.rs)
-LUMA_HOST_FAST	dev	W0	before-release	auto (off disables; on read by crate tests)
-LUMA_HOST_EXEC	dev	W3-HOSTCPU	before-release	auto (off closes the auxiliary CPU context: spilled arrays are uploaded and run on the device, the baseline of A/B and bit-equality tests)
+LUMA_HOST_FAST	tuning	W0	never	auto (off disables; on read by crate tests)
+LUMA_HOST_EXEC	tuning	W3-HOSTCPU	never	auto (off closes the auxiliary CPU context: spilled arrays are uploaded and run on the device, the baseline of A/B and bit-equality tests)
 LUMA_HOST_BUDGET	user	W1-P1b	never	half of available host memory (cgroup-capped)
 LUMA_IO_THREADS	user	W2-P5a	never	min(8, available parallelism)
 LUMA_READAHEAD	user	W3-READAHEAD	never	4 (segments of a file read ahead of the pin that needs them, within an eighth of the host budget; 0 turns read-ahead off and keeps file write-backs synchronous)
-LUMA_RING_BATCH_MIB	dev	W4-AUTO-WAKE	before-release	probed (min(2 GiB, device memory/8, a third of the idle-buffer cap) of staging memory where the GPU sits at a low power state, else a submission per transfer; wgpu: a value forces that batch size without probing, 0 a submission per transfer)
+LUMA_RING_BATCH_MIB	tuning	W4-AUTO-WAKE	never	probed (min(2 GiB, device memory/8, a third of the idle-buffer cap) of staging memory where the GPU sits at a low power state, else a submission per transfer; wgpu: a value forces that batch size without probing, 0 a submission per transfer)
 LUMA_LAZY	dev	W2-LAZY	before-release	never (never|site|always)
 LUMA_LAZY_PROBE	dev	W2-LAZY	before-release	0 (Tuning::lazy_probe_every: 0 or a power of two up to 256)
 LUMA_LINALG_	internal	W0	never	prefix wildcard in docs (LUMA_LINALG_*)
-LUMA_LINALG_FENCE	dev	W0	before-release	auto
-LUMA_LINALG_PANEL	dev	W0	before-release	32
-LUMA_LOOKBACK_SCAN	dev	W0	before-release	auto
+LUMA_LINALG_FENCE	tuning	W0	never	auto
+LUMA_LINALG_PANEL	tuning	W0	never	32
+LUMA_LOOKBACK_SCAN	tuning	W0	never	auto
 LUMA_MEMORY_BUDGET	user	W0	never	auto
-LUMA_MULTI_REDUCE	dev	W0	before-release	auto
-LUMA_MULTI_REDUCE_AFTER	dev	W0	before-release	auto
+LUMA_MULTI_REDUCE	tuning	W0	never	auto
+LUMA_MULTI_REDUCE_AFTER	tuning	W0	never	auto
 LUMA_NUMERICS	user	W1-U0b	never	default
 LUMA_NATIVE_	internal	W0	never	prefix wildcard in docs (LUMA_NATIVE_*)
-LUMA_NATIVE_GEMM	dev	W0	before-release	auto
-LUMA_NATIVE_SOLVE	dev	W0	before-release	auto
-LUMA_OWN_GEMM	dev	W0	before-release	on
-LUMA_PLAN_CACHE	dev	W0	before-release	on
-LUMA_QR_TSQR	dev	W0	before-release	on
+LUMA_NATIVE_GEMM	tuning	W0	never	auto
+LUMA_NATIVE_SOLVE	tuning	W0	never	auto
+LUMA_OWN_GEMM	tuning	W0	never	on
+LUMA_PLAN_CACHE	tuning	W0	never	on
+LUMA_QR_TSQR	tuning	W0	never	on
 LUMA_RECORD_DECISIONS	user	W1-U0a	never	off
 LUMA_SAMPLER_	internal	W0	never	prefix wildcard in docs (LUMA_SAMPLER_*)
-LUMA_SAMPLER_COARSEN	dev	W0	before-release	2
-LUMA_SAMPLER_TILE	dev	W0	before-release	auto
-LUMA_SELCACHE	dev	W2-SELCACHE	before-release	on (off | on | verify: the strategy registry's selection cache; verify runs the full `fits` on every hit and panics on a different answer; debug builds verify 1 hit in 16)
-LUMA_SINGLE_PASS_REDUCE	dev	W0	before-release	auto
+LUMA_SAMPLER_COARSEN	tuning	W0	never	2
+LUMA_SAMPLER_TILE	tuning	W0	never	auto
+LUMA_SELCACHE	diagnostic	W2-SELCACHE	never	on (off | on | verify: the strategy registry's selection cache; verify runs the full `fits` on every hit and panics on a different answer; debug builds verify 1 hit in 16)
+LUMA_SINGLE_PASS_REDUCE	tuning	W0	never	auto
 LUMA_SMALLINT_SEEDS	test	W0	never	40
-LUMA_SLAB_BYTES	dev	W3-P4	before-release	(unset: the planner chooses; bytes of a slab of a schedule, pinned for tests and reproduction: the slab length is bytes divided by the widest element, rounded down to a power of two and clamped to what the stage allows)
+LUMA_SLAB_BYTES	diagnostic	W3-P4	never	(unset: the planner chooses; bytes of a slab of a schedule, pinned for tests and reproduction: the slab length is bytes divided by the widest element, rounded down to a power of two and clamped to what the stage allows)
 LUMA_SLAB_EXPAND	dev	W3-P4	before-release	(unset or on: a stage recomputes the producer of a halo read over the ghost zone; off: the edge is cut, the producer runs over all slabs first)
-LUMA_SPECULATE	dev	W0	before-release	on
+LUMA_SPECULATE	tuning	W0	never	on
 LUMA_SPLIT	dev	W3-U6	before-release	auto (off | segment | auto: defers kernels over streamed arrays into schedules that run segment by segment; `off` is the kernel-major path of 0.5.2)
-LUMA_STAGING	dev	W0	before-release	on
+LUMA_STAGING	tuning	W0	never	on
 LUMA_STRATEGY	user	W2-U2	never	unset (family:strategy[,..] forces a strategy of the registry where it fits; ext:<op>/<strategy> forces a strategy of a custom op of the public extension API)
-LUMA_SUBGROUPS	dev	W0	before-release	on
-LUMA_SVD_PRECOND	dev	W0	before-release	auto
+LUMA_SUBGROUPS	tuning	W0	never	on
+LUMA_SVD_PRECOND	tuning	W0	never	auto
 LUMA_TELEMETRY	user	W2-U2	never	32 (256 on wgpu: an armed launch costs about 40 us there; one execution of a strategy in n is timed on the device; off disables; tools/hosttime and decisiondiff pin it off)
-LUMA_TELEMETRY_MIN	dev	W2-U2	before-release	8
+LUMA_TELEMETRY_MIN	tuning	W2-U2	never	8
 LUMA_TEST_CACHE	test	W0	never	unset
 LUMA_TILE_BUDGET	test	W2-R0	never	unset (debug builds only; points of one tile of a generic lowering, at most u32::MAX; a test hook that makes the tiler and the chunked reduction run at test size)
-LUMA_TRACE_VERIFY	dev	W2-TRACE	before-release	0 (off; read by the internal callable engine's tests)
-LUMA_TRIDIAGONAL	dev	W0	before-release	auto
-LUMA_TRSV	dev	W0	before-release	on
-LUMA_TRSV_INV	dev	W0	before-release	off
-LUMA_TRSV_INV_MIN	dev	W0	before-release	768
-LUMA_TRSV_KC	dev	W0	before-release	8
-LUMA_TUNE	dev	W4-U7	W4-RELEASE	off (off|use|rw: the tuning file of measured strategy costs, wins and verdicts; use reads it, rw also writes what the process learned)
-LUMA_TUNING	dev	W0	before-release	auto by device
+LUMA_TRACE_VERIFY	diagnostic	W2-TRACE	never	0 (off; read by the internal callable engine's tests)
+LUMA_TRIDIAGONAL	tuning	W0	never	auto
+LUMA_TRSV	tuning	W0	never	on
+LUMA_TRSV_INV	tuning	W0	never	off
+LUMA_TRSV_INV_MIN	tuning	W0	never	768
+LUMA_TRSV_KC	tuning	W0	never	8
+LUMA_TUNE	tuning	W4-U7	never	off (off|use|rw: the tuning file of measured strategy costs, wins and verdicts; use reads it, rw also writes what the process learned)
+LUMA_TUNING	tuning	W0	never	auto by device
 LUMA_VARIANT_BUDGET	user	W2-U2	never	48 (kernels of non-baseline strategies a family may build per context)
 LUMA_VECTOR	user	W4-RESPEC	never	off (off | auto | 4: vec4 loads and stores of eligible plain elementwise kernels)
 LUMA_WGPU_DUMP	user	W0	never	unset
 LUMA_TRACE_FOLLOW	dev	W1-U1b	before-release	on (on | off, optional +verify: check every replay against a walk of the graph, +trace: print why a step was not followed, +stats: print the counters at the end of each profiled bench case)
 LUMA_TEST_WIDE	test	W2-P5a	never	unset
+LUMA_DBG_NOPTXJIT	diagnostic	w4-culink	never	unset (set: CUDA compiles PTX through cuLink as before, not the driver's PTX JIT compiler library; a debugging aid)
+LUMA_DBG_NORELINK	diagnostic	w4-cuda-compile	never	unset (set: CUDA never relinks a kernel with a register cap behind its first launch; a debugging aid)
