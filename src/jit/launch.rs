@@ -293,7 +293,7 @@ fn flatten_bounded(node: &Arc<Node>, mut args: Args, tail: Tail) -> Result<(Fuse
 /// shift or view reads (its ghost buffer). Nothing for programs that cannot be deferred as slabs, and none unless an input is split
 /// or streamed (single-segment programs cut where they did).
 fn ghost_bindings(ctx: &crate::context::Context, fused: &Fused) -> usize {
-    if ctx.split_mode() != split::SplitMode::Auto || fused.key.tail != Tail::Store || !fused.inputs.iter().any(|input| input.segments() > 1 || input.is_streamed()) {
+    if fused.key.tail != Tail::Store || !fused.inputs.iter().any(|input| input.segments() > 1 || input.is_streamed()) {
         return 0;
     }
     let layout = out_elems(&fused.key).first().copied().unwrap_or(4);
@@ -744,7 +744,7 @@ fn plan_shifts(
     // Slabs shorter than the segment (a pin) restart the grid of a kernel with shifts or views at every slab: it needs `base`, which
     // the segmented variant passes, even for arrays that fit one segment (they run as slabs when an input is streamed, see
     // `split::deferred`).
-    let below = ctx.split_mode() == split::SplitMode::Auto && !ctx.recording_here() && {
+    let below = !ctx.recording_here() && {
         // The schedule bounds a slab by the segment of every array it binds (`split::plan`, `seg_min`), also one of a single segment that is
         // shorter than the output's (an array of a wider element size).
         let seg = inputs.iter().map(|input| input.segment_len()).fold(c, usize::min);
@@ -763,7 +763,7 @@ fn plan_shifts(
     if !key.subs.is_empty() {
         return Err(LumaError::Chunked("a lazy expression read through a view or shift on arrays split over several buffers"));
     }
-    // Ghosts replace the slots in schedules that run slabs (`LUMA_SPLIT=auto`); the other modes keep the slots.
+    // Ghosts replace the slots in schedules that run slabs; recorded launches keep the slots.
     // They pay off only below the segment: a slab that is a segment reads whole neighbour segments, which slots bind without a copy.
     let ghosts = below && key.tail == Tail::Store;
     let Some((counts, ids, reaches)) = spans(key, inputs, scalars, len, c, ctx.jit().max_inputs() + 1, ghosts)? else {
@@ -1770,7 +1770,7 @@ pub(super) fn run_store(ctx: &crate::context::Context, len: usize, fused: Fused)
 /// [`run_store`] without the plan cache's recording.
 fn run_store_planned(ctx: &crate::context::Context, len: usize, fused: Fused) -> Result<Vec<Storage>, Failure> {
     fused.mark_fused();
-    let known = (ctx.jit().recording_decisions() || ctx.split_mode() != split::SplitMode::Off).then(|| origin_of(&fused)).flatten();
+    let known = origin_of(&fused);
     let origin = known.unwrap_or(("elementwise", Location::caller()));
     let Fused { mut key, mut inputs, mut scalars, fused_nodes, instr_nodes, sub_roots } = fused;
     // The fused nodes hold their operands; a dying input is only uniquely owned without them.

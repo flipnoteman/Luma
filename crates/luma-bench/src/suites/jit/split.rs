@@ -1,7 +1,7 @@
-//! Slab-major execution (`LUMA_SPLIT`): a chain of eight kernels the planner cannot fuse (each stage is cached) over an array of
+//! Slab-major execution: a chain of eight kernels the planner cannot fuse (each stage is cached) over an array of
 //! 16 segments, on a context of its own with a memory budget set by the row. `chain8_fits` is half the budget, `chain8_2x` twice
-//! the budget; each runs with the mode `off` (kernel-major: every kernel pages the whole array) and `auto` (one pass over the
-//! slabs, the stages' intermediates never materialised). `sum_of_product_2x` is `(x * y).sum()` over two arrays whose sum is twice
+//! the budget; each runs as one pass over the slabs, the stages' intermediates never materialised (the cases keep the suffix
+//! `_auto` of the rows that once had an `_off` beside them). `sum_of_product_2x` is `(x * y).sum()` over two arrays whose sum is twice
 //! the budget (the product never forms), and `chain8_cpu_blocking` is the chain over in-memory segments on the CPU (slab-major keeps a
 //! slab's chain in cache). `bool_count_gt_2x`, `bool_any_gt_2x` and `bool_mask_count_2x` are the bit-packed `bool` reductions `(x > y).count()`, `(x > y).any()`
 //! and the count of an evaluated mask over the same two arrays (the mask never forms in the first two). Each row prints its `StreamStats` beside the time.
@@ -31,8 +31,8 @@ fn mib(bytes: u64) -> u64 {
     bytes >> 20
 }
 
-fn context(budget: u64, chunk: u64, mode: SplitMode) -> Option<Context> {
-    Context::with_options(ContextOptions::from_env().memory_budget(budget).chunk_bytes(chunk).split(mode)).ok()
+fn context(budget: u64, chunk: u64) -> Option<Context> {
+    Context::with_options(ContextOptions::from_env().memory_budget(budget).chunk_bytes(chunk)).ok()
 }
 
 /// What a row moved per call (`StreamStats` deltas, in MiB).
@@ -66,23 +66,25 @@ pub fn run(h: &mut Harness) {
     // (budget MiB, array MiB) of `chain8_fits` and `chain8_2x`.
     let budget = size(h, 128, 128, 512) as u64;
     h.guarded("split", |h| {
-        // Verification at a small size: `auto` is bit-equal to `off`.
+        // Verification at a small size: the slabs are bit-equal to a context without segments.
         {
             let n = (16 << 20) / 4;
             let xs = fill(n);
-            let mut results = Vec::new();
-            for mode in [SplitMode::Off, SplitMode::Auto] {
-                let Some(ctx) = context(8 << 20, 1 << 20, mode) else { return };
-                let x = A::from_slice_on(&ctx, &xs, n).unwrap();
-                results.push(chain8(&x).to_vec().unwrap());
-            }
-            assert!(results[0].iter().zip(&results[1]).all(|(a, b)| a.to_bits() == b.to_bits()), "split/chain8: auto differs from off");
+            let Some(ctx) = context(8 << 20, 1 << 20) else { return };
+            let x = A::from_slice_on(&ctx, &xs, n).unwrap();
+            let got = chain8(&x).to_vec().unwrap();
+            // The harness's own context is the reference: a second device opened here slows the wgpu rows that follow.
+            let want = chain8(&A::from_slice_on(&h.ctx, &xs, n).unwrap()).to_vec().unwrap();
+            assert!(got.iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits()), "split/chain8: the slabs differ from a context without segments");
+            // Return the reference's buffers: the rows report the harness context's memory.
+            h.ctx.trim().unwrap();
         }
         for (row, array_mib) in [("chain8_fits", budget / 2), ("chain8_2x", budget * 2)] {
             let n = (array_mib << 20) as usize / 4;
             let xs = fill(n);
-            for (label, mode) in [("off", SplitMode::Off), ("auto", SplitMode::Auto)] {
-                let Some(ctx) = context(budget << 20, (array_mib << 20) / 16, mode) else { continue };
+            {
+                let label = "auto";
+                let Some(ctx) = context(budget << 20, (array_mib << 20) / 16) else { continue };
                 let x = A::from_slice_on(&ctx, &xs, n).unwrap();
                 ctx.sync().unwrap();
                 let before = snapshot(&ctx);
@@ -97,40 +99,34 @@ pub fn run(h: &mut Harness) {
                 print_stats(row, label, calls, start, &before, &ctx);
             }
         }
-        // `(x * y).sum()`: two arrays of the budget each, 16 segments each; the product is never formed in `auto`.
+        // `(x * y).sum()`: two arrays of the budget each, 16 segments each; the product is never formed.
         {
             let array_mib = budget;
             let n = (array_mib << 20) as usize / 4;
             let (xs, ys) = (fill(n), fill(n).into_iter().rev().collect::<Vec<_>>());
-            let mut sums = Vec::new();
-            for (label, mode) in [("off", SplitMode::Off), ("auto", SplitMode::Auto)] {
-                let Some(ctx) = context(budget << 20, (array_mib << 20) / 16, mode) else { continue };
+            {
+                let label = "auto";
+                let Some(ctx) = context(budget << 20, (array_mib << 20) / 16) else { return };
                 let (x, y) = (A::from_slice_on(&ctx, &xs, n).unwrap(), A::from_slice_on(&ctx, &ys, n).unwrap());
                 ctx.sync().unwrap();
                 let before = snapshot(&ctx);
                 let start = Instant::now();
                 let mut calls = 0u64;
-                let mut last = 0.0f32;
                 h.transfer_case(&format!("split/sum_of_product_2x_{label}"), &format!("2x{array_mib}M/{budget}M"), Work::Bytes((2 * n * 4) as f64), &mut || {
-                    last = (&x * &y).sum().item().unwrap();
+                    (&x * &y).sum().item().unwrap();
                     calls += 1;
                 });
                 print_stats("sum_of_product_2x", label, calls, start, &before, &ctx);
-                sums.push(last);
-            }
-            if let [off, auto] = sums[..] {
-                // Canonical blocks change the last bits of a multi-segment float sum.
-                assert!(((off - auto) / off.abs().max(1.0)).abs() < 1e-3, "split/sum_of_product_2x: {off} against {auto}");
             }
         }
-        // Bit-packed `bool` reductions of a comparison of two arrays of the budget each: exact per-slab partials in `auto`.
+        // Bit-packed `bool` reductions of a comparison of two arrays of the budget each: exact per-slab partials (checked against the host).
         {
             let array_mib = budget;
             let n = (array_mib << 20) as usize / 4;
             let (xs, ys) = (fill(n), fill(n).into_iter().rev().collect::<Vec<_>>());
-            let mut counts = Vec::new();
-            for (label, mode) in [("off", SplitMode::Off), ("auto", SplitMode::Auto)] {
-                let Some(ctx) = context(budget << 20, (array_mib << 20) / 16, mode) else { continue };
+            {
+                let label = "auto";
+                let Some(ctx) = context(budget << 20, (array_mib << 20) / 16) else { return };
                 let (x, y) = (A::from_slice_on(&ctx, &xs, n).unwrap(), A::from_slice_on(&ctx, &ys, n).unwrap());
                 ctx.sync().unwrap();
                 let before = snapshot(&ctx);
@@ -152,7 +148,7 @@ pub fn run(h: &mut Harness) {
                 });
                 print_stats("bool_any_gt_2x", label, calls, start, &before, &ctx);
                 // An evaluated mask of 16 segments (its own context: the segments of a mask are 32 times as long as an array's).
-                let Some(mctx) = context(budget << 20, (n as u64 / 8).div_ceil(16).next_power_of_two(), mode) else { continue };
+                let Some(mctx) = context(budget << 20, (n as u64 / 8).div_ceil(16).next_power_of_two()) else { return };
                 let mask = Array::<bool>::from_slice_on(&mctx, &(0..n).map(|i| i % 7 < 3).collect::<Vec<_>>(), n).unwrap();
                 mctx.sync().unwrap();
                 let before = snapshot(&mctx);
@@ -164,25 +160,25 @@ pub fn run(h: &mut Harness) {
                     calls += 1;
                 });
                 print_stats("bool_mask_count_2x", label, calls, start, &before, &mctx);
-                counts.push((last, any, masked));
-            }
-            if let [off, auto] = &counts[..] {
-                assert_eq!(off, auto, "split/bool reductions: auto differs from off");
+                let host_count = xs.iter().zip(&ys).filter(|(a, b)| a > b).count() as u32;
+                let host_any = xs.iter().zip(&ys).any(|(a, b)| a * 0.5 > *b);
+                let host_masked = (0..n).filter(|i| i % 7 < 3).count() as u32;
+                assert_eq!((last, any, masked), (host_count, host_any, host_masked), "split/bool reductions: the slabs differ from the host");
             }
         }
     });
 }
 
-/// `chain8` over in-memory segments on the CPU (no budget): kernel-major runs each stage over the whole array, slab-major runs the eight
-/// stages over one segment before the next, which then stays in cache.
+/// `chain8` over in-memory segments on the CPU (no budget): slab-major runs the eight stages over one segment before the next, which
+/// then stays in cache.
 fn cpu_blocking(h: &mut Harness) {
     let array_mib = size(h, 32, 64, 64) as u64;
     h.guarded("split", |h| {
         let n = (array_mib << 20) as usize / 4;
         let xs = fill(n);
-        let mut results = Vec::new();
-        for (label, mode) in [("off", SplitMode::Off), ("auto", SplitMode::Auto)] {
-            let Ok(ctx) = Context::with_options(ContextOptions::from_env().chunk_bytes((array_mib << 20) / 16).split(mode)) else { return };
+        {
+            let label = "auto";
+            let Ok(ctx) = Context::with_options(ContextOptions::from_env().chunk_bytes((array_mib << 20) / 16)) else { return };
             let x = A::from_slice_on(&ctx, &xs, n).unwrap();
             ctx.sync().unwrap();
             let before = snapshot(&ctx);
@@ -195,10 +191,10 @@ fn cpu_blocking(h: &mut Harness) {
                 calls += 1;
             });
             print_stats("chain8_cpu_blocking", label, calls, start, &before, &ctx);
-            results.push(chain8(&x).to_vec().unwrap());
-        }
-        if let [off, auto] = &results[..] {
-            assert!(off.iter().zip(auto).all(|(a, b)| a.to_bits() == b.to_bits()), "split/chain8_cpu_blocking: auto differs from off");
+            let got = chain8(&x).to_vec().unwrap();
+            // The harness's own context is the reference: a second device opened here slows the wgpu rows that follow.
+            let want = chain8(&A::from_slice_on(&h.ctx, &xs, n).unwrap()).to_vec().unwrap();
+            assert!(got.iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits()), "split/chain8_cpu_blocking: the slabs differ from a context without segments");
         }
     });
 }

@@ -240,7 +240,7 @@ pub use context::{default_context, flush, Context, ContextOptions, DeviceSummary
 pub use explain::{Bound, CutExplain, ChoiceExplain, Explain, KernelExplain, Rejected, ResidencyExplain, Suggestion, SuggestionKind};
 pub use gpu::pager::{MemoryStats, PagingStats};
 #[doc(hidden)]
-pub use jit::split::{SplitMode, StreamStats};
+pub use jit::split::StreamStats;
 pub use jit::structured::explore::{Explore, TuneCache, TuneReport};
 pub use numerics::{Numerics, Reduced};
 pub use luma_core::{BackendKind, BindingInfo, BindingKind, CostModel, Decision, DecisionSite, EstSource, Hint, LaunchTiming, RuleClass, LaunchWork, DeviceKind, MemoryModel, TransferModel, Features, KernelTiming, Profile, SplitReason, TuningProfile, Verdict};

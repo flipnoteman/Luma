@@ -861,8 +861,6 @@ impl<T: GpuType> Array<T> {
     #[inline]
     pub fn check(&self) -> Result<()> {
         match self.failed() {
-            // Only a deferred step can leave a failure on a segment: nothing to look for when the context defers none.
-            None if self.ctx.split_mode() == crate::SplitMode::Off => Ok(()),
             None => self.check_deferred(),
             Some(error) => Err(LumaError::clone(error)),
         }

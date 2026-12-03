@@ -496,7 +496,7 @@ pub(crate) struct Residencies {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum ResClass {
     Device,
-    /// The operand spans several segments and the context splits (`LUMA_SPLIT`): a schedule runs it slab by slab.
+    /// The operand spans several segments: a schedule runs it slab by slab.
     Streamed,
 }
 

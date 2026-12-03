@@ -1,8 +1,8 @@
-//! Measures a chain over an array above the memory budget, kernel-major (`LUMA_SPLIT=off` path) against schedules with rings.
+//! Measures a chain over an array above the memory budget, schedules with rings.
 //! `cargo run --release --example u6_overlap [MiB of array] [budget MiB] [rounds]`
 use std::time::Instant;
 
-use luma::{Array, Context, ContextOptions, SplitMode};
+use luma::{Array, Context, ContextOptions};
 
 fn chain(ctx: &Context, xs: &[f32], rounds: usize) -> (f64, Vec<f32>) {
     let n = xs.len();
@@ -26,8 +26,9 @@ fn main() {
     let n = mib * (1 << 20) / 4;
     let xs: Vec<f32> = (0..n).map(|i| (i % 1013) as f32 * 0.01).collect();
     let mut reference = None;
-    for (label, mode) in [("off", SplitMode::Off), ("auto", SplitMode::Auto)] {
-        let options = ContextOptions::from_env().memory_budget((budget as u64) << 20).split(mode);
+    {
+        let label = "auto";
+        let options = ContextOptions::from_env().memory_budget((budget as u64) << 20);
         let opened = Instant::now();
         let ctx = Context::with_options(options).expect("a device");
         println!("{label:5} context open {:.0} ms, transfers {:?}", opened.elapsed().as_secs_f64() * 1e3, ctx.memory_model().and_then(|m| m.transfer));

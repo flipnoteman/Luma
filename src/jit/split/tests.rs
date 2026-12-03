@@ -2,7 +2,6 @@
 
 use std::sync::atomic::Ordering;
 
-use super::SplitMode;
 use crate::{Array, Context, ContextOptions};
 
 thread_local! {
@@ -21,7 +20,7 @@ pub(super) fn fail_here(slab: usize) -> bool {
 #[test]
 fn a_failing_commit_poisons_the_outputs() {
     let _serial = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(1024).split(SplitMode::Auto)).expect("a device is available");
+    let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(1024)).expect("a device is available");
     let n = 5 * 256 + 3;
     let x = Array::from_slice_on(&ctx, &vec![1.0f32; n], n).unwrap();
     let y = &x * 2.0;
@@ -45,7 +44,7 @@ fn a_failing_commit_poisons_the_outputs() {
 
 #[test]
 fn dropping_the_last_handle_of_a_context_commits_its_schedule() {
-    let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(1024).split(SplitMode::Auto)).expect("a device is available");
+    let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(1024)).expect("a device is available");
     let n = 5 * 256 + 3;
     let x = Array::from_slice_on(&ctx, &vec![1.0f32; n], n).unwrap();
     // An expression too long for one kernel is cut: the cuts are deferred, and nothing asks for the result.
@@ -132,7 +131,7 @@ fn float_data(n: usize) -> Vec<f32> {
 }
 
 fn blocks_context(chunk_bytes: u64) -> Context {
-    Context::with_options(ContextOptions::from_env().chunk_bytes(chunk_bytes).split(SplitMode::Auto)).expect("a device is available")
+    Context::with_options(ContextOptions::from_env().chunk_bytes(chunk_bytes)).expect("a device is available")
 }
 
 #[test]
@@ -279,28 +278,22 @@ fn float_reductions_do_not_depend_on_slab_order() {
 fn integer_reductions_are_unchanged_by_deferral() {
     let n = 5 * 256 + 17;
     let data: Vec<u32> = (0..n as u32).map(|i| i.wrapping_mul(2_654_435_761)).collect();
-    let mut results = Vec::new();
-    for mode in [SplitMode::Off, SplitMode::Auto] {
-        let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(1024).split(mode)).expect("a device is available");
-        let x = Array::from_slice_on(&ctx, &data, n).unwrap();
-        results.push((x.sum().item().unwrap(), x.max().item().unwrap(), x.min().item().unwrap()));
-    }
-    assert_eq!(results[0], results[1]);
+    let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(1024)).expect("a device is available");
+    let x = Array::from_slice_on(&ctx, &data, n).unwrap();
+    let want = (data.iter().fold(0u32, |a, &v| a.wrapping_add(v)), *data.iter().max().unwrap(), *data.iter().min().unwrap());
+    assert_eq!((x.sum().item().unwrap(), x.max().item().unwrap(), x.min().item().unwrap()), want);
 }
 
 #[test]
-fn a_single_segment_reduction_keeps_its_bits() {
+fn a_single_segment_reduction_keeps_its_kernels() {
     let n = 3000;
     let data = float_data(n);
-    let mut results = Vec::new();
-    for mode in [SplitMode::Off, SplitMode::Auto] {
-        let ctx = Context::with_options(ContextOptions::from_env().split(mode)).expect("a device is available");
-        let x = Array::from_slice_on(&ctx, &data, n).unwrap();
-        let reduced = x.reduce([crate::Reduction::Sum, crate::Reduction::SumOfSquares]).to_vec().unwrap();
-        results.push((x.sum().item().unwrap().to_bits(), x.norm().item().unwrap().to_bits(), reduced.iter().map(|v| v.to_bits()).collect::<Vec<_>>()));
-        assert_eq!(ctx.stream_stats().stages, 0);
-    }
-    assert_eq!(results[0], results[1]);
+    let ctx = Context::with_options(ContextOptions::from_env()).expect("a device is available");
+    let x = Array::from_slice_on(&ctx, &data, n).unwrap();
+    x.sum().item().unwrap();
+    x.norm().item().unwrap();
+    x.reduce([crate::Reduction::Sum, crate::Reduction::SumOfSquares]).to_vec().unwrap();
+    assert_eq!(ctx.stream_stats().stages, 0);
 }
 
 // -- review fixes --
@@ -313,7 +306,7 @@ thread_local! {
 #[test]
 fn a_panic_inside_a_commit_poisons_the_outputs_and_wakes_waiters() {
     let _serial = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(1024).split(SplitMode::Auto)).expect("a device is available");
+    let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(1024)).expect("a device is available");
     let n = 5 * 256 + 3;
     let x = Array::from_slice_on(&ctx, &vec![1.0f32; n], n).unwrap();
     let y = &x * 2.0;
@@ -333,7 +326,7 @@ fn a_panic_inside_a_commit_poisons_the_outputs_and_wakes_waiters() {
 
 #[test]
 fn a_committed_schedule_leaves_the_threads_open_list() {
-    let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(1024).split(SplitMode::Auto)).expect("a device is available");
+    let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(1024)).expect("a device is available");
     let n = 5 * 256 + 3;
     let x = Array::from_slice_on(&ctx, &vec![1.0f32; n], n).unwrap();
     let y = &x * 2.0;
@@ -350,8 +343,8 @@ fn bits(values: &[f32]) -> Vec<u32> {
 #[test]
 fn a_program_with_many_shifted_inputs_splits_instead_of_failing() {
     let n = 3000;
-    let run = |mode: SplitMode, limit: usize| {
-        let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(1024).split(mode)).expect("a device is available");
+    let run = |limit: usize| {
+        let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(1024)).expect("a device is available");
         ctx.jit().set_max_inputs(limit);
         // Ghosts (two bindings per shifted input) exist below segments only: a slab that is a segment binds whole neighbour segments.
         ctx.set_slab_len(Some(128));
@@ -360,9 +353,9 @@ fn a_program_with_many_shifted_inputs_splits_instead_of_failing() {
         let got = bits(&sum.to_vec().unwrap());
         (got, ctx.stream_stats())
     };
-    let (want, _) = run(SplitMode::Off, usize::MAX);
+    let (want, _) = run(usize::MAX);
     // Five shifted inputs are ten bindings; with room for six, operands are evaluated first and the pieces run as separate steps.
-    let (got, stats) = run(SplitMode::Auto, 6);
+    let (got, stats) = run(6);
     assert_eq!(got, want);
     assert!(stats.steps >= 2, "{stats:?}");
 }
@@ -372,13 +365,13 @@ fn a_view_with_a_huge_hull_keeps_slots_or_is_refused_narrowly() {
     // The source of a transposed read is a column hull of the whole array: slots, or the narrowed message, never a wrong result.
     let (rows, cols) = (64usize, 80usize);
     let data: Vec<f32> = (0..rows * cols).map(|i| ((i * 7) % 113) as f32).collect();
-    let run = |mode: SplitMode| {
-        let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(1024).split(mode)).expect("a device is available");
+    let run = |chunk: Option<u64>| {
+        let ctx = Context::with_options(chunk.map_or(ContextOptions::from_env(), |bytes| ContextOptions::from_env().chunk_bytes(bytes))).expect("a device is available");
         let x = Array::from_slice_on(&ctx, &data, [rows, cols]).unwrap();
         (x.transpose() * 2.0 + 1.0).to_vec()
     };
-    let want = run(SplitMode::Off).unwrap();
-    match run(SplitMode::Auto) {
+    let want = run(None).unwrap();
+    match run(Some(1024)) {
         Ok(got) => assert_eq!(bits(&got), bits(&want)),
         Err(error) => assert!(format!("{error}").contains("source segments per slab") || format!("{error}").contains("binding limit"), "{error}"),
     }
@@ -389,7 +382,7 @@ fn a_view_with_a_huge_hull_keeps_slots_or_is_refused_narrowly() {
 /// aborted the process ("cannot access a Thread Local Storage value during or after destruction"). Before 37db0e2a this test aborts.
 #[test]
 fn a_thread_that_ends_with_an_open_schedule_does_not_abort() {
-    let ctx = Context::with_options(ContextOptions::from_env().backend(crate::BackendKind::Cpu).device(crate::DeviceKind::Cpu).chunk_bytes(1024).split(SplitMode::Auto)).expect("the CPU device is available");
+    let ctx = Context::with_options(ContextOptions::from_env().backend(crate::BackendKind::Cpu).device(crate::DeviceKind::Cpu).chunk_bytes(1024)).expect("the CPU device is available");
     let n = 5 * 256 + 3;
     let x = Array::from_slice_on(&ctx, &vec![1.0f32; n], n).unwrap();
     std::thread::scope(|scope| {

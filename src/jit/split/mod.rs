@@ -1,6 +1,6 @@
 //! Schedules: kernels over arrays of several segments, run segment by segment instead of kernel by kernel.
 //!
-//! When an array is streamed (it has several segments, or a home) and a context's [`SplitMode`] is not `Off`, a store kernel is not
+//! When an array is streamed (it has several segments, or a home) and a store kernel is not
 //! launched at the call: its [`Step`] is recorded in the calling thread's open [`Schedule`], and the output segments are marked
 //! *planned* (a cell next to their state, see [`crate::gpu::pager::Segment::settle`]). Every way into a planned segment (a pin, a
 //! host read, a host write, the writers of a buffer a step reads) *commits* the schedule first: its steps are compiled into stages
@@ -46,31 +46,6 @@ use super::structured::Structured;
 
 pub(crate) use slab::below_segment;
 pub(crate) use seg::{AsSeg, Held, SegMeta, SegRef, SlabRange};
-
-/// Whether (and how) kernels over streamed arrays are deferred into schedules (`LUMA_SPLIT`).
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SplitMode {
-    /// Kernel-major launches at the call, as in 0.5.2.
-    Off,
-    /// Schedules with slabs equal to segments.
-    Segment,
-    /// Whatever the planner picks (the same as `Segment` until slabs shrink below segments).
-    #[default]
-    Auto,
-}
-
-impl SplitMode {
-    /// `LUMA_SPLIT`: `off`, `segment` or `auto`.
-    pub(crate) fn parse(text: &str) -> Option<SplitMode> {
-        match text.trim().to_ascii_lowercase().as_str() {
-            "off" | "0" | "false" => Some(SplitMode::Off),
-            "segment" => Some(SplitMode::Segment),
-            "auto" | "on" | "1" | "true" => Some(SplitMode::Auto),
-            _ => None,
-        }
-    }
-}
 
 /// What schedules did on a context (see `Context::stream_stats`).
 #[doc(hidden)]
@@ -496,11 +471,11 @@ pub(super) struct Recorded<'a> {
     pub(super) location: &'static Location<'static>,
 }
 
-/// Whether a store kernel of `key` over these arrays is deferred (see the module documentation): the context's mode is not `Off`, no
+/// Whether a store kernel of `key` over these arrays is deferred (see the module documentation): no
 /// finite check reads each result (it needs it at once), this thread records no graph, and the arrays are streamed.
 #[inline]
 pub(super) fn deferred(ctx: &Context, key: &FusedKey, outputs: &[&Storage], inputs: &[Arc<Storage>]) -> bool {
-    ctx.split_mode() != SplitMode::Off && deferred_here(ctx, key, outputs, inputs)
+    deferred_here(ctx, key, outputs, inputs)
 }
 
 fn deferred_here(ctx: &Context, key: &FusedKey, outputs: &[&Storage], inputs: &[Arc<Storage>]) -> bool {
@@ -511,7 +486,7 @@ fn deferred_here(ctx: &Context, key: &FusedKey, outputs: &[&Storage], inputs: &[
         && (outputs.iter().any(|out| out.segments() > 1) || inputs.iter().any(|input| input.is_streamed()))
         && !ctx.check_finite()
         && !ctx.recording_here()
-        // A step that cannot hold one slab of each array it binds in the budget runs the way `off` runs it (kernel-major, paging).
+        // A step that cannot hold one slab of each array it binds in the budget runs the way 0.5.2 ran it (kernel-major, paging).
         && ctx.pager().budget().is_none_or(|budget| single_step_floor(outputs, inputs) <= budget)
 }
 
@@ -519,7 +494,7 @@ fn deferred_here(ctx: &Context, key: &FusedKey, outputs: &[&Storage], inputs: &[
 /// context splits, the finite check does not read each result, and this thread records no graph. Otherwise it runs before its
 /// call returns, with the same blocks and the same tree.
 pub(crate) fn deferred_reduction(ctx: &Context) -> bool {
-    ctx.split_mode() != SplitMode::Off && !ctx.check_finite() && !ctx.recording_here()
+    !ctx.check_finite() && !ctx.recording_here()
 }
 
 /// How the program reads input `k`.
@@ -573,7 +548,7 @@ pub(crate) fn open_here(ctx: &Context) -> Option<Arc<Schedule>> {
 /// Before a launch writes into the buffer of an input it took over (see `launch::run_store`): the schedules with a deferred step that
 /// reads the buffer commit first, except this thread's open one when the write is deferred into it too (its steps keep their order).
 pub(super) fn commit_readers_of(ctx: &Context, buffer: &Storage, deferred: bool) {
-    if ctx.split_mode() == SplitMode::Off || !buffer.readers.has_schedules() {
+    if !buffer.readers.has_schedules() {
         return;
     }
     let keep = if deferred { open_here(ctx) } else { None };

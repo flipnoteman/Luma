@@ -1300,11 +1300,6 @@ pub(crate) fn contexts_alive() -> usize {
 
 /// The context of a program under its configuration; `None` if the device refuses it.
 fn engine(config: &Config) -> Option<Context> {
-    engine_mode(config, config.split.then_some(crate::SplitMode::Auto))
-}
-
-/// [`engine`] with the split mode `mode` (`None`: the environment's, `LUMA_SPLIT`).
-fn engine_mode(config: &Config, mode: Option<crate::SplitMode>) -> Option<Context> {
     // File leaves page in small segments through a small budget, so that they are read, dropped and read again.
     let (chunk_bytes, memory_budget) = if config.file_leaves {
         (Some(config.chunk_bytes.unwrap_or(1024)), Some(config.memory_budget.unwrap_or(1 << 14)))
@@ -1315,9 +1310,6 @@ fn engine_mode(config: &Config, mode: Option<crate::SplitMode>) -> Option<Contex
     if config.df_split {
         options = options.df_fma(false);
     }
-    if let Some(mode) = mode {
-        options = options.split(mode);
-    }
     if let Some(bytes) = chunk_bytes {
         options = options.chunk_bytes(bytes);
     }
@@ -1325,7 +1317,7 @@ fn engine_mode(config: &Config, mode: Option<crate::SplitMode>) -> Option<Contex
         options = options.memory_budget(bytes);
     }
     if let Some(bytes) = config.slab_bytes {
-        options = options.split(crate::SplitMode::Auto).slab_bytes(Some(bytes));
+        options = options.slab_bytes(Some(bytes));
     }
     let ctx = Context::with_options(options).ok()?;
     OPENED.with(|opened| opened.borrow_mut().push(ctx.downgrade()));
@@ -1402,63 +1394,11 @@ fn execute(machine: &mut Machine, program: &Program, created: &[usize]) -> Resul
         .and_then(|()| machine.check_all("at the end"))
 }
 
-/// Whether `stmt` sums floats in an order the split changes (a reduction of several segments combines canonical blocks under split, in the
-/// order of the segments without it): its results, and everything computed from them, are only comparable with a tolerance.
-fn sums_floats(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Reduce { op: RedOp::Sum, .. } | Stmt::AxisReduce { op: RedOp::Sum, .. } | Stmt::SumWhere { .. } => true,
-        Stmt::Loop { body, .. } => body.iter().any(sums_floats),
-        _ => false,
-    }
-}
-
-/// The oracle of the split dimension: a program that ran with split on gives bit-for-bit the values it gives with split off, for every variable
-/// that no float sum reaches (maps, integer, bit-packed and single-segment results are unchanged by slab-major execution). The sums themselves
-/// were compared with the host oracle (with its tolerance) as in every run.
-fn split_baseline(machine: &Machine, program: &Program, created: &[usize]) -> Result<(), Fail> {
-    // `slab_bytes: Some` runs `SplitMode::Auto` too (`engine_mode`), so it is a split program as well; the baseline has neither.
-    if !(program.config.split || program.config.slab_bytes.is_some()) || machine.cx.io.is_some() {
-        return Ok(());
-    }
-    let mut config = program.config.clone();
-    config.split = false;
-    config.slab_bytes = None;
-    let Some(ctx) = engine_mode(&config, Some(crate::SplitMode::Off)) else { return Ok(()) };
-    let mut baseline = Machine::new(ctx, program.math, program.config.file_leaves);
-    execute(&mut baseline, program, created)?;
-    let mut tainted = vec![false; machine.luma.len()];
-    let mut next = 0;
-    for (k, stmt) in program.stmts.iter().enumerate() {
-        let range = next..next + created[k];
-        next = range.end;
-        let touched = sums_floats(stmt) || stmt.mentions().iter().any(|&i| tainted.get(i).copied().unwrap_or(false));
-        if touched {
-            let len = tainted.len();
-            for i in stmt.mentions().into_iter().chain(range).filter(|&i| i < len) {
-                tainted[i] = true;
-            }
-        }
-    }
-    for (i, (a, b)) in machine.luma.iter().zip(&baseline.luma).enumerate() {
-        let (Some(a), Some(b)) = (a, b) else { continue };
-        if tainted[i] {
-            continue;
-        }
-        let (a, b) = (a.read().map_err(|e| limit_or_fail(&e, "split run"))?, b.read().map_err(|e| limit_or_fail(&e, "baseline run"))?);
-        let same = a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()));
-        if !same {
-            return Err(Fail::Mismatch(format!("split baseline: variable {i} differs between split auto and off")));
-        }
-    }
-    Ok(())
-}
-
 /// Runs `program` on `ctx` and the oracle; `Err` describes the first difference.
 fn run_on(ctx: Context, program: &Program, filter: Filter) -> Result<(), String> {
     let mut machine = Machine::new(ctx, program.math, program.config.file_leaves);
     let created = created_counts(program);
     let outcome = execute(&mut machine, program, &created);
-    let outcome = outcome.and_then(|()| split_baseline(&machine, program, &created));
     match outcome {
         Ok(()) => Ok(()),
         Err(Fail::Limit(what)) => {

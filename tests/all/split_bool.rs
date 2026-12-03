@@ -1,11 +1,15 @@
 //! Bit-packed `bool` reductions over several segments (W3-U6 part E, bit-packed carry-over): `count`, `any`, `all`, `min`, `max` of a
-//! mask run as exact per-slab partials in a context that splits, and give the bits `off` gives, whatever the length (a last word that is
+//! mask run as exact per-slab partials in a context of segments, and give the bits a context without segments gives, whatever the length (a last word that is
 //! not full), the segment size and the way the mask is made.
 
-use luma::{Array, Context, ContextOptions, SplitMode};
+use luma::{Array, Context, ContextOptions};
 
-fn context(mode: SplitMode, chunk: u64) -> Context {
-    Context::with_options(ContextOptions::from_env().chunk_bytes(chunk).split(mode)).expect("a device is available")
+fn context(chunk: u64) -> Context {
+    Context::with_options(ContextOptions::from_env().chunk_bytes(chunk)).expect("a device is available")
+}
+
+fn whole() -> Context {
+    Context::with_options(ContextOptions::from_env()).expect("a device is available")
 }
 
 fn floats(n: usize, salt: usize) -> Vec<f32> {
@@ -61,9 +65,9 @@ fn results(ctx: &Context, n: usize, pattern: u8) -> Vec<u64> {
 const LENGTHS: [usize; 9] = [1, 31, 33, 255 * 32 + 17, 8 * 1024 + 1, 3 * 8192 + 17, 3 * 8192 + 31, 4 * 8192, 5 * 8192 + 1];
 
 #[test]
-fn bool_reductions_over_segments_are_bit_equal_to_off() {
+fn bool_reductions_over_segments_are_bit_equal_to_a_context_without_segments() {
     for chunk in [1024u64, 4096] {
-        let (on, off) = (context(SplitMode::Auto, chunk), context(SplitMode::Off, chunk));
+        let (on, off) = (context(chunk), whole());
         for &n in &LENGTHS {
             for pattern in 0..4u8 {
                 assert_eq!(results(&on, n, pattern), results(&off, n, pattern), "chunk {chunk} n {n} pattern {pattern}");
@@ -76,7 +80,7 @@ fn bool_reductions_over_segments_are_bit_equal_to_off() {
 /// the mask itself, and a mask that is read once is not uploaded or stored.
 #[test]
 fn a_pending_mask_is_reduced_without_forming_it() {
-    let ctx = context(SplitMode::Auto, 1024);
+    let ctx = context(1024);
     let n = 8 * 1024 + 5;
     let x = Array::from_slice_on(&ctx, &floats(n, 0), n).unwrap();
     let y = Array::from_slice_on(&ctx, &floats(n, 11), n).unwrap();
@@ -93,7 +97,7 @@ fn a_pending_mask_is_reduced_without_forming_it() {
 /// An evaluated mask of several segments is reduced as per-slab partials (no per-segment collect).
 #[test]
 fn an_evaluated_mask_of_several_segments_is_a_reduction_over_its_slabs() {
-    let ctx = context(SplitMode::Auto, 1024);
+    let ctx = context(1024);
     let n = 3 * 8192 + 17;
     let host = mask_data(n, 0);
     let mask = Array::from_slice_on(&ctx, &host, n).unwrap();
