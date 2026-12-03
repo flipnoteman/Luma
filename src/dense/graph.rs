@@ -190,10 +190,6 @@ fn refuse_readbacks(ctx: &Context, key: &FactorKey) -> Result<()> {
 
 // -- replay (W3-U5 part B) --
 
-/// Environment variable that switches the replay of factorisations: `off`, `seq` (every backend, one encode per launch; the default
-/// everywhere for now), `auto` (as `seq`).
-pub(crate) const FACTOR_GRAPHS_ENV: &str = "LUMA_FACTOR_GRAPHS";
-
 /// Plans kept per context (the least recently used goes first).
 const MAX_PLANS: usize = 8;
 
@@ -283,7 +279,7 @@ enum Slot {
 pub(crate) struct FactorPlans {
     state: Mutex<PlanTable>,
     device: OnceLock<u64>,
-    /// `LUMA_FACTOR_GRAPHS` is not `off`.
+    /// Whether factorisations are replayed (always, but for tests that compare against the body).
     on: AtomicBool,
     hits: AtomicU64,
     recorded: AtomicU64,
@@ -293,8 +289,7 @@ pub(crate) struct FactorPlans {
 
 impl Default for FactorPlans {
     fn default() -> Self {
-        let on = !std::env::var(FACTOR_GRAPHS_ENV).is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"));
-        FactorPlans { state: Mutex::default(), device: OnceLock::new(), on: AtomicBool::new(on), hits: AtomicU64::new(0), recorded: AtomicU64::new(0), names: Mutex::default() }
+        FactorPlans { state: Mutex::default(), device: OnceLock::new(), on: AtomicBool::new(true), hits: AtomicU64::new(0), recorded: AtomicU64::new(0), names: Mutex::default() }
     }
 }
 
@@ -344,7 +339,7 @@ fn hook_exit() {
 }
 
 impl FactorPlans {
-    /// Whether factorisations are replayed (`LUMA_FACTOR_GRAPHS` is not `off`).
+    /// Whether factorisations are replayed (always, but under a test's [`FactorPlans::set_enabled`]).
     #[inline]
     pub(crate) fn enabled(&self) -> bool {
         self.on.load(Ordering::Relaxed)
