@@ -4554,11 +4554,23 @@ impl JitState {
             self.stats.hits.fetch_add(1, Ordering::Relaxed);
             return Ok(Some(Arc::clone(&hit.core)));
         }
-        if let Some(delay) = ahead
-            && !self.ahead_ready(ctx, fast_hash, key, scalars, delay)
-        {
-            plancache::note_building();
-            return Ok(None);
+        // A key asked for the first time may differ from a built kernel's only in what parameterizing moves to the uniform (the
+        // extents of an array of a new size, see `params`): that kernel is this key's, ready to launch, and is found here by a lookup
+        // that builds and loads nothing. Asked of the pool instead, the call would take its other route although the kernel is ready
+        // (the first call of `imageops/moments` at a second size ran its four reductions one by one: 0.26 ms where 0.5.2 took 0.10).
+        let mut found = None;
+        if let Some(delay) = ahead {
+            if !lock(&self.ahead).contains_key(&fast_hash) {
+                let (mut built_key, mut built_scalars) = (key.clone(), scalars.clone());
+                self.parameterize_any(ctx, &mut built_key, &mut built_scalars);
+                if let Some(core) = self.kernels.get(&built_key).filter(|core| core.raw.is_ready() && !core.raw.failed()) {
+                    found = Some((built_key, built_scalars, core));
+                }
+            }
+            if found.is_none() && !self.ahead_ready(ctx, fast_hash, key, scalars, delay) {
+                plancache::note_building();
+                return Ok(None);
+            }
         }
         let orig_instrs = Arc::clone(&key.instrs);
         let orig_subs = Arc::clone(&key.subs);
@@ -4576,14 +4588,17 @@ impl JitState {
         let orig_vec = key.vec;
         let base_words = scalars.len();
 
-        if key.staging.is_none() && key.tile.is_none() {
-            self.parameterize(ctx, key, scalars);
-        } else {
-            params::apply_staging(ctx, key, scalars);
-            params::apply_tile(key, scalars);
-        }
-        let key_ref = &*key;
-        let (core, built) = self.kernels.get_or_build(key_ref, || self.build_kernel(ctx, key_ref))?;
+        let (core, built) = match found {
+            Some((built_key, built_scalars, core)) => {
+                (*key, *scalars) = (built_key, built_scalars);
+                (core, false)
+            }
+            None => {
+                self.parameterize_any(ctx, key, scalars);
+                let key_ref = &*key;
+                self.kernels.get_or_build(key_ref, || self.build_kernel(ctx, key_ref))?
+            }
+        };
         if !built {
             self.stats.hits.fetch_add(1, Ordering::Relaxed);
         }
@@ -4639,6 +4654,17 @@ impl JitState {
             inlined_stats,
         });
         Ok(Some(core))
+    }
+
+    /// Rewrites `key` (and `scalars`) into the key of its kernel: [`JitState::parameterize`], or for a program that stages values in
+    /// workgroup memory or is tiled, [`params::apply_staging`] and [`params::apply_tile`].
+    fn parameterize_any(&self, ctx: &Context, key: &mut program::FusedKey, scalars: &mut Vec<u32>) {
+        if key.staging.is_none() && key.tile.is_none() {
+            self.parameterize(ctx, key, scalars);
+        } else {
+            params::apply_staging(ctx, key, scalars);
+            params::apply_tile(key, scalars);
+        }
     }
 
     /// Lowers `key` if it [inlines](program::FusedKey::inlines) and rewrites it by [`params::apply`].

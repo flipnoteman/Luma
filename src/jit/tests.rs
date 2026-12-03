@@ -461,6 +461,65 @@ fn a_merged_axis_group_runs_on_its_members_kernels_until_its_own_are_built() {
 }
 
 #[test]
+fn a_merged_axis_group_at_a_new_size_runs_at_once_in_the_kernel_another_size_built() {
+    // The kernels of a merged axis group at two sizes differ only in what parameterizing moves to the uniform: the first call at the
+    // second size finds the kernel the first size had built and records the group in it, instead of running the members alone while
+    // the compile pool is asked for a kernel that is there (`imageops/moments` at 3840x2160 after 1920x1080 on an RTX 3090: a first
+    // call of 0.26 ms, 0.12 ms in 0.5.2).
+    struct Waits;
+    impl Drop for Waits {
+        fn drop(&mut self) {
+            crate::jit::WAIT_FOR_AHEAD_BUILDS.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    crate::jit::WAIT_FOR_AHEAD_BUILDS.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _waits = Waits;
+    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| {
+        tuning.axis_defer_weight = 0;
+        tuning.axis_defer_cells = 0;
+    })
+    .unwrap();
+    ctx.set_cost_model(CostModel::TEST);
+    // The reduce launches of one call of `moments` over an image of `dims`, and its values.
+    let run = |dims: [usize; 2]| -> (u64, Vec<f32>) {
+        let img = Array::from_slice_on(&ctx, &values(dims[0] * dims[1], 61, 0.0, 1.0), crate::shape::Shape::from(dims)).unwrap();
+        img.eval().unwrap();
+        let before = ctx.jit().stats();
+        let got = img.moments().to_vec().unwrap();
+        (delta(before, ctx.jit().stats()).reduce_launches, got)
+    };
+    let (first, _) = run([270, 480]);
+    let mut merged = None;
+    for _ in 0..2000 {
+        let (launches, _) = run([270, 480]);
+        if launches < first {
+            merged = Some(launches);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let Some(merged) = merged else { panic!("the merged kernels were never used ({first} launches)") };
+    let dims = [540usize, 960];
+    let (launches, got) = run(dims);
+    assert_eq!(launches, merged, "the first call at a new size runs the group in its kernel");
+    let data = values(dims[0] * dims[1], 61, 0.0, 1.0);
+    let mut want = [0f64; 4];
+    for j in 0..dims[1] {
+        for i in 0..dims[0] {
+            let f = f64::from(data[i + dims[0] * j]);
+            let (fi, fj) = (i as f64, j as f64);
+            want[0] += f;
+            want[1] += f * fi;
+            want[2] += f * fj;
+            want[3] += f * fi * fj;
+        }
+    }
+    for (g, w) in got.iter().zip(want) {
+        assert!((f64::from(*g) - w).abs() <= 1e-4 * w.abs(), "{got:?} vs {want:?}");
+    }
+}
+
+#[test]
 fn a_group_whose_kernel_is_not_built_runs_its_roots_that_are_and_gives_the_same_bits() {
     // The mean and variance of a table are a group of two outputs. After each was evaluated alone, a call finds the kernels of the roots
     // built and that of the group not: it runs the roots, and the group's kernel is built on the pool (W4). Every call gives the bits of the
