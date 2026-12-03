@@ -501,7 +501,9 @@ fn a_merged_axis_group_at_a_new_size_runs_at_once_in_the_kernel_another_size_bui
     let Some(merged) = merged else { panic!("the merged kernels were never used ({first} launches)") };
     let dims = [540usize, 960];
     let (launches, got) = run(dims);
-    assert_eq!(launches, merged, "the first call at a new size runs the group in its kernel");
+    // At most the launches of the merged route at the first size: the members alone would launch more. Fewer is possible with a
+    // warm disk cache (`LUMA_CACHE_DIR`), where kernels the loop above did not wait for are loaded from disk at once.
+    assert!(launches <= merged, "the first call at a new size runs the group in its kernel: {launches} launches, the merged route {merged}");
     let data = values(dims[0] * dims[1], 61, 0.0, 1.0);
     let mut want = [0f64; 4];
     for j in 0..dims[1] {

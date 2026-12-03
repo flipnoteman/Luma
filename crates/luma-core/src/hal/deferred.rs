@@ -128,7 +128,52 @@ fn hook_exit() {
 /// Registers the exit handler for the first job, which may still be running at exit.
 fn hook_exit_once() {
     static HOOKED: OnceLock<()> = OnceLock::new();
-    HOOKED.get_or_init(hook_exit);
+    HOOKED.get_or_init(|| {
+        USED.store(true, Ordering::Release);
+        hook_exit();
+    });
+}
+
+/// Set when the pool took its first job (see [`main_exit`]).
+static USED: AtomicBool = AtomicBool::new(false);
+
+/// The exit wait, before every `atexit` handler, when the main thread exits the process.
+///
+/// Re-registering [`at_exit`] after each job keeps it ahead of the handlers registered before that
+/// job ended, but not of those a job still running at exit registers while it runs: a function-local
+/// static that the driver's compiler (or a Vulkan validation layer: SPIR-V Tools) initializes on
+/// first use registers its destructor then, and that destructor ran before `at_exit` and freed what
+/// the job went on to use (wgpu debug builds: SIGSEGV in `spvtools::val::InstructionCanHaveTypeOperand`
+/// with the main thread waiting in `at_exit`). glibc's `exit` runs the exiting thread's
+/// thread-local destructors before any `atexit` handler, so a thread local of the main thread,
+/// registered by a constructor before `main`, runs the wait first.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod main_exit {
+    use std::sync::atomic::Ordering;
+
+    struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            // Nothing to wait for (and no pool to create) in a process that never compiled on the pool.
+            if super::USED.load(Ordering::Acquire) {
+                super::at_exit();
+            }
+        }
+    }
+
+    std::thread_local! {
+        static GUARD: Guard = const { Guard };
+    }
+
+    /// Registers the main thread's [`Guard`] (constructors run on the main thread, before `main`).
+    extern "C" fn register() {
+        GUARD.with(|_| ());
+    }
+
+    #[used]
+    #[unsafe(link_section = ".init_array")]
+    static REGISTER: extern "C" fn() = register;
 }
 
 /// Starts the worker `index`; it takes jobs until the process exits.
