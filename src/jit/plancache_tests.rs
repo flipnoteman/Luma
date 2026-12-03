@@ -941,3 +941,145 @@ fn random_programs_with_deferred_reductions_match_the_uncached_path() {
     }
     assert!(total.hits > 20, "plans were replayed {} times, recorded {}", total.hits, total.recorded);
 }
+
+// -- Axis groups with values outside the graph (`plancache::Member::Outside`) --
+
+/// What a test does to the values a training-like step holds outside its evaluation, at step `t`: `held` are the gradients (the base
+/// values of the reductions the update reads through derived ones), and the test may drop some or add others.
+type Hold = dyn Fn(usize, &A, &mut Vec<A>);
+
+/// Steps of a training-like loop: the state `u`, and two parameters with one value per row that are updated through axis reductions of
+/// the state's expression (`p - g * lr`), the gradients held by the step (outside the graph of its evaluation) while it is evaluated.
+/// Returns the bits of every state and parameter, what the cache did, and the pending nodes after every step.
+fn train_run(on: bool, steps: usize, hold: &Hold) -> (Vec<Vec<u32>>, super::plancache::StatsSnapshot, Vec<i64>) {
+    let ctx = axis_ctx();
+    ctx.jit().set_plan_cache(on);
+    let before = ctx.jit().plan_stats();
+    let mut u = A::from_slice_on(&ctx, &data(ROWS * COLS, 111), [ROWS, COLS]).unwrap();
+    let mut p = A::from_slice_on(&ctx, &data(ROWS, 113), [ROWS, 1]).unwrap();
+    let mut q = A::from_slice_on(&ctx, &data(ROWS, 115), [ROWS, 1]).unwrap();
+    let mut seen = Vec::new();
+    let mut pending = Vec::new();
+    for t in 0..steps {
+        let x = &u * (1.0 + 0.001 * t as f32);
+        let ga = x.sum_axis(1);
+        let gb = (&x * &x).max_axis(1);
+        // A rate that changes every step: the replay rebinds the scalars of the epilogues.
+        let lr = 0.01 + 0.001 * t as f32;
+        let np = &p - &(&ga * lr);
+        let nq = &q - &(&gb * (0.5 * lr));
+        let nu = (&x * 0.5 + 0.25).clamp(-4.0, 4.0);
+        let mut held = vec![ga, gb];
+        hold(t, &x, &mut held);
+        eval_all(&[&nu, &np, &nq]).unwrap();
+        drop(held);
+        (u, p, q) = (nu, np, nq);
+        for array in [&u, &p, &q] {
+            seen.push(bits(&array.to_vec().unwrap()));
+        }
+        pending.push(ctx.jit().pending_nodes.load(std::sync::atomic::Ordering::Relaxed));
+    }
+    let after = ctx.jit().plan_stats();
+    (seen, super::plancache::StatsSnapshot { hits: after.hits - before.hits, recorded: after.recorded - before.recorded, uncacheable: after.uncacheable - before.uncacheable }, pending)
+}
+
+/// [`train_run`] with the cache on and off: the bits of every value must be the same. Returns what the cache did.
+fn train_matches(steps: usize, hold: &Hold) -> super::plancache::StatsSnapshot {
+    let (want, _, _) = train_run(false, steps, hold);
+    let (got, stats, _) = train_run(true, steps, hold);
+    assert_eq!(got.len(), want.len());
+    for (k, (got, want)) in got.iter().zip(&want).enumerate() {
+        assert!(got == want, "value {k} (step {}): {} words differ ({stats:?})", k / 3, got.iter().zip(want).filter(|(a, b)| a != b).count());
+    }
+    stats
+}
+
+#[test]
+fn a_group_with_gradients_outside_the_graph_is_replayed_and_rebound() {
+    let stats = train_matches(12, &|_, _, _| {});
+    // The groups of the gradients are recorded with the bases outside the graph, and replayed over the next steps' buffers and rates.
+    let ctx = axis_ctx();
+    if !ctx.can_run_on_host() {
+        assert!(stats.hits >= 6, "{stats:?}");
+    }
+}
+
+#[test]
+fn a_group_whose_outside_partner_is_dropped_runs_the_normal_way() {
+    // At some steps a gradient is dropped before the evaluation: the group has one value outside the graph less than the plan.
+    let stats = train_matches(14, &|t, _, held| {
+        if t % 4 == 2 {
+            held.pop();
+        }
+    });
+    let ctx = axis_ctx();
+    if !ctx.can_run_on_host() {
+        assert!(stats.hits >= 4, "{stats:?}");
+    }
+}
+
+#[test]
+fn a_group_that_gains_an_outside_partner_runs_the_normal_way() {
+    // At some steps a value derived from a gradient (the same operand, another epilogue) is held too, and at others a reduction of
+    // another expression over the same lines: partners the plan does not have.
+    train_matches(14, &|t, x, held| {
+        if t % 4 == 1 {
+            let extra = &held[0] * 2.0;
+            held.push(extra);
+        }
+        if t % 5 == 3 {
+            held.push((x * 3.0).min_axis(1));
+        }
+    });
+}
+
+#[test]
+fn a_group_whose_outside_partner_changes_kind_or_shape_runs_the_normal_way() {
+    // The same number of values outside the graph, of another kind (a gradient replaced by a value derived from it with another
+    // epilogue) or of other lines (a reduction along the other axis, which is no partner).
+    train_matches(14, &|t, x, held| {
+        if t % 4 == 1 {
+            let other = held[1].abs();
+            held[1] = other;
+        }
+        if t % 5 == 2 {
+            held[0] = x.sum_axis(0);
+        }
+    });
+}
+
+#[test]
+fn parameters_updated_through_reductions_do_not_keep_the_steps_before_pending() {
+    // The parameters are recorded values that read the step's expression: what they read is released once every value that reads it
+    // is recorded, so that the pending nodes do not grow with the steps (and the evaluations of a step find the plans of the one before).
+    let (_, _, pending) = train_run(true, 12, &|_, _, _| {});
+    let settled = &pending[2..];
+    assert!(settled.iter().all(|&count| count == settled[0]), "pending nodes after each step: {pending:?}");
+}
+
+#[test]
+fn a_reduction_whose_reader_was_released_is_read_and_written_around() {
+    // A recorded reduction whose operand was released: it reads as its buffer, and a write into what its operand read evaluates nothing.
+    let ctx = axis_ctx();
+    let mut u = A::from_slice_on(&ctx, &data(ROWS * COLS, 117), [ROWS, COLS]).unwrap();
+    let x = &u * 1.5;
+    let s = x.sum();
+    let r = x.sum_axis(1);
+    eval_all(&[&s, &r]).unwrap();
+    drop(x);
+    // Another evaluation ends: the readers of the recorded values are released.
+    (&u * 2.0).eval().unwrap();
+    let host: Vec<f32> = data(ROWS * COLS, 117).iter().map(|v| v * 1.5).collect();
+    // The first axis is the one whose elements are adjacent: a line of `sum_axis(1)` is every `ROWS`-th element.
+    let want_rows: Vec<f32> = (0..ROWS).map(|i| host.iter().skip(i).step_by(ROWS).sum()).collect();
+    let got_rows = r.to_vec().unwrap();
+    for (got, want) in got_rows.iter().zip(&want_rows) {
+        assert!((got - want).abs() <= 1e-3 * want.abs().max(1.0), "{got_rows:?} vs {want_rows:?}");
+    }
+    let total: f32 = host.iter().sum();
+    let got = s.item().unwrap();
+    assert!((got - total).abs() <= 1e-3 * total.abs().max(1.0), "{got} vs {total}");
+    u.write(&vec![0.0; ROWS * COLS]).unwrap();
+    assert_eq!(s.item().unwrap(), got);
+    assert_eq!(r.to_vec().unwrap(), got_rows);
+}

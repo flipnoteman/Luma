@@ -213,6 +213,14 @@ impl Step {
         }
     }
 
+    /// Whether output `out` is one that no node takes: the buffer of a value of an axis group that is outside the graph.
+    fn outside_output(&self, out: usize) -> bool {
+        match self {
+            Step::Store(_) => false,
+            Step::Structured(step) => out > 0 && matches!(step.members.get(out - 1), Some(Member::Outside { .. })),
+        }
+    }
+
     fn done_mut(&mut self) -> &mut Vec<(u32, u32)> {
         match self {
             Step::Store(step) => &mut step.done,
@@ -234,12 +242,50 @@ pub(super) struct StructuredStep {
     prepared: Vec<StoreStep>,
     /// (output, node): the nodes the value became the result of (output 0), and with a group the nodes of `members` (output k + 1).
     done: Vec<(u32, u32)>,
-    /// The nodes of the other values of an axis group this value was recorded with (`Structured::record_axis_merged`), in the order of
-    /// their outputs after the value's own: a replay runs the group only if the values it finds to record with this one are these.
-    members: Vec<u32>,
+    /// The other values of an axis group this value was recorded with (`Structured::record_axis_merged`), in the order of their outputs
+    /// after the value's own: a replay runs the group only if the values it finds to record with this one are these.
+    members: Vec<Member>,
     /// The elementwise passes that follow the product when its strategy did not take the absorbed epilogue (`apply_separately`):
     /// the result of the value is the output of the last one.
     tail: Option<TailSteps>,
+}
+
+/// A value of an axis group other than the one whose step it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Member {
+    /// The value of node `at` of the walk.
+    Node(u32),
+    /// A value that no node of the graph stands for: an array outside the graph holds it (the gradient whose derived value, `p - g * lr`,
+    /// the graph updates a parameter with). It reduces the operand of the value of node `like` (it is the base value of that derived one,
+    /// or another value derived from it), with the ops and epilogue `sig` tells; the buffer it gets is no node's.
+    Outside { like: u32, sig: u64 },
+}
+
+/// What tells apart the values of an axis group that reduce one operand: the ops, and the structure of the epilogue (its instructions and
+/// what kind of input each reads; the values of its scalars are words of the launch, which the replayed group reads from the values).
+fn outside_sig(value: &Structured) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = crate::gpu::hash::FxHasher::default();
+    value.comp().meta.tag.hash(&mut hasher);
+    match value.epi() {
+        None => hasher.write_u8(0),
+        Some(program) => {
+            hasher.write_u8(1);
+            program.instrs.hash(&mut hasher);
+            program.outputs.hash(&mut hasher);
+            hasher.write_usize(program.scalars.len());
+            for input in &program.inputs {
+                input.map.hash(&mut hasher);
+                input.ty.hash(&mut hasher);
+                hasher.write_u8(match input.src {
+                    Src::Node(_) => 0,
+                    Src::Buffer(_) => 1,
+                    Src::Scalar(_) => 2,
+                });
+            }
+        }
+    }
+    hasher.finish()
 }
 
 /// The separate passes of a product's step, in the order they ran.
@@ -616,6 +662,124 @@ thread_local! {
     static SCRATCH: RefCell<Option<Walk>> = const { RefCell::new(None) };
     /// The step of a structured value that is being replayed.
     static REPLAY: RefCell<Option<ReplayCmd>> = const { RefCell::new(None) };
+    /// The readers of the reductions recorded since the last [`retire_readers`] (see [`note_recorded`]).
+    /// With each, whether the value that noted it was all that held it then.
+    static RECORDED: RefCell<Vec<(Weak<Node>, bool)>> = const { RefCell::new(Vec::new()) };
+    /// Readers that a reduction still waiting read when they were looked at: looked at again by the next evaluations.
+    static WAITING: RefCell<Vec<Weak<Node>>> = const { RefCell::new(Vec::new()) };
+    /// How many [`evaluate`] calls of this thread are under way.
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Most readers [`note_recorded`] and [`WAITING`] keep (a program that never evaluates, or that keeps reductions waiting, leaves the
+/// others as they are).
+const MAX_RECORDED: usize = 1024;
+
+/// Most registered values [`retire_readers`] looks through for a reader that several values read (a program that keeps more reductions
+/// waiting keeps those readers).
+const MAX_SCAN: usize = 128;
+
+/// Called when the structured value `value` got its buffer: the nodes it read (a reduction's readers) may be released once every value
+/// that reads them is recorded (see [`retire_readers`]).
+pub(crate) fn note_recorded(value: &Structured) {
+    RECORDED.with_borrow_mut(|list| {
+        if list.len() < MAX_RECORDED {
+            // A reader that the recorded value alone holds stays so: a recorded value has no new values derived from it, and no node reads
+            // a reader (see `Node::retire_reader`). It is released without looking at the other values.
+            value.for_each_reader(|node| list.push((Arc::downgrade(node), Arc::strong_count(node) == 1)));
+        }
+    });
+}
+
+/// Releases the readers of recorded reductions that no reduction still waiting reads (see [`Node::retire_reader`]); the others wait
+/// for a later evaluation. Called where an evaluation that is not inside another one ends, with nothing recording (`fresh`: the readers
+/// noted since are looked at too), and where one starts (only the readers that waited: they were made by an earlier step, so that no
+/// recording of this one knows them). Those are the same places in every step of a loop, so that what a step leaves pending (the key of
+/// the next step's evaluations, the count a followed tape checks) is the same whatever ran it (a walk, a plan, a tape).
+///
+/// A parameter that a step updates through a reduction (`p - db * lr`, an axis reduction that absorbed its consumer) keeps the value,
+/// which keeps its operand: without this the operand's expression (the gradient's, down to the logits) would stay pending, and the first
+/// step after the one that made the parameters would count other pending nodes than the one before it (its evaluations then miss the
+/// plans that step made). The gradient itself is still alive when the step's evaluation ends (it is released by the next one).
+fn retire_readers(jit: &JitState, fresh: bool) {
+    let mut list = WAITING.with_borrow_mut(std::mem::take);
+    if fresh {
+        let mut recorded = RECORDED.with_borrow_mut(std::mem::take);
+        for (weak, alone) in recorded.drain(..) {
+            match weak.upgrade() {
+                // Its value is the reference besides this one.
+                Some(node) if alone => {
+                    if node.is_pending() && Arc::strong_count(&node) == 2 {
+                        node.retire_reader();
+                    }
+                }
+                Some(_) => list.push(weak),
+                None => {}
+            }
+        }
+        // The list's allocation is kept for the next evaluation.
+        RECORDED.with_borrow_mut(|slot| {
+            if slot.is_empty() {
+                *slot = recorded;
+            }
+        });
+    }
+    if list.is_empty() {
+        return;
+    }
+    // What the registered reductions read: looked up once, and only if a reader is still alive (most die with their value).
+    let mut readers: Option<Option<FxMap<*const Node, (usize, bool)>>> = None;
+    list.retain(|weak| match weak.upgrade() {
+        Some(node) if node.is_pending() => {
+            let Some(readers) = readers.get_or_insert_with(|| jit.registered_readers(MAX_SCAN)) else { return false };
+            let (holders, waiting) = readers.get(&Arc::as_ptr(&node)).copied().unwrap_or((0, false));
+            if waiting {
+                return true;
+            }
+            // Released only if what holds it is those values (the reference here aside): no node reads it, no array holds it.
+            if Arc::strong_count(&node) == holders + 1 {
+                node.retire_reader();
+            }
+            false
+        }
+        _ => false,
+    });
+    list.truncate(MAX_RECORDED);
+    WAITING.with_borrow_mut(|waiting| {
+        if waiting.is_empty() {
+            *waiting = list;
+        } else {
+            waiting.append(&mut list);
+        }
+    });
+}
+
+/// Counts an [`evaluate`] under way; the outermost one releases readers when it ends (see [`retire_readers`]).
+struct Depth<'a>(&'a JitState);
+
+impl<'a> Depth<'a> {
+    fn enter(jit: &'a JitState) -> Self {
+        let outermost = DEPTH.with(|depth| {
+            depth.set(depth.get() + 1);
+            depth.get() == 1
+        });
+        if outermost && !recording_has(WALKING) {
+            retire_readers(jit, false);
+        }
+        Depth(jit)
+    }
+}
+
+impl Drop for Depth<'_> {
+    fn drop(&mut self) {
+        let outermost = DEPTH.with(|depth| {
+            depth.set(depth.get() - 1);
+            depth.get() == 0
+        });
+        if outermost && !recording() && !std::thread::panicking() {
+            retire_readers(self.0, true);
+        }
+    }
 }
 
 /// `RECORDING`: the plan cache is recording an evaluation (see [`Watching`]).
@@ -806,16 +970,43 @@ pub(crate) enum Group {
 /// Called by the strategy of an axis group (`lower_axis_merged`) before it looks for partners. A replayed step runs its group with the
 /// values it was recorded with, after checking each of them directly (no search of the registered values, no walk of operands): a value that
 /// is not one the group can take any more ends the replay.
+///
+/// A group recorded with values outside the graph (see [`Member::Outside`]) has nothing of the graph to check them by: the partners are
+/// searched for as ever (what the run that is not replayed does, without its flattening), and the group runs only if they are, place by
+/// place, the values of the graph it was recorded with and values outside it of the same kind over the same operands. A partner that is gone,
+/// one more, or one of another kind or shape ends the replay.
 #[inline(always)]
-pub(crate) fn replayed_group(seed: &Structured) -> Group {
-    if structured_flags() & REPLAYING == 0 { Group::Search } else { replayed_group_cold(seed) }
+pub(crate) fn replayed_group(seed: &Structured, ctx: &Context) -> Group {
+    if structured_flags() & REPLAYING == 0 { Group::Search } else { replayed_group_cold(seed, ctx) }
 }
 
 #[cold]
 #[inline(never)]
-fn replayed_group_cold(seed: &Structured) -> Group {
+fn replayed_group_cold(seed: &Structured, ctx: &Context) -> Group {
+    let mine = |cmd: &ReplayCmd| cmd.owner == seed as *const Structured as usize && cmd.taken && cmd.nested == 0;
+    // The search below may record values (what the operand waits for): it runs without the replay's state borrowed.
+    let verify = REPLAY.with_borrow_mut(|cmd| cmd.as_mut().filter(|cmd| mine(cmd)).is_some_and(|cmd| cmd.expect.is_some()));
+    if verify {
+        let found = seed.take_partners(ctx);
+        return REPLAY.with_borrow_mut(|cmd| {
+            let Some(cmd) = cmd.as_mut().filter(|cmd| mine(cmd)) else { return Group::Mismatch };
+            let expect = cmd.expect.as_deref().unwrap_or_default();
+            let same = found.len() == expect.len()
+                && found.iter().zip(expect).all(|(value, slot)| match slot {
+                    Expect::Value(known) => Arc::ptr_eq(value, known),
+                    Expect::Outside { operand, sig } => value.is_axis() && Arc::ptr_eq(value.operand(), operand) && !value.has_live_leaf() && outside_sig(value) == *sig,
+                });
+            if same {
+                cmd.members.clone_from(&found);
+                Group::Members(found)
+            } else {
+                cmd.diverged = true;
+                Group::Mismatch
+            }
+        });
+    }
     REPLAY.with_borrow_mut(|cmd| {
-        let Some(cmd) = cmd.as_mut().filter(|cmd| cmd.owner == seed as *const Structured as usize && cmd.taken && cmd.nested == 0 && !cmd.members.is_empty()) else { return Group::Search };
+        let Some(cmd) = cmd.as_mut().filter(|cmd| mine(cmd) && !cmd.members.is_empty()) else { return Group::Search };
         if cmd.members.iter().all(|member| member.partner_of(seed)) {
             Group::Members(cmd.members.clone())
         } else {
@@ -991,6 +1182,17 @@ struct ReplayCmd {
     /// The values an axis group was recorded with: the group is run with these, when each is still one that can be recorded with the value
     /// (see [`replayed_group`]).
     members: Vec<Arc<Structured>>,
+    /// For a group that had values outside the graph: what the group must be, slot by slot (see [`replayed_group`]). `members` is then
+    /// filled with the values the search found.
+    expect: Option<Vec<Expect>>,
+}
+
+/// What a replayed group expects at one place of its members.
+enum Expect {
+    /// This value of the graph.
+    Value(Arc<Structured>),
+    /// A value outside the graph that reduces `operand`, with the ops and epilogue `sig` tells (see [`Member::Outside`]).
+    Outside { operand: Arc<Node>, sig: u64 },
 }
 
 /// Ends a replayed step, whatever happens.
@@ -1072,13 +1274,21 @@ fn group_cold(seed: &Structured, partners: &[Arc<Structured>], buffers: &[Arc<St
         };
         let mut members = Vec::with_capacity(partners.len());
         for partner in partners {
-            match recorder.deferred_at.get(&(Arc::as_ptr(partner) as usize)) {
-                Some(&member) if member != at && !members.contains(&member) => members.push(member),
-                _ => {
-                    recorder.tainted = Some("a member of a group outside the graph");
+            let member = match recorder.deferred_at.get(&(Arc::as_ptr(partner) as usize)) {
+                Some(&member) if member != at && !members.contains(&Member::Node(member)) => Member::Node(member),
+                Some(_) => {
+                    recorder.tainted = Some("a member of a group twice");
                     return;
                 }
-            }
+                None => match outside_member(recorder, at, partner) {
+                    Some(member) => member,
+                    None => {
+                        recorder.tainted = Some("a member of a group outside the graph");
+                        return;
+                    }
+                },
+            };
+            members.push(member);
         }
         let values = partners.iter().map(|partner| Arc::as_ptr(partner) as usize).collect();
         let group = GroupRec { members, values, buffers: buffers.iter().map(|storage| storage.id()).collect(), done: Vec::new() };
@@ -1087,6 +1297,22 @@ fn group_cold(seed: &Structured, partners: &[Arc<Structured>], buffers: &[Arc<St
             _ => recorder.tainted = Some("a group launched outside the frame of its value"),
         }
     });
+}
+
+/// What the value `partner` of a group recorded with the value of node `at` is, if no node of the graph stands for it: one a replay can find
+/// again, a value that no expression reads (it has no leaf: the nodes that would take its buffer would be outside the graph) and that reduces
+/// the operand of a value of the graph (so that what the group's kernel reads for it is read for that value too).
+fn outside_member(recorder: &Recorder, at: u32, partner: &Structured) -> Option<Member> {
+    if partner.has_live_leaf() || !partner.is_axis() {
+        return None;
+    }
+    let operand = partner.operand();
+    let reads = |like: u32| {
+        recorder.nodes.get(like as usize).and_then(Weak::upgrade).and_then(|node| node.deferred_value().map(|value| value.is_axis() && Arc::ptr_eq(value.operand(), operand))).unwrap_or(false)
+    };
+    // The value of the step first, then the others of the graph in the order of the walk.
+    let like = if reads(at) { at } else { (0..recorder.nodes.len() as u32).find(|&like| like != at && reads(like))? };
+    Some(Member::Outside { like, sig: outside_sig(partner) })
 }
 
 /// Called when a launch that is not a `run_store` (the first pass of an axis group) marked `nodes` fused: a recording notes the marks, so that
@@ -1223,8 +1449,9 @@ struct Frame {
 /// An axis group (`Structured::record_axis_merged`) as it is recorded: the values that hold a buffer of the kernel the value of the frame
 /// launched, which they are given before the value is recorded as a step.
 struct GroupRec {
-    /// The node of each other value, in the order of the group (the node of the walk that was found for the value: others may stand for it).
-    members: Vec<u32>,
+    /// The node of each other value, in the order of the group (the node of the walk that was found for the value: others may stand for it),
+    /// or what a value outside the graph is.
+    members: Vec<Member>,
     /// The values themselves (addresses), in the same order.
     values: Vec<usize>,
     /// The buffers of the group, in order: the value's own, then the members'.
@@ -1426,7 +1653,7 @@ impl Recorder {
         }
         if self.steps.iter().enumerate().any(|(s, step)| {
             let outputs = step.outputs();
-            (0..outputs).any(|out| !step.done().iter().any(|&(o, _)| o as usize == out)) || self.produced.values().filter(|&&(from, _)| from as usize == s).count() != outputs
+            (0..outputs).any(|out| !step.outside_output(out) && !step.done().iter().any(|&(o, _)| o as usize == out)) || self.produced.values().filter(|&&(from, _)| from as usize == s).count() != outputs
         }) {
             return Err("an output that no node took");
         }
@@ -1574,6 +1801,7 @@ fn finished_recording(node: &Node, storage: &Storage) {
 /// with `run`, which plans and launches, or from the plan an earlier evaluation of the same
 /// structure left.
 pub(super) fn evaluate(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Vec<Arc<Node>>)) {
+    let _depth = Depth::enter(jit);
     // A step that follows its tape replays without making a plan; one that was recorded is
     // complete when its evaluation is.
     let mut recording = None;
@@ -1813,12 +2041,30 @@ fn replay_structured(ctx: &Context, step: &StructuredStep, walk: &Walk, class_wo
         return Err(());
     }
     let mut members = Vec::with_capacity(step.members.len());
-    let mut member_values = Vec::with_capacity(step.members.len());
-    for &at in &step.members {
-        let member = walk.nodes.get(at as usize).and_then(|node| node.deferred_value()).ok_or(())?;
-        members.push(Arc::clone(member));
-        member_values.push(member);
+    let mut expect = Vec::new();
+    for &member in &step.members {
+        let value_at = |at: u32| walk.nodes.get(at as usize).and_then(|node| node.deferred_value()).ok_or(());
+        match member {
+            Member::Node(at) => members.push(Arc::clone(value_at(at)?)),
+            Member::Outside { like, sig } => {
+                let like = value_at(like)?;
+                if !like.is_axis() {
+                    return Err(());
+                }
+                expect.push((members.len(), Arc::clone(like.operand()), sig));
+            }
+        }
     }
+    // A group with values outside the graph runs with the ones the search finds now, if they are what was recorded (see `replayed_group`).
+    let expect = if expect.is_empty() {
+        None
+    } else {
+        let mut slots: Vec<Expect> = members.drain(..).map(Expect::Value).collect();
+        for (position, operand, sig) in expect.into_iter().rev() {
+            slots.insert(position, Expect::Outside { operand, sig });
+        }
+        Some(slots)
+    };
     let mut prepared = Vec::with_capacity(step.prepared.len());
     for program in &step.prepared {
         let mut inputs = Vec::with_capacity(program.inputs.len());
@@ -1860,7 +2106,7 @@ fn replay_structured(ctx: &Context, step: &StructuredStep, walk: &Walk, class_wo
         }
         None => None,
     };
-    let replaying = Replaying::begin(ReplayCmd { owner: Arc::as_ptr(value) as usize, strategy: step.strategy, params: step.params, prepared, next: 0, taken: false, nested: 0, diverged: false, tail, members });
+    let replaying = Replaying::begin(ReplayCmd { owner: Arc::as_ptr(value) as usize, strategy: step.strategy, params: step.params, prepared, next: 0, taken: false, nested: 0, diverged: false, tail, members, expect });
     let result = {
         let _computing = super::Computing::enter(node.id());
         value.record_once(ctx).clone()
@@ -1870,10 +2116,13 @@ fn replay_structured(ctx: &Context, step: &StructuredStep, walk: &Walk, class_wo
         return Err(());
     }
     let storage = result.map_err(|_| ())?;
-    let mut outputs = Vec::with_capacity(1 + member_values.len());
+    let mut outputs = Vec::with_capacity(1 + cmd.members.len());
     outputs.push(storage);
+    if cmd.members.len() != step.members.len() {
+        return Err(());
+    }
     // The members hold the buffers of the group's kernel by now.
-    for member in &member_values {
+    for member in &cmd.members {
         match member.result_if_recorded() {
             Some(Ok(buffer)) => outputs.push(Arc::clone(buffer)),
             _ => return Err(()),

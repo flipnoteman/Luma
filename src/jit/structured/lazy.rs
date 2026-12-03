@@ -1195,8 +1195,12 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, source: Source, operand: S
     if Arc::ptr_eq(&last, &acc_node) || last.epilogue().is_some() || acc_node.has_other_reader(&last) {
         return Some(out);
     }
-    if let Some((_, array)) = &input {
+    if let Some((_, array)) = &mut input {
         array.record_for_reader();
+        // The chain reads the buffer of a recorded value, and keeps that, not the value (see `Array::recorded_as_buffer`).
+        if let Some(plain) = array.recorded_as_buffer() {
+            *array = plain;
+        }
     }
     let sidecar = Sidecar { product: Arc::downgrade(base), acc: Arc::downgrade(&acc_node), kind, scalar, input, prev: prior.map(Arc::clone), shape, steps, inputs, scalars };
     if !last.set_epilogue(Arc::new(sidecar)) {

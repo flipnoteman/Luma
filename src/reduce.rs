@@ -105,6 +105,20 @@ impl Structured {
         operand
     }
 
+    /// The nodes a reduction reads when it is recorded: its operand and the inputs of its epilogue that are nodes (the readers it was made
+    /// with, see [`Node::retire_reader`]). Nothing for another kind of value.
+    pub(crate) fn for_each_reader(&self, mut f: impl FnMut(&Arc<Node>)) {
+        let RunState::Reduce { operand, epi, .. } = &self.comp().run else { return };
+        f(operand);
+        if let Some(program) = epi {
+            for input in &program.inputs {
+                if let Src::Node(node) = &input.src {
+                    f(node);
+                }
+            }
+        }
+    }
+
     /// The ops of the reduction (a `dot` is a sum).
     pub(crate) fn ops(&self) -> ReduceList {
         match &self.comp().meta.tag {
@@ -556,6 +570,15 @@ impl Structured {
             let storage = self.force(ctx).as_ref().map_err(|error| LumaError::clone(error))?;
             return Ok(T::from_repr(ctx.read_storage::<T::Repr>(storage)?, geom.lines as usize));
         }
+        // A recorded value whose operand was released (see `Node::retire_reader`) is read from its buffer: the routes below read the operand.
+        if let Some(Ok(storage)) = self.result_if_recorded()
+            && self.operand().failure().is_some()
+        {
+            return match self.packed_values::<T>(ctx) {
+                Some(values) => values,
+                None => Ok(T::from_repr(ctx.read_storage::<T::Repr>(storage)?, self.ops().as_slice().len())),
+            };
+        }
         // A value the rewrite engine planned (a sum of a product that is never formed) is forced through its plan, not read by the
         // routes below, which know nothing of it.
         if ctx.jit().rules.plans_now() && self.is_unforced() && rules::plan(ctx, self).is_some() {
@@ -575,6 +598,9 @@ impl Structured {
                 self.forcing.store(true, Ordering::Relaxed);
                 let result = self.record_with(|| self.record_listed(ctx, &partners).map_err(Arc::new));
                 self.forcing.store(false, Ordering::Relaxed);
+                if result.is_ok() {
+                    jit::plancache::note_recorded(self);
+                }
                 let storage = result.as_ref().map_err(|error| LumaError::clone(error))?;
                 let values = match self.packed_values::<T>(ctx) {
                     Some(values) => values?,

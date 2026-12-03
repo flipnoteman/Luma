@@ -130,6 +130,25 @@ impl JitState {
         lock(&self.structured).iter().filter_map(Weak::upgrade).find(|candidate| std::ptr::eq(Arc::as_ptr(candidate), reduced))
     }
 
+    /// The nodes the registered reductions read (see [`Structured::for_each_reader`]), by address: how many of them read each, and whether
+    /// one that is not recorded yet does. `None` if more than `most` values are registered.
+    pub(crate) fn registered_readers(&self, most: usize) -> Option<crate::gpu::hash::FxMap<*const Node, (usize, bool)>> {
+        let list = lock(&self.structured);
+        if list.len() > most {
+            return None;
+        }
+        let mut readers = crate::gpu::hash::FxMap::default();
+        for value in list.iter().filter_map(Weak::upgrade) {
+            let waiting = value.is_unforced();
+            value.for_each_reader(|node| {
+                let entry = readers.entry(Arc::as_ptr(node)).or_insert((0, false));
+                entry.0 += 1;
+                entry.1 |= waiting;
+            });
+        }
+        Some(readers)
+    }
+
     /// Whether the kernel of the merged group of structure `hash` is due (see `Tuning::reduce_multi_after`): it has been recorded
     /// `after` times one by one. With `count`, this recording is counted; without, it is only asked about (the group is
     /// about to be recorded).
