@@ -468,16 +468,29 @@ fn matmul_f16(b: &mut Bench, label: &str, m: usize, k: usize, n: usize) {
     let (aa, ba) = (afx::arr(&to1(&ah), &[k as u64, m as u64]), afx::arr(&to1(&bh), &[n as u64, k as u64]));
     let lout: Vec<f32> = lumax::host(&al.matmul(&bl)).iter().map(|x| x.to_f32()).collect();
     let aout: Vec<f32> = afx::host(&af_matmul_f16(&ba, &aa)).iter().map(|x| x.to_f32()).collect();
-    // The result is rounded to f16 (relative 2^-11) and accumulated over k terms.
+    // luma accumulates in f32 and rounds once to f16 (relative 2^-11): it must be within 4e-3 * rms of
+    // the f64 product of the rounded operands. ArrayFire's f16 gemm accumulates in f16 (measured: it
+    // is not within that bound), so the two agree only within an f16 accumulation bound,
+    // 4 * sqrt(k) * 2^-11 * rms; the note gives ArrayFire's own deviation from f64.
     let r = rms(&aout);
-    let tol = 4e-3 * r + 2e-3 * (k as f64).sqrt() * 2f64.powi(-11);
-    let v = compare(&lout, &aout, 0.0, tol).and(sample_check("luma", &lout, &a, &bm, m, k, n, 1, tol)).and(sample_check("AF", &aout, &a, &bm, m, k, n, 1, tol));
+    let tol = 4e-3 * r;
+    let tol_af = 4.0 * (k as f64).sqrt() * 2f64.powi(-11) * r;
+    let v = sample_check("luma", &lout, &a, &bm, m, k, n, 1, tol).and(compare(&lout, &aout, 0.0, tol_af));
+    let mut rng = Rng::new(98);
+    let af_dev = (0..24)
+        .map(|_| {
+            let (i, j) = ((rng.next_u64() % m as u64) as usize, (rng.next_u64() % n as u64) as usize);
+            (f64::from(aout[i * n + j]) - dot_ref(&a, &bm, k, n, i, j)).abs()
+        })
+        .fold(0.0f64, f64::max);
     let flops = 2.0 * m as f64 * k as f64 * n as f64;
     b.run(
         &format!("4 matmul f16 [{label}]"),
         &format!("{m} x {k} x {n}"),
         v,
-        "both f16 operands and result: luma Array<f16>::matmul (tensor cores when the leading dimensions are multiples of 8, f32 accumulation), AF af_matmul on f16 (cuBLAS GemmEx)",
+        &format!(
+            "DIFFERENT ACCUMULATION: f16 operands and result on both sides; luma Array<f16>::matmul accumulates in f32 (tensor cores when the leading dimensions are multiples of 8), AF af_matmul on f16 accumulates in f16 (max deviation from f64 on 24 samples: AF {af_dev:.1e}, tolerance of luma {tol:.1e})"
+        ),
         &mut || {
             al.matmul(&bl).eval().unwrap();
             ctx.sync().unwrap();
