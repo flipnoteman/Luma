@@ -7,7 +7,6 @@ use super::registry::{RULES, Tier, trace};
 use super::table::{Gate, Rule, rules};
 use super::*;
 use crate::context::{Context, ContextOptions};
-use crate::jit::comprehension::Algebra;
 use crate::numerics::Numerics;
 
 /// The class flags of subset `bits` (exact finite, reassociate, reformulate), on an exact-`f32` context.
@@ -201,19 +200,16 @@ fn every_rule_of_the_registry_passes_the_harness() {
 }
 
 #[test]
-fn the_rules_hash_tells_flags_and_modes_apart() {
-    let modes = [Algebra::Off, Algebra::Api, Algebra::T1, Algebra::On];
+fn the_rules_hash_tells_flags_apart() {
     let mut seen = Vec::new();
     for bits in 0..8u8 {
-        for mode in modes {
-            let hash = rules_hash(&subset(bits), mode);
-            assert!(!seen.contains(&hash), "{bits} {mode:?}");
-            seen.push(hash);
-            assert_eq!(hash, rules_hash(&subset(bits), mode));
-        }
+        let hash = rules_hash(&subset(bits));
+        assert!(!seen.contains(&hash), "{bits}");
+        seen.push(hash);
+        assert_eq!(hash, rules_hash(&subset(bits)));
     }
-    // Only the three flags and the mode: the reduced-precision bits are not rules.
-    assert_eq!(rules_hash(&Numerics::default(), Algebra::On), rules_hash(&Numerics::strict(), Algebra::On));
+    // Only the three flags: the reduced-precision bits are not rules.
+    assert_eq!(rules_hash(&Numerics::default()), rules_hash(&Numerics::strict()));
 }
 
 #[test]
@@ -236,7 +232,7 @@ fn the_production_tables_hold_the_index_rules_and_build_no_scope_for_reductions(
     for numerics in [Numerics::strict(), Numerics::default(), Numerics::algebraic(), Numerics::fast()] {
         let ctx = open(numerics);
         assert!(ctx.jit().rules.t1_active, "{numerics}");
-        assert_eq!(ctx.jit().rules.t2_active, Algebra::current() >= Algebra::On && super::t2::T2_RULES.iter().any(|rule| rule.info.allowed(&numerics)), "{numerics}");
+        assert_eq!(ctx.jit().rules.t2_active, super::t2::T2_RULES.iter().any(|rule| rule.info.allowed(&numerics)), "{numerics}");
         // Forcing structured values builds no scope while no rule of tier 2 is allowed.
         trace::clear();
         let x = crate::array::Array::from_slice_on(&ctx, &(0..2000).map(|i| (i % 5) as f32).collect::<Vec<_>>(), 2000).unwrap();

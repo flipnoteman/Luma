@@ -54,44 +54,6 @@ pub(crate) const MAX_DIMS: usize = 6;
 pub(crate) const MAX_INPUTS: usize = 4;
 pub(crate) const MAX_ROWS: usize = 4;
 
-/// The `LUMA_ALGEBRA` switch (removed before the release): `off` makes the builders skip the form, so the operations run as they
-/// did before the form existed; `api` builds the forms and lets only `Origin::Api` lower; `t1` adds the comprehension rules that
-/// run when a form is built; `on` (the default) adds recognition and the normaliser that runs when a value is forced. Each mode
-/// includes the ones before it.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub(crate) enum Algebra {
-    Off = 0,
-    Api = 1,
-    T1 = 2,
-    On = 3,
-}
-
-impl Algebra {
-    /// What `LUMA_ALGEBRA` says; anything else is the default.
-    pub(crate) fn parse(text: &str) -> Option<Algebra> {
-        match text.trim().to_ascii_lowercase().as_str() {
-            "off" | "0" | "false" => Some(Algebra::Off),
-            "api" => Some(Algebra::Api),
-            "t1" => Some(Algebra::T1),
-            "on" | "1" | "true" => Some(Algebra::On),
-            _ => None,
-        }
-    }
-
-    /// The switch of this process.
-    #[inline(always)]
-    pub(crate) fn current() -> Algebra {
-        static MODE: std::sync::LazyLock<Algebra> = std::sync::LazyLock::new(|| std::env::var("LUMA_ALGEBRA").ok().and_then(|text| Algebra::parse(&text)).unwrap_or(Algebra::On));
-        *MODE
-    }
-
-    /// Whether the operations build their forms.
-    #[inline(always)]
-    pub(crate) fn builds_forms() -> bool {
-        Algebra::current() != Algebra::Off
-    }
-}
-
 /// What a form is a form of; the shape of a form together with its origin says which strategy specialises it.
 #[derive(Clone, Debug)]
 pub(crate) struct Comprehension {

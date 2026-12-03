@@ -15,7 +15,6 @@
 //! which changes the programs of default-numerics contexts, never their bits).
 
 use super::Class;
-use crate::jit::comprehension::Algebra;
 use crate::numerics::Numerics;
 
 /// Which rule: an index in [`RULES`] for the rules of the library. The rules of the engine's own tests use ids from
@@ -275,9 +274,9 @@ impl RuleInfo {
     }
 }
 
-/// What of the numerics and the algebra mode decides which rules run: the three class flags and the mode. A trace or a plan made
+/// What of the numerics decides which rules run: the three class flags. A trace or a plan made
 /// under other rules must not be replayed (see `rerun::stamp`).
 #[inline]
-pub(crate) fn rules_hash(n: &Numerics, mode: Algebra) -> u64 {
-    u64::from(n.exact_finite) | u64::from(n.reassociate) << 1 | u64::from(n.reformulate) << 2 | (mode as u64) << 3
+pub(crate) fn rules_hash(n: &Numerics) -> u64 {
+    u64::from(n.exact_finite) | u64::from(n.reassociate) << 1 | u64::from(n.reformulate) << 2
 }

@@ -17,7 +17,7 @@ use smallvec::SmallVec;
 use crate::jit::structured::select;
 use crate::jit::structured::strategy::{Output, Params, PassMode, StrategyId, Subject};
 use crate::gpu::lock;
-use crate::jit::comprehension::{Algebra, Comprehension, OpTag};
+use crate::jit::comprehension::{Comprehension, OpTag};
 use crate::jit::rules;
 use crate::jit::structured::{Comp, Family, Launch, Meta, RunState, Structured};
 
@@ -128,13 +128,10 @@ impl Structured {
         }
     }
 
-    /// The form of the reduction (`None` under `LUMA_ALGEBRA=off`), built by the builder of its tag from what the value holds the
+    /// The form of the reduction built by the builder of its tag from what the value holds the
     /// first time it is asked for and kept: the registered reader node as the one access, the absorbed program as the epilogue.
     /// A copy: the lock is not held while a rule or the recogniser works on it.
     pub(crate) fn form(&self, ctx: &Context) -> Option<Comprehension> {
-        if !Algebra::builds_forms() {
-            return None;
-        }
         let comp = self.comp();
         let mut slot = lock(&comp.form);
         // The rules of tier 1 for comprehensions run once, where a context first meets the form (the builders are pure and have none).

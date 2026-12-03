@@ -247,16 +247,6 @@ fn props_meet_and_join_are_the_lattice_of_the_facts() {
     assert_eq!(Props::NONE.join(diagonal), diagonal);
 }
 
-#[test]
-fn algebra_switch_parses() {
-    assert_eq!(Algebra::parse("off"), Some(Algebra::Off));
-    assert_eq!(Algebra::parse(" API "), Some(Algebra::Api));
-    assert_eq!(Algebra::parse("t1"), Some(Algebra::T1));
-    assert_eq!(Algebra::parse("on"), Some(Algebra::On));
-    assert!(Algebra::Off < Algebra::Api && Algebra::Api < Algebra::T1 && Algebra::T1 < Algebra::On);
-    assert_eq!(Algebra::parse("maybe"), None);
-}
-
 // -- the form of each operation --
 
 fn is_unary_id(instr: &Instr) -> bool {
@@ -594,10 +584,7 @@ fn a_reduction_holds_its_form() {
     let sum = lazy.sum();
     let value = sum.structured().expect("a reduction of a lazy array is a structured value");
     assert_eq!(value.comp().meta.tag, OpTag::Reduce(ReduceList::new(&[ReduceOp::Sum])));
-    let Some(form) = form_of(&ctx, &sum) else {
-        assert!(!Algebra::builds_forms(), "LUMA_ALGEBRA=off builds no form");
-        return;
-    };
+    let form = form_of(&ctx, &sum).expect("the form is built");
     assert_eq!(extents(&form), [(1000, "R")]);
     assert_eq!(form.origin, Origin::Api(OpTag::Reduce(ReduceList::new(&[ReduceOp::Sum]))));
     // The form reads the registered reader node of the operand, which is the one the value reduces.
@@ -620,10 +607,7 @@ fn a_step_on_a_reduction_extends_its_epilogue() {
     let ctx = cpu();
     let a = array(&ctx, 1000);
     let mean = (&(&a * 2.0f32).sum() / 1000.0f32).sqrt();
-    let Some(form) = form_of(&ctx, &mean) else {
-        assert!(!Algebra::builds_forms());
-        return;
-    };
+    let form = form_of(&ctx, &mean).expect("the form is built");
     let Epilogue::Program(program) = &form.epilogue else { panic!("steps on the result are the epilogue") };
     assert_eq!(program.instrs.len(), 2);
     assert!(Arc::ptr_eq(mean.structured().unwrap().epi().unwrap(), program), "the value and its form say the same steps");
@@ -662,10 +646,7 @@ fn a_deferred_axis_reduction_holds_the_form_of_its_lines() {
     let value = lines.structured().expect("a long axis reduction stays pending");
     assert!(value.is_axis());
     assert_eq!(value.geom(), Some(AxisGeom { n: 400, stride: 300, lines: 600 }));
-    let Some(form) = value.form(&ctx) else {
-        assert!(!Algebra::builds_forms());
-        return;
-    };
+    let form = value.form(&ctx).expect("the form is built");
     assert_eq!(extents(&form), [(300, "P"), (400, "R"), (2, "P")]);
     assert_eq!(form.origin, Origin::Api(OpTag::ReduceAxis(ReduceList::new(&[ReduceOp::Max]))));
     let Src::Node(node) = &form.inputs[0].src else { panic!("the reader node of the operand") };
@@ -709,10 +690,7 @@ fn a_contraction_view_has_the_form_of_the_call() {
     for (request, tf32) in [(Tf32Request::Default, None), (Tf32Request::Exact, Some(false)), (Tf32Request::Tf32, Some(true))] {
         let attrs = ContractionAttrs { tf32: request, half: false };
         let view = ContractionView { lhs: &lhs, rhs: &rhs, attrs, location: std::panic::Location::caller(), epilogue: None, partners: &[] };
-        let Some(form) = view.form() else {
-            assert!(!Algebra::builds_forms(), "LUMA_ALGEBRA=off builds no form");
-            return;
-        };
+        let form = view.form().expect("the form is built");
         // The space: n and m parallel, k reduce, in that order, fastest first.
         assert_eq!(extents(&form), [(4, "P"), (3, "P"), (5, "R")], "n, m, k");
         // The maps: the left operand's rows are k and m, the right one's n and k.
@@ -754,10 +732,7 @@ fn a_lazy_product_holds_no_form_until_it_is_asked_and_then_remembers_it() {
     assert_eq!(value.comp().meta.launch, Launch::AtForce);
     assert_eq!(value.comp().meta.tag, OpTag::Matmul { tf32: None });
     assert!(crate::gpu::lock(&value.comp().form).is_none(), "no form is built per product");
-    let Some(form) = value.form(&ctx) else {
-        assert!(!Algebra::builds_forms());
-        return;
-    };
+    let form = value.form(&ctx).expect("the form is built");
     assert_eq!(extents(&form), [(4, "P"), (3, "P"), (5, "R")]);
     assert_eq!(form.origin, Origin::Api(OpTag::Matmul { tf32: None }));
     form.validate().unwrap();
@@ -784,10 +759,7 @@ fn a_lazy_batched_product_holds_the_batched_form() {
     let c = lhs.matmul_batched(&rhs);
     let value = c.structured().expect("a batch of one launch at a lazy site is a structured value");
     assert_eq!(value.comp().meta.tag, OpTag::MatmulBatched);
-    let Some(form) = value.form(&ctx) else {
-        assert!(!Algebra::builds_forms());
-        return;
-    };
+    let form = value.form(&ctx).expect("the form is built");
     assert_eq!(extents(&form), [(4, "P"), (3, "P"), (2, "P"), (5, "R")], "n, m, b, k");
     assert_eq!(coeff(&form, 0, 2), [0, 0, 1, 0], "the batched lhs follows b");
     assert_eq!(coeff(&form, 1, 2), [0, 0, 0, 0], "the shared rhs has a zero batch row");

@@ -36,7 +36,7 @@ use crate::bmm;
 use crate::context::Context;
 use crate::error::LumaError;
 use crate::gpu::lock;
-use crate::jit::comprehension::{Algebra, Comprehension, OpTag};
+use crate::jit::comprehension::{Comprehension, OpTag};
 use crate::jit::rules;
 use crate::jit::{Computing, ElemTy, Node, Src};
 use crate::shape::Shape;
@@ -561,9 +561,6 @@ impl ContractionRun {
         match &self.kind {
             ContractionKind::Matmul { attrs, .. } => rules::with_operand_props(ContractionView { lhs, rhs, attrs: *attrs, location, epilogue: None, partners: &[] }.form(), lhs, rhs),
             ContractionKind::Batched { geom, .. } => {
-                if !Algebra::builds_forms() {
-                    return None;
-                }
                 let word = |extent: usize| u32::try_from(extent).ok();
                 let dims = [word(geom.k)?, word(geom.m)?, word(geom.n)?, word(geom.batch())?];
                 Some(Comprehension::contract_batched(lhs.src_leaf().ok()?, rhs.src_leaf().ok()?, dims, geom.lhs_batched, geom.rhs_batched))
@@ -594,12 +591,9 @@ impl ContractionRun {
 impl ContractionView<'_> {
     /// The form of the product as the API call meant it (07 §2.1): `n` and `m` parallel, `k` reduce, `x0 * x1` added; the operands are
     /// the arrays as handed over (a transposed operand is a view node, with the same maps). The one function that says what a `matmul`
-    /// is as a form: the lazy product's form is this. `None` under `LUMA_ALGEBRA=off`, or where the operands do not make a product
+    /// is as a form: the lazy product's form is this. `None` where the operands do not make a product
     /// (check [`ContractionView::check`]) or cannot be read as sources.
     pub(crate) fn form(&self) -> Option<Comprehension> {
-        if !Algebra::builds_forms() {
-            return None;
-        }
         let geom = self.check().ok()?;
         Some(Comprehension::contract(self.lhs.src_leaf().ok()?, self.rhs.src_leaf().ok()?, geom, self.attrs))
     }

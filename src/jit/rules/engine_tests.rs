@@ -10,7 +10,7 @@ use proptest::prelude::*;
 use smallvec::{SmallVec, smallvec};
 
 use super::measure::{Measure, measure};
-use super::registry::{RuleId, RuleInfo, Tier, rules_hash};
+use super::registry::{RuleId, RuleInfo, Tier};
 use super::scope::{CompId, MAX_SCOPE_COMPS, MAX_SCOPE_NODES, NoScope, Scope, ScopeRole, Site, SiteKind};
 #[cfg(debug_assertions)]
 use super::t1::check_rewrite;
@@ -20,7 +20,7 @@ use super::*;
 use crate::array::Array;
 use crate::builtin::{ReduceList, ReduceOp};
 use crate::context::{Context, ContextOptions};
-use crate::jit::comprehension::{Algebra, Comprehension, Compensation, Origin};
+use crate::jit::comprehension::{Comprehension, Compensation, Origin};
 use crate::jit::ElemTy;
 use crate::numerics::Numerics;
 use crate::profile::{DecisionSite, Verdict};
@@ -329,16 +329,13 @@ fn generic_cost(scope: &Scope) -> Measure {
 
 #[test]
 fn a_planned_root_gives_the_same_result_and_leaves_the_value_alone() {
-    if !Algebra::builds_forms() {
-        return; // LUMA_ALGEBRA=off: no value has a form to plan
-    }
     let ctx = cpu();
     let x = data(&ctx, 1000);
     let sum = (&x * 2.0f32).sum();
     let value = sum.structured().expect("a reduction of a lazy array is a structured value");
     let before = value.form(&ctx).unwrap();
     let rules = [rule(&GENERIC, generic)];
-    let planned = plan_with(&ctx, value, &rules, &Numerics::default(), Algebra::On, Some(&mut generic_cost)).expect("the generic form is cheaper");
+    let planned = plan_with(&ctx, value, &rules, &Numerics::default(), Some(&mut generic_cost)).expect("the generic form is cheaper");
     assert_eq!(planned.applied.len(), 1);
     let [step] = &planned.steps[..] else { panic!("one step: {planned:?}") };
     assert!(matches!(step.form.as_ref().unwrap().origin, Origin::Rewritten(id) if id == GENERIC.id));
@@ -355,9 +352,6 @@ fn a_planned_root_gives_the_same_result_and_leaves_the_value_alone() {
 
 #[test]
 fn the_second_force_of_a_structure_replays_the_first_and_a_stale_program_runs_again() {
-    if !Algebra::builds_forms() {
-        return; // LUMA_ALGEBRA=off: no value has a form to plan
-    }
     let ctx = cpu();
     ctx.record_decisions(true);
     let rules = [rule(&GENERIC, generic)];
@@ -365,7 +359,7 @@ fn the_second_force_of_a_structure_replays_the_first_and_a_stale_program_runs_ag
         let x = data(&ctx, len);
         (&x * 2.0f32).sum()
     };
-    let plan = |array: &Array<f32>, rules: &[T2Rule]| plan_with(&ctx, array.structured().unwrap(), rules, &Numerics::default(), Algebra::On, Some(&mut generic_cost));
+    let plan = |array: &Array<f32>, rules: &[T2Rule]| plan_with(&ctx, array.structured().unwrap(), rules, &Numerics::default(), Some(&mut generic_cost));
     // One value at a time: the others that are pending would be partners and change the structure of the scope.
     let first = plan(&make(1000), &rules).unwrap();
     let second = plan(&make(1000), &rules).unwrap();
@@ -391,9 +385,6 @@ fn the_second_force_of_a_structure_replays_the_first_and_a_stale_program_runs_ag
 
 #[test]
 fn a_scope_over_the_bound_records_that_it_is_too_large() {
-    if !Algebra::builds_forms() {
-        return; // LUMA_ALGEBRA=off: no value has a form to plan
-    }
     let ctx = deferring();
     ctx.record_decisions(true);
     let x = volume(&ctx);
@@ -406,7 +397,7 @@ fn a_scope_over_the_bound_records_that_it_is_too_large() {
     let value = root.structured().unwrap();
     assert_eq!(Scope::of(&ctx, value).err(), Some(NoScope::TooLarge));
     let rules = toy_rules();
-    assert!(plan_with(&ctx, value, &rules, &Numerics::algebraic(), Algebra::On, Some(&mut toy_cost)).is_none());
+    assert!(plan_with(&ctx, value, &rules, &Numerics::algebraic(), Some(&mut toy_cost)).is_none());
     let log = ctx.take_decisions();
     let log: Vec<_> = log.iter().filter(|d| d.site == DecisionSite::Rewrite).collect();
     assert_eq!(log.len(), 1);
@@ -415,9 +406,6 @@ fn a_scope_over_the_bound_records_that_it_is_too_large() {
 
 #[test]
 fn a_producer_of_the_same_thread_is_in_the_scope_and_one_of_another_thread_or_a_recording_is_not() {
-    if !Algebra::builds_forms() {
-        return; // LUMA_ALGEBRA=off: no value has a form to plan
-    }
     let ctx = deferring();
     let x = volume(&ctx);
     let near = x.max_axis(1);
@@ -609,18 +597,15 @@ fn a_rewrite_that_reads_a_new_source_trips_the_check() {
 fn the_engine_is_active_only_with_a_rule_the_numerics_and_the_mode_allow() {
     let t1: &[T1Rule] = &[T1Rule { info: &HALVE_RA, apply: tag_props }];
     let t2 = [rule(&HALVE_RA, halve)];
-    let state = |n: &Numerics, mode| {
-        let s = RulesState::with(n, mode, t1, &t2);
+    let state = |n: &Numerics| {
+        let s = RulesState::with(n, t1, &t2);
         (s.t1_active, s.t2_active)
     };
-    assert_eq!(state(&Numerics::default(), Algebra::On), (false, false));
-    assert_eq!(state(&Numerics::algebraic(), Algebra::On), (true, true));
-    assert_eq!(state(&Numerics::algebraic(), Algebra::T1), (true, false));
-    assert_eq!(state(&Numerics::algebraic(), Algebra::Api), (false, false));
-    assert_eq!(state(&Numerics { reassociate: true, ..Numerics::strict() }, Algebra::On), (true, true));
-    assert_eq!(state(&Numerics { reformulate: true, ..Numerics::strict() }, Algebra::On), (false, false));
-    assert_ne!(rules_hash(&Numerics::fast(), Algebra::On), rules_hash(&Numerics::fast(), Algebra::T1));
-    let none = RulesState::with(&Numerics::fast(), Algebra::On, &[], &[]);
+    assert_eq!(state(&Numerics::default()), (false, false));
+    assert_eq!(state(&Numerics::algebraic()), (true, true));
+    assert_eq!(state(&Numerics { reassociate: true, ..Numerics::strict() }), (true, true));
+    assert_eq!(state(&Numerics { reformulate: true, ..Numerics::strict() }), (false, false));
+    let none = RulesState::with(&Numerics::fast(), &[], &[]);
     assert!(!none.t1_active && !none.t2_active);
     let _: SmallVec<[u8; 1]> = SmallVec::new();
     let _: Option<Arc<Planned>> = None;

@@ -22,7 +22,7 @@ use crate::array::Storage;
 use crate::context::Context;
 use crate::error::LumaError;
 use crate::gpu::hash::FxMap;
-use crate::jit::comprehension::{Algebra, Comprehension, Origin};
+use crate::jit::comprehension::{Comprehension, Origin};
 use crate::jit::structured::Structured;
 use crate::jit::structured::select;
 use crate::jit::structured::strategy::Subject;
@@ -113,10 +113,10 @@ const MEMO_ENTRIES: usize = 1024;
 /// What a context decides once, when it opens, about the rule engine.
 #[derive(Debug)]
 pub(crate) struct RulesState {
-    /// Whether any rule of tier 1 for comprehensions may run (a rule is allowed by the numerics and the mode reaches `t1`): when
+    /// Whether any rule of tier 1 for comprehensions may run (a rule is allowed by the numerics): when
     /// false, which it always is while the table is empty, building a form costs one load and a branch.
     pub(crate) t1_active: bool,
-    /// The same for tier 2 (mode `on`).
+    /// The same for tier 2.
     pub(crate) t2_active: bool,
     /// Whether the scalar factors of a product's operands may move out of it (rule 12, `Reassociating`): the eager path's pre-filter
     /// reads this one flag, so a context that does not reassociate pays a load and a branch.
@@ -149,17 +149,17 @@ impl RulesState {
     }
 
     pub(crate) fn new(numerics: &Numerics) -> RulesState {
-        RulesState::with(numerics, Algebra::current(), super::T1_RULES, T2_RULES)
+        RulesState::with(numerics, super::T1_RULES, T2_RULES)
     }
 
-    /// The state for these rules and this mode (tests).
-    pub(super) fn with(numerics: &Numerics, mode: Algebra, t1: &[super::t1::T1Rule], t2: &[T2Rule]) -> RulesState {
+    /// The state for these rules (tests).
+    pub(super) fn with(numerics: &Numerics, t1: &[super::t1::T1Rule], t2: &[T2Rule]) -> RulesState {
         RulesState {
-            t1_active: mode >= Algebra::T1 && t1.iter().any(|rule| rule.info.allowed(numerics)),
-            t2_active: mode >= Algebra::On && t2.iter().any(|rule| rule.info.allowed(numerics)),
-            scale_active: mode >= Algebra::T1 && numerics.reassociate,
-            t1_now: std::sync::atomic::AtomicBool::new(mode >= Algebra::T1 && t1.iter().any(|rule| rule.info.allowed(numerics))),
-            t2_now: std::sync::atomic::AtomicBool::new(mode >= Algebra::On && t2.iter().any(|rule| rule.info.allowed(numerics))),
+            t1_active: t1.iter().any(|rule| rule.info.allowed(numerics)),
+            t2_active: t2.iter().any(|rule| rule.info.allowed(numerics)),
+            scale_active: numerics.reassociate,
+            t1_now: std::sync::atomic::AtomicBool::new(t1.iter().any(|rule| rule.info.allowed(numerics))),
+            t2_now: std::sync::atomic::AtomicBool::new(t2.iter().any(|rule| rule.info.allowed(numerics))),
             memo: Mutex::new(FxMap::default()),
         }
     }
@@ -284,12 +284,12 @@ pub(crate) fn plan(ctx: &Context, root: &Structured) -> Option<Arc<Planned>> {
     if let Some(planned) = root.planned.get() {
         return planned.clone();
     }
-    let planned = plan_with(ctx, root, T2_RULES, ctx.numerics_ref(), Algebra::current(), None);
+    let planned = plan_with(ctx, root, T2_RULES, ctx.numerics_ref(), None);
     root.planned.get_or_init(|| planned).clone()
 }
 
 /// [`plan`] with these rules (tests).
-pub(super) fn plan_with(ctx: &Context, root: &Structured, rules: &[T2Rule], numerics: &Numerics, mode: Algebra, cost: Option<&mut dyn FnMut(&Scope) -> Measure>) -> Option<Arc<Planned>> {
+pub(super) fn plan_with(ctx: &Context, root: &Structured, rules: &[T2Rule], numerics: &Numerics, cost: Option<&mut dyn FnMut(&Scope) -> Measure>) -> Option<Arc<Planned>> {
     let scope = match Scope::of(ctx, root) {
         Ok(scope) => scope,
         Err(NoScope::TooLarge) => {
@@ -302,7 +302,7 @@ pub(super) fn plan_with(ctx: &Context, root: &Structured, rules: &[T2Rule], nume
     };
     debug_assert!(scope.comps.len() <= MAX_SCOPE_COMPS && scope.nodes() <= MAX_SCOPE_NODES);
     let models = Models::of(ctx);
-    let key = (scope.structure_hash(), super::rules_hash(numerics, mode), cost_key(&models));
+    let key = (scope.structure_hash(), super::rules_hash(numerics), cost_key(&models));
     let remembered = crate::gpu::lock(&ctx.jit().rules.memo).get(&key).cloned();
     let mut estimated = |scope: &Scope| measure_with(scope, &models);
     let cost: &mut dyn FnMut(&Scope) -> Measure = match cost {
