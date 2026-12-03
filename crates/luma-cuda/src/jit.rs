@@ -6,7 +6,9 @@
 //! is what the disk cache stores (loading one takes tens of microseconds).
 
 use std::ffi::{c_void, CString};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use cudarc::driver::{result, sys, CudaContext, DriverError};
 
@@ -127,26 +129,96 @@ pub(crate) fn upgrade_later(ctx: &Arc<CudaContext>, function: &LoadedFunction, p
     let blocks = function.occupancy(threads, 0).unwrap_or(0);
     let shared = function.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES).ok().and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
     let (ctx, entry, slot) = (Arc::clone(ctx), entry.to_owned(), Arc::clone(&function.upgrade));
+    let Some(running) = Relink::start() else { return };
     // A thread of its own, not the compile pool: the pool's workers build the kernels the next calls wait for, and a queue of relinks ahead
     // of them was most of the cold cost it was meant to take away.
     let spawned = std::thread::Builder::new().name("luma-relink".into()).spawn(move || {
-        match better_build(&ctx, &ptx, &entry, Build { threads, regs, local, blocks, shared }) {
-            Some(Better::Cubin(cubin)) => {
-                if let Ok(better) = load(&ctx, &cubin, &entry)
-                    && slot.set(Box::new(better)).is_ok()
-                {
-                    store(Upgrade::Cubin(&cubin));
-                }
-            }
-            Some(Better::Module(module)) => {
-                if slot.set(Box::new(module)).is_ok() {
-                    store(Upgrade::Module);
-                }
-            }
-            None => {}
-        }
+        // Everything the thread holds (context, modules, driver JIT state) is released before `running` ends, which is what exit waits for.
+        relink(ctx, ptx, entry, slot, Build { threads, regs, local, blocks, shared }, store);
+        drop(running);
     });
+    // The thread never started: nothing runs, so exit has nothing to wait for (the closure and its guard are dropped with the error).
     drop(spawned);
+}
+
+/// The body of a relink thread.
+fn relink(ctx: Arc<CudaContext>, ptx: Vec<u8>, entry: String, slot: Arc<OnceLock<Box<LoadedFunction>>>, build: Build, store: impl FnOnce(Upgrade<'_>)) {
+    match better_build(&ctx, &ptx, &entry, build) {
+        Some(Better::Cubin(cubin)) => {
+            if !Relink::closed()
+                && let Ok(better) = load(&ctx, &cubin, &entry)
+                && slot.set(Box::new(better)).is_ok()
+            {
+                store(Upgrade::Cubin(&cubin));
+            }
+        }
+        Some(Better::Module(module)) => {
+            if !Relink::closed() && slot.set(Box::new(module)).is_ok() {
+                store(Upgrade::Module);
+            }
+        }
+        None => {}
+    }
+}
+
+/// The relink threads in flight. They are detached and call into the driver's JIT (`cuLink`, `cuModuleLoadDataEx`), which keeps its state in
+/// static storage that the driver's own exit handlers free: a thread still inside it when `exit` runs those handlers crashes the process
+/// (a double free or an invalid free in glibc, or a fault inside `libnvidia-ptxjitcompiler`) after the test itself has passed. So the
+/// exit handler closes the gate (no further step starts) and waits for the threads to leave the driver.
+struct Relink;
+
+/// The number of relink threads running, and the signal that it changed.
+static RELINKS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+/// Set by the exit handler: relinks that have not made their first driver call, or their next one, stop.
+static CLOSED: AtomicBool = AtomicBool::new(false);
+/// How long exit waits for the relinks in flight (a compile of one kernel is milliseconds).
+const RELINK_EXIT_WAIT: Duration = Duration::from_secs(20);
+
+unsafe extern "C" {
+    fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
+}
+
+/// Runs first among the exit handlers registered by luma and after the driver's own (see [`Relink::start`]).
+extern "C" fn wait_for_relinks() {
+    CLOSED.store(true, Ordering::Release);
+    let deadline = Instant::now() + RELINK_EXIT_WAIT;
+    let mut running = RELINKS.0.lock().unwrap_or_else(PoisonError::into_inner);
+    while *running > 0 {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else { return };
+        running = RELINKS.1.wait_timeout(running, left).unwrap_or_else(PoisonError::into_inner).0;
+    }
+}
+
+impl Relink {
+    /// Counts a thread about to start; `None` once the process is exiting. The exit handler is registered whenever no relink was in flight:
+    /// the driver registers its own handlers when its JIT is first used (in the compile that made the kernel being relinked, which is before
+    /// this call) and a handler registered before them would run after them.
+    fn start() -> Option<RelinkGuard> {
+        let mut running = RELINKS.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if CLOSED.load(Ordering::Acquire) {
+            return None;
+        }
+        if *running == 0 {
+            // SAFETY: `wait_for_relinks` is a plain `extern "C"` function that does not unwind.
+            unsafe { atexit(wait_for_relinks) };
+        }
+        *running += 1;
+        Some(RelinkGuard)
+    }
+
+    fn closed() -> bool {
+        CLOSED.load(Ordering::Acquire)
+    }
+}
+
+/// A relink thread counted in [`RELINKS`] until dropped.
+struct RelinkGuard;
+
+impl Drop for RelinkGuard {
+    fn drop(&mut self) {
+        *RELINKS.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        RELINKS.1.notify_all();
+    }
 }
 
 /// What [`upgrade_later`] hands to its `store`: the cubin of the better build, or that the module load of the PTX is the better build (the
@@ -197,6 +269,9 @@ fn better_build(ctx: &Arc<CudaContext>, ptx: &[u8], entry: &str, first: Build) -
     if image.last() != Some(&0) {
         image.push(0);
     }
+    if Relink::closed() {
+        return None;
+    }
     let direct = load_ptx(ctx, &image, entry).ok()?;
     let (direct_regs, direct_local) = attributes(&direct)?;
     let direct_blocks = direct.occupancy(threads, 0).unwrap_or(0);
@@ -215,6 +290,9 @@ fn better_build(ctx: &Arc<CudaContext>, ptx: &[u8], entry: &str, first: Build) -
     // The occupancy path asks for the load's own blocks (its registers are already few: no floor).
     let floor = if low_occupancy { 0 } else { RELINK_FLOOR_REGS };
     let blocks = (per_sm / (threads * direct_regs.max(floor).max(1) as u32)).clamp(1, max_blocks.max(1));
+    if Relink::closed() {
+        return None;
+    }
     if let Some(capped) = link_cubin(ctx, &image, Some(blocks)).ok()
         && let Some(loaded) = load(ctx, &capped, entry).ok()
         && let Some((_, capped_local)) = attributes(&loaded)
