@@ -11,7 +11,7 @@ documentation = "https://docs.rs/luma"
 keywords = ["gpu", "cuda", "metal", "array", "compute"]
 categories = ["science", "mathematics", "concurrency"]
 rust-version.workspace = true
-exclude = [".github/", "Temp.md", "guide/", "benchmarks/"]
+exclude = [".github/", "Temp.md", "guide/", "benchmarks/", "tools/"]
 
 [workspace]
 members = [
@@ -25,7 +25,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.2"
+version = "0.6.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/flipnoteman/Luma"
@@ -33,12 +33,12 @@ homepage = "https://flipnoteman.github.io/Luma/"
 rust-version = "1.99"
 
 [workspace.dependencies]
-luma-core = { package = "luma-hal-core", path = "crates/luma-core", version = "0.5.2" }
-luma-wgpu = { package = "luma-hal-wgpu", path = "crates/luma-wgpu", version = "0.5.2" }
-luma-metal = { package = "luma-hal-metal", path = "crates/luma-metal", version = "0.5.2" }
-luma-cuda = { package = "luma-hal-cuda", path = "crates/luma-cuda", version = "0.5.2" }
-luma-cpu = { package = "luma-hal-cpu", path = "crates/luma-cpu", version = "0.5.2" }
-luma-io = { package = "luma-hal-io", path = "crates/luma-io", version = "0.5.2" }
+luma-core = { package = "luma-hal-core", path = "crates/luma-core", version = "0.6.0" }
+luma-wgpu = { package = "luma-hal-wgpu", path = "crates/luma-wgpu", version = "0.6.0" }
+luma-metal = { package = "luma-hal-metal", path = "crates/luma-metal", version = "0.6.0" }
+luma-cuda = { package = "luma-hal-cuda", path = "crates/luma-cuda", version = "0.6.0" }
+luma-cpu = { package = "luma-hal-cpu", path = "crates/luma-cpu", version = "0.6.0" }
+luma-io = { package = "luma-hal-io", path = "crates/luma-io", version = "0.6.0" }
 cranelift-codegen = { version = "0.137.2", default-features = false, features = ["std", "host-arch"] }
 cranelift-frontend = "0.137.2"
 cranelift-native = "0.137.2"

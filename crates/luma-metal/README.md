@@ -9,7 +9,7 @@ Depend on `luma` instead:
 
 ```toml
 [dependencies]
-luma = "0.5"
+luma = "0.6"
 ```
 
 - User guide: <https://flipnoteman.github.io/Luma/>
