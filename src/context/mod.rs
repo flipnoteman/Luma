@@ -5,7 +5,6 @@ use luma_core::{Backend, BackendKind, Buffer, BufferUsage, CostModel, DeviceInfo
 use crate::builtin::{Builtin, BuiltinKernel};
 use crate::caps::Caps;
 use crate::jit::comprehension::units::gemm_unit;
-use crate::numerics::Reduced;
 use crate::numerics::Numerics;
 use crate::error::{LumaError, Result};
 use crate::jit::cost;
@@ -255,7 +254,6 @@ pub fn flush() -> Result<()> {
 
 /// How a [`Context`] is opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(deprecated)]
 #[non_exhaustive]
 pub struct ContextOptions {
     /// The backend to open: CUDA, Metal or wgpu; `Auto` tries them in that order and takes the
@@ -308,16 +306,6 @@ pub struct ContextOptions {
     /// products of the factorisations in TF32 (CUDA, compute capability 8.0 and up).
     /// `LUMA_NUMERICS` sets it from the environment (see [`Numerics::parse`]).
     pub numerics: Numerics,
-    /// Allows the value-changing rewrites of expressions: set, it adds `Reduced::FAST_MATH` to
-    /// [`ContextOptions::numerics`] when the context opens (`LUMA_FAST_MATH` still sets it,
-    /// with a warning).
-    #[deprecated(since = "0.5.2", note = "use `ContextOptions::numerics` with `Numerics::fast()` (`LUMA_NUMERICS=fast`); removed in 0.6")]
-    pub fast_math: bool,
-    /// Runs [`Array::matmul`](crate::Array::matmul) in TF32 on tensor cores where it can
-    /// (default): `false` clears `Reduced::TF32_MATMUL` from [`ContextOptions::numerics`] when the
-    /// context opens (`LUMA_TF32_MATMUL=0` still sets it, with a warning).
-    #[deprecated(since = "0.5.2", note = "use `ContextOptions::numerics` with `Numerics::strict()` (`LUMA_NUMERICS=strict`); removed in 0.6")]
-    pub tf32_matmul: bool,
     /// Whether the device's `fma` is a fused multiply-add, which makes the products of `Df32`
     /// arithmetic several times cheaper (see `Df32` in the crate docs). `None`: found out by a
     /// small test kernel when the device is first opened (`true` on Vulkan GPUs that fuse,
@@ -348,20 +336,6 @@ pub struct ContextOptions {
     pub tune_cache: Option<TuneCache>,
 }
 
-/// The value of the removed environment variable `name`, with a warning (once per variable) that
-/// it is read until 0.6 and `replacement` is the way to say it.
-fn deprecated_env(name: &'static str, replacement: &str) -> Option<String> {
-    static WARNED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-    let value = std::env::var(name).ok()?;
-    let mut warned = lock(&WARNED);
-    if !warned.contains(&name) {
-        warned.push(name);
-        log::warn!("luma: {name} is deprecated and read until luma 0.6; use {replacement}");
-    }
-    Some(value)
-}
-
-#[allow(deprecated)]
 impl Default for ContextOptions {
     fn default() -> Self {
         ContextOptions {
@@ -373,8 +347,6 @@ impl Default for ContextOptions {
             check_finite: false,
             calibrate: true,
             numerics: Numerics::default(),
-            fast_math: false,
-            tf32_matmul: true,
             df_fma: None,
             strategy: None,
             split: SplitMode::default(),
@@ -476,44 +448,6 @@ impl ContextOptions {
         self
     }
 
-    /// Allows the value-changing rewrites of expressions (see [`Numerics::fast`]): the
-    /// `fast_math` field is applied over [`ContextOptions::numerics`] when the context opens.
-    #[deprecated(since = "0.5.2", note = "use `ContextOptions::numerics(Numerics::fast())` (or `.with_reduced(Reduced::FAST_MATH, true)`); removed in 0.6")]
-    #[allow(deprecated)]
-    pub fn fast_math(mut self, on: bool) -> Self {
-        self.fast_math = on;
-        self
-    }
-
-    /// Runs the matrix products on tensor cores in TF32 where the device has them (the default),
-    /// or with `false` always in `f32`: the `tf32_matmul` field is applied over
-    /// [`ContextOptions::numerics`] when the context opens (`false` clears
-    /// `Reduced::TF32_MATMUL`; `true` changes nothing).
-    #[deprecated(since = "0.5.2", note = "use `ContextOptions::numerics(Numerics::strict())` (or `.with_reduced(Reduced::TF32_MATMUL, false)`); removed in 0.6")]
-    #[allow(deprecated)]
-    pub fn tf32_matmul(mut self, on: bool) -> Self {
-        self.tf32_matmul = on;
-        self
-    }
-
-    /// The numerics policy a context opened with these options gets: [`ContextOptions::numerics`]
-    /// with the deprecated `fast_math` and `tf32_matmul` fields applied.
-    #[allow(deprecated)]
-    pub(crate) fn effective_numerics(&self) -> Numerics {
-        let mut numerics = self.numerics;
-        if self.fast_math {
-            // Before the class flags existed `fast_math` was the one switch of the algebraic rewrites too.
-            numerics = numerics.with_reduced(Reduced::FAST_MATH, true).with_reduced(Reduced::HOST_PLACEMENT, true);
-            numerics.exact_finite = true;
-            numerics.reassociate = true;
-            numerics.reformulate = true;
-        }
-        if !self.tf32_matmul {
-            numerics = numerics.with_reduced(Reduced::TF32_MATMUL, false);
-        }
-        numerics
-    }
-
     /// Options from the environment: `LUMA_BACKEND` = `cuda` | `metal` | `wgpu` | `cpu` | `auto`;
     /// `LUMA_DEVICE` = `gpu` | `cpu` (anything else: `Auto`), which also takes a backend name
     /// (`cuda` | `metal` | `wgpu`) when `LUMA_BACKEND` is not set;
@@ -526,7 +460,6 @@ impl ContextOptions {
     /// # Panics
     ///
     /// If `LUMA_NUMERICS` is set to something [`Numerics::parse`] rejects.
-    #[allow(deprecated)]
     pub fn from_env() -> ContextOptions {
         let var = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_ascii_lowercase());
         let backend_named = |name: &str| match name {
@@ -562,22 +495,10 @@ impl ContextOptions {
                 .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true")),
             calibrate: !std::env::var("LUMA_CALIBRATE")
                 .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false")),
-            numerics: {
-                let numerics = match std::env::var("LUMA_NUMERICS") {
-                    Ok(text) => Numerics::parse(&text).unwrap_or_else(|why| panic!("LUMA_NUMERICS={text:?}: {why}")),
-                    Err(_) => Numerics::default(),
-                };
-                // The 0.5 name of `+tf32-linalg`, read until 0.6.
-                if deprecated_env("LUMA_LINALG_TF32", "LUMA_NUMERICS=...+tf32-linalg").is_some_and(|v| v.trim() == "1") {
-                    numerics.with_reduced(Reduced::TF32_LINALG, true)
-                } else {
-                    numerics
-                }
+            numerics: match std::env::var("LUMA_NUMERICS") {
+                Ok(text) => Numerics::parse(&text).unwrap_or_else(|why| panic!("LUMA_NUMERICS={text:?}: {why}")),
+                Err(_) => Numerics::default(),
             },
-            fast_math: deprecated_env("LUMA_FAST_MATH", "LUMA_NUMERICS=fast (or +fast-math)")
-                .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true")),
-            tf32_matmul: !deprecated_env("LUMA_TF32_MATMUL", "LUMA_NUMERICS=strict (or -tf32-matmul)")
-                .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false")),
             df_fma: std::env::var("LUMA_DF_FMA").ok().and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
                 "1" | "on" | "true" => Some(true),
                 "0" | "off" | "false" => Some(false),
@@ -803,12 +724,6 @@ impl Context {
         self.inner.numerics
     }
 
-    /// Whether [`Array::matmul`](crate::Array::matmul) runs on tensor cores in TF32 where it can.
-    #[deprecated(since = "0.5.2", note = "use `Context::numerics().tf32_matmul()`; removed in 0.6")]
-    pub fn tf32_matmul(&self) -> bool {
-        self.inner.numerics.tf32_matmul()
-    }
-
     /// What the device can do.
     pub(crate) fn caps(&self) -> Caps {
         self.inner.caps
@@ -917,7 +832,7 @@ impl Context {
                 None => device_fma(&*backend),
             },
         };
-        tuning.df_sloppy_add = options.effective_numerics().fast_math();
+        tuning.df_sloppy_add = options.numerics.fast_math();
         tuning.native_solve = Tuning::native_solve_for(backend.native_line_solve());
         tuning.native_gemm = Tuning::native_gemm_for(backend.native_matmul());
         tune(&mut tuning);
@@ -948,7 +863,7 @@ impl Context {
                 reduce_counter: OnceLock::new(),
                 builtins: BuildCache::default(),
                 chirps: Mutex::new(std::collections::HashMap::new()),
-                jit: JitState::new(&limits, &options.effective_numerics()),
+                jit: JitState::new(&limits, &options.numerics),
                 hooked_gemms: Mutex::new(Default::default()),
                 unit_verifier: Default::default(),
                 kernels: BuildCache::default(),
@@ -967,7 +882,7 @@ impl Context {
                 schedules_open: std::sync::atomic::AtomicU32::new(0),
                 schedule_lease: Mutex::new(()),
                 streams: StreamCounters::default(),
-                numerics: options.effective_numerics(),
+                numerics: options.numerics,
                 caps,
                 strategy_override,
                 ext: crate::ext::Registry::new(options.strategy),
