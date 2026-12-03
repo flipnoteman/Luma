@@ -1,5 +1,143 @@
 # Migration
 
+## From 0.5 to 0.6
+
+0.6 removes what 0.5.2 deprecated and changes the bits of a few results; most programs written against 0.5.2
+compile unchanged. What stops compiling: the `fast_math` / `tf32_matmul` options and `Context::tf32_matmul()`
+(use `Numerics`), and `Profile::splits` / `FusionSplit` (use `Profile::cuts()`). What changes without a compile
+error: the variables `LUMA_FAST_MATH`, `LUMA_TF32_MATMUL` and `LUMA_LINALG_TF32` are no longer read, `f16` / `bf16`
+products on recent NVIDIA GPUs run on the matrix units, float reductions over arrays split into segments round
+differently, some matrix products are lazy, and products of odd shapes may differ in the last bits. Code that
+implements a backend (the `luma-hal-*` crates) has more to change: see
+[For backend implementers](#for-backend-implementers-06).
+
+The labels in brackets (B1, B2, ...) are the entries of the `### Breaking` list of the 0.6.0 changelog.
+
+### `Numerics` is the only precision switch (B2)
+
+The options and variables deprecated in 0.5.2 are removed. Replace them as follows:
+
+| 0.5 | 0.6 |
+| --- | --- |
+| `ContextOptions::fast_math(true)` / `.fast_math = true` | `ContextOptions::numerics(Numerics::fast())` |
+| `ContextOptions::tf32_matmul(false)` / `.tf32_matmul = false` | `ContextOptions::numerics(Numerics::strict())` |
+| `Context::tf32_matmul()` | `Context::numerics().tf32_matmul()` |
+| `LUMA_FAST_MATH=1` | `LUMA_NUMERICS=fast` |
+| `LUMA_TF32_MATMUL=0` | `LUMA_NUMERICS=strict` (or `default-tf32-matmul`) |
+| `LUMA_LINALG_TF32=1` | `LUMA_NUMERICS=default+tf32-linalg` |
+
+The removed variables are not an error: a process that still sets them gets the `default` policy, as if they were
+unset. Check scripts and CI configurations for them.
+
+```rust
+use luma::*;
+
+// 0.5: ContextOptions::default().tf32_matmul(false)
+let ctx = Context::with_options(ContextOptions::default().numerics(Numerics::strict()))?;
+assert!(!ctx.numerics().tf32_matmul());
+
+// 0.5: ContextOptions::default().fast_math(true)
+let fast = Numerics::fast();
+assert!(fast.fast_math() && fast.reassociate);
+# Ok::<(), luma::LumaError>(())
+```
+
+See [Precision](precision.md) for the presets and modifiers.
+
+### `Profile::cuts()` replaces `Profile::splits` (B1)
+
+`Profile::splits` and `FusionSplit` are removed. `Profile::cuts()` yields the same information, one
+`(operation, location, SplitReason)` per cut, in the order they happened; `Context::take_decisions()` right after
+`profile` or `finish_profiling` gives every planner decision, and [`explain`](explain.md) prints both with the
+kernels.
+
+```rust
+use luma::*;
+
+let ctx = Context::new()?;
+let x = Array::<f32>::full_on(&ctx, 1024, 2.0)?;
+if ctx.profiling_supported() {
+    let (_, profile) = ctx.profile(|| (&x * 3.0 + 1.0).eval())?;
+    // 0.5: for split in &profile.splits { .. split.op, split.location, split.reason .. }
+    for (op, location, reason) in profile.cuts() {
+        println!("{op} at {location}: {reason:?}");
+    }
+}
+# Ok::<(), luma::LumaError>(())
+```
+
+### Changes in results
+
+None of these changes a type; each can change bits a test compares exactly.
+
+- **`f16` / `bf16` products on matrix units (B9).** `Numerics::default()`, `algebraic()` and `fast()` include
+  `Reduced::MATRIX_ACCUMULATE`: `Array<f16>` / `Array<bf16>` products (`matmul`, `matmul_nt`, `matmul_tn`,
+  `matmul_tt`) on a CUDA device of compute capability 8.0 or higher, and `f16` products on NVIDIA GPUs through
+  Vulkan (wgpu cooperative matrices), run on the half-precision matrix units: the operands are multiplied exactly,
+  accumulated in `f32` in the hardware's order, and the result rounded once. In 0.5.2 they were widened and ran the
+  `f32` kernels. `Numerics::strict()` keeps the 0.5.2 definition; `f32` products are unchanged
+  ([Half-precision floats](half.md)).
+- **Reductions over arrays of several segments (B10).** An array larger than the segment the memory budget allows
+  is processed segment by segment. Float reductions over such an array (`sum`, `norm`, `mean`, `var`, `reduce`)
+  now combine fixed-size blocks through a fixed binary tree, so their last bits differ from 0.5.2. The result no
+  longer depends on slab size, slab order or free memory; it still depends on the segment length (set by the memory
+  budget) and on `chunk_bytes` below 256 KiB. Arrays of one segment and integer reductions are unchanged
+  ([Reductions](reductions.md)).
+- **Lazy matrix products (B11).** A `matmul` (or variant, or a one-launch `matmul_batched`) whose call site has
+  fused an elementwise consumer into a product before is recorded and launched when its value is needed, like an
+  elementwise expression, instead of at the call. Shape, type and context errors are still reported at the call;
+  resource and device errors (an allocation, a compile) come out where the value is forced, tagged with the
+  operation and the source location of the call. The operands stay alive until then. Under `Numerics::algebraic()`
+  and `fast()` every product is launched when its value is used, so that the rewrites can see it.
+- **Products of odd shapes (B13).** On CUDA, products whose sizes are not multiples of the kernel's tile run on
+  the native kernels with masked tails or a padded copy, which slice `K` differently from the 0.5.2 shader kernels:
+  the last bits may differ. The default TF32 policy is unchanged, and `matmul_f32` is still the exact `f32` product.
+
+### New crate: `luma-io` (B14)
+
+The file I/O engine of [file-backed arrays](files.md) is a crate of its own, `luma-io`, which `luma` depends on.
+Nothing changes for a program that depends on `luma` only; a lockfile gains the crate.
+
+### For backend implementers {#for-backend-implementers-06}
+
+These matter only to code that implements or drives the HAL crates (`luma-hal-core` and the backend crates).
+
+- `Backend::finish_profiling` takes no `splits` argument (B1): a backend returns its kernel timings, and
+  `Context::finish_profiling` attaches the cuts to the `Profile` itself.
+- `luma_core::GemmSpec` (B7): `exact: bool` is `unit: GemmUnit` (`Fma` for `exact`, `Tf32` for `!exact`; also
+  `F16`, `Bf16`, `CoopF16`; non-exhaustive); new fields `lanes` (`GemmLanes`), `hook: Option<HookId>` and
+  `out: GemmOut`. Build it with `GemmSpec::new(.., unit)` and `with_lanes` / `with_hook` / `with_out`, never
+  with a literal. `Backend::gemm_tiles(exact: bool)` is `gemm_tiles(unit: GemmUnit)`.
+- `Backend::compile_gemm` takes the epilogue hook's `KernelModule` as a second argument (`None` for a plain
+  product). A backend without epilogue hooks returns `None` for a hooked spec and `false` from
+  `Backend::gemm_hooks`. The GEMM kernels read an eight-word uniform `{m, n, k, kc, lda, ldb, a_off, b_off}`, and
+  the shader kernels of a product with a triangular operand a fifth word `tri` after `kc`.
+- `MatmulSpec` has a new field `half`, and `kir::KernelModule` a new field `relaxed_atomic_loads`: struct
+  literals need them.
+- New `Backend` methods with defaults (B8): `kernel_revision`, `gemm_hooks`, `gemm_ragged`, `import_host`,
+  the launch-timing methods and the transfer lane. Existing backends compile without implementing them.
+- `luma_hal_cuda::codegen::CudaTranslated` has a new field `counted`, and `luma_hal_cpu`'s `AlignedBuf` is no
+  longer `UnwindSafe` / `RefUnwindSafe`.
+
+### New in 0.6
+
+- [`explain`](explain.md): `Context::explain(|| ..)` and `Array::explain()` show the kernels a computation
+  launched, why fusion was cut, the strategy chosen at each operation and what it cost, with suggestions.
+- [File-backed arrays](files.md) (`Array::open`, `Array::create`, `store`, `write_to`, `flush`, `FileOptions`,
+  `.npy`), including arrays of more than 2^32 elements, and arrays larger than device memory processed
+  segment by segment ([Memory](memory.md)).
+- [`einsum`](algebra.md), `Array::trace`, `Array::from_diagonals` and `Array::solve_banded`.
+- Refined solves: `solve_refined` / `solve_spd_refined` return `Refined { x, achieved_rel_err, converged }`
+  ([Dense linear algebra](linear-algebra.md)).
+- Custom operations with strategies (`Context::custom_op`, `luma::ext`), elementwise functions in WGSL
+  (`Context::elementwise_fn`) and kernel reach (`KernelBuilder::elementwise`, `halo`)
+  ([Custom kernels](custom-kernels.md)).
+- Matrix units for `f16` / `bf16` on CUDA and `f16` cooperative matrices on wgpu; native CUDA kernels for every
+  product shape; elementwise consumers fused into products.
+- Measured selection (`Explore`, `TuneCache`, `Context::tune`), off by default
+  ([Performance guide](performance.md#measured-selection)).
+- Loops that rebuild the same step are recorded once and replayed ([Performance guide](performance.md#the-host-cost-of-an-eager-step)).
+
 ## From 0.5.1 to 0.5.2
 
 0.5.2 is a patch release that adds a great deal (complex arrays and FFTs, sparse matrices, dense linear

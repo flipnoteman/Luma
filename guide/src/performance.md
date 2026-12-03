@@ -278,6 +278,26 @@ of about 10 000 operations (24 Keccak rounds written out) takes 3.4 ms of host t
 messages on an RTX 3090. A step of thousands of operations still pays for each of them every step, so the
 loop primitives, which trace the step once, are the cheaper form where they fit.
 
+A loop that builds the same graph step after step is also *followed*: luma records the first step (its
+calls, the cuts inside it and the launches of its evaluation) and later steps replay that record. The calls of
+a matching step make their nodes without the bookkeeping of a fresh one, and its evaluation replays the
+recorded launches over the step's new buffers and scalars without walking the graph. Anything that does not
+match (another operation or operand pattern, a write, a read of an intermediate, another thread) falls back
+to the ordinary path for that step, with the same results. There is nothing to call and nothing to turn on.
+On the CPU backend this takes 1.4 to 2.4 times fewer host instructions per step on the benchmark loops
+(`hoststep/chain*`, `cfd/euler`, `cfd/muscl`; `tools/hosttime`). A step that cannot be followed (a `cache`
+or a read in the middle of it, a reduction, a matrix product) is tried again only now and then, so it costs
+about nothing extra.
+
+### Wide loads
+
+On NVIDIA GPUs (cuda and wgpu) a plain elementwise kernel over `f32`, `u32` or `i32` arrays (each read at the
+element it computes: no view, shift or gather; a length that is a multiple of 4) of mid size (8 to 64 waves of
+invocations, about 1 to 8 million elements on an RTX 3090) and of 2 to 48 instructions loads and stores 16
+bytes per access, four adjacent elements per invocation. Results are bit-identical; the gain is a few percent on
+those sizes and nothing on large arrays, which already run at the memory's pace. `LUMA_VECTOR=off` turns it
+off, `LUMA_VECTOR=4` forces it on every eligible kernel ([Environment variables](environment.md)).
+
 ### Matrix products
 
 On a CUDA device with tensor cores (compute capability 8.0 and up) `matmul` runs in TF32 by default: the
@@ -286,7 +306,12 @@ the exact `f32` product (each entry within 1.5e-3 of the sum of the absolute val
 RTX 3090 a 4096 x 4096 x 4096 product runs at 34 TFLOP/s instead of 20. `ContextOptions::numerics(Numerics::strict())`
 or `LUMA_NUMERICS=strict` turns it off for a context, `matmul_f32` is the exact product of one call, and
 `matmul_tf32` forces TF32 ([Tensor cores](data.md#tensor-cores-tf32)). `matmul_batched` is always `f32`.
-Other backends compute `f32` products as before. A product whose output is small and whose `K` is long (a
+Other backends compute `f32` products as before. On CUDA every shape runs on the native kernels (exact and
+TF32): sizes that are not multiples of the tile run with masked tails or a padded copy instead of falling
+back to the slower shader kernels. An elementwise consumer of a product (a bias, an activation, a scale)
+can be applied by the product's kernel as it stores its output (the shader kernels and the CUDA TF32
+kernels), which saves a pass over the result. `f16` / `bf16`
+products run on the half-precision matrix units where the device has them ([Half-precision floats](half.md)). A product whose output is small and whose `K` is long (a
 Gram matrix, a gradient `Xᵀr`) runs as a kernel family with no workgroup staging, and `matmul_nt`,
 `matmul_tn` and `matmul_tt` read a transposed operand in place instead of copying it.
 
@@ -339,7 +364,8 @@ The GPU is fast, the way to it is not. Data crosses it at `Array::from_slice` (u
 `to_vec` / `read_into` / `item` (readback, which also waits), and `write`.
 
 - Keep data on the device: chain operations, and read back the final result and small scalars.
-  `item()` of a reduction moves 4 bytes; `to_vec()` of the field moves all of it.
+  `item()` of a reduction moves 4 bytes; `to_vec()` of the field moves all of it. The tiers, budgets and eviction are in
+  [Memory: device, host and file tiers](memory.md).
 - Use `read_into(&mut buf)` for repeated readbacks into a buffer you own.
 - Upload once. A uniform scalar changes without recompiling anything, a new array costs an upload.
 - On unified memory, `from_slice` uploads into mappable buffers that are reused (zero-copy).
@@ -366,9 +392,10 @@ The GPU is fast, the way to it is not. Data crosses it at `Array::from_slice` (u
 
 ## A checklist for a slow program
 
-1. **Profile it.** `ctx.profile(|| ..)` with the slow section: how many launches? Which kernel
-   dominates? Is the time in kernels at all, or in the host (then it is `eval`, readbacks, or
-   array construction)?
+1. **Explain it.** `ctx.explain(|| ..)` with the slow section ([Explaining a computation](explain.md)):
+   how many launches? Which kernel dominates, and what bounds it? Is the time in kernels at all, or in
+   the host (then it is `eval`, readbacks, or array construction)? Read its suggestions.
+   `ctx.profile(|| ..)` gives the bare kernel times.
 2. **Count launches** per step. A step that should be one fused kernel and is ten means a cut:
    print `profile.cuts()` and read the reason.
 3. **Look for readbacks** inside loops: `item()`, `to_vec()`, `max().item()?` per iteration. Move

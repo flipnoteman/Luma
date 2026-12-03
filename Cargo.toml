@@ -2,7 +2,7 @@
 name = "luma"
 version.workspace = true
 edition.workspace = true
-description = "Backend-agnostic lazy GPU arrays for Rust (CUDA, Metal, wgpu): fused elementwise kernels, reductions, FFT convolution, custom WGSL kernels"
+description = "Lazy GPU arrays for Rust (CUDA, Metal, wgpu, SIMD CPU): fused kernels, tensor-core matrix products, einsum, FFTs, linear algebra, out-of-core and file-backed arrays"
 license.workspace = true
 readme = "README.md"
 repository.workspace = true

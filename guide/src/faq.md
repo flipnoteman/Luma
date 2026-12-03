@@ -172,4 +172,10 @@ result is cached). `LUMA_CALIBRATE=0` skips it and uses fixed numbers for the GP
 
 **My loop is slow.** See the [Performance guide](performance.md) and [Loops](loops.md): use
 `iterate`/`iterate_all` where they apply, `eval` each step instead of reading, and look at
-`ctx.profile(..)` for kernel counts and split reasons.
+`ctx.profile(..)` for kernel counts and the cuts (`Profile::cuts()`).
+
+**Why is this step slow?** Run it once under [`Context::explain`](explain.md) (or call `Array::explain`
+on its result): the report lists the kernels in launch order with their estimated and measured times,
+what bounds each one, why expressions were cut, which strategy each operation chose and what it rejected,
+and where arrays lived, with suggestions. Attach its output (and the `LUMA_STRATEGY` ids it names) to a
+performance bug report.

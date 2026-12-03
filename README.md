@@ -1,6 +1,6 @@
 # Luma
 
-[**User Guide**](https://flipnoteman.github.io/Luma/) · [**API Reference (docs.rs)**](https://docs.rs/luma) · [**Environment Variables**](https://flipnoteman.github.io/Luma/v0.5.2/environment.html)
+[**User Guide**](https://flipnoteman.github.io/Luma/) · [**API Reference (docs.rs)**](https://docs.rs/luma) · [**Environment Variables**](https://flipnoteman.github.io/Luma/v0.6.0/environment.html)
 
 Async GPU compute library for Rust. Write code with ordinary arithmetic operations and methods, and Luma handles execution
 with whatever hardware you have, through a native CUDA backend, a native Metal backend, [wgpu](https://wgpu.rs) (Vulkan, Metal, DX12), or the native SIMD CPU backend.
@@ -53,15 +53,15 @@ The **[user guide](https://flipnoteman.github.io/Luma/)** explains the model (la
 
 ## Features
 
-- Arrays of `f32`, `u32`, `i32`, `u8`, `i8`, `u16`, `i16` (compact integers: 1 or 2 bytes per element, wrapping arithmetic, widening reductions), `f16` and `bf16` (two-byte floats: storage plus `f32` compute, each result rounded to the type), `bool` (the result of comparisons, stored as one bit per element), `Df32` (double-float, about 48-bit) and `f64` (where supported) with up to 4 dimensions; casts between `f32`, `u32` and `i32`; bitwise operations and shifts on `u32` (see `examples/keccak.rs`)
+- Arrays of `f32`, `u32`, `i32`, `u8`, `i8`, `u16`, `i16` (compact integers: 1 or 2 bytes per element, wrapping arithmetic, widening reductions), `f16` and `bf16` (two-byte floats: storage plus `f32` compute, each result rounded to the type; products on the half-precision matrix units), `bool` (the result of comparisons, stored as one bit per element), `Df32` (double-float, about 48-bit) and `f64` (where supported) with up to 4 dimensions; casts between `f32`, `u32` and `i32`; bitwise operations and shifts on `u32` (see `examples/keccak.rs`)
 - `vec2`/`vec4` element types and `luma::fields!` records of arrays
 - Built-in arithmetic operators, math functions, comparisons, `select` (branches can be arrays or scalars), `clamp`, circular `shift`
 - Views: `slice`, `pad`, `flip`, `transpose`, `swap_axes`, `permute_axes` (`ViewMut` `_mut` forms for writes), `take`, `put`, `concat`, `stack`, `broadcast_to`
 - Reductions: sum, min, max, product, mean, norm, along axes (`reduce_axis` computes several in one pass, with `mean_axis`, `var_axis`, `std_axis`; pending reductions that are forced together run in one kernel); `scan` / `cumsum`, `scan_by_key` and the `*_by_key` reductions; `solve_tridiagonal`
-- Data-science primitives: `matmul` (TF32 tensor cores on CUDA by default, `matmul_f32` for full precision), `matmul_batched`; atomic scatters `put_add` / `put_min` / `put_max`, `bincount` and `histogram`; radix `sort`, `argsort`, `sort_axis`; `group_sum` / `group_mean` / `group_min` / `group_max` / `group_count`, `factorize` / `unique`; `quantile`, `quantiles` and `median`; `searchsorted` / `digitize` / `isin`; NaN-aware reductions (`nansum`, `nanmean`, `nanmin`, `nanmax`); `round`, `trunc`, `log1p`, `expm1`. Pending operands are computed inside their kernels instead of being stored first
+- Data-science primitives: `matmul` (TF32 tensor cores on CUDA by default, `matmul_f32` for full precision; native CUDA kernels for every shape; elementwise consumers fused into the product), `matmul_batched`, `einsum`, `trace`; atomic scatters `put_add` / `put_min` / `put_max`, `bincount` and `histogram`; radix `sort`, `argsort`, `sort_axis`; `group_sum` / `group_mean` / `group_min` / `group_max` / `group_count`, `factorize` / `unique`; `quantile`, `quantiles` and `median`; `searchsorted` / `digitize` / `isin`; NaN-aware reductions (`nansum`, `nanmean`, `nanmin`, `nanmax`); `round`, `trunc`, `log1p`, `expm1`. Pending operands are computed inside their kernels instead of being stored first
 - Counter-based random numbers (`uniform`, `normal`, `random_bits`), `range` and `linspace`, computed inside the kernels that read them instead of stored
 - Complex arrays (`C32`) and FFTs on every backend: `fft` / `ifft`, 2-D and 3-D, over any axes, real-input `rfft` / `irfft`, any length, `fft_convolve1` / `2` / `3`
-- Sparse matrices (`Sparse<f32>` in CSR, CSC and COO, conversions, sparse-dense `matmul`) and dense linear algebra for `f32` matrices and batches: `cholesky`, `lu`, `qr`, `solve`, `lstsq`, `inverse`, `det`, `svd`, `pinv`, `rank`, `eigh`
+- Sparse matrices (`Sparse<f32>` in CSR, CSC and COO, conversions, sparse-dense `matmul`) and dense linear algebra for `f32` matrices and batches: `cholesky`, `lu`, `qr`, `solve`, `lstsq`, `inverse`, `det`, `svd`, `pinv`, `rank`, `eigh`; refined solves that report the error they reached (`solve_refined`); banded matrices (`from_diagonals`, `solve_banded`)
 - Images and filters: `conv2` / `conv3`, separable, median, rank and morphological filters, `sobel`, `bilateral`, `sat`, colour-space conversions, `unwrap` / `wrap` (im2col / col2im), `fir` / `iir`; interpolation and warps (`approx1`, `approx2`, `resize`, `rotate`, `transform`; the sampling kernels read through the texture units of NVIDIA GPUs where the cost model says it pays, and `Interp::LinearHardware` is the opt-in for the texture filter)
 - Vision: `fast`, `harris`, `susan`, `dog`, `orb`, `sift`, `gloh`, `canny`, `anisotropic_diffusion`, `mean_shift`, `match_template`, nearest-neighbour and Hamming matchers, connected components, `homography`
 - Incremental accumulation (`Accumulator`, `CoMoments`, `Covariance`, `Histogram`, `TopK`): statistics of data that arrives in batches, folded on the device into mergeable, serializable states
@@ -70,13 +70,14 @@ The **[user guide](https://flipnoteman.github.io/Luma/)** explains the model (la
 - Non-blocking `eval` / `eval_all`: the GPU runs while the host records the next steps; reads and `sync` wait
 - Readback into a new `Vec` (`to_vec`) or into host memory you already own (`read_into`)
 - Multi-step stencils with `iterate`; elementwise loops over several arrays with `iterate_all`, compiled into one kernel that keeps the state in registers; `iterate_until` / `iterate_until_all` stop on a device-side condition (`compile_until_all` traces that loop once for solvers that run it in chunks)
-- Ability to use custom WGSL kernels (`Context::kernel`; bounds-checked unless built with the `unsafe` `unchecked_bounds`)
-- Subgroups and `f16` on GPUs that support them; cooperative matrices (tensor cores) on the wgpu backend
+- Ability to use custom WGSL kernels (`Context::kernel`; bounds-checked unless built with the `unsafe` `unchecked_bounds`), WGSL elementwise functions that fuse with the built-in operations (`Context::elementwise_fn`), and custom operations with several strategies that luma selects between (`Context::custom_op`, `luma::ext`)
+- Matrix units: TF32 and `f16` / `bf16` tensor cores on CUDA, `f16` cooperative matrices on the wgpu backend (NVIDIA through Vulkan); subgroup operations on GPUs that support them
+- One numerics policy per context (`Numerics`: `strict`, `default`, `algebraic`, `fast`, or `LUMA_NUMERICS`) that decides TF32, matrix units and which algebraic rewrites may change bits
 - Kernel tuning per GPU vendor (Apple and NVIDIA measured, generic defaults elsewhere)
 - Useful error handling
-- Per-kernel GPU timing with `ctx.profile(..)`
+- `explain()`: the kernels a computation launched, why fusion was cut, the strategy chosen at each operation and what it cost, with suggestions (`ctx.explain(..)`, `array.explain()`); the planner's decision log (`Context::record_decisions`); per-kernel GPU timing with `ctx.profile(..)`
 - Native SIMD CPU backend (Cranelift; `LUMA_CPU_THREADS` sets its thread count), used when no GPU is present
-- Arrays larger than one device buffer or than device memory
+- Arrays larger than one device buffer or than device memory, processed segment by segment with uploads overlapped; file-backed arrays (`Array::open`, `Array::create`, raw files with a sidecar or `.npy`), up to 2^48 elements
 
 ## Getting started
 
@@ -86,7 +87,7 @@ Add Luma to a project:
 
 ```toml
 [dependencies]
-luma = "0.5"
+luma = "0.6"
 ```
 
 The native CPU backend is always built, so Luma runs on any machine. The three GPU backends are enabled by default; to build with one GPU backend only:
@@ -124,7 +125,7 @@ On a job queue, one line per backend: `gpuq submit --host any -- bash -c 'LUMA_B
 
 ### Backends
 
-Luma is a Cargo workspace of six crates: `luma-hal-core` (library `luma_core`: the kernel IR, `luma_core::kir`, and the backend interface, `luma_core::hal`), `luma-hal-wgpu`, `luma-hal-metal` and `luma-hal-cuda` (each holds one backend and its own code generator for WGSL, MSL or NVVM IR), `luma-hal-cpu` (the native SIMD backend, compiling the kernel IR with Cranelift), and the root `luma` crate with the arrays and the JIT. The root crate's features `wgpu`, `metal` and `cuda` each enable one GPU backend crate; the CPU backend is always included.
+Luma is a Cargo workspace of seven published crates: `luma-hal-core` (library `luma_core`: the kernel IR, `luma_core::kir`, and the backend interface, `luma_core::hal`), `luma-hal-wgpu`, `luma-hal-metal` and `luma-hal-cuda` (each holds one backend and its own code generator for WGSL, MSL or NVVM IR), `luma-hal-cpu` (the native SIMD backend, compiling the kernel IR with Cranelift), `luma-io` (the file I/O engine of file-backed arrays: a thread pool of positional reads and writes, `.npy` and sidecar formats; no GPU code), and the root `luma` crate with the arrays and the JIT. The root crate's features `wgpu`, `metal` and `cuda` each enable one GPU backend crate; the CPU backend is always included.
 
 With `BackendKind::Auto` (the default) a context opens the first backend that works, in the order CUDA, Metal, wgpu, and the native CPU backend when no GPU opens. Choose one with `ContextOptions::backend(BackendKind::..)`, with `Context::cuda()`, `Context::metal()`, `Context::wgpu()` or `Context::cpu()`, or with `LUMA_BACKEND`; `Context::backend()` tells which one a context uses, and `Context::device()` (a `DeviceSummary`) or `Context::device_name()` the device: its backend, name and whether it is the host CPU. The CUDA backend needs only the NVIDIA driver, loaded at run time (kernels are compiled to PTX by the driver's own NVVM library; no CUDA toolkit or NVRTC): without an NVIDIA driver the CUDA backend reports an error (and `Auto` moves on) instead of failing to start the program.
 
@@ -138,11 +139,16 @@ Without a GPU, Luma runs on the native `cpu` backend (SIMD code on the host's th
 
 An array bigger than one device buffer is split over several buffers automatically, and the built-in operations run over them
 in pieces. Array data beyond the device memory budget (80% of the device's memory where the backend reports it; none on the CPU backend) moves to host memory and back
-on demand, with a one-time warning. Custom kernels need arrays that fit one buffer.
+on demand, with a one-time warning; host memory for it is bounded by a host budget (`LUMA_HOST_BUDGET`, half of the available memory by default).
+Data that can be computed again cheaply is dropped and recomputed instead of moved, and chains over arrays larger than the budget run
+segment by segment, each segment uploaded once while the previous one computes. An array can also live in a file (`Array::open`,
+`Array::create`): its parts are read when a kernel needs them and written back when the device needs the room. Custom kernels need
+arrays that fit one buffer. See the guide chapters [Memory](https://flipnoteman.github.io/Luma/v0.6.0/memory.html) and
+[File-backed arrays](https://flipnoteman.github.io/Luma/v0.6.0/files.html).
 
 ### Environment variables
 
-Common overrides: `LUMA_BACKEND` (`cuda`, `metal`, `wgpu`, `auto`), `LUMA_DEVICE` (`gpu`, `cpu`), `LUMA_MEMORY_BUDGET`, `LUMA_NUMERICS` (`strict`, `default`, `algebraic`, `fast`, with `+tf32-linalg` / `-tf32-matmul` style modifiers), `LUMA_CHECK_FINITE=1`, and `LUMA_CACHE=0`. See the [Environment variables reference](https://flipnoteman.github.io/Luma/v0.5.2/environment.html) in the user guide for the full list of tuning, fusion, solver, and cache variables.
+Common overrides: `LUMA_BACKEND` (`cuda`, `metal`, `wgpu`, `auto`), `LUMA_DEVICE` (`gpu`, `cpu`), `LUMA_MEMORY_BUDGET`, `LUMA_NUMERICS` (`strict`, `default`, `algebraic`, `fast`, with `+tf32-linalg` / `-tf32-matmul` style modifiers), `LUMA_CHECK_FINITE=1`, and `LUMA_CACHE=0`. See the [Environment variables reference](https://flipnoteman.github.io/Luma/v0.6.0/environment.html) in the user guide for the full list of tuning, fusion, solver, and cache variables.
 
 ### Examples
 
@@ -150,6 +156,9 @@ Common overrides: `LUMA_BACKEND` (`cuda`, `metal`, `wgpu`, `auto`), `LUMA_DEVICE
 cargo run --example basics                             # expressions, select, reductions
 cargo run --example conv1d                             # 1D convolution
 cargo run --example custom_kernel                      # custom WGSL kernel
+cargo run --release --example explain                  # explain(): kernels, strategies, costs and suggestions of an MLP step
+cargo run --release --example file_stats               # mean and standard deviation of a file larger than the device's memory budget
+cargo run --release --example device_info              # the device luma opened and its measured cost model
 cargo run --release --example bench_conv1d             # direct vs FFT convolution
 cargo run --release --example bench_perf -- 67108864   # throughput on large arrays
 cargo run --release --example bench_vs_cpu             # the same workloads on every CPU core
@@ -166,6 +175,11 @@ cargo run --release --example mlkem                    # ML-KEM (FIPS 203) KeyGe
 ```
 
 ### Benchmarks
+
+Measured comparisons with ArrayFire, CuPy, JAX and Burn, and with luma 0.5.2, are in the guide chapter
+[Benchmarks](https://flipnoteman.github.io/Luma/v0.6.0/benchmarks.html), with the device, versions and commit of every number.
+
+<!-- RELEASE: the summary table generated by tools/afcompare/summary.py from the v0.6.0 results goes here (no hand-typed numbers). -->
 
 Criterion benchmarks of real workloads. Each compares CPU and GPU execution (with Luma), and ensures that the results 
 match before timing comparison takes place.

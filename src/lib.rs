@@ -26,9 +26,10 @@
 //!   adapters such as llvmpipe are never used. [`Context::device`] says which device runs. See [`DeviceKind`].
 //! * **Arrays larger than a buffer**: an array that exceeds the device's buffer limit is split
 //!   over several buffers and the built-in operations run over them in pieces. Array data
-//!   beyond the device's memory budget moves to host memory and back on demand
-//!   ([`ContextOptions`], [`Context::spilled_bytes`]). Custom kernels need arrays that fit one
-//!   buffer ([`LumaError::Chunked`]).
+//!   beyond the device's memory budget moves to host memory (within [`ContextOptions::host_budget`])
+//!   and back on demand, or is dropped and recomputed where that is cheaper; chains over arrays larger
+//!   than the budget run segment by segment ([`Context::memory_stats`], [`Context::paging_stats`]).
+//!   Custom kernels need arrays that fit one buffer ([`LumaError::Chunked`]).
 //! * **Arrays larger than a buffer, or than memory**: [`Array::open`] and [`Array::create`] make an
 //!   array whose data is a file (raw, with a sidecar, or `.npy`): parts are read when a kernel
 //!   needs them and dropped or written back when the device needs the room ([`FileOptions`],
@@ -38,9 +39,13 @@
 //!   [`Array::to_vec`], [`Array::item`], [`Array::eval`], ... See [`Array`].
 //! * **Batching**: operations are recorded and submitted together, see [`Context`];
 //!   [`Context::flush`] hands the batch to the GPU without waiting for it.
-//! * **Custom kernels**: [`Kernel`] runs your own WGSL on arrays, in the same batch.
-//! * **GPU timing**: [`Context::profile`] measures the GPU time per kernel where the adapter
-//!   supports timestamp queries.
+//! * **Custom kernels**: [`Kernel`] runs your own WGSL on arrays, in the same batch;
+//!   [`Context::elementwise_fn`] makes a WGSL function an elementwise operation that fuses, and
+//!   [`Context::custom_op`] an operation with strategies luma chooses between ([`ext`]).
+//! * **Seeing what ran**: [`Context::explain`] and [`Array::explain`] report the kernels a computation
+//!   launched, why fusion was cut, the strategy chosen at each operation, estimated against measured
+//!   time, and suggestions ([`Explain`]); [`Context::profile`] measures the GPU time per kernel where
+//!   the adapter supports timestamp queries; [`Context::record_decisions`] keeps the planner's decisions.
 //! * **Incremental accumulation**: [`Accumulator`], [`CoMoments`], [`Covariance`], [`Histogram`],
 //!   [`Histogram2d`] and [`TopK`] fold batches that arrive over time into mergeable states on the
 //!   GPU; see the guide chapter "Incremental accumulation".
@@ -54,10 +59,15 @@
 //! * **Element types**: `f32`, `u32`, `i32`, `bool`, compact integers (`u8`, `i8`, `u16`, `i16`),
 //!   two-byte floats (`f16`, `bf16`: storage plus `f32` compute), [`Df32`] (double-float) and `f64`
 //!   where the device has it.
+//! * **Numerics**: one policy per context, [`Numerics`] (`strict`, `default`, `algebraic`, `fast`;
+//!   [`ContextOptions::numerics`] or `LUMA_NUMERICS`), decides where TF32 and the matrix units may be
+//!   used and which algebraic rewrites may change bits; [`Context::numerics`] says which applies.
 //! * **Matrix products**: [`Array::matmul`] runs on tensor cores in TF32 on CUDA devices of compute
-//!   capability 8.0 and up (results differ from the exact product by TF32 rounding);
-//!   [`ContextOptions::numerics`] with [`Numerics::strict`] or `LUMA_NUMERICS=strict` turns that off for a context and
-//!   [`Array::matmul_f32`] is the exact product of one call.
+//!   capability 8.0 and up (results differ from the exact product by TF32 rounding), and `f16` /
+//!   `bf16` products on the half-precision matrix units (CUDA, and cooperative matrices on wgpu);
+//!   [`Numerics::strict`] turns both off for a context and [`Array::matmul_f32`] is the exact product
+//!   of one call. [`einsum`] writes contractions as subscripts; [`Array::trace`],
+//!   [`Array::from_diagonals`] and [`Array::solve_banded`] work with matrix structure.
 
 // wgpu's handle types nest deeply; proving `Context: Sync` for the global default context
 // exceeds the default limit on recent nightlies (future-compat lint
@@ -87,6 +97,8 @@ mod guide {
     pub mod sparse {}
     #[doc = include_str!("../guide/src/linear-algebra.md")]
     pub mod linear_algebra {}
+    #[doc = include_str!("../guide/src/algebra.md")]
+    pub mod algebra {}
     #[doc = include_str!("../guide/src/signal.md")]
     pub mod signal {}
     #[doc = include_str!("../guide/src/records.md")]
@@ -127,6 +139,8 @@ mod guide {
     pub mod vision_descriptors {}
     #[doc = include_str!("../guide/src/accumulators.md")]
     pub mod accumulators {}
+    #[doc = include_str!("../guide/src/memory.md")]
+    pub mod memory {}
     #[doc = include_str!("../guide/src/files.md")]
     pub mod files {}
     #[doc = include_str!("../guide/src/environment.md")]
@@ -135,6 +149,8 @@ mod guide {
     pub mod faq {}
     #[doc = include_str!("../guide/src/migration.md")]
     pub mod migration {}
+    #[doc = include_str!("../guide/src/benchmarks.md")]
+    pub mod benchmarks {}
 }
 
 // The derive emits `::luma::` paths, also inside this crate.

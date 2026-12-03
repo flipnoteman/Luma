@@ -2,8 +2,12 @@
 
 Luma is an array library for Rust that runs on the GPU. You write ordinary arithmetic on `Array`s;
 Luma records it, fuses chains of elementwise operations into a single kernel, and runs the result
-on whatever hardware you have (CUDA, Metal, or Vulkan and DX12 through [wgpu](https://wgpu.rs)). If
-no GPU opens it falls back to a native SIMD CPU backend.
+on whatever hardware you have (CUDA on NVIDIA GPUs, Metal on Apple GPUs, or Vulkan and DX12 through
+[wgpu](https://wgpu.rs)). If no GPU opens it falls back to a native SIMD CPU backend. Arrays hold `f32`,
+`f64` (where the device has it), double-float `Df32`, two-byte `f16` / `bf16`, integers, booleans and
+complex numbers, and matrix products use the GPU's matrix units (tensor cores, cooperative matrices)
+where the [numerics policy](precision.md) allows them. [`explain`](explain.md) shows how a computation
+was laid out on the hardware and what it cost.
 
 It is meant for numerical code where the interesting part is the maths: stencils, finite-volume
 solvers, Monte Carlo, bit-sliced cryptography, small machine-learning kernels, the matrix
@@ -24,7 +28,7 @@ to a project:
 
 ```toml
 [dependencies]
-luma = "0.5"
+luma = "0.6"
 ```
 
 With the default settings Luma opens the first backend that has a device, in the order CUDA, Metal,
@@ -74,11 +78,14 @@ Three things to notice:
 - [Sparse matrices](sparse.md): `Sparse` in CSR, CSC and COO, conversions, sparse-dense products, elementwise operations.
 - [Fourier transforms](fft.md) and [complex numbers](complex.md): `C32` arrays, FFTs of any length over any axes, FFT convolution.
 - [Dense linear algebra](linear-algebra.md): Cholesky, LU, QR, SVD, symmetric eigenproblem, solves and least squares, on matrices and batches.
+- [Contractions and matrix structure](algebra.md): `einsum`, traces, banded matrices.
+- [Precision](precision.md) and [Half-precision floats](half.md): the `Numerics` policy, TF32 and matrix units, `f16` / `bf16` arrays.
 - [Interpolation, image transforms and filters](signal.md), [Images and filters](images.md) and [Features, matching and image analysis](vision.md): warps, convolution, rank filters, colour spaces, corner and blob detectors, descriptors, matching.
 - [Incremental accumulation](accumulators.md): statistics of data that arrives in batches, kept as mergeable states on the device.
-- [Loops](loops.md), [Custom kernels](custom-kernels.md) and the [Performance guide](performance.md): time stepping, your own WGSL, and how to see what Luma did.
+- [Loops](loops.md), [Custom kernels](custom-kernels.md), the [Performance guide](performance.md) and [Explaining a computation](explain.md): time stepping, your own WGSL and custom operations, and how to see what Luma did.
+- [Memory](memory.md) and [File-backed arrays](files.md): arrays larger than the device's memory, budgets, arrays whose data is a file.
 - [Worked examples](examples.md): heat equation, Euler solver, ML-KEM, CPA.
-- [Environment variables](environment.md) and the [FAQ](faq.md) when something does not behave.
+- [Environment variables](environment.md) and the [FAQ](faq.md) when something does not behave; [Migration](migration.md) when you upgrade; [Benchmarks](benchmarks.md) for measured numbers against other libraries.
 
 The source repository, with the runnable programs referred to throughout the guide, is at
 [github.com/flipnoteman/Luma](https://github.com/flipnoteman/Luma). Every code block in this guide
