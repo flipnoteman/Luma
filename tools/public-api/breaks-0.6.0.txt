@@ -1,0 +1,53 @@
+# cargo public-api 0.53 --simplified, v0.5.2 (3b9522b0) against the 0.6.0 candidate: every removed or changed line (`-`), per crate.
+# Each is in CHANGELOG.md [0.6.0] ### Breaking (B1, B2, B7). Added lines are not listed (luma +737, luma-hal-core +854, luma-hal-cpu +20, luma-hal-cuda +34, luma-hal-wgpu +30; luma-io is new).
+# luma_cpu::exec::CostHint(_) -> CostHint(_, _) gained a private field: not a break. cargo semver-checks check-release agrees (same breaks plus the new public fields of MatmulSpec, KernelModule, GemmSpec and CudaTranslated).
+## luma
+- pub fn luma::ContextOptions::fast_math(self, bool) -> Self
+- pub fn luma::ContextOptions::tf32_matmul(self, bool) -> Self
+- pub fn luma::Context::tf32_matmul(&self) -> bool
+- pub luma::ContextOptions::fast_math: bool
+- pub luma::ContextOptions::tf32_matmul: bool
+- pub use luma::FusionSplit
+## luma-hal-core
+- impl core::clone::Clone for luma_core::hal::FusionSplit
+- impl core::cmp::Eq for luma_core::hal::FusionSplit
+- impl core::cmp::PartialEq for luma_core::hal::FusionSplit
+- impl core::fmt::Debug for luma_core::hal::FusionSplit
+- impl core::fmt::Display for luma_core::hal::FusionSplit
+- impl core::panic::unwind_safe::RefUnwindSafe for luma_core::hal::FusionSplit
+- impl core::panic::unwind_safe::UnwindSafe for luma_core::hal::FusionSplit
+- pub fn luma_core::Backend::compile_gemm(&self, &luma_core::hal::GemmSpec) -> core::option::Option<luma_core::hal::RawKernel>
+- pub fn luma_core::Backend::finish_profiling(&self, alloc::vec::Vec<luma_core::hal::FusionSplit>) -> core::result::Result<luma_core::hal::Profile, luma_core::hal::BackendError>
+- pub fn luma_core::Backend::gemm_tiles(&self, bool) -> &[(u32, u32)]
+- pub fn luma_core::hal::Backend::compile_gemm(&self, &luma_core::hal::GemmSpec) -> core::option::Option<luma_core::hal::RawKernel>
+- pub fn luma_core::hal::Backend::finish_profiling(&self, alloc::vec::Vec<luma_core::hal::FusionSplit>) -> core::result::Result<luma_core::hal::Profile, luma_core::hal::BackendError>
+- pub fn luma_core::hal::Backend::gemm_tiles(&self, bool) -> &[(u32, u32)]
+- pub fn luma_core::hal::FusionSplit::clone(&self) -> Self
+- pub fn luma_core::hal::FusionSplit::eq(&self, &Self) -> bool
+- pub fn luma_core::hal::FusionSplit::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+- pub luma_core::FusionSplit::location: &'static core::panic::location::Location<'static>
+- pub luma_core::FusionSplit::op: &'static str
+- pub luma_core::FusionSplit::reason: luma_core::hal::SplitReason
+- pub luma_core::GemmSpec::exact: bool
+- pub luma_core::hal::FusionSplit::location: &'static core::panic::location::Location<'static>
+- pub luma_core::hal::FusionSplit::op: &'static str
+- pub luma_core::hal::FusionSplit::reason: luma_core::hal::SplitReason
+- pub luma_core::hal::GemmSpec::exact: bool
+- pub luma_core::hal::Profile::splits: alloc::vec::Vec<luma_core::hal::FusionSplit>
+- pub luma_core::Profile::splits: alloc::vec::Vec<luma_core::hal::FusionSplit>
+- pub struct luma_core::FusionSplit
+- pub struct luma_core::hal::FusionSplit
+- pub struct luma_core::hal::Profile
+- pub struct luma_core::Profile
+## luma-hal-cpu
+- impl core::panic::unwind_safe::RefUnwindSafe for luma_cpu::exec::AlignedBuf
+- impl core::panic::unwind_safe::UnwindSafe for luma_cpu::exec::AlignedBuf
+- pub fn luma_cpu::backend::CpuBackend::finish_profiling(&self, alloc::vec::Vec<luma_core::hal::FusionSplit>) -> core::result::Result<luma_core::hal::Profile, luma_core::hal::BackendError>
+- pub struct luma_cpu::exec::CostHint(_)
+## luma-hal-cuda
+- pub fn luma_cuda::backend::CudaBackend::compile_gemm(&self, &luma_core::hal::GemmSpec) -> core::option::Option<luma_core::hal::RawKernel>
+- pub fn luma_cuda::backend::CudaBackend::finish_profiling(&self, alloc::vec::Vec<luma_core::hal::FusionSplit>) -> core::result::Result<luma_core::hal::Profile, luma_core::hal::BackendError>
+- pub fn luma_cuda::backend::CudaBackend::gemm_tiles(&self, bool) -> &[(u32, u32)]
+## luma-hal-wgpu
+- pub fn luma_wgpu::backend::WgpuBackend::finish_profiling(&self, alloc::vec::Vec<luma_core::hal::FusionSplit>) -> core::result::Result<luma_core::hal::Profile, luma_core::hal::BackendError>
+## luma-hal-metal
