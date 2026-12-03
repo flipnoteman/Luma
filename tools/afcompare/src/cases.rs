@@ -416,6 +416,11 @@ pub fn matmuls(b: &mut Bench) {
             ("tall", 2048, 512, 128),
             ("attention P.V", 2048, 2048, 64),
             ("attention Q.K^T", 2048, 64, 2048),
+            // The GEMM-shape cliff: odd sizes (no multiple of any tile) and skinny inner dimensions.
+            ("odd 1001", 1001, 1001, 1001),
+            ("odd 4097", 4097, 4097, 4097),
+            ("skinny (M, 32, N)", 4096, 32, 4096),
+            ("skinny (M, 32, N)", 16384, 32, 1024),
         ];
         if b.quick {
             sizes.retain(|s| s.1 <= 4096);
@@ -423,7 +428,68 @@ pub fn matmuls(b: &mut Bench) {
         for (label, m, k, n) in sizes {
             matmul_size(b, label, m, k, n, tf);
         }
+        for (label, m, k, n) in [("square 1024", 1024, 1024, 1024), ("square 4096", 4096, 4096, 4096), ("odd 1001", 1001, 1001, 1001)] {
+            matmul_f16(b, label, m, k, n);
+        }
     });
+}
+
+unsafe extern "C" {
+    fn af_matmul(out: *mut af::af_array, lhs: af::af_array, rhs: af::af_array, optlhs: std::ffi::c_uint, optrhs: std::ffi::c_uint) -> std::ffi::c_int;
+    fn af_release_array(arr: af::af_array) -> std::ffi::c_int;
+}
+
+/// ArrayFire's `matmul` of two `f16` arrays (the Rust crate only binds it for f32/f64/complex):
+/// the C `af_matmul`, which calls cuBLAS `GemmEx` with half operands.
+fn af_matmul_f16(lhs: &af::Array<half1::f16>, rhs: &af::Array<half1::f16>) -> af::Array<half1::f16> {
+    // SAFETY: valid handles; the result handle replaces the retained clone's handle, which is released first.
+    unsafe {
+        let mut h: af::af_array = std::ptr::null_mut();
+        let err = af_matmul(&mut h, lhs.get(), rhs.get(), 0, 0);
+        assert_eq!(err, 0, "af_matmul(f16) failed with af_err {err}");
+        let mut out = lhs.clone();
+        af_release_array(out.get());
+        out.set(h);
+        out
+    }
+}
+
+/// luma's `f16` product (tensor cores where the dimensions allow, f32 accumulation) against
+/// ArrayFire's `f16` gemm, both from the same `f16` operands.
+fn matmul_f16(b: &mut Bench, label: &str, m: usize, k: usize, n: usize) {
+    let ctx = b.ctx.clone();
+    let a32 = uniform(m * k, 13, -1.0, 1.0);
+    let b32 = uniform(k * n, 14, -1.0, 1.0);
+    // Round the inputs to f16 once, so the f64 reference sees the operands both libraries multiply.
+    let (ah, bh): (Vec<luma::f16>, Vec<luma::f16>) = (a32.iter().map(|&x| luma::f16::from_f32(x)).collect(), b32.iter().map(|&x| luma::f16::from_f32(x)).collect());
+    let (a, bm): (Vec<f32>, Vec<f32>) = (ah.iter().map(|x| x.to_f32()).collect(), bh.iter().map(|x| x.to_f32()).collect());
+    let to1 = |v: &[luma::f16]| v.iter().map(|x| half1::f16::from_bits(x.to_bits())).collect::<Vec<_>>();
+    let (al, bl) = (lumax::arr(&ctx, &ah, [k, m]), lumax::arr(&ctx, &bh, [n, k]));
+    let (aa, ba) = (afx::arr(&to1(&ah), &[k as u64, m as u64]), afx::arr(&to1(&bh), &[n as u64, k as u64]));
+    let lout: Vec<f32> = lumax::host(&al.matmul(&bl)).iter().map(|x| x.to_f32()).collect();
+    let aout: Vec<f32> = afx::host(&af_matmul_f16(&ba, &aa)).iter().map(|x| x.to_f32()).collect();
+    // The result is rounded to f16 (relative 2^-11) and accumulated over k terms.
+    let r = rms(&aout);
+    let tol = 4e-3 * r + 2e-3 * (k as f64).sqrt() * 2f64.powi(-11);
+    let v = compare(&lout, &aout, 0.0, tol).and(sample_check("luma", &lout, &a, &bm, m, k, n, 1, tol)).and(sample_check("AF", &aout, &a, &bm, m, k, n, 1, tol));
+    let flops = 2.0 * m as f64 * k as f64 * n as f64;
+    b.run(
+        &format!("4 matmul f16 [{label}]"),
+        &format!("{m} x {k} x {n}"),
+        v,
+        "both f16 operands and result: luma Array<f16>::matmul (tensor cores when the leading dimensions are multiples of 8, f32 accumulation), AF af_matmul on f16 (cuBLAS GemmEx)",
+        &mut || {
+            al.matmul(&bl).eval().unwrap();
+            ctx.sync().unwrap();
+        },
+        &mut || {
+            af_matmul_f16(&ba, &aa).eval();
+            afx::sync();
+        },
+    );
+    let row = b.rows.last_mut().unwrap();
+    let tf = |ms: f64| flops / (ms * 1e-3) / 1e12;
+    row.note += &format!("; {:.1} TFLOP/s luma, {:.1} AF", tf(row.luma_ms.unwrap()), tf(row.af_ms.unwrap()));
 }
 
 pub fn batched(b: &mut Bench) {
@@ -450,6 +516,33 @@ pub fn batched(b: &mut Bench) {
             },
             &mut || {
                 af_mm(&ba, &aa).eval();
+                afx::sync();
+            },
+        );
+        // Batched small products with a shared operand (one weight matrix for every batch member):
+        // luma broadcasts the batch-1 operand; the ArrayFire user's equivalent is one GEMM over the
+        // stacked batch (the shared matrix is the right factor), which is what it is timed as.
+        let bs = uniform(k * n, 23, -1.0, 1.0);
+        let bsl = lumax::arr(&ctx, &bs, [n, k, 1]);
+        let bsa = afx::arr(&bs, &[n as u64, k as u64]);
+        let aflat = af::moddims(&aa, afx::dims(&[k as u64, (m * bt) as u64]));
+        aflat.eval();
+        let lout = lumax::host(&luma::matmul_batched(&al, &bsl));
+        let aout = afx::host(&af_mm(&bsa, &aflat));
+        let tol = 5e-5 * rms(&aout);
+        let tiled: Vec<f32> = (0..bt).flat_map(|_| bs.iter().copied()).collect();
+        let v = compare(&lout, &aout, 0.0, tol).and(sample_check("luma", &lout, &a, &tiled, m, k, n, bt, tol));
+        b.run(
+            "5 batched small matmul f32, shared operand",
+            "4096 x (32x32) @ shared 32x32",
+            v,
+            "luma matmul_batched with a batch-1 right operand (broadcast); AF one sgemm over the stacked 131072 x 32 batch (default math)",
+            &mut || {
+                luma::matmul_batched(&al, &bsl).eval().unwrap();
+                ctx.sync().unwrap();
+            },
+            &mut || {
+                af_mm(&bsa, &aflat).eval();
                 afx::sync();
             },
         );

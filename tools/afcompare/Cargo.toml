@@ -9,6 +9,8 @@ description = "luma vs ArrayFire 3.10 (CUDA) case-by-case GPU benchmark; standal
 luma = { path = "../.." }
 arrayfire = "3.8.0"
 libc = "0.2"
+# ArrayFire's own f16 type (the `arrayfire` 3.8 crate uses half 1.x; luma re-exports half 2.x).
+half1 = { package = "half", version = "1.8" }
 
 # A workspace of its own: normal luma builds and CPU gates never need ArrayFire.
 [workspace]
