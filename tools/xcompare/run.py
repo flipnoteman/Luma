@@ -316,7 +316,7 @@ class ProcRunner:
         self.versions, self.reason = {}, ""
 
     def probe(self):
-        script = self.cmd[1] if self.cmd[0] == "python3" else self.cmd[0]
+        script = self.cmd[1] if self.cmd[0] != self.cmd[-1] and self.cmd[1].endswith(".py") else self.cmd[0]
         if not os.path.exists(script):
             self.reason = f"binary missing ({os.path.relpath(script, REPO)}): build it first"
             return False
@@ -368,14 +368,16 @@ def parse_lines(text):
 
 
 def make_runners(names):
+    venv = os.path.expanduser("~/.venvs/xcompare/bin/python")
+    PY = os.environ.get("XCOMPARE_PYTHON") or (venv if os.path.exists(venv) else "python3")
     xc = HERE
     table = {
         "luma": lambda: ProcRunner("luma", [os.path.join(xc, "runners/luma/target/release/xcompare-luma")],
                                    {} if (os.environ.get("LUMA_BACKEND") or os.environ.get("LUMA_DEVICE")) else {"LUMA_BACKEND": "cuda"}),
         "burn-cuda": lambda: ProcRunner("burn-cuda", [os.path.join(xc, "runners/burn/target/release/xcompare-burn"), "--backend", "cuda"]),
         "burn-wgpu": lambda: ProcRunner("burn-wgpu", [os.path.join(xc, "runners/burn/target/release/xcompare-burn"), "--backend", "wgpu"]),
-        "cupy": lambda: ProcRunner("cupy", ["python3", os.path.join(xc, "runners/cupy_run.py")]),
-        "jax": lambda: ProcRunner("jax", ["python3", os.path.join(xc, "runners/jax_run.py")]),
+        "cupy": lambda: ProcRunner("cupy", [PY, os.path.join(xc, "runners/cupy_run.py")]),
+        "jax": lambda: ProcRunner("jax", [PY, os.path.join(xc, "runners/jax_run.py")]),
     }
     return [table[n]() for n in names]
 
