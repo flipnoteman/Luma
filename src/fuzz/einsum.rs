@@ -42,15 +42,40 @@ fn cases() -> impl Strategy<Value = Case> {
 }
 
 thread_local! {
-    static CONTEXTS: [Context; 2] = [
-        // The first is the default numerics whatever `LUMA_NUMERICS` says: the chains are compared bit for bit with their pairwise matmuls.
-        Context::with_options(ContextOptions::from_env().calibrate(false).numerics(Numerics::default())).unwrap(),
-        Context::with_options(ContextOptions::from_env().calibrate(false).numerics(Numerics::algebraic())).unwrap(),
-    ];
+    /// The contexts of this thread's cases, opened by its first case and closed by [`Close`] when the test ends: never by the
+    /// thread's exit, where wgpu-core's debug-build lock tracing (a thread local of its own, destroyed first) is gone, and the
+    /// buffers dropped with the context would abort the process.
+    static CONTEXTS: std::cell::RefCell<Option<[Context; 2]>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with this thread's contexts.
+fn with_contexts<R>(f: impl FnOnce(&[Context; 2]) -> R) -> R {
+    let contexts = CONTEXTS.with(|cell| {
+        cell.borrow_mut()
+            .get_or_insert_with(|| {
+                [
+                    // The first is the default numerics whatever `LUMA_NUMERICS` says: the chains are compared bit for bit with their pairwise matmuls.
+                    Context::with_options(ContextOptions::from_env().calibrate(false).numerics(Numerics::default())).unwrap(),
+                    Context::with_options(ContextOptions::from_env().calibrate(false).numerics(Numerics::algebraic())).unwrap(),
+                ]
+            })
+            .clone()
+    });
+    f(&contexts)
+}
+
+/// Closes this thread's contexts when a test ends, also when it fails.
+struct Close;
+
+impl Drop for Close {
+    fn drop(&mut self) {
+        let contexts = CONTEXTS.with(|cell| cell.borrow_mut().take());
+        drop(contexts);
+    }
 }
 
 fn run(case: Case) -> Result<(), String> {
-    CONTEXTS.with(|contexts| {
+    with_contexts(|contexts| {
         let ctx = &contexts[usize::from(case.reassociate)];
         let inputs: Vec<&str> = case.spec.split("->").next().unwrap_or("").split(',').collect();
         let made: Vec<(Array<f32>, Vec<f32>)> = inputs.iter().enumerate().map(|(i, s)| operand(ctx, s, &case.sizes, i + 1)).collect();
@@ -74,6 +99,7 @@ fn run(case: Case) -> Result<(), String> {
 
 #[test]
 fn einsum_programs() {
+    let _close = Close;
     drive("tests/proptest-regressions/fuzz_einsum.txt", cases(), |case| format!("{case:?}"), run);
 }
 
@@ -84,8 +110,9 @@ fn chain() -> impl Strategy<Value = (Vec<usize>, u64, bool)> {
 
 #[test]
 fn einsum_chains_are_the_pairwise_matmuls() {
+    let _close = Close;
     drive("tests/proptest-regressions/fuzz_einsum.txt", chain(), |case| format!("{case:?}"), |(dims, seed, reassociate)| {
-        CONTEXTS.with(|contexts| {
+        with_contexts(|contexts| {
             let ctx = &contexts[usize::from(reassociate)];
             let n = dims.len() - 1;
             let random = |len: usize, k: usize| -> Vec<f32> {
