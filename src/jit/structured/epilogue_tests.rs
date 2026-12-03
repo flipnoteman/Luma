@@ -204,9 +204,52 @@ fn an_absorbing_site_stays_lazy() {
         if is_lazy(&c) {
             lazy += 1;
         }
-        let _ = (&c * 2.0).to_vec().unwrap();
+        // Nothing but the chain reads the product once it is evaluated: the chain runs in the product's kernel.
+        let out = &c * 2.0;
+        drop(c);
+        let _ = out.to_vec().unwrap();
     }
     assert_eq!(lazy, 4, "every call is a probe here, and the site absorbed");
+}
+
+/// A site whose chains stop running in the product's kernel (the product is read elsewhere too, as the hidden layer of an MLP is
+/// read by its ReLU mask) gains nothing from waiting: where a launch reaches the device when it is recorded, its products are lone
+/// forces, and the site returns to eager after `ALONE_LIMIT` of them, so that they start on the device at the call while the host
+/// records the rest of the step.
+#[test]
+fn a_site_whose_chains_run_plain_returns_to_eager() {
+    // Probes every 256 calls, as by default: the first call probes, and none of the others here does.
+    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default()), |tuning| {
+        tuning.lazy = LazyMode::Site;
+        tuning.lazy_probe_every = 256;
+    })
+    .unwrap();
+    let (a, b) = operands(&ctx);
+    let mut eager_late = 0;
+    for call in 0..48 {
+        let c = a.matmul(&b);
+        if call >= 2 && !is_lazy(&c) {
+            eager_late += 1;
+        }
+        let out = &c * 2.0;
+        if call < 2 {
+            // The first calls absorb: the site is lazy.
+            drop(c);
+            let _ = out.to_vec().unwrap();
+        } else {
+            // From then on `c` is held while the chain is evaluated: the product runs plain.
+            let _ = out.to_vec().unwrap();
+            let _ = c.to_vec().unwrap();
+        }
+    }
+    if !ctx.hal().launches_on_record() {
+        // A launch waits for its batch's submit here: launching at the call starts nothing earlier, and the site stays lazy.
+        assert_eq!(eager_late, 0, "a site whose launches wait for the submit stays lazy");
+        return;
+    }
+    assert!(eager_late > 0, "a site whose chains ran plain for 46 calls stayed lazy for every one of them");
+    // The first calls absorbed, and the site was lazy until its chains had run plain `ALONE_LIMIT` times in a row.
+    assert!(eager_late <= 46 - 16, "the site returned to eager before its lone forces ({eager_late} eager calls)");
 }
 
 #[test]
