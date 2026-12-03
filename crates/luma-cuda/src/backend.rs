@@ -880,8 +880,9 @@ impl CudaShared {
     /// Starts the search for a better cubin of the kernel `func` built from `image` (see `jit::upgrade_later`): the disk cache keeps it
     /// in place of the cubin of `stem` when there is one.
     fn upgrade_later(&self, func: &crate::jit::LoadedFunction, image: Vec<u8>, entry: &str, stem: &str) {
+        let whole_program = is_whole_program(stem);
         let (disk, stem) = (Arc::clone(&self.disk), stem.to_owned());
-        crate::jit::upgrade_later(&self.ctx, func, image.clone(), entry, move |upgrade| match upgrade {
+        crate::jit::upgrade_later(&self.ctx, func, image.clone(), entry, whole_program, move |upgrade| match upgrade {
             crate::jit::Upgrade::Cubin(cubin) => {
                 disk.store_blob(&stem, CUBIN_MAGIC, cubin);
             }
@@ -920,7 +921,7 @@ impl CudaShared {
         if let Some(mut image) = self.disk.load_blob(&ptx_stem, PTX_MAGIC).filter(|bytes| !bytes.contains(&0)) {
             image.push(0);
             let started = Instant::now();
-            if let Ok(cubin) = crate::jit::compile_cubin(&self.ctx, &image)
+            if let Ok(cubin) = crate::jit::compile_cubin(&self.ctx, &image, is_whole_program(stem))
                 && let Ok(func) = crate::jit::load(&self.ctx, &cubin, entry)
             {
                 self.disk.store_blob(stem, CUBIN_MAGIC, &cubin);
@@ -944,7 +945,7 @@ impl CudaShared {
             self.disk.store_blob(&ptx_stem, PTX_MAGIC, &image[..ptx_bytes]);
             func
         } else {
-            let cubin = crate::jit::compile_cubin(&self.ctx, &image).map_err(gpu)?;
+            let cubin = crate::jit::compile_cubin(&self.ctx, &image, is_whole_program(stem)).map_err(gpu)?;
             let func = crate::jit::load(&self.ctx, &cubin, entry).map_err(gpu)?;
             self.disk.store_blob(stem, CUBIN_MAGIC, &cubin);
             self.upgrade_later(&func, image.clone(), entry, stem);
@@ -2287,6 +2288,12 @@ impl Backend for CudaBackend {
     }
 }
 
+/// Whether the kernel of the cache key `stem` is compiled whole-program (as the module load does): the native GEMM kernels (`cubin-g…`) are
+/// linked instead, see `jit::compile_cubin`.
+fn is_whole_program(stem: &str) -> bool {
+    !stem.starts_with("cubin-g")
+}
+
 /// Revision of the code generator, a hash of the sources that emit and compile the NVVM IR.
 fn cuda_code_revision() -> u64 {
     static REVISION: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
@@ -2297,6 +2304,7 @@ fn cuda_code_revision() -> u64 {
             include_str!("codegen/fb.rs"),
             include_str!("codegen/conv.rs"),
             include_str!("nvvm.rs"),
+            include_str!("ptxjit.rs"),
             include_str!("ptx.rs"),
             include_str!("jit.rs"),
             include_str!("backend.rs"),
