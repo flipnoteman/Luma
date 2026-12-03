@@ -669,7 +669,15 @@ thread_local! {
     static WAITING: RefCell<Vec<Weak<Node>>> = const { RefCell::new(Vec::new()) };
     /// How many [`evaluate`] calls of this thread are under way.
     static DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// Whether [`RECORDED`] ([`NOTED`]) or [`WAITING`] ([`WAITS`]) may hold readers: an evaluation with neither set pays one load where it
+    /// starts and ends, not the lists' (a program without reductions never sets them).
+    static RETIRE: Cell<u8> = const { Cell::new(0) };
 }
+
+/// `RETIRE`: readers were noted since the last [`retire_readers`] that looked at them.
+const NOTED: u8 = 1;
+/// `RETIRE`: readers wait for a later evaluation.
+const WAITS: u8 = 2;
 
 /// Most readers [`note_recorded`] and [`WAITING`] keep (a program that never evaluates, or that keeps reductions waiting, leaves the
 /// others as they are).
@@ -686,7 +694,11 @@ pub(crate) fn note_recorded(value: &Structured) {
         if list.len() < MAX_RECORDED {
             // A reader that the recorded value alone holds stays so: a recorded value has no new values derived from it, and no node reads
             // a reader (see `Node::retire_reader`). It is released without looking at the other values.
+            let before = list.len();
             value.for_each_reader(|node| list.push((Arc::downgrade(node), Arc::strong_count(node) == 1)));
+            if list.len() > before {
+                RETIRE.with(|retire| retire.set(retire.get() | NOTED));
+            }
         }
     });
 }
@@ -701,7 +713,10 @@ pub(crate) fn note_recorded(value: &Structured) {
 /// which keeps its operand: without this the operand's expression (the gradient's, down to the logits) would stay pending, and the first
 /// step after the one that made the parameters would count other pending nodes than the one before it (its evaluations then miss the
 /// plans that step made). The gradient itself is still alive when the step's evaluation ends (it is released by the next one).
+#[cold]
+#[inline(never)]
 fn retire_readers(jit: &JitState, fresh: bool) {
+    RETIRE.with(|retire| retire.set(if fresh { 0 } else { retire.get() & NOTED }));
     let mut list = WAITING.with_borrow_mut(std::mem::take);
     if fresh {
         let mut recorded = RECORDED.with_borrow_mut(std::mem::take);
@@ -745,6 +760,9 @@ fn retire_readers(jit: &JitState, fresh: bool) {
         _ => false,
     });
     list.truncate(MAX_RECORDED);
+    if !list.is_empty() {
+        RETIRE.with(|retire| retire.set(retire.get() | WAITS));
+    }
     WAITING.with_borrow_mut(|waiting| {
         if waiting.is_empty() {
             *waiting = list;
@@ -758,12 +776,14 @@ fn retire_readers(jit: &JitState, fresh: bool) {
 struct Depth<'a>(&'a JitState);
 
 impl<'a> Depth<'a> {
+    #[inline(always)]
     fn enter(jit: &'a JitState) -> Self {
         let outermost = DEPTH.with(|depth| {
             depth.set(depth.get() + 1);
             depth.get() == 1
         });
-        if outermost && !recording_has(WALKING) {
+        // Only readers that waited are looked at here.
+        if outermost && RETIRE.with(Cell::get) & WAITS != 0 && !recording_has(WALKING) {
             retire_readers(jit, false);
         }
         Depth(jit)
@@ -771,12 +791,13 @@ impl<'a> Depth<'a> {
 }
 
 impl Drop for Depth<'_> {
+    #[inline(always)]
     fn drop(&mut self) {
         let outermost = DEPTH.with(|depth| {
             depth.set(depth.get() - 1);
             depth.get() == 0
         });
-        if outermost && !recording() && !std::thread::panicking() {
+        if outermost && RETIRE.with(Cell::get) != 0 && !recording() && !std::thread::panicking() {
             retire_readers(self.0, true);
         }
     }
