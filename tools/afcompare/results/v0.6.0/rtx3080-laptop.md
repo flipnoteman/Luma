@@ -1,6 +1,6 @@
 # luma v0.6.0 (`b815f9b4` = integ 1f964a1e + afcompare rows) vs ArrayFire 3.10.1 (CUDA 13.4): RTX 3080 Laptop
 
-Release-candidate refresh (W4-RELEASE 4.1), same method as results/v0.5.2/. Driver/GPU: NVIDIA GeForce RTX 3080 Laptop GPU, 615.78.08, 2100 MHz. Steady-state job afcmp-v060b-remote (1-20261203-121948-5393), cold job afcmp-v060-cold-remote (1-20261203-120804-1897), both through gpuq; fresh LUMA_CACHE_DIR. ArrayFire 3.10.1 through the Rust arrayfire 3.8.0 bindings; TF32 rows matched with afcu_cublasSetMathMode. The f16 rows compare different accumulation (ArrayFire's f16 gemm accumulates in f16): see their notes.
+Release-candidate refresh (W4-RELEASE 4.1), same method as results/v0.5.2/. Driver/GPU: NVIDIA GeForce RTX 3080 Laptop GPU, 615.78.08, 2100 MHz. Steady-state job afcmp-v060b-remote (1-20261203-121948-5393), cold job afcmp-v060-cold2-remote (1-20261203-151404-16993), both through gpuq; fresh LUMA_CACHE_DIR. ArrayFire 3.10.1 through the Rust arrayfire 3.8.0 bindings; TF32 rows matched with afcu_cublasSetMathMode. The f16 rows compare different accumulation (ArrayFire's f16 gemm accumulates in f16): see their notes.
 
 Summary (tools/afcompare/summary.py):
 
@@ -692,11 +692,13 @@ Steady-state per-call time, median of the timed repetitions of an interleaved (A
 
 ### First-call (cold) times
 
-Cold = first call in a fresh process, after the library's own initialisation and an unrelated 400 ms warm-up kernel; median of 5 processes per cell, children interleaved. `cold`: all on-disk kernel caches empty or off; `disk-warm`: caches filled by an earlier identical run. AF TF32 includes the cuBLAS math-mode call.
+Job afcmp-v060-cold2-remote (1-20261203-151404-16993), 7 processes per cell, with the queue's builder kept off the laptop CPU during the job (an earlier cold job, 1-20261203-120804-1897, overlapped a background cargo build on that CPU and is not used).
+
+Cold = first call in a fresh process, after the library's own initialisation and an unrelated 400 ms warm-up kernel; median of 7 processes per cell, children interleaved. `cold`: all on-disk kernel caches empty or off; `disk-warm`: caches filled by an earlier identical run. AF TF32 includes the cuBLAS math-mode call.
 
 | case | luma cold ms | ArrayFire cold ms | ratio (AF/luma) | luma disk-warm ms | ArrayFire disk-warm ms | ratio (AF/luma) |
 |---|---:|---:|---:|---:|---:|---:|
-| 1 elementwise chain, 8 fused ops, 16M | 11.36 | 38.15 | 3.36 | 0.9511 | 0.6922 | 0.73 |
-| 4 matmul f32, 4096 x 4096 x 4096 | 95.61 | 38.21 | 0.40 | 12.00 | 40.45 | 3.37 |
-| 4 matmul TF32, 4096 x 4096 x 4096 | 35.03 | 31.71 | 0.91 | 8.442 | 34.10 | 4.04 |
-| 11 stencil: 5-pt Jacobi, 2048 x 2048, 100 iterations | 165.1 | 105.7 | 0.64 | 10.03 | 15.18 | 1.51 |
+| 1 elementwise chain, 8 fused ops, 16M | 11.79 | 41.66 | 3.53 | 0.9081 | 0.7143 | 0.79 |
+| 4 matmul f32, 4096 x 4096 x 4096 | 97.92 | 39.79 | 0.41 | 12.09 | 41.18 | 3.41 |
+| 4 matmul TF32, 4096 x 4096 x 4096 | 34.13 | 31.87 | 0.93 | 8.476 | 34.02 | 4.01 |
+| 11 stencil: 5-pt Jacobi, 2048 x 2048, 100 iterations | 44.87 | 71.31 | 1.59 | 8.272 | 14.61 | 1.77 |
