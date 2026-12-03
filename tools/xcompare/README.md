@@ -126,5 +126,4 @@ rest one called `out`). Lines that are not JSON objects are ignored. The runners
 Recorded per run in the results header, not here: luma commit and version, Burn 0.22.1 with cubecl 0.11.4
 (pinned in `runners/burn/Cargo.toml`, built `--offline` from the local registry), CuPy, JAX and jaxlib,
 numpy, Python, the NVIDIA driver and CUDA version.
-Dependencies the runners need: `numpy` for `run.py`; `cupy` (a CUDA 12 wheel) for the CuPy runner and `jax[cuda12]`
-for the JAX runner. Neither is installed by this repository.
+The Python runners use `~/.venvs/xcompare/bin/python` when it exists (override: `XCOMPARE_PYTHON`); `run.py` itself needs only numpy.
