@@ -71,6 +71,15 @@ expression to a partial result, and a second that combines the partials (on CUDA
 for one workgroup takes one. Float sums combine in trees (see the `Array::sum` documentation), so the
 error stays far below that of a sequential sum.
 
+### Arrays of several segments
+
+An array larger than one buffer is held in several segments ([File-backed arrays](files.md), `LUMA_MEMORY_BUDGET`). A float
+reduction over such an array (`sum`, `norm`, `mean`, `var`, `reduce`) cuts the elements into blocks of at most 8192 and
+combines the block results through a fixed binary tree. The tree depends on the data and the block size only, so the result does
+not depend on the slab size, the order the slabs run in, or how much memory is free. The bits do differ from the tree of a
+single-segment array and from luma 0.5. They still depend on the segment length, which the memory budget sets (one eighth of it),
+and so on whether the array is one segment or several. Integer reductions and single-segment results are unchanged.
+
 Reductions that are pending when one of them is needed are recorded together. When a reduction is
 recorded (its value is read, used on the GPU or evaluated with `eval_all`), the other live, unrecorded
 `f32`, `u32` and `i32` reductions of the same length that read what it reads (or are small) go into

@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
+readme = "README.md"
 description = "File I/O engine and .npy/sidecar formats for file-backed Luma arrays"
 documentation = "https://docs.rs/luma-io"
 keywords = ["io", "npy", "array", "file"]

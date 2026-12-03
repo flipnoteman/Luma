@@ -10,6 +10,7 @@
 - [Fourier transforms](fft.md)
 - [Sparse matrices](sparse.md)
 - [Dense linear algebra](linear-algebra.md)
+- [Contractions and matrix structure](algebra.md)
 - [Interpolation, image transforms and filters](signal.md)
 - [Records](records.md)
 - [Loops](loops.md)
@@ -30,6 +31,7 @@
   - [Connected-component labelling, confidence connected components, deconvolution](vision-regions.md)
   - [ORB, SIFT and GLOH](vision-descriptors.md)
 - [Incremental accumulation](accumulators.md)
+- [Memory: device, host and file tiers](memory.md)
 - [File-backed arrays](files.md)
 
 # Reference
@@ -37,3 +39,4 @@
 - [Environment variables](environment.md)
 - [FAQ and troubleshooting](faq.md)
 - [Migration](migration.md)
+- [Benchmarks](benchmarks.md)

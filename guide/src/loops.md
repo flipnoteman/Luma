@@ -329,6 +329,15 @@ buffer, failures, loops, reductions) are remembered as uncacheable and plan as b
 off after a run of misses. `LUMA_PLAN_CACHE=off` switches this off and `LUMA_PLAN_CACHE=trace` prints what
 it records ([Environment variables](environment.md)).
 
+### Repeated steps are replayed
+
+A loop of `x = step(&x); x.eval()` builds the same graph at every step. Luma records the first step (the operations, how they were
+planned and the launches of its evaluation) and replays it for the steps that follow: the calls that match the recording make
+their nodes without planning them again, and the evaluation launches the recorded kernels over the new buffers and scalars. There
+is nothing to call and no way to ask for it. A step that does not match (another operation, a write, a read of an intermediate
+value, another thread) runs as it would without it, and a step that cannot be followed is only recorded once in a while. The
+values are those of the program as written. [`explain`](explain.md) bypasses it.
+
 ### Readbacks in a loop
 
 `step` followed by `.max().item()?` every iteration waits once per step. When the same step has

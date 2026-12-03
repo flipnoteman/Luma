@@ -131,6 +131,20 @@ so nothing makes `solve` refine and its bits do not change. The call synchronise
 the second correction, one after each further one), so it is not for a recorded step: inside `iterate`,
 a trace or a graph capture the result is poisoned with `LumaError::Unsupported`.
 
+## Matrix structure
+
+A matrix known to be triangular, diagonal, a permutation or banded can skip the dense factorisation. Under
+`Numerics::algebraic()` or `fast()`, `solve` of a triangle (`Lu::lower`, `Lu::upper`, `Qr::r`) is `solve_triangular`, `det` of a
+triangle is the product of its diagonal, and `solve` of a diagonal matrix is a division. `Array::solve_banded` is an explicit
+opt-in for a banded matrix made by `Array::from_diagonals`. See [Contractions and matrix structure](algebra.md).
+
+## Repeated factorisations
+
+The second call of a factorisation with the same shape, batch, strategy and device (`lu`, `qr`, `cholesky`, `solve`, `inverse`,
+`solve_spd`) of an evaluated matrix records its launches while it runs, and later calls replay them over the new buffers. The
+results are the bits of the first call. A lazy matrix or a view as input, a matrix with a recorded property, profiling and
+`check_finite` bypass it. A context keeps at most 8 plans, and no workspace between replays.
+
 ## SVD, pseudo-inverse, rank and the symmetric eigenproblem
 
 ```rust

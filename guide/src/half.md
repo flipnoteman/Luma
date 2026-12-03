@@ -80,6 +80,16 @@ at 2048, a `bf16` one at 256), but it is then rounded to the type (`100000` is `
 them (an operand that is a lazy expression is fused as for `f32`), run the `f32` kernels (so the
 context's TF32 setting applies, and the sums are `f32`) and round the result to the element type.
 It saves memory and the bandwidth of loading the operands; it is not faster arithmetic.
+That is the definition under `Numerics::strict()`.
+
+Under the other presets (`default`, `algebraic`, `fast`: they include `Reduced::MATRIX_ACCUMULATE`) the
+products `matmul`, `matmul_nt`, `matmul_tn` and `matmul_tt` run on the half-precision matrix units where
+the device has them: CUDA devices of compute capability 8.0 and up (`f16` and `bf16`), and `f16` on NVIDIA
+GPUs through Vulkan on the wgpu backend (cooperative matrices; `LUMA_COOP=off` turns that off). The operands
+are multiplied exactly, the products accumulated in `f32` in the hardware's order, and the result rounded
+once to the element type, so the bits can differ from the widening kernels in the last place of the `f32`
+sum. Every kernel variant is checked against a reference on its first use on a device, and a variant that
+disagrees is not used. Elsewhere the products widen as above. See [Precision](precision.md).
 
 ## Not supported
 

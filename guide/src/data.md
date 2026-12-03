@@ -89,7 +89,7 @@ assert_eq!(c.to_vec()?, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
 # Ok::<(), luma::LumaError>(())
 ```
 
-### Tensor cores (TF32)
+### Tensor cores and matrix units
 
 On a CUDA device with tensor cores (compute capability 8.0 and up: Ampere, Ada, Hopper) `matmul`
 runs on them by default, in TF32: the operands are rounded to TF32, which keeps the 8-bit exponent
@@ -105,12 +105,59 @@ Where the precision matters, ask for `f32`: `a.matmul_f32(&b)` is the full-preci
 one call (a chain of fused multiply-adds in a fixed order per entry), and
 `ContextOptions::numerics(Numerics::strict())` (`LUMA_NUMERICS=strict`) makes every `matmul` of a context
 that product. `matmul_tf32` forces TF32 whatever the context says, and `matmul_batched` is always
-`f32`. On CUDA the `f32` product has kernels of its own for the shapes above (an RTX 3090: 23
+`f32`. On CUDA the `f32` product has kernels of its own (an RTX 3090: 23
 TFLOP/s at 8192 x 8192 x 8192, 18 at 1024 x 1024 x 1024); operands that are lazy expressions
-are evaluated once first and go through the same kernels. Products whose `M`, `N` and `K` are not all multiples of 4 and at least 32, and every other
-backend (wgpu, Metal, the CPU), compute the `f32` product, so the same program runs everywhere
-and differs only by the rounding where tensor cores are used. Transposed operands are read in
-place; other lazy operands are evaluated first, where the `f32` kernels fuse them.
+are evaluated once first and go through the same kernels. The other backends (wgpu, Metal, the CPU)
+compute the `f32` product, so the same program runs everywhere and differs only by the rounding where
+tensor cores are used. The choice of precision is part of the context's
+[`Numerics`](precision.md#numerics-the-one-control).
+
+**Odd shapes.** On CUDA a product whose `M`, `N` and `K` are not multiples of 4 runs on native kernels
+with masked tails (and a padded kernel for large ones), in TF32 under the default numerics and in
+exact `f32` under `strict` or with `matmul_f32`, not on a slower fallback. Skinny and small-`K` products
+keep their own kernels. The last bits of an odd-shaped product can differ from a multiple-of-4 one, because the
+sum over `K` is sliced differently.
+
+**Half-precision units.** Products of `f16` and `bf16` arrays run on the half-precision matrix units under
+the default numerics: CUDA tensor cores (`mma` instructions, compute capability 8.0 and up) for both types,
+and cooperative matrices through Vulkan (wgpu) for `f16` on NVIDIA GPUs. The unit multiplies the operands
+exactly, accumulates in `f32` and the result is rounded once to the array's type
+([Half-precision floats](half.md)). `LUMA_COOP=off` turns the wgpu unit off. `Numerics::strict()` widens
+and uses the `f32` kernels. The `f16-matmul` and `bf16-matmul` modifiers also round `f32` operands to the
+half type so that an `f32` product runs there ([Precision](precision.md#numerics-the-one-control)).
+The Metal backend computes the `f32` product.
+
+**Products with an epilogue.** An elementwise consumer of a product (a scalar operation, a bias that
+has the product's shape or varies along one axis, an activation) is absorbed into the product: kernels that can
+apply it do so while storing, the others run it as one pass, and a consumer that fuses better with
+its own next operation reads the product as an expression. You write the plain expression:
+
+```rust
+use luma::*;
+
+let x = Array::from_slice(&[1.0f32, -2.0, 3.0, 4.0], [2, 2])?;
+let w = Array::from_slice(&[1.0f32, 0.0, 0.0, 1.0], [2, 2])?;
+let bias = Array::from_slice(&[0.5f32, 0.5], [2, 1])?;
+let y = (x.matmul(&w) + &bias).maximum(0.0) * 2.0;
+assert_eq!(y.to_vec()?, vec![3.0, 0.0, 7.0, 9.0]);
+# Ok::<(), luma::LumaError>(())
+```
+
+**Gram products.** `x.matmul_tn(&x)` and `x.matmul_nt(&x)` (the same array on both sides) are
+bit-symmetric: the kernels of a product of an array with itself compute one triangle (half the work) and the
+other is its mirror, so entry `(i, j)` and entry `(j, i)` are the same bits, also on TF32 tensor cores. The result is known to be
+symmetric, which the factorisations use ([Dense linear algebra](linear-algebra.md)).
+
+```rust
+use luma::*;
+
+let x = Array::from_slice(&[1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0], [3, 2])?;
+let g = x.matmul_tn(&x);                       // 3 x 3
+let v = g.to_vec()?;
+assert_eq!(v, vec![17.0, 22.0, 27.0, 22.0, 29.0, 36.0, 27.0, 36.0, 45.0]);
+assert_eq!(v[1].to_bits(), v[3].to_bits());
+# Ok::<(), luma::LumaError>(())
+```
 
 An operand that is a pending expression is not stored first: its expression is evaluated inside
 the product's loads, once per use. A standardised Gram (correlation-style) matrix of a table with
@@ -155,35 +202,9 @@ assert!(matches!(a.matmul(&b).to_vec(), Err(LumaError::Op { .. })));
 # Ok::<(), luma::LumaError>(())
 ```
 
-### Contractions written as subscripts: `einsum`
+### Contractions written as subscripts
 
-`luma::einsum(spec, &[&a, &b, ..])` contracts any number of operands from a NumPy-style spec. Subscripts list the axes of an
-operand **slowest first**, the way a matrix is written: the `[K, M]` array above is `"mk"` (`M` rows of `K` elements), so the
-product of the example is `einsum("mk,kn->mn", &[&a, &b])`, and its transpose is `"mk,kn->nm"`. Without `->` the output is the
-labels that appear once, alphabetically. A label that is in no later operand and not in the output is summed; a label repeated
-inside one operand takes the diagonal (`"ii->i"`, `"ii"` is `a.trace()`). `...`, a repeated output label and arrays of more than
-four axes are errors, and so is a spec with an unknown label or the wrong number of operands (the result is poisoned).
-
-```rust
-use luma::*;
-
-let a = Array::from_slice(&[1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0], [3, 2])?;
-let b = Array::from_slice(&[1.0f32, 0.0, 0.0, 1.0, 1.0, 1.0], [2, 3])?;
-assert_eq!(einsum("mk,kn->mn", &[&a, &b]).to_vec()?, a.matmul(&b).to_vec()?);
-assert_eq!(einsum("mk,mk->", &[&a, &a]).to_vec()?, [91.0]); // the squared Frobenius norm
-assert_eq!(einsum("mk->m", &[&a]).to_vec()?, [6.0, 15.0]);
-assert_eq!(a.trace().shape(), Shape::from([1]));
-# Ok::<(), luma::LumaError>(())
-```
-
-Operands are contracted pairwise from the left. Each pair runs as the first of three lowerings that fits: `matmul` or
-`matmul_batched` (one contracted label, at most one free label per operand and two batch labels), a generic comprehension for
-anything else (Hadamard and outer products, several contracted labels, three batch labels), and, if the generic lowering cannot run
-the pair, a copy followed by one `matmul_batched`. No valid spec is refused, but only the first tier is as fast as `matmul`. The sum
-of a pair runs over its contracted labels in the order they are written, the first label slowest. Under
-`Numerics::reassociate` (`algebraic()` and `fast()`) the order of the pairs is searched instead (exhaustive up to four operands, a
-subset search up to eight, greedy above) by flops plus bytes at the device's bandwidth; the result is remembered per spec and shapes
-and differs from the left-to-right one by rounding only.
+`luma::einsum` contracts operands from a NumPy-style spec; see [Contractions and matrix structure](algebra.md).
 
 ## Statistics along an axis
 
