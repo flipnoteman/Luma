@@ -77,8 +77,6 @@ struct Inner {
     /// Bytes of a slab pinned by the options (0: the planner chooses), and the elements a test pinned (`usize::MAX`: none).
     slab_bytes: u64,
     slab_len: std::sync::atomic::AtomicUsize,
-    /// Whether a stage recomputes the producer of a halo read in the ghost zone instead of cutting (`LUMA_SLAB_EXPAND=off`: cut).
-    slab_expand: std::sync::atomic::AtomicBool,
     /// Schedules opened and not yet committed, on any thread: zero (the common case) makes every commit trigger a load.
     schedules_open: std::sync::atomic::AtomicU32,
     /// Held while a schedule runs: one runs at a time.
@@ -878,7 +876,6 @@ impl Context {
                 split: options.split,
                 slab_bytes: options.slab_bytes.unwrap_or(0),
                 slab_len: std::sync::atomic::AtomicUsize::new(usize::MAX),
-                slab_expand: std::sync::atomic::AtomicBool::new(!std::env::var("LUMA_SLAB_EXPAND").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"))),
                 schedules_open: std::sync::atomic::AtomicU32::new(0),
                 schedule_lease: Mutex::new(()),
                 streams: StreamCounters::default(),
@@ -1170,17 +1167,6 @@ impl Context {
     #[doc(hidden)]
     pub fn set_slab_len(&self, len: Option<usize>) {
         self.inner.slab_len.store(len.unwrap_or(usize::MAX), std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// Whether stages expand the producers of halo reads (see `split::plan`).
-    pub(crate) fn slab_expand(&self) -> bool {
-        self.inner.slab_expand.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// Test hook: `false` cuts every halo edge instead of expanding it (what `LUMA_SLAB_EXPAND=off` sets).
-    #[doc(hidden)]
-    pub fn set_slab_expand(&self, on: bool) {
-        self.inner.slab_expand.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub(crate) fn schedules_open(&self) -> &std::sync::atomic::AtomicU32 {
