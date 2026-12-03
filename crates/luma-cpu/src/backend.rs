@@ -823,13 +823,12 @@ impl Backend for CpuBackend {
         Ok(())
     }
 
-    #[allow(deprecated)]
-    fn finish_profiling(&self, splits: Vec<luma_core::FusionSplit>) -> Result<Profile, BackendError> {
+    fn finish_profiling(&self) -> Result<Profile, BackendError> {
         self.dispatches.store(0, Ordering::Relaxed);
         let Some(samples) = lock(&self.profiler).take() else {
             return Err(BackendError::Profiling("profiling is not enabled".into()));
         };
-        let mut profile = Profile { splits, ..Profile::default() };
+        let mut profile = Profile::default();
         profile.add_samples(samples);
         Ok(profile)
     }

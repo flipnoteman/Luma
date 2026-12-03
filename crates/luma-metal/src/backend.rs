@@ -1427,8 +1427,7 @@ mod imp {
             Ok(())
         }
 
-        #[allow(deprecated)]
-        fn finish_profiling(&self, splits: Vec<luma_core::FusionSplit>) -> Result<Profile, BackendError> {
+        fn finish_profiling(&self) -> Result<Profile, BackendError> {
             let samples = {
                 let mut batch = self.batch()?;
                 let Some(samples) = batch.profiler.take() else {
@@ -1452,7 +1451,7 @@ mod imp {
                 };
                 timed.push((label, duration));
             }
-            let mut profile = Profile { splits, ..Profile::default() };
+            let mut profile = Profile::default();
             profile.add_samples(timed);
             Ok(profile)
         }
