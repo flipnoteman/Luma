@@ -1,4 +1,4 @@
-# luma-io
+# luma-hal-io
 
 The file I/O engine of [Luma](https://crates.io/crates/luma)'s file-backed arrays: a thread pool of positional
 reads and writes in 4 MiB pieces (`PoolIo`, behind the `TileIo` trait; `LUMA_IO_THREADS` sets its size), and the

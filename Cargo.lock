@@ -1013,9 +1013,9 @@ dependencies = [
  "luma-hal-core",
  "luma-hal-cpu",
  "luma-hal-cuda",
+ "luma-hal-io",
  "luma-hal-metal",
  "luma-hal-wgpu",
- "luma-io",
  "ml-kem",
  "proptest",
  "rustfft",
@@ -1029,7 +1029,7 @@ dependencies = [
  "half",
  "libm",
  "luma",
- "luma-io",
+ "luma-hal-io",
 ]
 
 [[package]]
@@ -1067,6 +1067,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "luma-hal-io"
+version = "0.5.2"
+dependencies = [
+ "libc",
+ "log",
+]
+
+[[package]]
 name = "luma-hal-metal"
 version = "0.5.2"
 dependencies = [
@@ -1091,14 +1099,6 @@ dependencies = [
  "naga",
  "pollster",
  "wgpu",
-]
-
-[[package]]
-name = "luma-io"
-version = "0.5.2"
-dependencies = [
- "libc",
- "log",
 ]
 
 [[package]]
