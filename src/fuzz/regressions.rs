@@ -1325,3 +1325,22 @@ fn a_traced_clamped_shift_beside_a_slice_assign_and_a_sum_is_exact_on_the_second
         panic!("{failure}");
     }
 }
+
+/// Assigning a constant into an injective slice of a Ceil'd axis reduction (staging off): a
+/// view taken before the assign saw the assigned value at the wrong place on cuda.
+#[test]
+fn assign_const_into_slice_of_reduction_with_earlier_view() {
+    for (split, cost) in [(false, Test), (true, Test), (false, SlowLaunch), (false, SlowArithmetic)] {
+        check(Program {
+            config: Config { staging: false, split, cost, ..Config::default_engine() },
+            math: false,
+            stmts: vec![
+                Input { dims: [7, 5, 1, 1], ty: F32, seed: 577405078175166560 },
+                AxisReduce { src: 0, axis: 0, op: Sum },
+                Unary { src: 1, op: Ceil },
+                View { src: 2, view: Slice { axis: 1, lo: 2, hi: 3 } },
+                Assign { target: 2, path: vec![InjSlice { axis: 0, lo: 0, hi: 1 }], rhs: Const(-2.0) },
+            ],
+        });
+    }
+}
