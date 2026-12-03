@@ -48,6 +48,12 @@ impl<K: Eq + Hash + Clone, V: Clone> BuildCache<K, V> {
         *value = Some(built.clone());
         Ok((built, true))
     }
+
+    /// The value of `key` if it is built, without building it or waiting for a build that is under way.
+    pub(crate) fn get(&self, key: &K) -> Option<V> {
+        let slot = lock(&self.slots).get(key).map(Arc::clone)?;
+        slot.try_lock().ok()?.clone()
+    }
 }
 
 #[cfg(test)]
