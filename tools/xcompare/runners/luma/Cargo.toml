@@ -1,0 +1,17 @@
+[package]
+name = "xcompare-luma"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "xcompare runner: the shared cases through luma's public API; standalone, never part of the luma workspace"
+
+[dependencies]
+luma = { path = "../../../.." }
+serde_json = "1"
+toml = "1"
+
+# A workspace of its own: normal luma builds and CPU gates never need this runner.
+[workspace]
+
+[profile.release]
+debug = false

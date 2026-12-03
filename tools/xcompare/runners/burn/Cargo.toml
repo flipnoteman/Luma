@@ -1,0 +1,17 @@
+[package]
+name = "xcompare-burn"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "xcompare runner: the shared cases through Burn (CUDA and wgpu backends); standalone, never part of the luma workspace"
+
+[dependencies]
+burn = { version = "=0.22.1", default-features = false, features = ["std", "cuda", "wgpu", "fusion", "autotune"] }
+serde_json = "1"
+toml = "1"
+
+# A workspace of its own: normal luma builds and CPU gates never need Burn.
+[workspace]
+
+[profile.release]
+debug = false

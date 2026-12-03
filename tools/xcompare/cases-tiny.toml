@@ -1,0 +1,182 @@
+# Tiny sizes of cases.toml for CPU smoke tests and self-tests (not for publication).
+# The shared case list of xcompare. Every runner reads this file and implements the ops by `op`
+# name with the sizes given here; run.py generates the inputs and the float64 reference from it.
+#
+# variants : which precision variants exist for the case. `exact` = exact f32 (no TF32), `tf32` = TF32
+#            tensor-core matrix products allowed. Cases without a matrix product have `exact` only.
+# tol      : normwise tolerance per variant: max|out - ref| <= tol * max|ref| against the float64
+#            numpy reference. TF32 rows 2e-3.
+# Arrays are row-major numpy arrays (rows, cols); a luma array of them has shape [cols, rows].
+# Outputs are raw f32 files, row-major; complex outputs are interleaved (re, im).
+
+[meta]
+seed = 20260601
+
+[[case]]
+id = "saxpy_4m"
+op = "saxpy"
+n = 44
+a = 2.5
+variants = ["exact"]
+tol = { exact = 1e-5 }
+
+[[case]]
+id = "saxpy_64m"
+op = "saxpy"
+n = 4099
+a = 2.5
+variants = ["exact"]
+tol = { exact = 1e-5 }
+
+[[case]]
+id = "ewchain_4m"
+op = "ewchain"       # 16 elementwise ops on x, y (see README)
+n = 44
+variants = ["exact"]
+tol = { exact = 1e-4 }
+
+[[case]]
+id = "ewchain_64m"
+op = "ewchain"
+n = 4099
+variants = ["exact"]
+tol = { exact = 1e-4 }
+
+[[case]]
+id = "sum_4096"
+op = "sum"           # sum along the contiguous axis: out[i] = sum_j x[i, j]
+rows = 64
+cols = 48
+variants = ["exact"]
+tol = { exact = 1e-4 }
+
+[[case]]
+id = "softmax_4096"
+op = "softmax"       # along the contiguous axis
+rows = 64
+cols = 48
+variants = ["exact"]
+tol = { exact = 1e-4 }
+
+[[case]]
+id = "layernorm_4096"
+op = "layernorm"     # (x - mean) / sqrt(var + eps) along the contiguous axis, no affine
+rows = 64
+cols = 48
+eps = 1e-5
+variants = ["exact"]
+tol = { exact = 1e-4 }
+
+[[case]]
+id = "matmul_1024"
+op = "matmul"
+m = 40
+k = 36
+n = 44
+variants = ["exact", "tf32"]
+tol = { exact = 1e-4, tf32 = 2e-3 }
+
+[[case]]
+id = "matmul_4096"
+op = "matmul"
+m = 64
+k = 64
+n = 64
+variants = ["exact", "tf32"]
+tol = { exact = 1e-4, tf32 = 2e-3 }
+
+[[case]]
+id = "matmul_1001"
+op = "matmul"        # the odd size: the GEMM-shape cliff
+m = 33
+k = 35
+n = 37
+variants = ["exact", "tf32"]
+tol = { exact = 1e-4, tf32 = 2e-3 }
+
+[[case]]
+id = "bmm_4096x32"
+op = "bmm"           # 4096 independent 32 x 32 x 32 products
+batch = 2
+m = 32
+k = 32
+n = 32
+variants = ["exact", "tf32"]
+tol = { exact = 1e-4, tf32 = 2e-3 }
+
+[[case]]
+id = "mlp_step"
+op = "mlp"           # one SGD step of a 784-512-512-10 ReLU MLP, softmax cross-entropy, as afcompare `mlp`
+batch = 16
+dims = [20, 16, 16, 10]
+lr = 0.5
+variants = ["exact", "tf32"]
+tol = { exact = 1e-4, tf32 = 2e-3 }
+outputs = ["w1", "b1", "w2", "b2", "w3", "b3", "loss"]
+
+[[case]]
+id = "sort_10m"
+op = "sort"
+n = 1000
+variants = ["exact"]
+tol = { exact = 0.0 }
+
+[[case]]
+id = "cumsum_10m"
+op = "cumsum"        # inclusive scan of values in [0, 1)
+n = 1000
+variants = ["exact"]
+tol = { exact = 1e-4 }
+
+[[case]]
+id = "fft_4m"
+op = "fft"           # complex spectrum of a real signal, 2^22 points, unnormalised
+n = 44
+variants = ["exact"]
+tol = { exact = 1e-3 }
+
+[[case]]
+id = "fft2_4096"
+op = "fft2"          # 2-D complex spectrum of a real 4096 x 4096 array
+rows = 64
+cols = 48
+variants = ["exact"]
+tol = { exact = 1e-3 }
+
+[[case]]
+id = "conv2d_5x5_4096"
+op = "conv2d"        # same-size, zero border, 5 x 5 kernel symmetric under both flips (correlation = convolution)
+rows = 64
+cols = 48
+ksize = 5
+variants = ["exact"]
+tol = { exact = 1e-4 }
+
+[[case]]
+id = "heat_2048"
+op = "heat"          # explicit 2-D heat equation, periodic, u += alpha * laplacian(u), all steps on the device
+rows = 32
+cols = 40
+steps = 10
+alpha = 0.2
+variants = ["exact"]
+tol = { exact = 1e-4 }
+
+[[case]]
+id = "einsum_attn"
+op = "einsum_attn"   # bhqd,bhkd->bhqk
+b = 2
+h = 2
+q = 16
+k = 16
+d = 8
+variants = ["exact", "tf32"]
+tol = { exact = 1e-4, tf32 = 2e-3 }
+
+[[case]]
+id = "cholesky_solve_2048"
+op = "cholesky_solve" # solve A X = B, A symmetric positive definite 2048 x 2048, 4 right-hand sides
+n = 64
+nrhs = 4
+variants = ["exact"]
+tol = { exact = 1e-3 }
