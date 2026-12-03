@@ -69,9 +69,7 @@ LUMA_SELCACHE	diagnostic	W2-SELCACHE	never	on (off | on | verify: the strategy r
 LUMA_SINGLE_PASS_REDUCE	tuning	W0	never	auto
 LUMA_SMALLINT_SEEDS	test	W0	never	40
 LUMA_SLAB_BYTES	diagnostic	W3-P4	never	(unset: the planner chooses; bytes of a slab of a schedule, pinned for tests and reproduction: the slab length is bytes divided by the widest element, rounded down to a power of two and clamped to what the stage allows)
-LUMA_SLAB_EXPAND	dev	W3-P4	before-release	(unset or on: a stage recomputes the producer of a halo read over the ghost zone; off: the edge is cut, the producer runs over all slabs first)
 LUMA_SPECULATE	tuning	W0	never	on
-LUMA_SPLIT	dev	W3-U6	before-release	auto (off | segment | auto: defers kernels over streamed arrays into schedules that run segment by segment; `off` is the kernel-major path of 0.5.2)
 LUMA_STAGING	tuning	W0	never	on
 LUMA_STRATEGY	user	W2-U2	never	unset (family:strategy[,..] forces a strategy of the registry where it fits; ext:<op>/<strategy> forces a strategy of a custom op of the public extension API)
 LUMA_SUBGROUPS	tuning	W0	never	on

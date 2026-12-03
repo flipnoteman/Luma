@@ -176,7 +176,7 @@ fn form(ctx: &Context, open: &Open) -> Vec<Stage> {
                     Access::Read => {
                         bind.reach == Reach::Point
                             || !written[array]
-                            || (bind.reach == Reach::Halo && expandable(ctx, open, writer[array], step, at_bind))
+                            || (bind.reach == Reach::Halo && expandable(open, writer[array], step, at_bind))
                     }
                     Access::Write | Access::ReadWrite => !far_read[array],
                 }
@@ -224,11 +224,10 @@ fn ghost_inputs(step: &Step) -> Vec<(usize, usize)> {
 /// Whether step `writer` can be recomputed over the halo that `step` reads of its output through its bind `at_bind`: the producer is a
 /// plain store of one output over points (a producer with shifts of its own cuts: radii would add) and the consumer reads the array
 /// through a ghost. Both are stores: a reduction or a re-selected step never takes part in an expansion.
-fn expandable(ctx: &Context, open: &Open, writer: usize, step: &Step, at_bind: usize) -> bool {
+fn expandable(open: &Open, writer: usize, step: &Step, at_bind: usize) -> bool {
     let producer = &open.steps[writer];
     let (StepKernel::Store { key: pkey, .. }, StepKernel::Store { key: ckey, .. }) = (&producer.kernel, &step.kernel) else { return false };
-    ctx.slab_expand()
-        && producer.n_out == 1
+    producer.n_out == 1
         && producer.shifted.is_none()
         && pkey.in_place.is_empty()
         && store_tiles(pkey).is_none()
@@ -274,7 +273,7 @@ fn finish_with_edges(ctx: &Context, open: &Open, steps: std::ops::Range<usize>) 
                 && !entry.read_write
                 && entry.meta.len == space.len
                 && entry.segments.iter().all(|segment| Arc::strong_count(segment) == 1 && segment.home().is_none());
-            if !alone || !expandable(ctx, open, producer, step, at_bind) {
+            if !alone || !expandable(open, producer, step, at_bind) {
                 return Err(consumer);
             }
             expansions.push(Expansion { producer: producer - steps.start, consumer: consumer - steps.start, array, k });

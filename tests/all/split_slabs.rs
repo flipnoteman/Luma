@@ -243,13 +243,6 @@ fn expansion_recomputes_only_the_halo() {
     assert_eq!((stats.stages, stats.slabs), (1, slabs), "{stats:?}");
     assert!(stats.producer_regions >= slabs && stats.producer_regions <= 3 * slabs, "{stats:?}");
     assert_eq!(stats.transients, 1, "{stats:?}");
-    // The cut form (the producer's stage runs over all slabs first) is bit-equal.
-    let cut = slabbed(None);
-    cut.set_slab_len(Some(64));
-    cut.set_slab_expand(false);
-    assert_eq!(stencil_of_expression(&cut), want);
-    let stats = cut.stream_stats();
-    assert_eq!((stats.stages, stats.producer_regions), (2, 0), "{stats:?}");
 }
 
 #[test]
