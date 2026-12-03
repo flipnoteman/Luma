@@ -1028,6 +1028,9 @@ pub(crate) struct Node {
     thread: std::thread::ThreadId,
     /// The trace the node was created in and its number there (0: none; see [`rerun`]).
     trace: u64,
+    /// Set on the last node of an elementwise chain over a lazy product that a strategy may apply in its kernel: what the
+    /// chain is made of, so that evaluating the node alone can run the product with it (see [`structured::lazy::Sidecar`]).
+    epilogue: OnceLock<Arc<structured::lazy::Sidecar>>,
 }
 
 /// The ids of the distinct nodes in the expression below a node (`below_len` of them) as a bit set
@@ -1383,6 +1386,48 @@ impl Node {
         self.fused.store(true, Ordering::Relaxed);
     }
 
+    /// The chain this node ends over a lazy product, if it is one (see [`structured::lazy::Sidecar`]).
+    pub(crate) fn epilogue(&self) -> Option<&Arc<structured::lazy::Sidecar>> {
+        self.epilogue.get()
+    }
+
+    /// Sets the chain this node ends (once: a node found again by hash-consing keeps the one it has); whether it was set.
+    pub(crate) fn set_epilogue(&self, sidecar: Arc<structured::lazy::Sidecar>) -> bool {
+        self.epilogue.set(sidecar).is_ok()
+    }
+
+    /// Makes this pending node the leaf that stands for `value`, recorded when it is evaluated: the operands are released. `false`
+    /// if the node was evaluated, is being evaluated or already stands for a value.
+    pub(crate) fn stand_for(&self, value: Arc<structured::Structured>) -> bool {
+        let mut args = lock(&self.args);
+        if args.is_none() || self.result.get().is_some() || self.deferred.get().is_some() || self.looped.get().is_some() {
+            return false;
+        }
+        if self.deferred.set(value).is_err() {
+            return false;
+        }
+        let released = args.take();
+        drop(args);
+        self.ctx.jit().deferred_seen.store(true, Ordering::Relaxed);
+        drop(released);
+        true
+    }
+
+    /// Whether another pending node besides `reader` reads this node.
+    pub(crate) fn has_other_reader(&self, reader: &Arc<Node>) -> bool {
+        self.readers.any_pending(|weak| !std::ptr::eq(weak.as_ptr(), Arc::as_ptr(reader)))
+    }
+
+    /// Where the node was made.
+    pub(crate) fn location(&self) -> &'static Location<'static> {
+        self.location
+    }
+
+    /// How many array handles are on this node.
+    pub(crate) fn handle_count(&self) -> u32 {
+        self.handles.load(Ordering::Relaxed)
+    }
+
     /// The buffer of a node that was evaluated successfully.
     pub(crate) fn evaluated(&self) -> Option<&Arc<Storage>> {
         match self.result.get() {
@@ -1412,6 +1457,10 @@ impl Node {
     /// the buffer it writes. Does not wait for the GPU.
     pub(crate) fn force(self: &Arc<Self>) -> &NodeResult {
         if self.result.get().is_none() {
+            // The end of a chain over a product that nothing else reads runs as the product with the chain at its stores.
+            if self.epilogue.get().is_some() {
+                structured::lazy::convert(self);
+            }
             // A step that follows a tape ends here if this is all it computes (see [`follow`]).
             if !(self.ctx.jit().follow_on() && follow::escape(self)) {
                 crate::host::try_eval_node(self);
@@ -2506,6 +2555,7 @@ fn new_node(
         std::ptr::addr_of_mut!((*ptr).looped).write(OnceLock::new());
         std::ptr::addr_of_mut!((*ptr).deferred).write(OnceLock::new());
         std::ptr::addr_of_mut!((*ptr).handles).write(AtomicU32::new(0));
+        std::ptr::addr_of_mut!((*ptr).epilogue).write(OnceLock::new());
         Arc::from_raw(ptr)
     }
 }
@@ -2724,6 +2774,7 @@ pub(crate) fn deferred_value(ctx: &Context, len: usize, ty: ElemTy, value: Arc<s
         looped: OnceLock::new(),
         deferred: OnceLock::new(),
         handles: AtomicU32::new(0),
+        epilogue: OnceLock::new(),
     });
     let _ = node.deferred.set(value);
     ctx.jit().with_live(|live| live.add_weak(Arc::downgrade(&node)));
@@ -3257,6 +3308,8 @@ pub(crate) struct JitState {
     structured: Mutex<Vec<std::sync::Weak<structured::Structured>>>,
     /// The lazy products made and not yet recorded, oldest first (the partners of W3-U4 A2 look for each other here).
     products: Mutex<Vec<std::sync::Weak<structured::Structured>>>,
+    /// What the strategy of a product at a call site does with an epilogue, by the shapes of its operands (see `lazy::epilogue_traits`).
+    epilogue_memo: Mutex<std::collections::HashMap<structured::lazy::EpilogueKey, structured::lazy::EpilogueTraits>>,
     /// How many times each structure of merged reductions was recorded (see `Tuning::reduce_multi_after`), by `fast_key_hash`.
     merged_seen: Mutex<FxMap<u64, u32>>,
     /// Whether axis reductions are reduced when the call is made (see [`multireduce::LoopTune`]), and how many merged axis kernels ran.
@@ -3446,6 +3499,7 @@ impl JitState {
             sites: structured::sites::Sites::default(),
             structured: Mutex::new(Vec::new()),
             products: Mutex::new(Vec::new()),
+            epilogue_memo: Mutex::new(std::collections::HashMap::new()),
             merged_seen: Mutex::new(FxMap::default()),
             axis_plain: Mutex::new(FxMap::default()),
             axis_plain_sites: AtomicU32::new(0),
@@ -4157,6 +4211,9 @@ impl JitState {
             }
             node.requested.store(false, Ordering::Relaxed);
             if node.is_pending() {
+                if node.epilogue.get().is_some() {
+                    structured::lazy::convert(&node);
+                }
                 pending.push(node);
             }
         }

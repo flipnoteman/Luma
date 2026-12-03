@@ -13,7 +13,8 @@ use crate::jit::{ElemTy, Held, Node, Op, OpKind, Readers, Src};
 use crate::jit::comprehension::Props;
 use crate::jit::split::{SegMeta, SegRef};
 use crate::jit::structured::Structured;
-use crate::jit::structured::lazy::NeedsHook;
+use crate::jit::structured::lazy::{ChainRead, NeedsHook};
+use crate::jit::structured::Product;
 use crate::props::{HandleProps, PropsCell};
 use crate::shape::Shape;
 use crate::view::ViewOf;
@@ -519,7 +520,7 @@ enum Repr {
     /// it, read from the expression when the host does for a reduction (see [`crate::reduce`]). A lazy product also holds its leaf,
     /// the node that stands for it in expressions and registers as a reader of its operands: the leaf keeps the product alive and
     /// the product keeps the operands (see `jit::structured::lazy`).
-    Structured(Arc<Structured>, Option<Arc<Node>>),
+    Structured(Product, Option<Arc<Node>>),
 }
 
 /// GPU-resident array of up to four dimensions.
@@ -595,7 +596,7 @@ impl<T: GpuType> Clone for Array<T> {
             Repr::Valid(storage) => Repr::Valid(Arc::clone(storage)),
             Repr::Lazy(node) => Repr::Lazy(node.share()),
             Repr::Poisoned(error) => Repr::Poisoned(Arc::clone(error)),
-            Repr::Structured(value, leaf) => Repr::Structured(Arc::clone(value), leaf.clone()),
+            Repr::Structured(value, leaf) => Repr::Structured(value.clone(), leaf.clone()),
         };
         // The data is shared from here on, and a write through either handle would leave the properties of the other stale: neither
         // keeps them.
@@ -613,7 +614,7 @@ impl<T: GpuType> Array<T> {
             Repr::Valid(storage) => Repr::Valid(Arc::clone(storage)),
             Repr::Lazy(node) => Repr::Lazy(node.share()),
             Repr::Poisoned(error) => Repr::Poisoned(Arc::clone(error)),
-            Repr::Structured(value, leaf) => Repr::Structured(Arc::clone(value), leaf.clone()),
+            Repr::Structured(value, leaf) => Repr::Structured(value.clone(), leaf.clone()),
         };
         Array { ctx: self.ctx.clone(), shape: self.shape, repr, view: self.view.clone(), read_view: self.read_view, props: PropsCell::default(), _marker: PhantomData }
     }
@@ -712,12 +713,12 @@ impl<T: GpuType> Array<T> {
 
     /// The (not yet recorded) structured value `value` as an array of `shape`.
     pub(crate) fn from_structured(ctx: &Context, shape: Shape, value: Arc<Structured>) -> Self {
-        Self::new(ctx, shape, Repr::Structured(value, None))
+        Self::new(ctx, shape, Repr::Structured(Product::new(value), None))
     }
 
     /// The lazy product `value` as an array of `shape`, with the `leaf` that stands for it in expressions.
     pub(crate) fn from_product(ctx: &Context, shape: Shape, value: Arc<Structured>, leaf: Arc<Node>) -> Self {
-        Self::new(ctx, shape, Repr::Structured(value, Some(leaf)))
+        Self::new(ctx, shape, Repr::Structured(Product::new(value), Some(leaf)))
     }
 
     /// Placeholder sharing this array's buffer under a fresh [`Storage`] id, for [`Array::iterate`].
@@ -923,19 +924,21 @@ impl<T: GpuType> Array<T> {
         Ok((self.storage()?.pin_single_read()?, self.byte_len()))
     }
 
-    /// This array as an operand of a lazy operation, without evaluating it: its buffer, or the
-    /// pending expression that produces it.
-    pub(crate) fn src(&self) -> std::result::Result<Src, Failure> {
-        self.src_with(true)
-    }
-
-    /// [`Array::src`] where a product with an absorbed epilogue stands for itself (its leaf) and not for the expression a fusing
-    /// consumer reads (see `ContractionRun::chain`): the product's own operands and forms.
+    /// [`Array::src`]: the operand of an operation made over this array. (A product with an epilogue is the end of a chain of ordinary
+    /// nodes; see `lazy::Sidecar`.)
     pub(crate) fn src_leaf(&self) -> std::result::Result<Src, Failure> {
-        self.src_with(false)
+        self.src_raw()
     }
 
-    fn src_with(&self, fused: bool) -> std::result::Result<Src, Failure> {
+    /// This array as an operand of a lazy operation, without evaluating it: its buffer, or the pending expression that produces it. (The
+    /// end of a chain over a product that a consumer should not fuse becomes the value of the product where the consumer is evaluated:
+    /// see `lazy::convert_if_wanted`.)
+    pub(crate) fn src(&self) -> std::result::Result<Src, Failure> {
+        self.src_raw()
+    }
+
+    /// [`Array::src`] where the end of a chain stands for itself: the expression a chain is continued over.
+    pub(crate) fn src_raw(&self) -> std::result::Result<Src, Failure> {
         match &self.repr {
             Repr::Valid(storage) => Ok(Src::Buffer(Arc::clone(storage))),
             Repr::Lazy(held) => held.latest().as_src(),
@@ -943,33 +946,38 @@ impl<T: GpuType> Array<T> {
             Repr::Structured(value, leaf) => match value.result_if_recorded() {
                 Some(result) => result.as_ref().map(|storage| Src::Buffer(Arc::clone(storage))).map_err(|error| Failure::Inherited(Arc::clone(error))),
                 // Not recorded yet: an operation on it is built without recording it.
-                None => {
-                    if fused && let Some(chain) = value.fused_chain(&self.ctx, true, crate::jit::structured::lazy::ELEMENTWISE_READS, NeedsHook::UnlessWide) {
-                        return Ok(Src::Node(chain));
-                    }
-                    Ok(Src::Node(match leaf {
-                        Some(leaf) => Arc::clone(leaf),
-                        None => value.leaf(&self.ctx, self.len()),
-                    }))
-                }
+                None => Ok(Src::Node(match leaf {
+                    Some(leaf) => Arc::clone(leaf),
+                    None => value.leaf(&self.ctx, self.len()),
+                })),
             },
         }
     }
 
-    /// The expression that stands for this array where a consumer fuses it, if it is a product with an absorbed epilogue not forced yet.
-    pub(crate) fn fused_chain(&self, hooked_ok: bool, reads: u32) -> Option<Arc<Node>> {
-        match &self.repr {
-            Repr::Structured(value, _) => value.fused_chain(&self.ctx, hooked_ok, reads, NeedsHook::Always),
-            _ => None,
+    /// What a consumer that fuses reads of this array if it is the end of a chain of steps over a lazy product (see
+    /// `lazy::chain_read`).
+    pub(crate) fn epilogue_chain(&self, hooked_ok: bool, reads: u32) -> ChainRead {
+        match self.pending() {
+            Some(node) => crate::jit::structured::lazy::chain_read(node, hooked_ok, reads, NeedsHook::Always, false),
+            None => ChainRead::Absent,
         }
     }
 
-    /// [`Array::fused_chain`] that changes nothing (see `Structured::fused_chain_of`).
+    /// [`Array::epilogue_chain`] for a caller that asks whether the kernel of a consumer that reads the expression is built before it
+    /// decides to read it (see `contraction::lower_tiled`): the expression, or nothing.
     pub(crate) fn fused_chain_preview(&self, hooked_ok: bool, reads: u32) -> Option<Arc<Node>> {
-        match &self.repr {
-            Repr::Structured(value, _) => value.fused_chain_of(&self.ctx, hooked_ok, reads, NeedsHook::Always, false),
-            _ => None,
+        match self.pending() {
+            Some(node) => match crate::jit::structured::lazy::chain_read(node, hooked_ok, reads, NeedsHook::Always, true) {
+                ChainRead::Fuse(chain) => Some(chain),
+                _ => None,
+            },
+            None => None,
         }
+    }
+
+    /// Whether an axis reduction of this array reads its buffer (the value evaluated alone) and not the expression that is pending.
+    pub(crate) fn reduction_reads_buffer(&self) -> bool {
+        self.pending().is_some_and(|node| crate::jit::structured::lazy::reduction_wants_buffer(&self.ctx, node))
     }
 
     /// This array marked as writing through to what `view` reads (see [`ViewMut`]).
@@ -1033,7 +1041,7 @@ impl<T: GpuType> Array<T> {
     /// The structured value this array is (recorded into a buffer or not), if it is one.
     pub(crate) fn structured(&self) -> Option<&Arc<Structured>> {
         match &self.repr {
-            Repr::Structured(value, _) => Some(value),
+            Repr::Structured(value, _) => Some(&**value),
             _ => None,
         }
     }
@@ -1346,7 +1354,7 @@ impl<T: GpuType> Array<T> {
             return Ok(Array {
                 ctx: self.ctx.clone(),
                 shape,
-                repr: Repr::Structured(Arc::clone(value), leaf.clone()),
+                repr: Repr::Structured(value.clone(), leaf.clone()),
                 view: None,
                 read_view: self.read_view,
                 props: PropsCell::default(),
