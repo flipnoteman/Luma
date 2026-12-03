@@ -31,3 +31,10 @@ finish_profiling\(splits
 \bsplit_mode\b
 \bsplit_baseline\b
 \bengine_mode\b
+# LUMA_ALGEBRA (W2-R0, W2-R3)
+\bLUMA_ALGEBRA\b
+\bAlgebra::(current|builds_forms|Off|Api|T1|On)\b
+# LUMA_TRACE_FOLLOW (W1-U1b)
+\bLUMA_TRACE_FOLLOW\b
+\bfollow_report\b
+\bwalk_key\b
