@@ -50,49 +50,6 @@ use crate::profile::{Decision, DecisionSite, SplitReason};
 use super::plancache::{self, Plan, Rebind};
 use super::{cons_hash, convert_evaluated, new_node, rerun, simplify, Args, ElemTy, Ids, JitState, Node, Op, OpKind, Src, UnOp, FUSION_LIMIT, registered_of, Registered, SPECIAL_GUARDED, SPECIAL_LAZY, SPECIAL_UNREGISTERED};
 
-/// Whether trace following is on when `LUMA_TRACE_FOLLOW` is `value` (`on`/`off`, with `+verify`
-/// to check every replay against a walk of the graph).
-const DEFAULT_ON: bool = true;
-
-const ENV: &str = "LUMA_TRACE_FOLLOW";
-
-fn env_words() -> Vec<String> {
-    std::env::var(ENV).unwrap_or_default().to_ascii_lowercase().split('+').map(|word| word.trim().to_string()).collect()
-}
-
-/// Whether the environment switches trace following on or off.
-fn default_on() -> bool {
-    let mut on = DEFAULT_ON;
-    for word in env_words() {
-        match word.as_str() {
-            "on" | "1" | "true" | "yes" => on = true,
-            "off" | "0" | "false" | "no" => on = false,
-            _ => {}
-        }
-    }
-    on
-}
-
-/// Whether `LUMA_TRACE_FOLLOW` has `+verify`: every replay of a tape is checked against the walk
-/// of the plan cache (a test of the tape, not a cheap thing to leave on).
-fn verifying() -> bool {
-    static VERIFY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| env_words().iter().any(|word| word == "verify"));
-    *VERIFY
-}
-
-/// Whether `LUMA_TRACE_FOLLOW` has `+trace`: every end of a step that left no tape, and every
-/// divergence, is printed with its reason.
-fn tracing() -> bool {
-    static TRACE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| env_words().iter().any(|word| word == "trace"));
-    *TRACE
-}
-
-fn note(what: &str) {
-    if tracing() {
-        eprintln!("luma trace following: {what}");
-    }
-}
-
 /// What trace following did (tests).
 #[derive(Debug, Default)]
 pub(super) struct Stats {
@@ -122,6 +79,8 @@ pub(crate) struct StatsSnapshot {
 /// What a context knows of trace following.
 #[derive(Debug)]
 pub(super) struct Shared {
+    /// Tests switch following off to compare it with the plain path.
+    #[cfg(test)]
     on: AtomicBool,
     /// The thread that records and follows (its ordinal, 0 for none yet).
     owner: AtomicU64,
@@ -132,28 +91,11 @@ pub(super) struct Shared {
 }
 
 impl Shared {
-    /// Prints the counters (`LUMA_TRACE_FOLLOW=+stats`, one line per call).
-    pub(super) fn report(&self) {
-        if env_words().iter().any(|word| word == "stats") {
-            let s = &self.stats;
-            eprintln!(
-                "luma trace following: stats recorded {} replayed {} diverged {} abandoned {} cuts {}",
-                s.recorded.load(Ordering::Relaxed),
-                s.replayed.load(Ordering::Relaxed),
-                s.diverged.load(Ordering::Relaxed),
-                s.abandoned.load(Ordering::Relaxed),
-                s.cuts.load(Ordering::Relaxed)
-            );
-        }
-    }
-}
-
-impl Shared {
     pub(super) fn new() -> Shared {
-        Shared { on: AtomicBool::new(default_on()), owner: AtomicU64::new(0), shared: AtomicBool::new(false), stats: Arc::new(Stats::default()) }
+        Shared { #[cfg(test)] on: AtomicBool::new(true), owner: AtomicU64::new(0), shared: AtomicBool::new(false), stats: Arc::new(Stats::default()) }
     }
 
-    #[inline(always)]
+    #[cfg(test)]
     pub(super) fn on(&self) -> bool {
         self.on.load(Ordering::Relaxed)
     }
@@ -448,8 +390,6 @@ struct Tape {
     eval_from: usize,
     /// How many references each node of the step held when the evaluation began.
     strong: Vec<u32>,
-    /// The key of the walk of the plan cache at that point (for `+verify`).
-    key: Option<[u64; 2]>,
     /// The leaves a launch of the plan could take over the buffer of, and the entries whose nodes
     /// hold the leaf as an operand (with how many times): see [`takes_over`].
     watch: Vec<(u32, Vec<(u32, u32)>)>,
@@ -744,7 +684,7 @@ impl State {
             self.stats = Some(Arc::clone(&jit.follow.stats));
         }
         if jit.follow.shared.load(Ordering::Relaxed) || rerun::active() || FUSION_LIMIT.with(Cell::get).is_some() {
-            self.stop("following is not possible now");
+            self.stop();
             return Entered::Done(Begun::Go(Go::Skip));
         }
         // `begin` runs while the gate is open: a `Skip` left over from a step that `eval_begin` ended is no step at all.
@@ -755,8 +695,8 @@ impl State {
             Phase::Skip => unreachable!(),
             Phase::Rec(rec) => {
                 let begun = rec.begin(len, op, args, arity);
-                if let Some(why) = rec.poisoned {
-                    self.stop(why);
+                if rec.poisoned.is_some() {
+                    self.stop();
                 }
                 return Entered::Done(begun);
             }
@@ -834,18 +774,15 @@ impl State {
         let begun = rec.begin(len, op, args, arity);
         let poisoned = rec.poisoned;
         self.set(Phase::Rec(rec));
-        if let Some(why) = poisoned {
-            self.stop(why);
+        if poisoned.is_some() {
+            self.stop();
         }
         Entered::Done(begun)
     }
 
     /// Stops recording or following (the step goes on as ever) and leaves the next steps alone
     /// for a while.
-    fn stop(&mut self, why: &'static str) {
-        if !matches!(self.phase, Phase::Skip | Phase::Idle) {
-            note(why);
-        }
+    fn stop(&mut self) {
         match std::mem::replace(&mut self.phase, Phase::Idle) {
             Phase::Fol(mut fol) => {
                 fol.register_all();
@@ -874,9 +811,6 @@ impl State {
         let verdict = (|| {
             let Some(e) = tape.entries.get(fol.pos) else { return Err("the step is longer than the tape") };
             if e.len != len || e.arity as usize != arity || e.op != *op {
-                if tracing() {
-                    note(&format!("entry {} of {}: len {} vs {len}, arity {} vs {arity}, op {:?} vs {:?}", fol.pos, tape.entries.len(), e.len, e.arity, e.op.kind, op.kind));
-                }
                 return Err("a call that is not the next entry");
             }
             for i in 0..arity {
@@ -891,8 +825,8 @@ impl State {
         })();
         let e = match verdict {
             Ok(e) => e,
-            Err(why) => {
-                self.stop(why);
+            Err(_) => {
+                self.stop();
                 return Entered::Done(Begun::Go(Go::Skip));
             }
         };
@@ -911,11 +845,8 @@ impl State {
                 rounds += 1;
             }
             if rounds != e.rounds {
-                if tracing() {
-                    note(&format!("entry {}: rewrites {rounds} vs {} recorded (fast {}, op {:?})", fol.pos, e.rounds, fol.fast, op.kind));
-                }
                 *args = saved.take().expect("saved above");
-                self.stop("a rewrite that is not the recorded one");
+                self.stop();
                 return Entered::Done(Begun::Go(Go::Skip));
             }
             if let Some(now) = now {
@@ -923,14 +854,14 @@ impl State {
                 rewritten = Some((now, farity));
                 if convert_evaluated(args, farity).is_err() {
                     *args = saved.take().expect("saved above");
-                    self.stop("an operand failed");
+                    self.stop();
                     return Entered::Done(Begun::Go(Go::Skip));
                 }
             } else {
                 saved = None;
             }
         } else if e.rounds != 0 {
-            self.stop("a rewrite that is not the recorded one");
+            self.stop();
             return Entered::Done(Begun::Go(Go::Skip));
         }
         let (fop, farity) = rewritten.unwrap_or((*op, arity));
@@ -962,7 +893,7 @@ impl State {
             if let Some(saved) = saved {
                 *args = saved;
             }
-            self.stop("a call whose final form is not the recorded one");
+            self.stop();
             return Entered::Done(Begun::Go(Go::Skip));
         }
         match e.kind {
@@ -978,7 +909,7 @@ impl State {
                         if let Some(saved) = saved {
                             *args = saved;
                         }
-                        self.stop("a hash-consing hit that is not one now");
+                        self.stop();
                         Entered::Done(Begun::Go(Go::Skip))
                     }
                 }
@@ -988,7 +919,7 @@ impl State {
                     if let Some(saved) = saved {
                         *args = saved;
                     }
-                    self.stop("an equal node that hash-consing would hand out now");
+                    self.stop();
                     return Entered::Done(Begun::Go(Go::Skip));
                 }
                 let (registered, known) = registered_of(args, farity);
@@ -1023,7 +954,7 @@ impl State {
                     // The references the nodes of the step hold are the recorded ones, or the
                     // launches the plan made were for other nodes than these.
                     if fol.nodes[..fol.pos - 1].iter().map(Weak::strong_count).ne(cut.strong.iter().map(|&count| count as usize)) {
-                        self.stop("a cut at a time that other nodes are alive");
+                        self.stop();
                     }
                 }
                 Entered::Done(Begun::Done(node))
@@ -1067,7 +998,7 @@ fn finish_cut(ctx: &Context, job: CutJob, args: &mut Args, name: &'static str, l
             if let Some(saved) = saved {
                 *args = saved;
             }
-            state.stop("the launches of a cut failed");
+            state.stop();
             return Entered::Done(Begun::Go(Go::Skip));
         }
         let (fop, farity) = rewritten.unwrap_or((op, arity));
@@ -1237,7 +1168,6 @@ impl Rec {
                     match plancache::with_tape(|recorder| recorder.node_index(node.id)).flatten() {
                         Some(j) => Desc::Node(j),
                         None => {
-                            note(&format!("operand node {} ({}) of entry {} is not of this step: pending {}, looped {}", node.id, node.name, self.entries.len(), node.is_pending(), node.looped.get().is_some()));
                             self.poison("an operand that no entry of this step made");
                             return None;
                         }
@@ -1373,8 +1303,8 @@ pub(super) fn finish_hit(go: Go, rounds: u32, found: &Arc<Node>) {
             (None, _) => rec.poison("hash-consing handed out a node of another step"),
             _ => {}
         }
-        if let Some(why) = rec.poisoned {
-            state.stop(why);
+        if rec.poisoned.is_some() {
+            state.stop();
         }
     });
 }
@@ -1433,8 +1363,8 @@ pub(super) fn finish_created(go: Go, rounds: u32, cut: bool, node: &Arc<Node>) {
                 cut: cut_info,
             });
         }
-        if let Some(why) = rec.poisoned {
-            state.stop(why);
+        if rec.poisoned.is_some() {
+            state.stop();
         }
     });
 }
@@ -1458,7 +1388,6 @@ pub(super) struct Recording {
     pending_eval: i64,
     eval_from: usize,
     strong: Vec<u32>,
-    key: Option<[u64; 2]>,
 }
 
 /// Called by `plancache::evaluate` with the roots it is about to evaluate.
@@ -1530,24 +1459,6 @@ fn eval_begin_slow(jit: &JitState, pending: &[Arc<Node>]) -> Eval {
         && fol.nodes.iter().enumerate().all(|(at, weak)| tape.roots.contains(&(at as u32)) || weak.strong_count() == tape.strong[at] as usize)
         && !takes_over(&fol);
     if !full {
-        if tracing() {
-            note(&format!(
-                "the evaluation does not replay: pos {}/{}, usable {usable}, roots {roots_match}, step {} vs {}, pending {} vs {}, epoch {}, leaves {}/{}, classes {}/{}, strong {:?} vs {:?}",
-                fol.pos,
-                tape.entries.len(),
-                fol.next_step(),
-                tape.eval_from,
-                jit.pending_nodes.load(Ordering::Relaxed),
-                tape.pending_eval,
-                fol.write_epoch == jit.write_epoch.load(Ordering::Relaxed),
-                fol.leaves.len(),
-                tape.leaves.len(),
-                fol.classes.len(),
-                tape.classes.len(),
-                fol.nodes.iter().map(Weak::strong_count).collect::<Vec<_>>(),
-                tape.strong
-            ));
-        }
         fol.register_all();
         jit.follow.stats.diverged.fetch_add(1, Ordering::Relaxed);
         STATE.with_borrow_mut(|state| {
@@ -1555,15 +1466,6 @@ fn eval_begin_slow(jit: &JitState, pending: &[Arc<Node>]) -> Eval {
             state.set(Phase::Idle);
         });
         return Eval::Normal(None);
-    }
-    if verifying() {
-        fol.register_all();
-        match plancache::walk_key(jit, &ctx, pending) {
-            Some(key) if tape.key.is_some_and(|recorded| recorded != key) => {
-                panic!("trace following: the graph of a followed step differs from its tape (walk key {key:?} vs {:?})", tape.key)
-            }
-            _ => {}
-        }
     }
     let recording = jit.recording_decisions();
     let replayed = run_steps(&ctx, &mut fol, tape.plan.steps.len());
@@ -1604,12 +1506,10 @@ impl State {
             Eval::Normal(None)
         };
         if rec.poisoned.is_some() || rec.entries.is_empty() || rec.call.is_some() {
-            note("a recorded step that is empty or unfinished at its evaluation");
             return abandon(self, jit);
         }
         let ctx = pending[0].context();
         if !plancache::usable(jit, ctx) || jit.plan_skip.load(Ordering::Relaxed) > 0 || jit.follow.shared.load(Ordering::Relaxed) || rec.write_epoch != jit.write_epoch.load(Ordering::Relaxed) {
-            note("the plan cache cannot be used at the evaluation, or a write was made");
             return abandon(self, jit);
         }
         let mut roots = Vec::with_capacity(pending.len());
@@ -1617,7 +1517,6 @@ impl State {
             match plancache::with_tape(|recorder| recorder.node_index(root.id)).flatten() {
                 Some(j) => roots.push(j),
                 None => {
-                    note("a root of another step");
                     return abandon(self, jit);
                 }
             }
@@ -1630,8 +1529,7 @@ impl State {
                 *count = 0;
             }
         }
-        let key = if verifying() { plancache::walk_key(jit, ctx, pending) } else { None };
-        Eval::Normal(Some(Box::new(Recording { rec: Some(rec), roots, pending_eval: jit.pending_nodes.load(Ordering::Relaxed), eval_from, strong, key })))
+        Eval::Normal(Some(Box::new(Recording { rec: Some(rec), roots, pending_eval: jit.pending_nodes.load(Ordering::Relaxed), eval_from, strong })))
     }
 }
 
@@ -1645,8 +1543,7 @@ pub(super) fn eval_end(jit: &JitState, recording: Option<Box<Recording>>) {
         state.set(Phase::Idle);
         let plan = match recorder.map(plancache::Recorder::into_plan) {
             Some(Ok(plan)) => plan,
-            other => {
-                note(&format!("the recording left no plan: {}", other.and_then(Result::err).unwrap_or("none")));
+            _ => {
                 jit.follow.stats.abandoned.fetch_add(1, Ordering::Relaxed);
                 state.failed(rec.kind, false);
                 return;
@@ -1693,7 +1590,6 @@ pub(super) fn eval_end(jit: &JitState, recording: Option<Box<Recording>>) {
             plan,
             eval_from: recording.eval_from,
             strong: std::mem::take(&mut recording.strong),
-            key: recording.key,
             watch,
             boundary: RefCell::new(boundary),
         });
@@ -1800,10 +1696,7 @@ fn interrupt_state() {
     let _ = STATE.try_with(|state| {
         let Ok(mut state) = state.try_borrow_mut() else { return };
         if matches!(state.phase, Phase::Fol(_) | Phase::Rec(_)) {
-            if tracing() {
-                note(&format!("interrupt from {}", std::backtrace::Backtrace::force_capture()));
-            }
-            state.stop("something reads what a phantom is not on");
+            state.stop();
         }
     });
 }
