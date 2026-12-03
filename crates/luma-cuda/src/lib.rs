@@ -13,6 +13,7 @@ pub mod codegen;
 mod gemm_copy;
 mod jit;
 mod nvvm;
+mod ptxjit;
 mod sgemm;
 mod tensor;
 mod tensor16;

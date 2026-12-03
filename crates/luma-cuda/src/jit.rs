@@ -97,7 +97,21 @@ pub(crate) fn load_ptx(ctx: &Arc<CudaContext>, image: &[u8], entry: &str) -> Res
 }
 
 /// The cubin of the NUL-terminated PTX `ptx` for the device of `ctx` (the JIT's work, done by `cuLink` so that its result can be kept).
-pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8]) -> Result<Vec<u8>, DriverError> {
+///
+/// The driver's own PTX compiler makes it whole-program, as the module load does (see [`crate::ptxjit`]); `cuLink` compiles PTX as a
+/// relocatable object, whose registers and schedule are worse (8-43 % slower nearest-neighbour, convolution, spmm kernels). The link is the
+/// fallback where that compiler is not found.
+///
+/// `whole_program` is false for the native GEMM kernels: the link gives them 89 registers where the whole-program compile gives 78-79, and
+/// they run 6-8 % faster for it on the RTX 3090 (`dense/relu` 1024^3, `fuse/shared_operand`), so they are linked (and relinked, below) as before.
+pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8], whole_program: bool) -> Result<Vec<u8>, DriverError> {
+    if whole_program
+        && crate::ptxjit::available()
+        && let (Ok(major), Ok(minor)) = (ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR), ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR))
+        && let Some(cubin) = crate::ptxjit::compile(ptx, major, minor)
+    {
+        return Ok(cubin);
+    }
     link_cubin(ctx, ptx, None)
 }
 
@@ -114,8 +128,12 @@ pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8]) -> Result<Vec<u8
 /// dense products lose 5 % relinked (89 registers against 78). A kernel the load gave 64 registers or fewer is relinked (or runs as the load)
 /// where the link leaves fewer blocks per SM resident than the load, whatever the ratio of the registers. Comparing and relinking cost two more compiles of the PTX, which is why
 /// they run behind the first launch (on a cold cache `classic/kmeans_matmul` paid 34 ms for them in its first call).
-pub(crate) fn upgrade_later(ctx: &Arc<CudaContext>, function: &LoadedFunction, ptx: Vec<u8>, entry: &str, store: impl FnOnce(Upgrade<'_>) + Send + 'static) {
+pub(crate) fn upgrade_later(ctx: &Arc<CudaContext>, function: &LoadedFunction, ptx: Vec<u8>, entry: &str, whole_program: bool, store: impl FnOnce(Upgrade<'_>) + Send + 'static) {
     if std::env::var_os("LUMA_DBG_NORELINK").is_some() {
+        return;
+    }
+    // A cubin of the driver's whole-program compiler is the module load's own: there is no better build to find.
+    if whole_program && crate::ptxjit::available() {
         return;
     }
     let Some(threads) = block_threads(&ptx) else { return };
@@ -150,14 +168,8 @@ pub(crate) fn upgrade_later(ctx: &Arc<CudaContext>, function: &LoadedFunction, p
 /// it, freeing the compiler's state under the worker still inside it (a SIGSEGV or an abort of glibc in `free` / `realloc` from
 /// `cuLinkComplete`, after the test itself passed).
 pub(crate) fn preload_compiler() {
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: loading the driver's own library runs its initialisers, as the driver's load of it would.
-        if let Ok(library) = unsafe { libloading::Library::new("libnvidia-ptxjitcompiler.so.1") } {
-            // Never unloaded: its handlers must stay valid until exit.
-            std::mem::forget(library);
-        }
-    }
+    // The one handle of the library, which `ptxjit` compiles with as well (never unloaded: its handlers must stay valid until exit).
+    crate::ptxjit::preload();
 }
 
 /// The body of a relink thread.
