@@ -100,6 +100,13 @@ programs; a bug report that names one helps.
 | `LUMA_LINALG_FENCE` | `1` / `0`: put a storage fence before the workgroup barriers of the LU and QR panel kernels (default: on everywhere but the CPU backend; `0` is the opt-out) |
 | `LUMA_LINALG_PANEL` | `8`, `16` or `32` (default 32): columns of the panels the LU and QR of a big matrix are factored in; narrower panels measured slower on an RTX 3080 Laptop |
 | `LUMA_QR_TSQR` | `0`: factor the panels (up to 32 columns) of a single QR with the global-memory kernel that one workgroup runs through the whole panel, instead of the two level tall-skinny QR (default: the tree where the device and the panel allow it) |
+| `LUMA_HOST_EXEC` | `off`, `0`, `false` or `no`: a context on a discrete GPU opens no auxiliary CPU context, so host strategies never run and arrays held in host memory are uploaded and run on the device (the baseline the host placement is measured against) |
+| `LUMA_RING_BATCH_MIB` | wgpu: MiB of staging memory a transfer ring batches before it submits (default: probed, a batch where the GPU idles at a low power state, otherwise one submission per transfer); a number forces that batch size without probing, `0` submits every transfer |
+| `LUMA_SELCACHE` | `on` (default), `off` or `verify`: the strategy registry's selection cache; `verify` runs the full selection on every cache hit and panics if it differs (debug builds check one hit in 16) |
+| `LUMA_SLAB_BYTES` | Pins the bytes of the slabs of the schedules that stream arrays of several segments (`ContextOptions::slab_bytes`, hidden): the slab length is the bytes divided by the widest element, rounded down to a power of two and clamped to what the stage allows. Default: the planner chooses. For reproducing a run |
+| `LUMA_TRACE_VERIFY` | `n`: every `n`-th call of a variant of a `luma::trace` function traces it again and compares the structure (the default of `TraceOptions::verify_every`; 0, the default, is off) |
+| `LUMA_DBG_NOPTXJIT` | set: the CUDA backend compiles PTX through `cuLink` as a relocatable object, not with the driver's PTX JIT compiler library (a debugging aid) |
+| `LUMA_DBG_NORELINK` | set: the CUDA backend never relinks a kernel with a register cap behind its first launch (a debugging aid) |
 
 ## Testing variables
 
