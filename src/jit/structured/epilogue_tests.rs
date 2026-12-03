@@ -2,7 +2,7 @@
 //! bit for bit what the product followed by the consumers computes, and the decision log says what was absorbed. Operands hold small
 //! integers so that every backend's product is exact.
 
-use super::sites::LazyMode;
+use super::sites::{Laziness, Sites};
 use crate::array::Array;
 use crate::context::{Context, ContextOptions};
 use crate::profile::{Decision, DecisionSite};
@@ -13,8 +13,8 @@ const K: usize = 5;
 const M: usize = 4;
 const N: usize = 3;
 
-fn context(mode: LazyMode) -> Context {
-    Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| tuning.lazy = mode).unwrap()
+fn context(mode: Laziness) -> Context {
+    Sites::forced(Context::with_tuning(ContextOptions::from_env().calibrate(false), |_| {}).unwrap(), mode)
 }
 
 fn ints(len: usize, seed: usize) -> Vec<f32> {
@@ -36,10 +36,10 @@ fn is_lazy(c: &A) -> bool {
 
 /// `f` over the product in both modes: the lazy run must absorb (`absorbed` ops), and both give the same bits.
 fn same_bits(absorbed: usize, f: impl Fn(&A, &Context) -> A) {
-    let eager = context(LazyMode::Never);
+    let eager = context(Laziness::Eager);
     let (a, b) = operands(&eager);
     let want = f(&a.matmul(&b), &eager).to_vec().unwrap();
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     let (a, b) = operands(&ctx);
     ctx.record_decisions(true);
     let out = f(&a.matmul(&b), &ctx);
@@ -60,7 +60,7 @@ fn a_scalar_chain_is_absorbed() {
 
 #[test]
 fn array_operands_of_each_shape_are_absorbed() {
-    let ctx = context(LazyMode::Never);
+    let ctx = context(Laziness::Eager);
     let bias_cols = ints(N, 5);
     let bias_rows = ints(M, 6);
     let full = ints(N * M, 7);
@@ -71,7 +71,7 @@ fn array_operands_of_each_shape_are_absorbed() {
             (&a.matmul(&b) + &bias).maximum(0.0)
         };
         let want = one(&ctx).to_vec().unwrap();
-        let lazy = context(LazyMode::Always);
+        let lazy = context(Laziness::Lazy);
         lazy.record_decisions(true);
         let out = one(&lazy);
         assert!(is_lazy(&out), "{shape:?}");
@@ -82,7 +82,7 @@ fn array_operands_of_each_shape_are_absorbed() {
 
 #[test]
 fn an_operand_of_another_shape_is_separate() {
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     let (a, b) = operands(&ctx);
     ctx.record_decisions(true);
     // A `[N, M]` product plus a `[1, 1]`-broadcast of a `[N, M, 1, 1]` is absorbed; an `[N, 2]` operand does not even broadcast.
@@ -97,12 +97,12 @@ fn an_operand_of_another_shape_is_separate() {
 fn ops_past_what_the_kernels_apply_stop_absorbing() {
     // The shader kernels apply at most six instructions at their stores (`SHADER_EPILOGUE_INSTRS`); the seventh consumer stays an
     // elementwise node over the value (it used to be absorbed up to 16 and run as one separate pass after the product).
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     let (a, b) = operands(&ctx);
     ctx.record_decisions(true);
     let mut c = a.matmul(&b);
     let mut want = {
-        let eager = context(LazyMode::Never);
+        let eager = context(Laziness::Eager);
         let (a, b) = operands(&eager);
         a.matmul(&b).to_vec().unwrap()
     };
@@ -123,7 +123,7 @@ fn ops_past_what_the_kernels_apply_stop_absorbing() {
 #[test]
 fn a_product_of_a_strategy_without_an_epilogue_kernel_absorbs_nothing() {
     use crate::numerics::Numerics;
-    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false).numerics(Numerics::strict()), |tuning| tuning.lazy = LazyMode::Always).unwrap();
+    let ctx = Sites::forced(Context::with_tuning(ContextOptions::from_env().calibrate(false).numerics(Numerics::strict()), |_| {}).unwrap(), Laziness::Lazy);
     if !ctx.caps().contains(crate::caps::Caps::GEMM_TILES) {
         return;
     }
@@ -132,7 +132,7 @@ fn a_product_of_a_strategy_without_an_epilogue_kernel_absorbs_nothing() {
     ctx.record_decisions(true);
     let out = &a.matmul(&b) * 0.5;
     assert!(!is_lazy(&out), "the consumer was absorbed");
-    let eager = context(LazyMode::Never);
+    let eager = context(Laziness::Eager);
     let (a, b) = (A::from_slice_on(&eager, &ints(k * m, 1), [k, m]).unwrap(), A::from_slice_on(&eager, &ints(n * k, 2), [n, k]).unwrap());
     let want = (&a.matmul(&b) * 0.5).to_vec().unwrap();
     assert_eq!(out.to_vec().unwrap().iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
@@ -142,7 +142,7 @@ fn a_product_of_a_strategy_without_an_epilogue_kernel_absorbs_nothing() {
 
 #[test]
 fn base_and_derived_both_used_compute_the_product_once() {
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     let (a, b) = operands(&ctx);
     ctx.record_decisions(true);
     let z = a.matmul(&b);
@@ -161,10 +161,10 @@ fn chains_derived_from_a_product_that_is_gone_compute_it_once() {
         let u = &z * (&z * &z * 0.25 + 1.0) * 0.5;
         (u.tanh() + 1.0) * &z * 0.5
     };
-    let eager = context(LazyMode::Never);
+    let eager = context(Laziness::Eager);
     let (a, b) = operands(&eager);
     let want = gelu(a.matmul(&b)).to_vec().unwrap();
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     let (a, b) = operands(&ctx);
     ctx.record_decisions(true);
     let got = gelu(a.matmul(&b)).to_vec().unwrap();
@@ -175,13 +175,13 @@ fn chains_derived_from_a_product_that_is_gone_compute_it_once() {
 
 #[test]
 fn a_write_to_a_bias_after_creation_does_not_change_the_product() {
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     let (a, b) = operands(&ctx);
     let mut bias = A::from_slice_on(&ctx, &ints(N * M, 4), [N, M]).unwrap();
     let out = &a.matmul(&b) + &bias;
     assert!(is_lazy(&out));
     let want = {
-        let eager = context(LazyMode::Never);
+        let eager = context(Laziness::Eager);
         let (a, b) = operands(&eager);
         let bias = A::from_slice_on(&eager, &ints(N * M, 4), [N, M]).unwrap();
         (&a.matmul(&b) + &bias).to_vec().unwrap()
@@ -192,11 +192,11 @@ fn a_write_to_a_bias_after_creation_does_not_change_the_product() {
 
 #[test]
 fn an_absorbing_site_stays_lazy() {
-    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| {
-        tuning.lazy = LazyMode::Site;
-        tuning.lazy_probe_every = 1;
-    })
-    .unwrap();
+    let ctx = {
+        let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |_| {}).unwrap();
+        ctx.jit().sites.set_probe_every(1);
+        ctx
+    };
     let (a, b) = operands(&ctx);
     let mut lazy = 0;
     for _ in 0..4 {
@@ -219,11 +219,7 @@ fn an_absorbing_site_stays_lazy() {
 #[test]
 fn a_site_whose_chains_run_plain_returns_to_eager() {
     // Probes every 256 calls, as by default: the first call probes, and none of the others here does.
-    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default()), |tuning| {
-        tuning.lazy = LazyMode::Site;
-        tuning.lazy_probe_every = 256;
-    })
-    .unwrap();
+    let ctx = Context::with_options(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default())).unwrap();
     let (a, b) = operands(&ctx);
     let mut eager_late = 0;
     for call in 0..48 {
@@ -254,13 +250,13 @@ fn a_site_whose_chains_run_plain_returns_to_eager() {
 
 #[test]
 fn a_consumer_that_reads_its_own_product_is_not_absorbed() {
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     let (a, b) = operands(&ctx);
     ctx.record_decisions(true);
     let c = a.matmul(&b);
     let out = &c * &c;
     let got = out.to_vec().unwrap();
-    let eager = context(LazyMode::Never);
+    let eager = context(Laziness::Eager);
     let (a, b) = operands(&eager);
     let c = a.matmul(&b);
     assert_eq!(got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), (&c * &c).to_vec().unwrap().iter().map(|v| v.to_bits()).collect::<Vec<_>>());
@@ -274,11 +270,11 @@ fn a_consumer_that_reads_its_own_product_is_not_absorbed() {
 fn a_chain_over_a_product_that_stays_alive_runs_the_plain_product_once() {
     // Pinned to the default numerics: under `algebraic()`/`fast()` every product is lazy whatever the mode and no site is tracked
     // (`Sites::decide` gives `SiteSlot::NONE`), so there is no slot to learn from.
-    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default()), |tuning| {
-        tuning.lazy = LazyMode::Site;
-        tuning.lazy_probe_every = 1;
-    })
-    .unwrap();
+    let ctx = {
+        let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default()), |_| {}).unwrap();
+        ctx.jit().sites.set_probe_every(1);
+        ctx
+    };
     let (a, b) = operands(&ctx);
     ctx.record_decisions(true);
     let mut seen = Vec::new();
@@ -316,7 +312,7 @@ mod partners {
 
     #[test]
     fn products_of_one_left_operand_find_each_other() {
-        let ctx = context(LazyMode::Always);
+        let ctx = context(Laziness::Lazy);
         let (a, w1) = operands(&ctx);
         let (w2, w3, other) = (weights(&ctx, 5, 8), weights(&ctx, 2, 9), A::from_slice_on(&ctx, &ints(K * M, 4), [K, M]).unwrap());
         let seed = product(&ctx, &a, &w1);
@@ -335,7 +331,7 @@ mod partners {
 
     #[test]
     fn a_group_is_at_most_four_products() {
-        let ctx = context(LazyMode::Always);
+        let ctx = context(Laziness::Lazy);
         let (a, w1) = operands(&ctx);
         let seed = product(&ctx, &a, &w1);
         let rest: Vec<A> = (0..6).map(|i| product(&ctx, &a, &weights(&ctx, 3, 10 + i))).collect();
@@ -388,9 +384,9 @@ fn a_product_split_over_k_applies_its_epilogue_in_the_sum_kernel_with_the_bits_o
         let out = (&a.matmul(&b) + &bias).maximum(0.0);
         (is_lazy(&out), out.to_vec().unwrap())
     };
-    let eager = context(LazyMode::Never);
+    let eager = context(Laziness::Eager);
     let (_, want) = run(&eager);
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     ctx.record_decisions(true);
     let (lazy, got) = run(&ctx);
     assert!(lazy, "the consumers were absorbed");
@@ -401,7 +397,7 @@ fn a_product_split_over_k_applies_its_epilogue_in_the_sum_kernel_with_the_bits_o
 /// A product that fits in memory keeps its absorption on a context that splits (`LUMA_SPLIT=auto`): only a product that is really split loses it.
 #[test]
 fn a_splitting_context_still_absorbs_a_product_that_fits() {
-    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false).split(crate::SplitMode::Auto), |tuning| tuning.lazy = LazyMode::Always).unwrap();
+    let ctx = Sites::forced(Context::with_tuning(ContextOptions::from_env().calibrate(false).split(crate::SplitMode::Auto), |_| {}).unwrap(), Laziness::Lazy);
     let (a, b) = operands(&ctx);
     ctx.record_decisions(true);
     let out = (&a.matmul(&b) * 0.5).abs();
@@ -414,7 +410,7 @@ fn a_splitting_context_still_absorbs_a_product_that_fits() {
 /// launch, and the node is the value of the product); a chain whose product is read elsewhere runs plain.
 #[test]
 fn the_end_of_a_chain_evaluated_alone_runs_in_the_products_kernel_where_nothing_else_reads_it() {
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     let (a, b) = operands(&ctx);
     let out = (&a.matmul(&b) * 0.5).abs();
     let node = out.pending().unwrap().clone();
@@ -436,7 +432,7 @@ fn the_end_of_a_chain_evaluated_alone_runs_in_the_products_kernel_where_nothing_
 /// several times.
 #[test]
 fn the_end_of_a_chain_read_by_a_product_is_evaluated_once() {
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     let (a, b) = operands(&ctx);
     let c = A::from_slice_on(&ctx, &ints(M * 2, 5), [M, 2]).unwrap();
     ctx.record_decisions(true);
@@ -445,7 +441,7 @@ fn the_end_of_a_chain_read_by_a_product_is_evaluated_once() {
     let got = out.to_vec().unwrap();
     let plans = ctx.take_decisions().into_iter().filter(|d| d.site == DecisionSite::MatmulPlan).count();
     assert_eq!(plans, 2, "the chain's product once, the consumer once");
-    let eager = context(LazyMode::Never);
+    let eager = context(Laziness::Eager);
     let (a, b) = operands(&eager);
     let c = A::from_slice_on(&eager, &ints(M * 2, 5), [M, 2]).unwrap();
     let want = c.matmul(&(a.matmul(&b) * 0.5).abs()).to_vec().unwrap();

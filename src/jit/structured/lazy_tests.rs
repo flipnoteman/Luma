@@ -5,7 +5,7 @@
 
 use std::panic::Location;
 
-use super::sites::{LazyMode, SiteKey};
+use super::sites::{Laziness, SiteKey, Sites};
 use crate::array::Array;
 use crate::context::{Context, ContextOptions};
 use crate::error::LumaError;
@@ -22,8 +22,8 @@ fn options() -> ContextOptions {
     ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default())
 }
 
-fn context(mode: LazyMode) -> Context {
-    Context::with_tuning(options(), |tuning| tuning.lazy = mode).unwrap()
+fn context(mode: Laziness) -> Context {
+    Sites::forced(Context::with_tuning(options(), |_| {}).unwrap(), mode)
 }
 
 /// Small integers, so that products and their sums are exact in every precision.
@@ -64,11 +64,11 @@ fn plans(ctx: &Context) -> Vec<Decision> {
     ctx.take_decisions().into_iter().filter(|decision| decision.site == DecisionSite::MatmulPlan).collect()
 }
 
-const BOTH: [LazyMode; 2] = [LazyMode::Never, LazyMode::Always];
+const BOTH: [Laziness; 2] = [Laziness::Eager, Laziness::Lazy];
 
 #[test]
 fn a_lazy_product_records_nothing_until_it_is_used() {
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     let Operands { a, b, ha, hb } = operands(&ctx);
     ctx.record_decisions(true);
     let doubled = &a * 2.0;
@@ -87,7 +87,7 @@ fn a_lazy_product_records_nothing_until_it_is_used() {
     assert_eq!(c.to_vec().unwrap(), want);
     assert!(plans(&ctx).is_empty());
     // The default mode launches at the call.
-    let eager = context(LazyMode::Never);
+    let eager = context(Laziness::Eager);
     let Operands { a, b, .. } = operands(&eager);
     eager.record_decisions(true);
     let c = a.matmul(&b);
@@ -98,7 +98,7 @@ fn a_lazy_product_records_nothing_until_it_is_used() {
 
 #[test]
 fn a_dropped_product_is_never_computed_and_releases_its_operands() {
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     let Operands { a, b, .. } = operands(&ctx);
     ctx.record_decisions(true);
     let c = (&a * 2.0).matmul(&b);
@@ -112,7 +112,7 @@ fn a_dropped_product_is_never_computed_and_releases_its_operands() {
 
 #[test]
 fn a_forced_product_no_longer_holds_its_operands() {
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     let Operands { a, b, ha, hb } = operands(&ctx);
     let c = a.matmul(&b);
     assert!(a.recorded_storage().is_some_and(|storage| std::sync::Arc::strong_count(storage) > 1), "an unforced product pins its operands");
@@ -124,7 +124,7 @@ fn a_forced_product_no_longer_holds_its_operands() {
 fn a_write_after_a_pending_product_does_not_change_it() {
     for mode in BOTH {
         let ctx = context(mode);
-        let lazy = mode == LazyMode::Always;
+        let lazy = mode == Laziness::Lazy;
         let new = vec![100.0f32; K * M];
         let new_b = vec![-7.0f32; N * K];
         // The operand is a valid buffer.
@@ -220,14 +220,14 @@ fn a_product_of_a_lazy_product_chains() {
         let d = A::from_slice_on(&ctx, &hd, [N, N]).unwrap();
         ctx.record_decisions(true);
         let c = a.matmul(&b).matmul(&d);
-        if mode == LazyMode::Always {
+        if mode == Laziness::Lazy {
             assert!(is_lazy(&c));
             assert!(plans(&ctx).is_empty(), "neither product was recorded");
         } else {
             assert_eq!(plans(&ctx).len(), 2, "both were recorded at their calls");
         }
         assert_eq!(c.to_vec().unwrap(), host(&host(&ha, &hb, K, M, N), &hd, N, M, N), "{mode:?}");
-        if mode == LazyMode::Always {
+        if mode == Laziness::Lazy {
             assert_eq!(plans(&ctx).len(), 2, "the same two selections, at the force");
         }
     }
@@ -235,7 +235,7 @@ fn a_product_of_a_lazy_product_chains() {
 
 #[test]
 fn a_lazy_product_used_twice_is_computed_once() {
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     let Operands { a, b, ha, hb } = operands(&ctx);
     ctx.record_decisions(true);
     let c = a.matmul(&b);
@@ -259,7 +259,7 @@ fn a_lazy_product_used_twice_is_computed_once() {
 
 #[test]
 fn every_variant_of_the_product_is_lazy_and_agrees_with_the_eager_one() {
-    let (lazy, eager) = (context(LazyMode::Always), context(LazyMode::Never));
+    let (lazy, eager) = (context(Laziness::Lazy), context(Laziness::Eager));
     let results = |ctx: &Context| {
         let (ha, hb) = (ints(K * M, 1), ints(N * K, 2));
         let a = A::from_slice_on(ctx, &ha, [K, M]).unwrap();
@@ -282,7 +282,7 @@ fn every_variant_of_the_product_is_lazy_and_agrees_with_the_eager_one() {
 fn creation_time_errors_are_the_eager_ones() {
     let root = |c: &A| c.error().map(|error| error.root().to_string());
     // The shape errors and the context mismatch of `tests/all/matmul.rs`.
-    for (lazy, eager) in [(context(LazyMode::Always), context(LazyMode::Never))] {
+    for (lazy, eager) in [(context(Laziness::Lazy), context(Laziness::Eager))] {
         for ctx in [&lazy, &eager] {
             let (a, b) = (A::zeros_on(ctx, [4, 3]).unwrap(), A::zeros_on(ctx, [5, 6]).unwrap());
             let c = a.matmul(&b);
@@ -297,7 +297,7 @@ fn creation_time_errors_are_the_eager_ones() {
             let c = A::zeros_on(ctx, [4, 3]).unwrap().matmul(&bad);
             assert_eq!(c.error().map(ToString::to_string), bad.error().map(ToString::to_string), "a poisoned operand's error passes on unchanged");
         }
-        let second = context(LazyMode::Always);
+        let second = context(Laziness::Lazy);
         let c = A::zeros_on(&lazy, [4, 3]).unwrap().matmul(&A::zeros_on(&second, [5, 4]).unwrap());
         assert!(matches!(c.error().map(LumaError::root), Some(LumaError::ContextMismatch)), "{:?}", c.error());
         // The batched product reports the same, before it is used.
@@ -323,7 +323,7 @@ fn creation_time_errors_are_the_eager_ones() {
 fn products_of_arrays_split_over_several_buffers_are_poisoned_at_the_call() {
     // Buffers of 4096 bytes: 1024 `f32`.
     let chunked = |mode| {
-        let ctx = Context::with_tuning(options().chunk_bytes(4096), |tuning| tuning.lazy = mode).unwrap();
+        let ctx = Sites::forced(Context::with_tuning(options().chunk_bytes(4096), |_| {}).unwrap(), mode);
         let array = move |e: usize, f: usize| A::zeros_on(&ctx, [e, f]).unwrap();
         let chunked = |c: &A| match c.error().map(LumaError::root) {
             Some(LumaError::Chunked(_)) => Some(true),
@@ -341,14 +341,14 @@ fn products_of_arrays_split_over_several_buffers_are_poisoned_at_the_call() {
         ]
     };
     let want = [Some(true), Some(true), Some(true), Some(true), None, None, Some(false)];
-    assert_eq!(chunked(LazyMode::Never), want);
-    assert_eq!(chunked(LazyMode::Always), want, "a product of arrays that need several buffers is poisoned before it is used");
+    assert_eq!(chunked(Laziness::Eager), want);
+    assert_eq!(chunked(Laziness::Lazy), want, "a product of arrays that need several buffers is poisoned before it is used");
 }
 
 #[test]
 fn a_resource_error_surfaces_at_force_with_the_call_site() {
     // At most 2 workgroups per grid dimension: the tiles of a product this size have no plan.
-    let ctx = Context::with_workgroup_limit(options(), 2, |tuning| tuning.lazy = LazyMode::Always).unwrap();
+    let ctx = Sites::forced(Context::with_workgroup_limit(options(), 2, |_| {}).unwrap(), Laziness::Lazy);
     let (k, m, n) = (256, 1024, 1024);
     let (a, b) = (A::zeros_on(&ctx, [k, m]).unwrap(), A::zeros_on(&ctx, [n, k]).unwrap());
     let line = line!() + 1;
@@ -361,7 +361,7 @@ fn a_resource_error_surfaces_at_force_with_the_call_site() {
     assert_eq!((location.file().ends_with("lazy_tests.rs"), location.line()), (true, line), "{error}");
     assert!(c.error().is_some(), "and the result is poisoned from then on");
     // The same product in the default mode fails at the call, with the same error.
-    let eager = Context::with_workgroup_limit(options(), 2, |tuning| tuning.lazy = LazyMode::Never).unwrap();
+    let eager = Sites::forced(Context::with_workgroup_limit(options(), 2, |_| {}).unwrap(), Laziness::Eager);
     let (a, b) = (A::zeros_on(&eager, [k, m]).unwrap(), A::zeros_on(&eager, [n, k]).unwrap());
     let c = a.matmul(&b);
     assert!(matches!(c.error().map(LumaError::root), Some(LumaError::KernelGridTooLarge { .. })), "{:?}", c.error());
@@ -369,7 +369,7 @@ fn a_resource_error_surfaces_at_force_with_the_call_site() {
 
 #[test]
 fn a_failing_operand_surfaces_when_the_product_is_recorded() {
-    let ctx = Context::with_tuning(options().check_finite(true), |tuning| tuning.lazy = LazyMode::Always).unwrap();
+    let ctx = Sites::forced(Context::with_tuning(options().check_finite(true), |_| {}).unwrap(), Laziness::Lazy);
     let Operands { b, .. } = operands(&ctx);
     // `ln` of a negative number is NaN: with the finite check on, evaluating the operand fails.
     let bad = A::from_slice_on(&ctx, &[-1.0; K * M], [K, M]).unwrap().ln();
@@ -396,7 +396,7 @@ fn a_product_made_in_a_recording_is_eager() {
         });
         (out.to_vec().unwrap(), recorded.get())
     };
-    let (lazy, eager) = (results(LazyMode::Always), results(LazyMode::Never));
+    let (lazy, eager) = (results(Laziness::Lazy), results(Laziness::Eager));
     assert_eq!(lazy.0, eager.0);
 }
 
@@ -415,12 +415,12 @@ fn a_product_before_a_loop_is_forced_when_the_loop_starts() {
         });
         (out.to_vec().unwrap(), c.to_vec().unwrap())
     };
-    assert_eq!(results(LazyMode::Always), results(LazyMode::Never));
+    assert_eq!(results(Laziness::Lazy), results(Laziness::Eager));
 }
 
 #[test]
 fn a_lazy_product_can_be_forced_from_another_thread() {
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     let Operands { a, b, ha, hb } = operands(&ctx);
     let c = a.matmul(&b);
     assert!(is_lazy(&c));
@@ -433,7 +433,7 @@ fn a_lazy_product_can_be_forced_from_another_thread() {
 
 #[test]
 fn flushing_and_syncing_start_the_lazy_products_of_the_thread() {
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     let Operands { a, b, .. } = operands(&ctx);
     let (c1, c2) = (a.matmul(&b), (&a * 2.0).matmul(&b));
     assert!(is_lazy(&c1) && is_lazy(&c2));
@@ -446,7 +446,7 @@ fn flushing_and_syncing_start_the_lazy_products_of_the_thread() {
 
 #[test]
 fn ctx_profile_counts_the_launches_of_a_lazy_product_it_never_forced() {
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     if !ctx.profiling_supported() {
         return;
     }
@@ -459,7 +459,7 @@ fn ctx_profile_counts_the_launches_of_a_lazy_product_it_never_forced() {
     let (c, profile) = ctx.profile(|| a.matmul(&b)).unwrap();
     assert!(profile.launches() >= 1, "{profile}");
     assert!(!is_lazy(&c));
-    let eager = context(LazyMode::Never);
+    let eager = context(Laziness::Eager);
     let a = A::from_slice_on(&eager, &ints(k * m, 1), [k, m]).unwrap();
     let b = A::from_slice_on(&eager, &ints(n * k, 2), [n, k]).unwrap();
     a.eval().unwrap();
@@ -471,7 +471,7 @@ fn ctx_profile_counts_the_launches_of_a_lazy_product_it_never_forced() {
 
 #[test]
 fn a_lazy_product_in_a_host_evaluated_expression() {
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     if !ctx.can_run_on_host() {
         return;
     }
@@ -502,7 +502,7 @@ fn host_batched(a: &[f32], b: &[f32], (k, m, n, batch): (usize, usize, usize, us
 
 #[test]
 fn a_lazy_batched_product_matches_the_eager_one() {
-    let (lazy, eager) = (context(LazyMode::Always), context(LazyMode::Never));
+    let (lazy, eager) = (context(Laziness::Lazy), context(Laziness::Eager));
     let (k, m, n, batch) = (K, M, N, 6);
     for (lhs_batched, rhs_batched) in [(true, true), (true, false), (false, true)] {
         let (ha, hb) = (ints(k * m * if lhs_batched { batch } else { 1 }, 1), ints(n * k * if rhs_batched { batch } else { 1 }, 2));
@@ -539,7 +539,7 @@ fn a_looped_batch_is_decided_at_creation() {
     // 129 rows: past the edge the batched kernel takes (a backend with native products also loops when there are few products and they
     // are big, so the size is chosen for the shader backends and the check is what the batch turned out to be).
     let (k, m, n, batch) = (16, 130, 16, 2);
-    let lazy = context(LazyMode::Always);
+    let lazy = context(Laziness::Lazy);
     let (ha, hb) = (ints(k * m * batch, 1), ints(n * k * batch, 2));
     let a = A::from_slice_on(&lazy, &ha, [k, m, batch]).unwrap();
     let b = A::from_slice_on(&lazy, &hb, [n, k, batch]).unwrap();
@@ -570,11 +570,11 @@ fn in_site_mode_a_site_is_lazy_once_it_has_something_to_attach_to() {
     fn product_here(a: &A, b: &A) -> (A, &'static Location<'static>) {
         (a.matmul(b), Location::caller())
     }
-    let ctx = Context::with_tuning(options(), |tuning| {
-        tuning.lazy = LazyMode::Site;
-        tuning.lazy_probe_every = 0;
-    })
-    .unwrap();
+    let ctx = {
+        let ctx = Context::with_tuning(options(), |_| {}).unwrap();
+        ctx.jit().sites.set_probe_every(0);
+        ctx
+    };
     let Operands { a, b, ha, hb } = operands(&ctx);
     let mut was_lazy = Vec::new();
     for round in 0..20 {
@@ -593,11 +593,11 @@ fn in_site_mode_a_site_is_lazy_once_it_has_something_to_attach_to() {
 
 #[test]
 fn in_site_mode_the_probe_makes_the_first_call_and_every_nth_lazy() {
-    let ctx = Context::with_tuning(options(), |tuning| {
-        tuning.lazy = LazyMode::Site;
-        tuning.lazy_probe_every = 4;
-    })
-    .unwrap();
+    let ctx = {
+        let ctx = Context::with_tuning(options(), |_| {}).unwrap();
+        ctx.jit().sites.set_probe_every(4);
+        ctx
+    };
     let Operands { a, b, .. } = operands(&ctx);
     let mut was_lazy = Vec::new();
     for _ in 0..9 {
@@ -612,7 +612,7 @@ fn in_site_mode_the_probe_makes_the_first_call_and_every_nth_lazy() {
 #[test]
 fn a_narrow_n_product_is_lazy() {
     // 10 classes over 256 rows and 64 features: a narrow-N product is lazy like any other.
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     let (k, m, n) = (64, 256, 10);
     let a = A::from_slice_on(&ctx, &ints(k * m, 1), [k, m]).unwrap();
     let b = A::from_slice_on(&ctx, &ints(n * k, 2), [n, k]).unwrap();
@@ -623,7 +623,7 @@ fn a_narrow_n_product_is_lazy() {
 
 #[test]
 fn a_long_chain_of_products_neither_recurses_without_bound_nor_changes_the_result() {
-    let ctx = context(LazyMode::Always);
+    let ctx = context(Laziness::Lazy);
     let ha = ints(9, 4);
     let a = A::from_slice_on(&ctx, &ha, [3, 3]).unwrap();
     let identity = A::from_slice_on(&ctx, &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], [3, 3]).unwrap();

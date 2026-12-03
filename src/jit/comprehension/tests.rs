@@ -689,12 +689,12 @@ fn an_interned_body_exists_for_every_element_type() {
 // -- the lazy product (W2-LAZY: the Contraction row of 07 §2.1) --
 
 use crate::jit::structured::contraction::ContractionView;
-use crate::jit::structured::sites::LazyMode;
+use crate::jit::structured::sites::{Laziness, Sites};
 use crate::jit::structured::Launch;
 
 fn lazy_cpu() -> Context {
     let options = ContextOptions { backend: BackendKind::Cpu, device: DeviceKind::Cpu, ..ContextOptions::from_env() }.calibrate(false);
-    Context::with_tuning(options, |tuning| tuning.lazy = LazyMode::Always).unwrap()
+    Sites::forced(Context::with_tuning(options, |_| {}).unwrap(), Laziness::Lazy)
 }
 
 /// `lhs` is `[K=5, M=3]`, `rhs` `[N=4, K=5]`.

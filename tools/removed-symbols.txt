@@ -15,3 +15,11 @@ finish_profiling\(splits
 # LUMA_FACTOR_GRAPHS (W3-U5)
 \bLUMA_FACTOR_GRAPHS\b
 \bFACTOR_GRAPHS_ENV\b
+# LUMA_LAZY / LUMA_LAZY_PROBE (W2-LAZY)
+\bLUMA_LAZY\b
+\bLUMA_LAZY_PROBE\b
+\bLazyMode\b
+\bMAX_PROBE_EVERY\b
+\blazy_probe_every\b
+\bLAZY_ENV\b
+\bLAZY_PROBE_ENV\b

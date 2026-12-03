@@ -47,8 +47,6 @@ LUMA_HOST_BUDGET	user	W1-P1b	never	half of available host memory (cgroup-capped)
 LUMA_IO_THREADS	user	W2-P5a	never	min(8, available parallelism)
 LUMA_READAHEAD	user	W3-READAHEAD	never	4 (segments of a file read ahead of the pin that needs them, within an eighth of the host budget; 0 turns read-ahead off and keeps file write-backs synchronous)
 LUMA_RING_BATCH_MIB	tuning	W4-AUTO-WAKE	never	probed (min(2 GiB, device memory/8, a third of the idle-buffer cap) of staging memory where the GPU sits at a low power state, else a submission per transfer; wgpu: a value forces that batch size without probing, 0 a submission per transfer)
-LUMA_LAZY	dev	W2-LAZY	before-release	never (never|site|always)
-LUMA_LAZY_PROBE	dev	W2-LAZY	before-release	0 (Tuning::lazy_probe_every: 0 or a power of two up to 256)
 LUMA_LINALG_	internal	W0	never	prefix wildcard in docs (LUMA_LINALG_*)
 LUMA_LINALG_FENCE	tuning	W0	never	auto
 LUMA_LINALG_PANEL	tuning	W0	never	32

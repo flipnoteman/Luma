@@ -4,7 +4,7 @@
 
 use super::cost::CostModel;
 use super::follow::StatsSnapshot;
-use super::structured::sites::LazyMode;
+use super::structured::sites::{Laziness, Sites};
 use crate::array::Array;
 use crate::context::{Context, ContextOptions};
 use crate::ops::eval_all;
@@ -311,7 +311,7 @@ fn a_node_a_replay_left_pending_has_what_create_would_have_made() {
 #[test]
 fn a_lazy_product_in_a_step_diverges_the_tape_and_changes_no_bit() {
     let run = |follow: bool| {
-        let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| tuning.lazy = LazyMode::Always).unwrap();
+        let ctx = Sites::forced(Context::with_tuning(ContextOptions::from_env().calibrate(false), |_| {}).unwrap(), Laziness::Lazy);
         ctx.set_cost_model(CostModel::TEST);
         ctx.jit().set_follow(follow);
         let w = A::from_slice_on(&ctx, &(0..16).map(|i| ((i * 5) % 7) as f32 * 0.125 - 0.3).collect::<Vec<_>>(), [4, 4]).unwrap();

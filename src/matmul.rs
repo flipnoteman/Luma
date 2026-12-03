@@ -28,7 +28,7 @@
 //! expression (a view), and the kernel then divides its slices so that neighbouring invocations
 //! load neighbours in memory ([`MatmulOperand::Transposed`]). Programs that read sub-programs
 //! through circular shifts, or arrays split over several buffers, are evaluated instead. The
-//! product itself launches when it is called, and returns an evaluated array, unless its call site is a lazy one (`LUMA_LAZY`, see
+//! product itself launches when it is called, and returns an evaluated array, unless its call site is a lazy one (see
 //! `jit::structured::sites`): it is then a value that launches when it is used (`jit::structured::lazy`).
 
 use std::panic::Location;

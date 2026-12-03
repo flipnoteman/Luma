@@ -22,7 +22,7 @@
 //! than cores and they are big enough for the tiles of [`Array::matmul`] to do better.
 //!
 //! The operands are evaluated first (the kernel reads buffers). The launch is made when the product is called, like
-//! [`Array::matmul`]'s, unless the call site is a lazy one (`LUMA_LAZY`, see `jit::structured::sites`): the product is then a value
+//! [`Array::matmul`]'s, unless the call site is a lazy one (see `jit::structured::sites`): the product is then a value
 //! that launches when it is used (`jit::structured::lazy`). A batch that is a loop of products is always made at the call, as a view
 //! of one product per matrix, each of which is its own call site.
 

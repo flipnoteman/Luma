@@ -7,14 +7,14 @@ use crate::array::Array;
 use crate::context::{Context, ContextOptions};
 use crate::jit::comprehension::{Algebra, Origin, lower};
 use crate::jit::structured::contraction::{ContractionAttrs, ContractionView, Tf32Request};
-use crate::jit::structured::sites::LazyMode;
+use crate::jit::structured::sites::{Laziness, Sites};
 use crate::numerics::Numerics;
 use crate::profile::{Decision, DecisionSite};
 
 type A = Array<f32>;
 
-fn open(mode: LazyMode, numerics: Numerics) -> Context {
-    Context::with_tuning(ContextOptions::from_env().calibrate(false).numerics(numerics), |tuning| tuning.lazy = mode).unwrap()
+fn open(mode: Laziness, numerics: Numerics) -> Context {
+    Sites::forced(Context::with_tuning(ContextOptions::from_env().calibrate(false).numerics(numerics), |_| {}).unwrap(), mode)
 }
 
 /// Values with signed zeros and small integers, so products and sums are exact in every precision.
@@ -49,7 +49,7 @@ fn a_product_of_one_term_is_an_elementwise_product_plus_zero() {
     if Algebra::current() < Algebra::On {
         return; // LUMA_ALGEBRA below `on`: no rule of the engine runs
     }
-    let ctx = open(LazyMode::Never, Numerics::default());
+    let ctx = open(Laziness::Eager, Numerics::default());
     let (ha, hb) = (values(6, 0), values(4, 3));
     let a = A::from_slice_on(&ctx, &ha, [1, 6]).unwrap();
     let b = A::from_slice_on(&ctx, &hb, [4, 1]).unwrap();
@@ -60,7 +60,7 @@ fn a_product_of_one_term_is_an_elementwise_product_plus_zero() {
     assert_eq!(c.shape().dims(), [4, 6, 1, 1]);
     assert!(ctx.take_decisions().iter().any(|d| d.site == DecisionSite::Rewrite && d.chosen == "contract_k1"));
     // The result is what the unrewritten product gives, bit for bit.
-    let plain = open(LazyMode::Never, Numerics::default());
+    let plain = open(Laziness::Eager, Numerics::default());
     plain.jit().set_simplify(true);
     let (pa, pb) = (A::from_slice_on(&plain, &ha, [1, 6]).unwrap(), A::from_slice_on(&plain, &hb, [4, 1]).unwrap());
     assert_eq!(bits(&pa.matmul_f32(&pb)), want);
@@ -71,7 +71,7 @@ fn an_explicit_tf32_product_of_one_term_keeps_its_kernel() {
     if Algebra::current() < Algebra::On {
         return; // LUMA_ALGEBRA below `on`: no rule of the engine runs
     }
-    let ctx = open(LazyMode::Never, Numerics::default());
+    let ctx = open(Laziness::Eager, Numerics::default());
     let a = A::from_slice_on(&ctx, &values(6, 0), [1, 6]).unwrap();
     let b = A::from_slice_on(&ctx, &values(4, 3), [4, 1]).unwrap();
     ctx.record_decisions(true);
@@ -84,7 +84,7 @@ fn the_pre_filter_is_false_for_an_ordinary_product() {
     if Algebra::current() < Algebra::On {
         return; // LUMA_ALGEBRA below `on`: no rule of the engine runs
     }
-    let ctx = open(LazyMode::Never, Numerics::default());
+    let ctx = open(Laziness::Eager, Numerics::default());
     let a = A::from_slice_on(&ctx, &values(12 * 8, 0), [12, 8]).unwrap();
     let b = A::from_slice_on(&ctx, &values(5 * 12, 1), [5, 12]).unwrap();
     assert!(!needs_t1(&ctx, &a, &b));
@@ -99,7 +99,7 @@ fn a_pending_view_is_composed_into_the_map_and_keeps_the_sum_order() {
     if Algebra::current() < Algebra::On {
         return; // LUMA_ALGEBRA below `on`: no rule of the engine runs
     }
-    let ctx = open(LazyMode::Never, Numerics::default());
+    let ctx = open(Laziness::Eager, Numerics::default());
     let (ha, hb) = (values(5 * 4, 1), values(3 * 4, 2));
     let a = A::from_slice_on(&ctx, &ha, [5, 4]).unwrap();
     // `aᵀ` is [4, 5]: `M = 5`, `K = 4`; `b` must be [N, 4].
@@ -121,13 +121,13 @@ fn the_diagonal_of_a_lazy_product_is_n_squared_work_and_equals_the_product_then_
     if Algebra::current() < Algebra::On {
         return; // LUMA_ALGEBRA below `on`: no rule of the engine runs
     }
-    let ctx = open(LazyMode::Always, Numerics::default());
+    let ctx = open(Laziness::Lazy, Numerics::default());
     let n = 9;
     let (ha, hb) = (values(n * 6, 1), values(n * 6, 2));
     let a = A::from_slice_on(&ctx, &ha, [6, n]).unwrap();
     let b = A::from_slice_on(&ctx, &hb, [n, 6]).unwrap();
     let want = {
-        let plain = open(LazyMode::Never, Numerics::strict());
+        let plain = open(Laziness::Eager, Numerics::strict());
         let (pa, pb) = (A::from_slice_on(&plain, &ha, [6, n]).unwrap(), A::from_slice_on(&plain, &hb, [n, 6]).unwrap());
         bits(&pa.matmul_f32(&pb).diag(0))
     };
@@ -148,7 +148,7 @@ fn the_diagonal_form_merges_the_two_parallel_dims() {
     if Algebra::current() < Algebra::On {
         return; // LUMA_ALGEBRA below `on`: no rule of the engine runs
     }
-    let ctx = open(LazyMode::Never, Numerics::default());
+    let ctx = open(Laziness::Eager, Numerics::default());
     let a = A::from_slice_on(&ctx, &values(24, 1), [4, 6]).unwrap();
     let b = A::from_slice_on(&ctx, &values(24, 2), [6, 4]).unwrap();
     let form = view(&a, &b, Tf32Request::Default).form().unwrap();
@@ -172,7 +172,7 @@ fn the_form_of_a_gram_product_is_tagged_symmetric_and_the_product_is_bit_symmetr
         return; // LUMA_ALGEBRA below `on`: no rule of the engine runs
     }
     use crate::jit::comprehension::Props;
-    let ctx = open(LazyMode::Always, Numerics::default());
+    let ctx = open(Laziness::Lazy, Numerics::default());
     let (k, n) = (7, 6);
     let x = A::from_slice_on(&ctx, &finite(k * n, 1), [n, k]).unwrap();
     // `xᵀ·x` is [n, n]: lhs `xᵀ` is [k, n]... in luma's order `matmul_tn(x, x)`.
@@ -200,7 +200,7 @@ fn a_product_with_the_identity_is_the_operand_under_algebraic_and_a_product_othe
     let n = 6;
     let data = finite(n * 4, 1);
     for (numerics, rewritten) in [(Numerics::algebraic(), true), (Numerics::default(), false)] {
-        let ctx = open(LazyMode::Never, numerics);
+        let ctx = open(Laziness::Eager, numerics);
         let a = A::from_slice_on(&ctx, &data, [n, 4]).unwrap();
         let eye = A::identity_on(&ctx, [n, n]).unwrap();
         ctx.record_decisions(true);
@@ -226,7 +226,7 @@ fn a_product_with_a_diagonal_matrix_is_a_broadcast_product_under_algebraic() {
     let (k, m) = (6, 4);
     let (da, dv) = (finite(k * m, 1), finite(k, 4));
     for (numerics, rewritten) in [(Numerics::algebraic(), true), (Numerics::default(), false)] {
-        let ctx = open(LazyMode::Never, numerics);
+        let ctx = open(Laziness::Eager, numerics);
         let a = A::from_slice_on(&ctx, &da, [k, m]).unwrap();
         let v = A::from_slice_on(&ctx, &dv, [k, 1]).unwrap();
         ctx.record_decisions(true);
@@ -278,7 +278,7 @@ fn the_sum_of_a_product_is_two_sums_and_a_dot_under_algebraic() {
     let (ha, hb) = (finite(k * m, 1), finite(n * k, 2));
     let want: f64 = host_product(&ha, &hb, k, m, n).iter().sum();
     for (numerics, rewritten) in [(Numerics::algebraic(), true), (Numerics::default(), false)] {
-        let ctx = open(LazyMode::Never, numerics);
+        let ctx = open(Laziness::Eager, numerics);
         let a = A::from_slice_on(&ctx, &ha, [k, m]).unwrap();
         let b = A::from_slice_on(&ctx, &hb, [n, k]).unwrap();
         ctx.record_decisions(true);
@@ -298,7 +298,7 @@ fn the_sum_along_an_axis_of_a_product_is_a_vector_product_under_algebraic() {
     let (k, m, n) = (512, 448, 480);
     let (ha, hb) = (finite(k * m, 3), finite(n * k, 4));
     let full = host_product(&ha, &hb, k, m, n);
-    let ctx = open(LazyMode::Never, Numerics::algebraic());
+    let ctx = open(Laziness::Eager, Numerics::algebraic());
     let a = A::from_slice_on(&ctx, &ha, [k, m]).unwrap();
     let b = A::from_slice_on(&ctx, &hb, [n, k]).unwrap();
     ctx.record_decisions(true);
@@ -324,7 +324,7 @@ fn a_chain_with_a_vector_is_multiplied_from_the_vector_under_algebraic() {
     let ab = host_product(&ha, &hb, n, n, n);
     let want: Vec<f64> = (0..n).map(|i| (0..n).map(|l| ab[l + n * i] * f64::from(hv[l])).sum()).collect();
     for (numerics, rewritten) in [(Numerics::algebraic(), true), (Numerics::default(), false)] {
-        let ctx = open(LazyMode::Always, numerics);
+        let ctx = open(Laziness::Lazy, numerics);
         let a = A::from_slice_on(&ctx, &ha, [n, n]).unwrap();
         let b = A::from_slice_on(&ctx, &hb, [n, n]).unwrap();
         let v = A::from_slice_on(&ctx, &hv, [1, n]).unwrap();
@@ -346,7 +346,7 @@ fn the_rules_of_products_fire_exactly_under_the_flags_that_allow_them() {
     let data = finite(n * 4, 1);
     for bits in 0..8u8 {
         let numerics = Numerics { exact_finite: bits & 1 != 0, reassociate: bits & 2 != 0, reformulate: bits & 4 != 0, ..Numerics::strict() };
-        let ctx = open(LazyMode::Never, numerics);
+        let ctx = open(Laziness::Eager, numerics);
         let a = A::from_slice_on(&ctx, &data, [n, 4]).unwrap();
         let one = A::from_slice_on(&ctx, &values(4, 1), [1, 4]).unwrap();
         let row = A::from_slice_on(&ctx, &values(n, 2), [n, 1]).unwrap();
@@ -372,7 +372,7 @@ fn a_scalar_factor_of_an_operand_is_the_epilogue_of_the_product_under_reassociat
     let full = host_product(&ha, &hb, k, m, n);
     let scaled: Vec<f64> = full.iter().map(|v| v * 2.5 * -0.75).collect();
     for (numerics, rewritten) in [(Numerics::algebraic(), true), (Numerics::default(), false), (Numerics { reassociate: true, ..Numerics::strict() }, true)] {
-        let ctx = open(LazyMode::Never, numerics);
+        let ctx = open(Laziness::Eager, numerics);
         let a = A::from_slice_on(&ctx, &ha, [k, m]).unwrap();
         let b = A::from_slice_on(&ctx, &hb, [n, k]).unwrap();
         ctx.record_decisions(true);
@@ -396,7 +396,7 @@ fn the_scale_pre_filter_is_only_asked_when_the_numerics_reassociate() {
         return; // LUMA_ALGEBRA below `on`: no rule of the engine runs
     }
     for (numerics, wants) in [(Numerics::default(), false), (Numerics::algebraic(), true)] {
-        let ctx = open(LazyMode::Never, numerics);
+        let ctx = open(Laziness::Eager, numerics);
         let a = A::from_slice_on(&ctx, &values(12 * 8, 0), [12, 8]).unwrap();
         let b = A::from_slice_on(&ctx, &values(5 * 12, 1), [5, 12]).unwrap();
         assert!(!needs_t1(&ctx, &a, &b), "{numerics}");
@@ -415,7 +415,7 @@ fn a_factor_that_does_not_depend_on_the_summed_index_leaves_the_sum_under_reform
     let (hx, hv) = (finite(cols * rows, 3), finite(rows, 4));
     let want: Vec<f64> = (0..rows).map(|i| { let s = f64::from(hv[i]).exp().sqrt().sin(); (0..cols).map(|j| f64::from(hx[j + cols * i]) * s).sum() }).collect();
     for (numerics, rewritten) in [(Numerics::algebraic(), true), (Numerics::default(), false), (Numerics { reformulate: true, ..Numerics::strict() }, true), (Numerics { reassociate: true, ..Numerics::strict() }, false)] {
-        let ctx = open(LazyMode::Never, numerics);
+        let ctx = open(Laziness::Eager, numerics);
         let x = A::from_slice_on(&ctx, &hx, [cols, rows]).unwrap();
         let v = A::from_slice_on(&ctx, &hv, [1, rows]).unwrap();
         ctx.record_decisions(true);
@@ -436,7 +436,7 @@ fn rows_of(ctx: &Context) -> (Vec<DecisionSite>, Vec<String>) {
 fn a_merged_product_of_a_shared_operand_keeps_the_order_of_k_unless_the_plan_slices_k() {
     use crate::jit::structured::contraction::{Partner, merge_keeps_k_order};
     use crate::jit::structured::strategy::StrategyId;
-    let ctx = open(LazyMode::Never, Numerics::default());
+    let ctx = open(Laziness::Eager, Numerics::default());
     let keeps = |m: usize, k: usize, n1: usize, n2: usize, by: StrategyId| {
         let x = A::from_slice_on(&ctx, &values(k * m, 0), [k, m]).unwrap();
         let (w1, w2) = (A::from_slice_on(&ctx, &values(n1 * k, 1), [n1, k]).unwrap(), A::from_slice_on(&ctx, &values(n2 * k, 2), [n2, k]).unwrap());
@@ -462,7 +462,7 @@ fn staged_transposed_reads_agree_with_the_fused_ones() {
     if Algebra::current() < Algebra::On {
         return;
     }
-    let (staged_ctx, plain_ctx) = (open(LazyMode::Always, Numerics::algebraic()), open(LazyMode::Always, Numerics::default()));
+    let (staged_ctx, plain_ctx) = (open(Laziness::Lazy, Numerics::algebraic()), open(Laziness::Lazy, Numerics::default()));
     if staged_ctx.is_cpu() {
         return; // the rule only stages on a device
     }
