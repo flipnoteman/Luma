@@ -492,7 +492,7 @@ fn contraction_order(ctx: &Context, spec: &str, operands: &[&Array<f32>], inputs
     found
 }
 
-/// Contracts `operands` as `spec` says (`"ij,jk->ik"` is a matrix product; see the [module](self) for the syntax).
+/// Contracts `operands` as `spec` says (`"ij,jk->ik"` is a matrix product).
 ///
 /// Subscripts list the axes of an operand slowest first, as matrices are written: an `[J, I]` array is `"ij"` (`I` rows of `J`
 /// elements), and a `[K, I]` result `"ik"`. The output is explicit (`->`) or, without it, the labels that appear once, in

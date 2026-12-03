@@ -63,6 +63,8 @@
 // exceeds the default limit on recent nightlies (future-compat lint
 // `recursion_depth_exceeding_limit`).
 #![recursion_limit = "256"]
+// Every public item is documented; new ones must be too (W4-RELEASE).
+#![warn(missing_docs)]
 
 /// Compiles and runs the code blocks of the user guide (`guide/src/*.md`) as doctests.
 #[cfg(doctest)]

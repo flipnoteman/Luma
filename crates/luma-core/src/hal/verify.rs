@@ -1,11 +1,13 @@
 //! Reference verification of matrix-unit kernel variants (W3-R7 §5): the first use of a variant of a [`GemmSpec`] kernel on a device
 //! runs it on a synthetic problem that exercises the edges and compares it with an `f64` reference over the products of the
-//! operands as the unit reads them (rounded as the unit rounds). The verdict is kept in memory and in the device's [`DiskCache`], keyed
+//! operands as the unit reads them (rounded as the unit rounds). The verdict is kept in memory and in the device's [`DiskCache`](super::DiskCache), keyed
 //! by the variant and the revision of the backend's kernel generator, so each (device, variant, revision) is verified once; a variant
 //! with a `Bad` verdict is never selected. Xla#51016 is the reason: a tile or orientation the hardware does not support can run
 //! silently wrong.
 //!
 //! The comparison is a bound, never bit equality: a tensor core accumulates in hardware order and width, not as an `fma` chain.
+
+#![warn(missing_docs)]
 
 use std::collections::HashMap;
 use std::mem::MaybeUninit;
@@ -387,6 +389,7 @@ fn store(disk: &super::DiskCache, verdict: &UnitVerdict) {
 }
 
 impl UnitVerifier {
+    /// A verifier with no verdicts yet (verdicts on disk are read at the first use of a variant).
     pub fn new() -> UnitVerifier {
         UnitVerifier::default()
     }

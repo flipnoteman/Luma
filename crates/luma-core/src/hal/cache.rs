@@ -225,22 +225,27 @@ impl PipelineBlob {
 pub struct TuneRecord {
     /// 1 Cell (median of a full telemetry cell), 2 Verdict (a verified unit variant), 3 Win, 4 Loss, 5 Fail.
     pub kind: u8,
+    /// Index of the strategy's operation family in `luma`'s family table.
     pub family: u8,
+    /// Index of the strategy (the rival, for a Win, Loss or Fail) inside its family.
     pub strategy: u16,
     /// The packed shape class.
     pub shape: u64,
     /// Hash of the effective numerics policy.
     pub numerics: u64,
+    /// The device's capability bits when the record was made; a record is applied only under the same bits.
     pub caps: u32,
     /// `source_revision` of the strategy's sources when the record was made.
     pub revision: u64,
     /// The unit variant key of a Verdict, else 0.
     pub variant: u64,
+    /// Samples behind `median_ns` (a Cell's filled telemetry slots; 0 for a comparison).
     pub trials: u8,
     /// Median time of the strategy, nanoseconds.
     pub median_ns: f32,
     /// Median time of the strategy it was compared with.
     pub other_ns: f32,
+    /// 1 when the record holds (a passed verdict, a same-bit-class win); for a comparison, the bit-class tier of the rival.
     pub ok: u8,
 }
 
