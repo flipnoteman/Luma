@@ -223,7 +223,11 @@ impl Structured {
     /// The error of the operands' evaluation or of the recorded passes, if any. A lazy product that was not forced reads its operands'.
     pub(crate) fn failure(&self) -> Option<&Arc<LumaError>> {
         match &self.comp().run {
-            RunState::Reduce { operand, .. } => operand.failure().or_else(|| self.result.get().and_then(|result| result.as_ref().err())),
+            // A recorded reduction is what its recording gave: its operand may have been released since (see `Node::retire_reader`).
+            RunState::Reduce { operand, .. } => match self.result.get() {
+                Some(result) => result.as_ref().err(),
+                None => operand.failure(),
+            },
             RunState::Contraction(run) => match self.result.get() {
                 Some(result) => result.as_ref().err(),
                 None => run.operand_failure(),
@@ -260,6 +264,11 @@ impl Structured {
         leaf
     }
 
+    /// Whether a node that stands for the value in expressions is alive (one that takes the buffer when the value is recorded).
+    pub(crate) fn has_live_leaf(&self) -> bool {
+        self.has_leaves.load(Ordering::Acquire) && crate::gpu::lock(&self.leaves).iter().any(|leaf| leaf.strong_count() > 0)
+    }
+
     /// Makes `leaf`, a node that stands for the value (see [`Node::stand_for`]), one that gets the buffer when the value is recorded.
     pub(crate) fn add_leaf(&self, leaf: &Arc<Node>) {
         let mut leaves = crate::gpu::lock(&self.leaves);
@@ -279,12 +288,16 @@ impl Structured {
     /// [`Structured::force`] for the node that stands for the value: it takes the buffer itself.
     pub(crate) fn record_once(&self, ctx: &Context) -> &std::result::Result<Arc<Storage>, Arc<LumaError>> {
         // The plan cache records or replays the run of a value of a graph it walked (one load and a branch otherwise).
+        let fresh = self.is_unforced();
         let entered = super::plancache::structured_enter(self);
         let result = self.record_with(|| match &self.comp().run {
             RunState::Reduce { .. } => self.record_reduce(ctx),
             RunState::Contraction(run) => self.record_contraction(ctx, run),
         });
         super::plancache::structured_leave(entered, ctx, self, result);
+        if fresh && result.is_ok() {
+            super::plancache::note_recorded(self);
+        }
         result
     }
 
@@ -302,6 +315,7 @@ impl Structured {
     pub(crate) fn adopt(&self, storage: Arc<Storage>) {
         if self.set_result(Arc::clone(&storage)) {
             self.hand_over(&storage);
+            super::plancache::note_recorded(self);
         }
     }
 

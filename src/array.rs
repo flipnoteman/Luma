@@ -1057,6 +1057,19 @@ impl<T: GpuType> Array<T> {
         }
     }
 
+    /// This array as the plain array of its buffer, if it is a structured value that has been recorded (and not a view of one): what a
+    /// reader that only needs the buffer keeps, so that it does not keep the value alive, and what the value holds (the expression a
+    /// reduction's operand keeps pending). A parameter that a step updates through such a value would otherwise keep every step before it.
+    pub(crate) fn recorded_as_buffer(&self) -> Option<Self> {
+        match &self.repr {
+            Repr::Structured(value, _) if self.view.is_none() && !self.read_view && !self.has_props() => match value.result_if_recorded()? {
+                Ok(storage) => Some(Self::from_storage(&self.ctx, self.shape, Arc::clone(storage))),
+                Err(_) => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Records a structured value that has no leaf of its own (a reduction) and is not recorded yet: a reader registers with something
     /// that lives, and the value only has a leaf while an expression holds one.
     pub(crate) fn record_for_reader(&self) {

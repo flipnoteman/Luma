@@ -139,7 +139,7 @@ fn lower_axis_merged(subject: &Subject<'_>, _: &Params, emit: &mut Emit<'_>) -> 
     let Some(reduced) = reduced(subject) else { return Ok(Lowered::Declined) };
     let Some(geom) = geom(reduced) else { return Ok(Lowered::Declined) };
     // A replayed step runs the group it was recorded with, after checking each member; no other group.
-    let partners = match crate::jit::plancache::replayed_group(reduced) {
+    let partners = match crate::jit::plancache::replayed_group(reduced, emit.ctx()) {
         crate::jit::plancache::Group::Search => reduced.take_partners(emit.ctx()),
         crate::jit::plancache::Group::Members(members) => members,
         crate::jit::plancache::Group::Mismatch => return Ok(Lowered::Declined),

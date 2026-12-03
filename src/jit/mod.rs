@@ -1541,6 +1541,28 @@ impl Node {
         }
     }
 
+    /// Releases this node, the reader of structured values that have all been recorded and that alone hold it (the caller knows, see
+    /// [`plancache::retire_readers`]): a copy of an operand that nothing will compute any more. Its operands go, and it stops counting as
+    /// pending; a recorded value that an array keeps (the parameter a step updates through a reduction) then keeps no expression alive.
+    /// Whether it was released.
+    pub(crate) fn retire_reader(&self) -> bool {
+        if !self.is_pending()
+            || !matches!(self.op.kind, OpKind::Unary(UnOp::Id))
+            || self.handles.load(Ordering::Relaxed) > 0
+            || self.looped.get().is_some()
+            || self.deferred.get().is_some()
+        {
+            return false;
+        }
+        static RELEASED: std::sync::LazyLock<Arc<LumaError>> = std::sync::LazyLock::new(|| Arc::new(LumaError::Gpu("the operand of a recorded reduction was released".into())));
+        if self.result.set(Err(Arc::clone(&RELEASED))).is_err() {
+            return false;
+        }
+        self.settled();
+        lock(&self.args).take();
+        true
+    }
+
     /// Records that the node's value, computed inside a kernel with several outputs, failed a
     /// check: the node's result is `error`, reported as an error of this operation.
     fn fail(&self, error: LumaError) {
