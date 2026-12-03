@@ -23,3 +23,11 @@ finish_profiling\(splits
 \blazy_probe_every\b
 \bLAZY_ENV\b
 \bLAZY_PROBE_ENV\b
+# LUMA_SLAB_EXPAND (W3-P4) and LUMA_SPLIT (W3-U6)
+\bLUMA_SLAB_EXPAND\b
+\bslab_expand\b
+\bLUMA_SPLIT\b
+\bSplitMode\b
+\bsplit_mode\b
+\bsplit_baseline\b
+\bengine_mode\b
