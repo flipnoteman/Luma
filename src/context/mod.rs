@@ -1576,7 +1576,6 @@ impl Context {
     /// for the next [`Context::take_decisions`], which returns them.
     ///
     /// Fails with [`LumaError::Profiling`] if profiling is not enabled.
-    #[allow(deprecated)]
     pub fn finish_profiling(&self) -> Result<Profile> {
         self.abort_recording_for("sync")?;
         if !self.hal().is_profiling()? {
@@ -1588,16 +1587,18 @@ impl Context {
         self.jit().evaluate_live();
         let decisions = self.jit().stop_decisions();
         self.notify_released();
-        let splits = decisions
-            .iter()
-            .filter_map(|d| match d.site {
-                DecisionSite::Cut(reason) => Some(luma_core::FusionSplit { op: d.op, location: d.location, reason }),
-                _ => None,
-            })
-            .collect();
-        let finished = self.hal().finish_profiling(splits);
+        let finished = self.hal().finish_profiling();
         self.jit().selcache.bump();
-        let profile = finished?;
+        let mut profile = finished?;
+        profile.set_cuts(
+            decisions
+                .iter()
+                .filter_map(|d| match d.site {
+                    DecisionSite::Cut(reason) => Some((d.op, d.location, reason)),
+                    _ => None,
+                })
+                .collect(),
+        );
         self.jit().park_decisions(decisions);
         Ok(profile)
     }

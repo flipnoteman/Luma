@@ -2352,8 +2352,7 @@ impl Backend for WgpuBackend {
         Ok(())
     }
 
-    #[allow(deprecated)]
-    fn finish_profiling(&self, splits: Vec<luma_core::FusionSplit>) -> Result<Profile, BackendError> {
+    fn finish_profiling(&self) -> Result<Profile, BackendError> {
         let mut profiler = {
             let mut batch = self.batch()?;
             let Some(profiler) = batch.profiler.take() else {
@@ -2366,9 +2365,7 @@ impl Backend for WgpuBackend {
         self.take_gpu_error()?;
         // Everything profiled has completed; only now are its timestamps reliably written.
         self.read_timestamps(&mut profiler)?;
-        let mut profile = profiler.into_profile();
-        profile.splits = splits;
-        Ok(profile)
+        Ok(profiler.into_profile())
     }
 
     fn is_profiling(&self) -> Result<bool, BackendError> {
@@ -2490,21 +2487,20 @@ mod tests {
     }
 
     #[test]
-    #[allow(deprecated)]
     fn profiling_reports_each_launch_or_says_it_is_unsupported() {
         let Some(backend) = open() else { return };
         assert!(!backend.is_profiling().unwrap());
         match backend.enable_profiling() {
             Ok(()) => {
                 assert!(backend.is_profiling().unwrap());
-                let profile = backend.finish_profiling(Vec::new()).unwrap();
+                let profile = backend.finish_profiling().unwrap();
                 assert_eq!(profile.launches(), 0);
                 assert!(!backend.is_profiling().unwrap());
             }
             Err(BackendError::Profiling(_)) => assert!(!backend.info().features.contains(Features::TIMESTAMP_QUERY)),
             Err(other) => panic!("{other}"),
         }
-        assert!(matches!(backend.finish_profiling(Vec::new()), Err(BackendError::Profiling(_))));
+        assert!(matches!(backend.finish_profiling(), Err(BackendError::Profiling(_))));
     }
 
     /// A backend that can time launches, or `None` (printing why) where it cannot.

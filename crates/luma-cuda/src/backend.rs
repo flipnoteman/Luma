@@ -2215,8 +2215,7 @@ impl Backend for CudaBackend {
         Ok(())
     }
 
-    #[allow(deprecated)]
-    fn finish_profiling(&self, splits: Vec<luma_core::FusionSplit>) -> Result<Profile, BackendError> {
+    fn finish_profiling(&self) -> Result<Profile, BackendError> {
         let samples = {
             let mut st = lock(&self.state);
             let Some(samples) = st.profiler.take() else {
@@ -2236,7 +2235,7 @@ impl Backend for CudaBackend {
             };
             timings.push((Arc::clone(&sample.label), duration));
         }
-        let mut profile = Profile { splits, ..Profile::default() };
+        let mut profile = Profile::default();
         profile.add_samples(timings);
         Ok(profile)
     }

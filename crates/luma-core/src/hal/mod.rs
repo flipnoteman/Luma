@@ -700,26 +700,10 @@ impl fmt::Display for Decision {
     }
 }
 
-/// A point where an expression was cut into several kernels, and why.
-///
-/// Deprecated with [`Profile::splits`]: [`Profile::cuts`] gives the same three values, and
-/// `Context::take_decisions` every decision of the planner (`DecisionSite::Cut` is a cut).
-#[deprecated(since = "0.5.2", note = "use `Profile::cuts()` (or `Decision` with `DecisionSite::Cut`); removed in 0.6")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FusionSplit {
-    /// The operation whose creation (or evaluation) caused the cut.
-    pub op: &'static str,
-    /// Where that operation was written.
-    pub location: &'static Location<'static>,
-    /// Why the expression was cut.
-    pub reason: SplitReason,
-}
-
-#[allow(deprecated)]
-impl fmt::Display for FusionSplit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "split at {} (`{}`): ", self.location, self.op)?;
-        match self.reason {
+/// One line of a cut in a [`Profile`]'s text: where, by which operation, and why.
+fn write_cut(f: &mut fmt::Formatter<'_>, op: &str, location: &Location<'_>, reason: SplitReason) -> fmt::Result {
+        write!(f, "split at {location} (`{op}`): ")?;
+        match reason {
             SplitReason::Nodes { nodes, limit } => write!(f, "{nodes} operations > {limit}"),
             SplitReason::Depth { limit } => write!(f, "depth > {limit}"),
             SplitReason::Inputs { inputs, limit } => write!(f, "{inputs} input buffers > {limit}"),
@@ -729,9 +713,8 @@ impl fmt::Display for FusionSplit {
             SplitReason::Materialised { instances } => write!(f, "{instances} recomputations of an expression cost more than storing it"),
             SplitReason::Shared { weight } => write!(f, "an expression of {weight} operations read by pending operations outside the kernel is stored, not recomputed in each"),
             #[allow(unreachable_patterns)]
-            _ => write!(f, "{:?}", self.reason),
+            _ => write!(f, "{reason:?}"),
         }
-    }
 }
 
 /// GPU durations per kernel, measured with timestamp queries.
@@ -741,16 +724,14 @@ impl fmt::Display for FusionSplit {
 /// time. The planner's decisions of the profiled region are not part of it: they are read with
 /// `Context::take_decisions` after `Context::finish_profiling`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[allow(deprecated)]
+#[non_exhaustive]
 pub struct Profile {
     /// One entry per kernel label, the one with the most total time first.
     pub kernels: Vec<KernelTiming>,
-    /// Where lazy expressions were cut into several kernels while profiling, in the order they
-    /// happened (see [`SplitReason`]). Read them with [`Profile::cuts`].
-    #[deprecated(since = "0.5.2", note = "use `Profile::cuts()` (or `Context::take_decisions()`); removed in 0.6")]
-    pub splits: Vec<FusionSplit>,
     /// Every measured launch in submission order (the per-kernel totals of `kernels` lose the order).
     pub timeline: Vec<LaunchTiming>,
+    /// Where lazy expressions were cut into several kernels while profiling (see [`Profile::cuts`]).
+    cuts: Vec<(&'static str, &'static Location<'static>, SplitReason)>,
 }
 
 /// The GPU time of one launch of a [`Profile::timeline`].
@@ -766,9 +747,14 @@ pub struct LaunchTiming {
 impl Profile {
     /// The cuts of lazy expressions into several kernels, with their operation, location and
     /// reason, in the order they happened.
-    #[allow(deprecated)]
     pub fn cuts(&self) -> impl Iterator<Item = (&'static str, &'static Location<'static>, SplitReason)> + '_ {
-        self.splits.iter().map(|s| (s.op, s.location, s.reason))
+        self.cuts.iter().copied()
+    }
+
+    /// Sets the cuts [`Profile::cuts`] returns (the context does, from the planner's `Cut` decisions of the profiled region).
+    #[doc(hidden)]
+    pub fn set_cuts(&mut self, cuts: Vec<(&'static str, &'static Location<'static>, SplitReason)>) {
+        self.cuts = cuts;
     }
 
     /// The entry of the kernel with this label.
@@ -811,7 +797,6 @@ impl Profile {
     }
 }
 
-#[allow(deprecated)]
 impl fmt::Display for Profile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let width = self.kernels.iter().map(|k| k.label.len()).max().unwrap_or(0).max(6);
@@ -820,8 +805,9 @@ impl fmt::Display for Profile {
         for k in &self.kernels {
             writeln!(f, "{:<width$} {:>9} {:>12.2} {:>12.2} {:>12.2} {:>12.2}", k.label, k.launches, us(k.total), us(k.mean()), us(k.min), us(k.max))?;
         }
-        for split in &self.splits {
-            writeln!(f, "{split}")?;
+        for &(op, location, reason) in &self.cuts {
+            write_cut(f, op, location, reason)?;
+            writeln!(f)?;
         }
         Ok(())
     }
@@ -1902,16 +1888,9 @@ pub trait Backend: fmt::Debug + Send + Sync + 'static {
     fn reclaim_idle(&self) -> Result<(), BackendError>;
     /// Starts timing launches.
     fn enable_profiling(&self) -> Result<(), BackendError>;
-    /// Stops timing and returns the profile with `splits` attached.
-    ///
-    /// Deprecated: the `splits` argument and [`Profile::splits`] go in 0.6, where this takes no
-    /// argument and a backend returns its `Profile` without them (the context reports the
-    /// planner's cuts through [`Profile::cuts`] and every other decision through
-    /// `Context::take_decisions`). Until then a backend attaches `splits` to the profile as it
-    /// always did; the context passes the cuts of the profiled region.
-    #[deprecated(since = "0.5.2", note = "0.6 drops the `splits` argument; the cuts are `Profile::cuts()`, every decision `Context::take_decisions()`")]
-    #[allow(deprecated)]
-    fn finish_profiling(&self, splits: Vec<FusionSplit>) -> Result<Profile, BackendError>;
+    /// Stops timing and returns the measured launches (the context adds the planner's cuts,
+    /// [`Profile::cuts`]; every other decision is `Context::take_decisions`).
+    fn finish_profiling(&self) -> Result<Profile, BackendError>;
     /// Whether profiling is enabled.
     fn is_profiling(&self) -> Result<bool, BackendError>;
     /// Whether the backend can time single launches outside profiling mode (see

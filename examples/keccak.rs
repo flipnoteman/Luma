@@ -474,9 +474,9 @@ fn main() -> Result<()> {
         let cuts: Vec<&Decision> = decisions.iter().filter(|d| matches!(d.site, DecisionSite::Cut(_))).collect();
         println!("\n{name}: {} launches, {} splits", profile.launches(), cuts.len());
         // The kernel table without the cut lines (listed below with their reasons).
-        #[allow(deprecated)]
-        let bare = Profile { splits: Vec::new(), ..profile.clone() };
-        print!("{bare}");
+        for line in profile.to_string().lines().filter(|line| !line.starts_with("split at")) {
+            println!("{line}");
+        }
         let mut reasons: Vec<(String, usize)> = Vec::new();
         for split in cuts {
             let text = split.to_string();

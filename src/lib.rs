@@ -243,8 +243,7 @@ pub use gpu::pager::{MemoryStats, PagingStats};
 pub use jit::split::{SplitMode, StreamStats};
 pub use jit::structured::explore::{Explore, TuneCache, TuneReport};
 pub use numerics::{Numerics, Reduced};
-#[allow(deprecated)]
-pub use luma_core::{BackendKind, BindingInfo, BindingKind, CostModel, Decision, DecisionSite, EstSource, Hint, LaunchTiming, RuleClass, LaunchWork, DeviceKind, MemoryModel, TransferModel, Features, FusionSplit, KernelTiming, Profile, SplitReason, TuningProfile, Verdict};
+pub use luma_core::{BackendKind, BindingInfo, BindingKind, CostModel, Decision, DecisionSite, EstSource, Hint, LaunchTiming, RuleClass, LaunchWork, DeviceKind, MemoryModel, TransferModel, Features, KernelTiming, Profile, SplitReason, TuningProfile, Verdict};
 pub use luma_core::hal::HostBytes;
 pub use error::{LumaError, Result};
 pub use fields::Fields;
