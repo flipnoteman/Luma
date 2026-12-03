@@ -46,7 +46,7 @@ See [Precision](precision.md) for the presets and modifiers.
 
 ### `Profile::cuts()` replaces `Profile::splits` (B1)
 
-`Profile::splits` and `FusionSplit` are removed. `Profile::cuts()` yields the same information, one
+`Profile::splits` and `FusionSplit` are removed, and `Profile` is `#[non_exhaustive]` (start from `Profile::default()`, not a struct literal). `Profile::cuts()` yields the same information, one
 `(operation, location, SplitReason)` per cut, in the order they happened; `Context::take_decisions()` right after
 `profile` or `finish_profiling` gives every planner decision, and [`explain`](explain.md) prints both with the
 kernels.
@@ -116,8 +116,8 @@ These matter only to code that implements or drives the HAL crates (`luma-hal-co
   literals need them.
 - New `Backend` methods with defaults (B8): `kernel_revision`, `gemm_hooks`, `gemm_ragged`, `import_host`,
   the launch-timing methods and the transfer lane. Existing backends compile without implementing them.
-- `luma_hal_cuda::codegen::CudaTranslated` has a new field `counted`, and `luma_hal_cpu`'s `AlignedBuf` is no
-  longer `UnwindSafe` / `RefUnwindSafe`.
+- `luma_cuda::codegen::CudaTranslated` (crate `luma-hal-cuda`) has a new field `counted`, and `luma_cpu::exec::AlignedBuf`
+  (crate `luma-hal-cpu`) is no longer `UnwindSafe` / `RefUnwindSafe`.
 
 ### New in 0.6
 
