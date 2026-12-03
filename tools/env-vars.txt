@@ -92,8 +92,5 @@ LUMA_TUNING	dev	W0	before-release	auto by device
 LUMA_VARIANT_BUDGET	user	W2-U2	never	48 (kernels of non-baseline strategies a family may build per context)
 LUMA_VECTOR	user	W4-RESPEC	never	off (off | auto | 4: vec4 loads and stores of eligible plain elementwise kernels)
 LUMA_WGPU_DUMP	user	W0	never	unset
-LUMA_FAST_MATH	dev	W1-U0b	before-release	off (read with a warning until 0.6; the deprecated alias of LUMA_NUMERICS=fast / +fast-math)
-LUMA_LINALG_TF32	dev	W1-U0b	before-release	off (read with a warning until 0.6; the deprecated alias of LUMA_NUMERICS=...+tf32-linalg)
-LUMA_TF32_MATMUL	dev	W1-U0b	before-release	on (read with a warning until 0.6; the deprecated alias of LUMA_NUMERICS=strict / -tf32-matmul)
 LUMA_TRACE_FOLLOW	dev	W1-U1b	before-release	on (on | off, optional +verify: check every replay against a walk of the graph, +trace: print why a step was not followed, +stats: print the counters at the end of each profiled bench case)
 LUMA_TEST_WIDE	test	W2-P5a	never	unset
