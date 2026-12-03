@@ -12,7 +12,9 @@ use smallvec::{SmallVec, smallvec};
 use super::measure::{Measure, measure};
 use super::registry::{RuleId, RuleInfo, Tier, rules_hash};
 use super::scope::{CompId, MAX_SCOPE_COMPS, MAX_SCOPE_NODES, NoScope, Scope, ScopeRole, Site, SiteKind};
-use super::t1::{T1Rule, check_rewrite, run as run_t1, test_id};
+#[cfg(debug_assertions)]
+use super::t1::check_rewrite;
+use super::t1::{T1Rule, run as run_t1, test_id};
 use super::t2::{Feed, MAX_ITERS, Planned, Rewrite, RulesState, T2Rule, normalise, plan_with, run as run_planned};
 use super::*;
 use crate::array::Array;
