@@ -3,9 +3,7 @@
 //!
 //! A library op launches at its call unless its call site has *absorbed* an epilogue or taken a *partner* before (W3-U4, R4): a
 //! GPU-bound product whose result is used late must start on the GPU while the host keeps recording, and one whose launch moves
-//! with its consumer anyway gains nothing from starting early. Nothing in wave 2 absorbs or partners, so the default mode
-//! ([`LazyMode::Never`]) sends every call down the eager path; `LUMA_LAZY=always` makes every call lazy (the whole test suite runs
-//! both ways), and `LUMA_LAZY=site` reads the table below.
+//! with its consumer anyway gains nothing from starting early. A call is lazy where the table below says so.
 //!
 //! The table is one word per slot, read and written without a lock: a race only costs a wrong answer (a launch a little early or
 //! late), never a wrong result.
@@ -14,30 +12,6 @@ use std::panic::Location;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::numerics::Numerics;
-use crate::tuning::Tuning;
-
-/// `LUMA_LAZY`: when a library op launches. Removed before 0.6.0 with the other switches (`Site` is then hard-wired).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum LazyMode {
-    /// Every call launches at the call (the wave-2 default).
-    Never,
-    /// A call is lazy where its site absorbed or partnered before, and for the probes of `Tuning::lazy_probe_every`.
-    Site,
-    /// Every call is lazy: the dev switch the suites run under.
-    Always,
-}
-
-impl LazyMode {
-    /// The mode `LUMA_LAZY` names.
-    pub(crate) fn parse(text: &str) -> Option<LazyMode> {
-        match text.trim() {
-            "never" => Some(LazyMode::Never),
-            "site" => Some(LazyMode::Site),
-            "always" => Some(LazyMode::Always),
-            _ => None,
-        }
-    }
-}
 
 /// Whether the numerics let a rule of tier 2 rewrite a product or a reduction that is not forced yet.
 #[inline(always)]
@@ -54,7 +28,7 @@ pub(crate) enum Laziness {
     Lazy,
 }
 
-/// Where a call's slot is, for [`Sites::note_forced_alone`]. [`SiteSlot::NONE`] for a call that has none (every mode but `Site`).
+/// Where a call's slot is, for [`Sites::note_forced_alone`]. [`SiteSlot::NONE`] for a call that has none (a recording, numerics that want the product unforced, an `explain`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct SiteSlot(u16);
 
@@ -66,8 +40,9 @@ impl SiteSlot {
 const SLOTS: usize = 1024;
 /// A lazy site that was forced with nothing absorbed this many times goes back to eager.
 const ALONE_LIMIT: u8 = 16;
-/// The most calls between two probes (`calls` is a byte).
-pub(crate) const MAX_PROBE_EVERY: u32 = 256;
+/// A lazy site probes (makes one call lazy) at its first call and every this many calls after it: a power of two, at most 256
+/// (`calls` is a byte).
+const PROBE_EVERY: u32 = 256;
 
 /// From its fourth probe on, a probe that finds nothing to attach to doubles the number of probe periods the site waits for the next one, `MAX_BACKOFF` times
 /// (a probe forces a lazy product alone, and the buffer it takes late at the force shifts the pool order of a loop of products: on
@@ -142,6 +117,12 @@ pub(crate) struct Sites {
     asked: [AtomicU64; SLOTS / 64],
     /// `Context::explain` is running: every call that asks is lazy.
     explaining: AtomicBool,
+    /// What tests force: see [`Sites::force`].
+    #[cfg(test)]
+    forced: std::sync::atomic::AtomicU8,
+    /// The probe period of tests: see [`Sites::set_probe_every`].
+    #[cfg(test)]
+    probe_every: std::sync::atomic::AtomicU32,
 }
 
 impl std::fmt::Debug for Sites {
@@ -152,7 +133,11 @@ impl std::fmt::Debug for Sites {
 
 impl Default for Sites {
     fn default() -> Self {
-        Sites { slots: std::array::from_fn(|_| AtomicU64::new(0)), asked: std::array::from_fn(|_| AtomicU64::new(0)), explaining: AtomicBool::new(false) }
+        Sites { slots: std::array::from_fn(|_| AtomicU64::new(0)), asked: std::array::from_fn(|_| AtomicU64::new(0)), explaining: AtomicBool::new(false),
+            #[cfg(test)]
+            forced: std::sync::atomic::AtomicU8::new(0),
+            #[cfg(test)]
+            probe_every: std::sync::atomic::AtomicU32::new(PROBE_EVERY) }
     }
 }
 
@@ -165,30 +150,62 @@ impl Sites {
     /// Whether the call at `location` launches now or when its value is used, and the slot to tell [`Sites::note_forced_alone`] about.
     ///
     /// A recording is always eager: a launch made for a loop body is part of the loop, and a lazy one would be recorded wherever it is
-    /// first used. `Never` is eager and `Always` lazy whatever the
-    /// slot says; `Site` is lazy where the slot absorbed or partnered, and for the probe of every `tuning.lazy_probe_every`-th call
+    /// first used. Otherwise a call is lazy where the slot absorbed or partnered, and for the probe of every [`PROBE_EVERY`]-th call
     /// (counted before it is incremented, so the first call of a site probes).
     ///
-    /// Under numerics that let a rule reassociate or reformulate, a product (and a reduction) is lazy whatever the mode says, so that
-    /// the rules of tier 2 (sum of a product, chain order) find the producers unforced (W3-R4R5). A mode that is `Never` and numerics
-    /// that allow neither stay on the eager path; the cost is a later GPU start in loops under `algebraic()`/`fast()`.
+    /// Under numerics that let a rule reassociate or reformulate, a product (and a reduction) is lazy whatever the site says, so that
+    /// the rules of tier 2 (sum of a product, chain order) find the producers unforced (W3-R4R5).
     #[inline]
-    pub(crate) fn decide(&self, location: &'static Location<'static>, tuning: &Tuning, recording: bool, numerics: &Numerics) -> (Laziness, SiteSlot) {
+    pub(crate) fn decide(&self, location: &'static Location<'static>, recording: bool, numerics: &Numerics) -> (Laziness, SiteSlot) {
         if recording {
             return (Laziness::Eager, SiteSlot::NONE);
         }
-        // The numerics of tier 2 want every product unforced, whatever the mode and the site say.
-        // While `Context::explain` runs, products stay unforced so that the rules of tier 2 see them (a recording-only effect).
-        if wants_unforced(numerics) || tuning.lazy == LazyMode::Always || self.explaining.load(Ordering::Relaxed) {
+        #[cfg(test)]
+        if self.forced.load(Ordering::Relaxed) == 2 {
             return (Laziness::Lazy, SiteSlot::NONE);
         }
-        match tuning.lazy {
-            LazyMode::Never => (Laziness::Eager, SiteSlot::NONE),
-            _ => self.decide_site(SiteKey::of(location), tuning.lazy_probe_every),
+        // The numerics of tier 2 want every product unforced, whatever the site says.
+        // While `Context::explain` runs, products stay unforced so that the rules of tier 2 see them (a recording-only effect).
+        if wants_unforced(numerics) || self.explaining.load(Ordering::Relaxed) {
+            return (Laziness::Lazy, SiteSlot::NONE);
         }
+        #[cfg(test)]
+        if self.forced.load(Ordering::Relaxed) == 1 {
+            return (Laziness::Eager, SiteSlot::NONE);
+        }
+        #[cfg(test)]
+        let probe_every = self.probe_every.load(Ordering::Relaxed);
+        #[cfg(not(test))]
+        let probe_every = PROBE_EVERY;
+        self.decide_site(SiteKey::of(location), probe_every)
     }
 
-    /// [`Sites::decide`] of `Site` mode for the slot `key` names.
+    /// Makes every call of tests lazy (`Some(Laziness::Lazy)`) or eager (`Some(Laziness::Eager)`) whatever its site says (a recording
+    /// stays eager, and numerics that want the product unforced keep it lazy), or reads the sites again (`None`).
+    #[cfg(test)]
+    pub(crate) fn force(&self, laziness: Option<Laziness>) {
+        let code = match laziness {
+            None => 0,
+            Some(Laziness::Eager) => 1,
+            Some(Laziness::Lazy) => 2,
+        };
+        self.forced.store(code, Ordering::Relaxed);
+    }
+
+    /// `ctx` with [`Sites::force`] set to `laziness`.
+    #[cfg(test)]
+    pub(crate) fn forced(ctx: crate::context::Context, laziness: Laziness) -> crate::context::Context {
+        ctx.jit().sites.force(Some(laziness));
+        ctx
+    }
+
+    /// Sets the probe period of tests (0: never).
+    #[cfg(test)]
+    pub(crate) fn set_probe_every(&self, every: u32) {
+        self.probe_every.store(every, Ordering::Relaxed);
+    }
+
+    /// [`Sites::decide`] for the slot `key` names.
     pub(crate) fn decide_site(&self, key: SiteKey, probe_every: u32) -> (Laziness, SiteSlot) {
         let cell = &self.slots[usize::from(key.slot)];
         let seen = State(cell.load(Ordering::Relaxed));
@@ -279,16 +296,17 @@ mod tests {
         Location::caller()
     }
 
-    fn tuned(mode: LazyMode, probe_every: u32) -> Tuning {
-        Tuning { lazy: mode, lazy_probe_every: probe_every, ..Tuning::for_tests() }
+    fn sites_without_probes() -> Sites {
+        let sites = Sites::default();
+        sites.set_probe_every(0);
+        sites
     }
 
     const KEY: SiteKey = SiteKey { slot: 7, tag: 0xABCD };
 
     #[test]
     fn an_unseen_site_is_eager() {
-        let sites = Sites::default();
-        let (laziness, slot) = sites.decide(here(), &tuned(LazyMode::Site, 0), false, &Numerics::default());
+        let (laziness, slot) = sites_without_probes().decide(here(), false, &Numerics::default());
         assert_eq!(laziness, Laziness::Eager);
         assert_ne!(slot, SiteSlot::NONE);
     }
@@ -296,10 +314,9 @@ mod tests {
     #[test]
     fn a_site_with_a_partner_or_absorption_is_lazy() {
         let sites = Sites::default();
-        let site = tuned(LazyMode::Site, 0);
         for (absorbed, partnered) in [(1, 0), (0, 1), (3, 2)] {
             sites.set_attached(KEY, absorbed, partnered);
-            assert_eq!(sites.decide_site(KEY, site.lazy_probe_every).0, Laziness::Lazy, "absorbed {absorbed}, partnered {partnered}");
+            assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Lazy, "absorbed {absorbed}, partnered {partnered}");
         }
         sites.set_attached(KEY, 0, 0);
         assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Eager);
@@ -343,27 +360,24 @@ mod tests {
     }
 
     #[test]
-    fn never_and_always_override_the_slot() {
-        let sites = Sites::default();
+    fn a_site_reads_its_slot() {
+        let sites = sites_without_probes();
         let location = here();
+        assert_eq!(sites.decide(location, false, &Numerics::default()).0, Laziness::Eager);
         sites.set_attached(SiteKey::of(location), 1, 1);
-        assert_eq!(sites.decide(location, &tuned(LazyMode::Never, 1), false, &Numerics::default()).0, Laziness::Eager);
-        let fresh = Sites::default();
-        assert_eq!(fresh.decide(location, &tuned(LazyMode::Always, 0), false, &Numerics::default()).0, Laziness::Lazy);
-        // `Site` reads the slot.
-        assert_eq!(sites.decide(location, &tuned(LazyMode::Site, 0), false, &Numerics::default()).0, Laziness::Lazy);
+        assert_eq!(sites.decide(location, false, &Numerics::default()).0, Laziness::Lazy);
     }
 
     #[test]
-    fn numerics_that_reassociate_or_reformulate_make_a_product_lazy_in_every_mode_but_a_recording() {
-        let sites = Sites::default();
+    fn numerics_that_reassociate_or_reformulate_make_a_product_lazy_but_a_recording() {
+        let sites = sites_without_probes();
         let location = here();
         for numerics in [Numerics::algebraic(), Numerics::fast()] {
-            assert_eq!(sites.decide(location, &tuned(LazyMode::Never, 0), false, &numerics).0, Laziness::Lazy);
-            assert_eq!(sites.decide(location, &tuned(LazyMode::Never, 0), true, &numerics).0, Laziness::Eager);
+            assert_eq!(sites.decide(location, false, &numerics).0, Laziness::Lazy);
+            assert_eq!(sites.decide(location, true, &numerics).0, Laziness::Eager);
         }
         for numerics in [Numerics::default(), Numerics::strict()] {
-            assert_eq!(sites.decide(location, &tuned(LazyMode::Never, 0), false, &numerics).0, Laziness::Eager);
+            assert_eq!(sites.decide(location, false, &numerics).0, Laziness::Eager);
         }
     }
 
@@ -372,9 +386,7 @@ mod tests {
         let sites = Sites::default();
         let location = here();
         sites.set_attached(SiteKey::of(location), 1, 1);
-        for mode in [LazyMode::Never, LazyMode::Site, LazyMode::Always] {
-            assert_eq!(sites.decide(location, &tuned(mode, 1), true, &Numerics::algebraic()).0, Laziness::Eager, "{mode:?}");
-        }
+        assert_eq!(sites.decide(location, true, &Numerics::algebraic()).0, Laziness::Eager);
     }
 
     /// The calls (counted from 1) of `calls` that are lazy at a fresh site with probes every `probe_every`.

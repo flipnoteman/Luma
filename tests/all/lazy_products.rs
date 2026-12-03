@@ -1,6 +1,6 @@
-//! Matrix products at call sites that are lazy (`LUMA_LAZY=always`, W2-LAZY) and eager ones (the default): what a user can see of the
-//! difference is nothing. These tests say it through the public API and hold in every mode, so the suite runs them both ways (the
-//! internal tests of `jit::structured::lazy_tests` choose the mode of their own contexts and look at the values behind the arrays).
+//! Matrix products at call sites that are lazy (W2-LAZY) and eager ones: what a user can see of the difference is nothing. These tests
+//! say it through the public API and hold either way (the internal tests of `jit::structured::lazy_tests` force the mode of their own
+//! contexts and look at the values behind the arrays).
 //!
 //! Operands hold small integers, so every backend's product (the tensor cores' TF32 included) is exact and the results compare bit for bit.
 

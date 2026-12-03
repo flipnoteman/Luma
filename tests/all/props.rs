@@ -201,7 +201,7 @@ fn sound(a: &Array<f32>) {
 
 #[test]
 fn products_never_claim_what_is_not_true() {
-    // A product is evaluated at the call unless its site is lazy (`LUMA_LAZY`), and an evaluated array keeps no property, so
+    // A product is evaluated at the call unless its site is lazy, and an evaluated array keeps no property, so
     // what a product carries is checked against its values, whichever way it was made (`Props::product` has its own unit tests).
     let n = 6;
     let lo = mat(n).upper(false);

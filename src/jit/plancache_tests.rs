@@ -1,6 +1,7 @@
 //! Tests of the plan cache (see `plancache`): evaluations that repeat a structure replay its plan,
 //! and what they compute is bit-identical to what the uncached path computes.
 
+use crate::jit::structured::sites::{Laziness, Sites};
 use crate::array::Array;
 use crate::context::{Context, ContextOptions};
 use crate::jit::cost::CostModel;
@@ -17,7 +18,7 @@ fn ctx() -> Context {
 
 /// A context whose products are all lazy (values of their own that the walk meets).
 fn lazy_ctx() -> Context {
-    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| tuning.lazy = crate::jit::structured::sites::LazyMode::Always).unwrap();
+    let ctx = Sites::forced(Context::with_tuning(ContextOptions::from_env().calibrate(false), |_| {}).unwrap(), Laziness::Lazy);
     ctx.set_cost_model(CostModel::TEST);
     ctx
 }
@@ -631,7 +632,7 @@ fn a_product_with_an_absorbed_epilogue_hits_and_matches() {
 #[test]
 fn a_loop_of_relu_of_a_product_plus_a_bias_hits_from_step_two() {
     const M: usize = 64;
-    // The default mode (`LazyMode::Site`) and the one where every product is lazy.
+    // The default mode (the sites) and the one where every product is lazy.
     for ctx in [ctx(), lazy_ctx()] {
         let w = A::from_slice_on(&ctx, &data(M * M, 91), [M, M]).unwrap();
         let b = A::from_slice_on(&ctx, &data(M, 92), [1, M]).unwrap();

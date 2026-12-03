@@ -22,7 +22,7 @@ use smallvec::SmallVec;
 use super::epilogue::{EpiInput, EpiMap, EpiProgram, StepOperand};
 use super::contraction::{self, ContractionAttrs, ContractionView, Geometry, Partner};
 use super::select;
-use super::sites::{LazyMode, Laziness, SiteSlot};
+use super::sites::{Laziness, SiteSlot};
 use super::strategy::{Output, Subject};
 use super::{Comp, Family, Launch, Meta, RunState, Structured};
 use crate::array::{Array, Failure, Storage};
@@ -263,19 +263,14 @@ pub(crate) fn product(lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttr
 #[inline(always)]
 fn launch_product(lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, shape: Shape, location: &'static Location<'static>) -> Array<f32> {
     let ctx = lhs.context();
-    let tuning = ctx.tuning();
-    // The default mode never reads the site: the eager path is what it was before sites existed (unless the numerics want the
-    // product unforced for the rules of tier 2).
-    if tuning.lazy != LazyMode::Never || super::sites::wants_unforced(ctx.numerics_ref()) {
-        // An eager call is `contraction::run`, which checks the operands itself: only a lazy one checks them here.
-        // A recording makes every call eager (`Sites::decide`), asked only of a call that would be lazy: the lookup is not free.
-        let (laziness, slot) = ctx.jit().sites.decide(location, tuning, false, ctx.numerics_ref());
-        if laziness == Laziness::Lazy && !ctx.recording_here() {
-            let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
-            match view.check() {
-                Err(failure) => return Array::resolve(ctx, shape, Err(failure), "matmul", location),
-                Ok(geom) => return lazy_product(ctx, &view, geom, slot, shape),
-            }
+    // An eager call is `contraction::run`, which checks the operands itself: only a lazy one checks them here.
+    // A recording makes every call eager (`Sites::decide`), asked only of a call that would be lazy: the lookup is not free.
+    let (laziness, slot) = ctx.jit().sites.decide(location, false, ctx.numerics_ref());
+    if laziness == Laziness::Lazy && !ctx.recording_here() {
+        let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
+        match view.check() {
+            Err(failure) => return Array::resolve(ctx, shape, Err(failure), "matmul", location),
+            Ok(geom) => return lazy_product(ctx, &view, geom, slot, shape),
         }
     }
     Array::resolve(ctx, shape, contraction::run(lhs, rhs, attrs, location), "matmul", location)
@@ -291,16 +286,12 @@ fn lazy_product(ctx: &Context, view: &ContractionView<'_>, geom: Geometry, slot:
     Array::from_product(ctx, out.into(), value, leaf)
 }
 
-/// The batched product of `lhs` and `rhs` as a lazy value, or `None` where the product launches at the call (the default mode, a
+/// The batched product of `lhs` and `rhs` as a lazy value, or `None` where the product launches at the call (a
 /// recording, an eager site, a batch that [`bmm::route`] sends to the loop of products or fails, an operand that is chunked): the
 /// caller then runs it as it always did. `shape` is what a failure keeps.
 pub(crate) fn batched(lhs: &Array<f32>, rhs: &Array<f32>, g: &bmm::Geometry, shape: Shape, location: &'static Location<'static>) -> Option<Array<f32>> {
     let ctx = lhs.context();
-    let tuning = ctx.tuning();
-    if tuning.lazy == LazyMode::Never && !super::sites::wants_unforced(ctx.numerics_ref()) {
-        return None;
-    }
-    let (laziness, slot) = ctx.jit().sites.decide(location, tuning, false, ctx.numerics_ref());
+    let (laziness, slot) = ctx.jit().sites.decide(location, false, ctx.numerics_ref());
     if laziness == Laziness::Eager || ctx.recording_here() {
         return None;
     }
