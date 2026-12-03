@@ -17,7 +17,7 @@
 //! * Nothing writes an array that a loop body did not create (iterate steps are traced once
 //!   and must compute from their arguments), and no traced step uploads data or reads back.
 //! * An operation that fails on luma with `Chunked` or `Unsupported` (documented limits of
-//!   arrays split over several buffers, of 8-byte element types) ends the program early.
+//!   arrays split over several buffers, of 8-byte element types; a step whose one slab exceeds the memory budget) ends the program early.
 
 #[path = "gen.rs"]
 mod generator;
@@ -270,6 +270,9 @@ fn kind_of(error: &LumaError) -> ErrKind {
         LumaError::LengthMismatch { .. } => ErrKind::LengthMismatch,
         LumaError::Chunked(_) => ErrKind::Chunked,
         LumaError::Unsupported(_) => ErrKind::Unsupported,
+        // A single step (or stage) whose one slab of every array it binds exceeds the memory budget cannot be cut further (shrinking
+        // the slab is not implemented): a documented limit of arrays split over several buffers.
+        LumaError::Gpu(message) if message.starts_with("out of memory: the st") && message.contains("and the memory budget is") => ErrKind::Chunked,
         _ => ErrKind::Other,
     }
 }
