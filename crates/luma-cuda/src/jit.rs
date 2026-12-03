@@ -141,6 +141,25 @@ pub(crate) fn upgrade_later(ctx: &Arc<CudaContext>, function: &LoadedFunction, p
     drop(spawned);
 }
 
+/// Loads the driver's PTX JIT library now, so that what it registers with `atexit` is older than the exit handlers of luma.
+///
+/// The driver loads `libnvidia-ptxjitcompiler` inside the first `cuLinkAddData` / `cuModuleLoadDataEx` of a PTX, which on a compile pool
+/// worker is a job running when the process exits (a traced step that was never replayed leaves its first kernels compiling). The
+/// library's exit handlers are glibc's, and run in the reverse order of their registration: those of a library loaded under a running
+/// job come after the handler that waits for the job (`deferred::at_exit`, registered by the first job's submission) and so run before
+/// it, freeing the compiler's state under the worker still inside it (a SIGSEGV or an abort of glibc in `free` / `realloc` from
+/// `cuLinkComplete`, after the test itself passed).
+pub(crate) fn preload_compiler() {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: loading the driver's own library runs its initialisers, as the driver's load of it would.
+        if let Ok(library) = unsafe { libloading::Library::new("libnvidia-ptxjitcompiler.so.1") } {
+            // Never unloaded: its handlers must stay valid until exit.
+            std::mem::forget(library);
+        }
+    }
+}
+
 /// The body of a relink thread.
 fn relink(ctx: Arc<CudaContext>, ptx: Vec<u8>, entry: String, slot: Arc<OnceLock<Box<LoadedFunction>>>, build: Build, store: impl FnOnce(Upgrade<'_>)) {
     match better_build(&ctx, &ptx, &entry, build) {

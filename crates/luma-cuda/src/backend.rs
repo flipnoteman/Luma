@@ -1055,6 +1055,7 @@ impl CudaShared {
         let mut driver = 0;
         // SAFETY: writes one int.
         unsafe { sys::cuDriverGetVersion(&mut driver) }.result().map_err(|e| BackendError::RequestDevice(e.to_string()))?;
+        crate::jit::preload_compiler();
         let nvvm = crate::nvvm::Nvvm::open(major, minor).map_err(|e| BackendError::NoAdapter(format!("the NVIDIA driver's NVVM compiler is unusable: {e}")))?;
 
         let identity = format!("{name}\n{major}.{minor}\n{driver}");
