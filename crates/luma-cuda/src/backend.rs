@@ -1759,6 +1759,11 @@ impl Backend for CudaBackend {
         self.shared.cc.0 >= 8
     }
 
+    /// A launch goes to the stream when it is recorded; a flush only records the batch's event.
+    fn launches_on_record(&self) -> bool {
+        true
+    }
+
     /// Both the `f32` kernels and the tensor-core ones have a half-work variant (`GemmSpec::half`).
     fn gemm_half(&self) -> bool {
         self.shared.cc.0 >= 8

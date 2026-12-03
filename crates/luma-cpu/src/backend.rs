@@ -773,6 +773,11 @@ impl Backend for CpuBackend {
         Ok(())
     }
 
+    /// A launch runs when it is recorded.
+    fn launches_on_record(&self) -> bool {
+        true
+    }
+
     fn can_time_launches(&self) -> bool {
         true
     }

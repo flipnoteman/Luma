@@ -219,13 +219,32 @@ impl Sites {
         let alone = state.alone().saturating_add(1);
         // A probe that found nothing to attach to makes the next one wait longer (`MAX_BACKOFF`).
         let state = if state.attached() { state } else { state.with(State::IDLE, state.byte(State::IDLE).saturating_add(1).min(MAX_BACKOFF + 2)) };
-        let next = if alone >= ALONE_LIMIT { state.with(State::ALONE, 0).with(State::ABSORBED, 0).with(State::PARTNERED, 0) } else { state.with(State::ALONE, alone) };
+        // A lazy stretch that ends this way found nothing either: the probes that start the next one back off as well.
+        let next = if alone >= ALONE_LIMIT {
+            let idle = state.byte(State::IDLE).saturating_add(1).min(MAX_BACKOFF + 2);
+            state.with(State::ALONE, 0).with(State::ABSORBED, 0).with(State::PARTNERED, 0).with(State::IDLE, idle)
+        } else {
+            state.with(State::ALONE, alone)
+        };
         cell.store(next.0, Ordering::Relaxed);
     }
 
     /// A lazy value of `slot` had an epilogue absorbed into it (W3-U4): the site stays lazy.
     pub(crate) fn note_absorbed(&self, slot: SiteSlot) {
         self.bump(slot, State::ABSORBED);
+    }
+
+    /// A chain of elementwise steps was made over a lazy value of `slot` (deferred absorption, W4): a site that has not found waiting
+    /// idle yet is lazy, so that the chain may run in the product's kernel, but nothing is learned. Whether it does is noted when the
+    /// product is forced ([`Sites::note_absorbed`] where it did, [`Sites::note_forced_alone`] where it ran plain), so a site whose
+    /// chains keep running plain returns to eager after [`ALONE_LIMIT`] forces, as any lazy site that gains nothing; from then on
+    /// (`idle`) its probes are single calls again, until one finds a chain that runs in a kernel.
+    pub(crate) fn note_chain(&self, slot: SiteSlot) {
+        let Some(cell) = self.slots.get(usize::from(slot.0)) else { return };
+        let state = State(cell.load(Ordering::Relaxed));
+        if state.byte(State::ABSORBED) == 0 && state.byte(State::IDLE) == 0 {
+            cell.store(state.with(State::ABSORBED, 1).0, Ordering::Relaxed);
+        }
     }
 
     /// A lazy value of `slot` took part in a partner group (W3-U4): the site stays lazy.

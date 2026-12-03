@@ -1754,6 +1754,12 @@ pub trait Backend: fmt::Debug + Send + Sync + 'static {
     fn notify_released(&self, buffers: &[Buffer]);
     /// Submits the pending batch.
     fn flush_batch(&self) -> Result<(), BackendError>;
+    /// Whether a recorded launch reaches the device when it is recorded (it runs at once, or joins a stream the device works
+    /// through), and not only when its batch is submitted ([`Backend::flush_batch`]): only then does a launch made early start
+    /// the device early.
+    fn launches_on_record(&self) -> bool {
+        false
+    }
     /// Submits and waits for all work; returns how long the wait took.
     fn sync(&self, spin_budget: Duration) -> Result<Duration, BackendError>;
     /// Reads `src` into `dst`; `spill` allows a larger-than-memory chunked readback.

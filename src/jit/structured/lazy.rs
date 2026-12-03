@@ -87,8 +87,6 @@ pub(crate) struct ContractionRun {
     /// The last node of the newest chain of elementwise steps made over this product (see [`Sidecar`]): what a product of the same
     /// left operand reads when it looks for partners that have the same steps.
     tail: Mutex<Weak<Node>>,
-    /// Set when a chain was made over this product: forcing it is not a lone force for its site (the chain may still run in a kernel of its own).
-    absorbed_from: std::sync::atomic::AtomicBool,
     /// Whether the strategy that runs this product applies an epilogue in its kernel (decided at the first absorption, then inherited by
     /// the values derived from it).
     in_kernel: OnceLock<bool>,
@@ -100,6 +98,8 @@ pub(crate) struct ContractionRun {
     narrow: OnceLock<bool>,
     /// How many times a tiled shader kernel repeats the epilogue per valid output at its stores (see [`contraction::store_waste_here`]); inherited alike.
     store_waste: OnceLock<u32>,
+    /// Set when a chain of elementwise steps was made over this product (see [`Sidecar`]).
+    chained: std::sync::atomic::AtomicBool,
 }
 
 /// What the elementwise steps over a lazy product added to it: the program the product's strategy applies to each output element
@@ -345,7 +345,7 @@ impl Structured {
             ContractionKind::Batched { .. } => ("matmul_batched", OpTag::MatmulBatched),
         };
         let run = ContractionRun { operands: Mutex::new(Some([lhs.held_clone(), rhs.held_clone()])), kind, slot, inherited: OnceLock::new(), leaf_id: AtomicU64::new(0), depth, epilogue: None, tail: Mutex::new(Weak::new()),
-        absorbed_from: std::sync::atomic::AtomicBool::new(false), in_kernel: OnceLock::new(), hooked: OnceLock::new(), narrow: OnceLock::new(), store_waste: OnceLock::new() };
+        in_kernel: OnceLock::new(), hooked: OnceLock::new(), narrow: OnceLock::new(), store_waste: OnceLock::new(), chained: std::sync::atomic::AtomicBool::new(false) };
         debug_assert!(run.form(lhs, rhs, location).is_none_or(|form| form.validate().is_ok()), "the form of an API product is well formed");
         let comp = Comp { form: Mutex::new(None), meta: Meta { ty: ElemTy::F32, len, tag, geom: None, launch: Launch::AtForce }, run: RunState::Contraction(Box::new(run)) };
         let value = Arc::new(Structured::new(Family::Comprehension(comp), false, name, location));
@@ -408,13 +408,26 @@ impl Structured {
         self.forcing.store(false, Ordering::Relaxed);
         // The form holds sources of the operands: a forced product keeps neither.
         drop(lock(&self.comp().form).take());
+        // An operand that is the end of a chain that became the value of its product (`convert`): this product waited, so the arrays
+        // that held the chain's steps were gone when its operand was evaluated, and the chain ran in the other product's kernel.
+        let fed = [&lhs, &rhs].iter().any(|array| array.lazy_node().is_some_and(|node| node.epilogue().is_some() && node.deferred_value().is_some()));
         // The operands (lazy expressions whose intermediates die here) are released as a call that never forced them would release them.
         {
             let _batch = ctx.release_batch();
             drop((lhs, rhs));
         }
-        if run.epilogue.is_none() && !run.absorbed_from.load(Ordering::Relaxed) {
-            ctx.jit().sites.note_forced_alone(run.slot);
+        // What waiting gained the site: a chain run in a product's kernel, its own (`convert`, noted there) or its operand's. A product
+        // recorded plain whose operands are no such chain is a lone force, and a lazy site whose products gain nothing returns to eager
+        // (`ALONE_LIMIT`), so that they start on the device at the call while the host records the rest of the step. That holds for one
+        // a chain was made over (the chain runs as a pass or fused into its readers) only where a launch reaches the device when it is
+        // recorded (`launches_on_record`: CUDA, the CPU); where it waits for the batch's submit (wgpu), launching it at the call starts
+        // nothing earlier, and the site stays lazy, as its consumers' kernels stay the same.
+        if run.epilogue.is_none() {
+            if fed {
+                ctx.jit().sites.note_absorbed(run.slot);
+            } else if !run.chained.load(Ordering::Relaxed) || ctx.hal().launches_on_record() {
+                ctx.jit().sites.note_forced_alone(run.slot);
+            }
         }
         outcome.map_err(|failure| match failure {
             Failure::Inherited(error) => error,
@@ -967,11 +980,11 @@ pub(crate) fn convert(node: &Arc<Node>) -> bool {
         depth: run.depth,
         epilogue: Some(Absorbed { program: Arc::clone(&derived_program), arrays: arrays.clone(), shape: side.shape }),
         tail: Mutex::new(Weak::new()),
-        absorbed_from: std::sync::atomic::AtomicBool::new(false),
         in_kernel: once(&run.in_kernel),
         hooked: once(&run.hooked),
         narrow: once(&run.narrow),
         store_waste: run.store_waste.get().map_or_else(OnceLock::new, |&known| OnceLock::from(known)),
+        chained: std::sync::atomic::AtomicBool::new(false),
     };
     let comp = Comp { form: Mutex::new(None), meta: Meta { ty: ElemTy::F32, len: value.comp().meta.len, tag: value.comp().meta.tag.clone(), geom: None, launch: Launch::AtForce }, run: RunState::Contraction(Box::new(derived)) };
     // The kernel that applies the chain in the product's kernel builds on the pool from here, never in a timed call.
@@ -994,6 +1007,8 @@ pub(crate) fn convert(node: &Arc<Node>) -> bool {
     if contraction::TAKES_PARTNERS {
         ctx.jit().register_product(&made);
     }
+    // The site keeps its products lazy for as long as their chains run in their kernels (see `Sites::note_absorbed`).
+    ctx.jit().sites.note_absorbed(run.slot);
     if ctx.jit().recording_decisions() {
         ctx.jit().note_decision(Decision::new("epilogue", node.location(), DecisionSite::Epilogue, format!("chain of {} steps became the value of its product", side.steps)));
     }
@@ -1207,8 +1222,8 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, source: Source, operand: S
         return Some(out);
     }
     *lock(&run.tail) = Arc::downgrade(&last);
-    run.absorbed_from.store(true, Ordering::Relaxed);
-    ctx.jit().sites.note_absorbed(run.slot);
+    run.chained.store(true, Ordering::Relaxed);
+    ctx.jit().sites.note_chain(run.slot);
     note(format!("absorbed {steps} ops"));
     Some(out)
 }
