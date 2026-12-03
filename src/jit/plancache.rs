@@ -429,6 +429,13 @@ impl Walk {
             | u64::from(node.fused.load(Ordering::Relaxed)) << 1
             | u64::from(node.handles.load(Ordering::Relaxed) > 0) << 2
             | u64::from(node.shifted_reads.load(Ordering::Relaxed) == 0) << 3;
+        // The end of a chain over a product that a consumer should not fuse is the value of the product with the chain at its stores, before
+        // its operands are walked (a replay forces that value, as it forces the values of products it holds).
+        if node.epilogue.get().is_some()
+            && let Some(arc) = self.nodes.get(at as usize)
+        {
+            super::structured::lazy::convert_if_wanted(arc);
+        }
         if let Some(value) = node.deferred.get() {
             return self.visit_structured(node, value, flags);
         }

@@ -386,6 +386,11 @@ fn live_split(fused: &Fused, max_inputs: usize, max_live: usize) -> Option<(Vec<
 /// Evaluates the pending ones of `nodes` (all of the same length) in one fused kernel with one
 /// output per node. Failures are stored in the nodes, as [`Node::force`] does.
 pub(crate) fn evaluate_group(nodes: &[Arc<Node>]) {
+    // The ends of chains over a product that nothing else reads run as the product with the chain at its stores, each as the value
+    // it stands for (so that those of one left operand are launched together, see `Structured::partner_candidates`).
+    for node in nodes.iter().filter(|node| node.epilogue().is_some() && node.is_pending()) {
+        super::structured::lazy::convert(node);
+    }
     if crate::host::try_eval_group(nodes) {
         return;
     }

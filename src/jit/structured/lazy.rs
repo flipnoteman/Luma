@@ -14,7 +14,7 @@
 //! expression that reads it drops the product unevaluated, and with it the operands it pinned.
 
 use std::panic::Location;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use smallvec::SmallVec;
@@ -41,6 +41,32 @@ use crate::jit::rules;
 use crate::jit::{Computing, ElemTy, Node, Src};
 use crate::shape::Shape;
 
+/// What the strategy that runs a product does with an epilogue (see [`ContractionRun::in_kernel`], `hooked`, `narrow`, `store_waste`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EpilogueTraits {
+    in_kernel: bool,
+    hooked: bool,
+    narrow: bool,
+    store_waste: u32,
+}
+
+/// What those traits depend on: the call site, the shapes and kinds of the operands, the attributes of the product.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct EpilogueKey {
+    site: usize,
+    shapes: [[usize; 4]; 2],
+    /// Whether an operand is an expression and whether it has properties.
+    kinds: [u8; 2],
+    attrs: ContractionAttrs,
+}
+
+impl EpilogueKey {
+    fn of(location: &'static Location<'static>, lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs) -> EpilogueKey {
+        let kind = |array: &Array<f32>| u8::from(array.pending().is_some()) | u8::from(array.has_props()) << 1 | u8::from(array.recorded_storage().is_some()) << 2;
+        EpilogueKey { site: std::ptr::from_ref(location) as usize, shapes: [lhs.shape().dims(), rhs.shape().dims()], kinds: [kind(lhs), kind(rhs)], attrs }
+    }
+}
+
 /// What a lazy product keeps until it is forced.
 pub(crate) struct ContractionRun {
     /// `lhs` and `rhs`; taken when the product is forced, so that a forced product no longer holds its operands.
@@ -56,11 +82,13 @@ pub(crate) struct ContractionRun {
     /// How many unrecorded products this one is at the end of a chain of (itself included): recording it records them first, one
     /// call deeper each, and dropping it drops them the same way.
     depth: u16,
-    /// The epilogue absorbed into this value (W3-U4), if it is a derived one.
+    /// The epilogue this value applies (W3-U4), if it is the value of the end of a chain (see [`convert`]).
     epilogue: Option<Absorbed>,
-    /// Set when a consumer was absorbed from this value: forcing it is not a lone force for its site (see
-    /// [`super::sites::Sites::note_forced_alone`]).
-    absorbed_from: AtomicBool,
+    /// The last node of the newest chain of elementwise steps made over this product (see [`Sidecar`]): what a product of the same
+    /// left operand reads when it looks for partners that have the same steps.
+    tail: Mutex<Weak<Node>>,
+    /// Set when a chain was made over this product: forcing it is not a lone force for its site (the chain may still run in a kernel of its own).
+    absorbed_from: std::sync::atomic::AtomicBool,
     /// Whether the strategy that runs this product applies an epilogue in its kernel (decided at the first absorption, then inherited by
     /// the values derived from it).
     in_kernel: OnceLock<bool>,
@@ -72,64 +100,112 @@ pub(crate) struct ContractionRun {
     narrow: OnceLock<bool>,
     /// How many times a tiled shader kernel repeats the epilogue per valid output at its stores (see [`contraction::store_waste_here`]); inherited alike.
     store_waste: OnceLock<u32>,
-    /// The value as an expression (W4): the plain product, or the value this one was derived from, with the absorbed steps applied
-    /// as elementwise nodes, made when a consumer that fuses reads it (an elementwise or reduction expression, a shader product's
-    /// operand). That consumer would have fused the steps into its own kernel: reading this value's buffer instead loses that. Once
-    /// made, forcing the value itself runs this expression, so the product is computed once.
-    chain: OnceLock<Option<Arc<Node>>>,
 }
 
-/// What an elementwise consumer of a lazy product added to it: the program the product's strategy applies to each output element
-/// (`Absorbed::program`, relative to the plain product), the arrays its inputs read, and how to take the last step alone when the
-/// value it was derived from is still in use.
+/// What the elementwise steps over a lazy product added to it: the program the product's strategy applies to each output element
+/// (relative to the plain product), the arrays its inputs read, and the shape of the output.
 pub(crate) struct Absorbed {
     pub(crate) program: Arc<EpiProgram>,
-    /// One array per input of `program`, as the consumer read them (before any broadcast).
+    /// One array per input of `program`, as the consumers read them (before any broadcast).
     pub(crate) arrays: SmallVec<[Array<f32>; 3]>,
     /// The shape of the output.
     shape: Shape,
-    /// The value this one was derived from, if it is still alive: it was used elsewhere (or is yet), so the product is computed once,
-    /// for both, and the last step runs over its buffer.
-    parent: Weak<Structured>,
-    /// The last step over the parent's value (`Ref::Acc`), with its input array if it has one.
-    delta: Arc<EpiProgram>,
-    delta_arrays: SmallVec<[Array<f32>; 1]>,
-    /// The steps before the last one, oldest first, each with the value it was applied to: the chain this value was derived through.
-    /// Its links are the ancestors that may be alive when the parent is not (a gelu reads its product several times: each reader is a
-    /// chain of steps whose intermediate values are gone, and the product that is still held further up must not be run again).
-    earlier: SmallVec<[Link; 3]>,
 }
 
-/// The steps of a chain, each with the arrays it reads.
-type Steps<'a> = SmallVec<[(&'a EpiProgram, &'a [Array<f32>]); 4]>;
-
-/// One step of an absorbed chain: the value it was applied to (if it is alive), the step and the arrays it reads.
-struct Link {
-    from: Weak<Structured>,
-    delta: Arc<EpiProgram>,
-    arrays: SmallVec<[Array<f32>; 1]>,
+/// What the node at the end of an elementwise chain over a lazy product keeps of it (W4, deferred absorption). The chain is made of
+/// ordinary nodes, as the consumers would have made them: a consumer that fuses reads them, and the product runs plain. Evaluated
+/// alone, the end of the chain is the value of the product with the steps in its kernel (one launch): [`convert`] makes that choice
+/// where the node is evaluated, and only when nothing else reads what the chain consumes. No route changes between calls.
+pub(crate) struct Sidecar {
+    product: Weak<Structured>,
+    /// What this step reads: the leaf of the product, or the end of the chain before it.
+    acc: Weak<Node>,
+    kind: OpKind,
+    /// The scalar of the step and whether it is the left operand.
+    scalar: Option<(Scalar, bool)>,
+    /// The array the step reads and how it varies over the output.
+    input: Option<(EpiMap, Array<f32>)>,
+    /// The chain before this step. The program of the whole chain is made when its end is evaluated alone ([`Sidecar::assemble`]).
+    prev: Option<Arc<Sidecar>>,
+    shape: Shape,
+    /// The steps of the whole chain, the arrays and the scalars it reads (what a kernel takes).
+    steps: u8,
+    inputs: u8,
+    scalars: u8,
 }
 
-impl Absorbed {
-    /// Whether a value this one was derived through, however far up, is alive.
-    fn has_live_ancestor(&self) -> bool {
-        self.parent.strong_count() > 0 || self.earlier.iter().any(|link| link.from.strong_count() > 0)
+/// What a consumer that may fuse the chain `Array::epilogue_chain` asks about reads.
+pub(crate) enum ChainRead {
+    /// The array is no end of a chain over a product that waits.
+    Absent,
+    /// The expression: the product runs plain and the consumer's kernel computes the steps.
+    Fuse(Arc<Node>),
+    /// The value of the chain evaluated alone, with the steps in the product's kernel.
+    Buffer,
+}
+
+/// A chain made into one program: the program, the arrays it reads and the nodes below its end.
+type Assembled = (EpiProgram, SmallVec<[Array<f32>; 3]>, SmallVec<[Arc<Node>; 4]>);
+
+impl Sidecar {
+    /// The product, if the chain is still a chain over one that waits.
+    fn live(&self, node: &Node) -> Option<Arc<Structured>> {
+        let value = self.product.upgrade()?;
+        if !value.is_unforced() || value.forcing.load(Ordering::Relaxed) || value.in_recording || value.thread != std::thread::current().id() || node.deferred_value().is_some() {
+            return None;
+        }
+        Some(value)
     }
 
-    /// The nearest ancestor that is alive, and the steps that take its value to this one's (the last of them is `delta`).
-    fn nearest_alive(&self) -> Option<(Arc<Structured>, Steps<'_>)> {
-        let mut steps = Steps::new();
-        steps.push((&*self.delta, &self.delta_arrays));
-        if let Some(parent) = self.parent.upgrade() {
-            return Some((parent, steps));
+    /// Whether nothing but the chain reads what it consumes: no array stands for the product, and no node of the chain below `end` is held
+    /// by an array or read by anything else. The end of such a chain is the value of the product with the steps in its kernel.
+    fn claimable(&self, end: &Arc<Node>, value: &Structured) -> bool {
+        if value.arrays.load(Ordering::Relaxed) > 0 {
+            return false;
         }
-        for link in self.earlier.iter().rev() {
-            steps.insert(0, (&*link.delta, &link.arrays));
-            if let Some(from) = link.from.upgrade() {
-                return Some((from, steps));
+        let mut reader = Arc::clone(end);
+        let mut at = Some(self);
+        while let Some(side) = at {
+            let Some(inner) = side.acc.upgrade() else { return false };
+            if !inner.is_pending() || inner.handle_count() > 0 || inner.has_other_reader(&reader) {
+                return false;
             }
+            reader = inner;
+            at = side.prev.as_deref();
         }
-        None
+        true
+    }
+
+    /// The program of the whole chain (relative to the plain product), the arrays it reads and the nodes below its end that only it may
+    /// read (the leaf of the product first); `None` if a step is gone or the kernels do not take the program.
+    fn assemble(&self) -> Option<Assembled> {
+        let mut chain: SmallVec<[&Sidecar; 6]> = SmallVec::new();
+        let mut at = Some(self);
+        while let Some(side) = at {
+            chain.push(side);
+            at = side.prev.as_deref();
+        }
+        let mut program: Option<EpiProgram> = None;
+        let mut arrays: SmallVec<[Array<f32>; 3]> = SmallVec::new();
+        let mut below: SmallVec<[Arc<Node>; 4]> = SmallVec::new();
+        for side in chain.into_iter().rev() {
+            below.push(side.acc.upgrade()?);
+            let operand = match (&side.scalar, &side.input) {
+                (Some((value, scalar_left)), _) => StepOperand::Scalar { value: *value, scalar_left: *scalar_left },
+                (None, Some((map, array))) => {
+                    arrays.push(array.clone());
+                    StepOperand::Input(EpiInput { src: array.src_leaf().ok()?, map: *map, ty: ElemTy::F32 })
+                }
+                (None, None) => StepOperand::None,
+            };
+            let delta = EpiProgram::step(side.kind, operand);
+            program = Some(match program {
+                Some(done) => done.then(&delta)?,
+                None => delta,
+            });
+        }
+        let program = program?;
+        contraction::epilogue_fits(&program).then_some((program, arrays, below))
     }
 }
 
@@ -139,12 +215,15 @@ const MAX_CHAIN: u16 = 64;
 
 /// The chain a product is the end of, if `array` is one that has not been recorded (0 for anything else).
 fn chain_depth(array: &Array<f32>) -> u16 {
+    let of = |value: &Structured| match &value.comp().run {
+        RunState::Contraction(run) => run.depth,
+        RunState::Reduce { .. } => 0,
+    };
     match array.structured() {
-        Some(value) if value.is_unforced() => match &value.comp().run {
-            RunState::Contraction(run) => run.depth,
-            RunState::Reduce { .. } => 0,
-        },
-        _ => 0,
+        Some(value) if value.is_unforced() => of(value),
+        Some(_) => 0,
+        // The end of a chain over a product stands for the product's depth: the chain is read by whatever reads it.
+        None => array.pending().and_then(|node| node.epilogue()).and_then(|side| side.product.upgrade()).filter(|value| value.is_unforced()).map_or(0, |value| of(&value)),
     }
 }
 
@@ -265,7 +344,8 @@ impl Structured {
             ContractionKind::Matmul { attrs, .. } => ("matmul", OpTag::Matmul { tf32: attrs.tf32.request() }),
             ContractionKind::Batched { .. } => ("matmul_batched", OpTag::MatmulBatched),
         };
-        let run = ContractionRun { operands: Mutex::new(Some([lhs.held_clone(), rhs.held_clone()])), kind, slot, inherited: OnceLock::new(), leaf_id: AtomicU64::new(0), depth, epilogue: None, absorbed_from: AtomicBool::new(false), in_kernel: OnceLock::new(), hooked: OnceLock::new(), narrow: OnceLock::new(), store_waste: OnceLock::new(), chain: OnceLock::new() };
+        let run = ContractionRun { operands: Mutex::new(Some([lhs.held_clone(), rhs.held_clone()])), kind, slot, inherited: OnceLock::new(), leaf_id: AtomicU64::new(0), depth, epilogue: None, tail: Mutex::new(Weak::new()),
+        absorbed_from: std::sync::atomic::AtomicBool::new(false), in_kernel: OnceLock::new(), hooked: OnceLock::new(), narrow: OnceLock::new(), store_waste: OnceLock::new() };
         debug_assert!(run.form(lhs, rhs, location).is_none_or(|form| form.validate().is_ok()), "the form of an API product is well formed");
         let comp = Comp { form: Mutex::new(None), meta: Meta { ty: ElemTy::F32, len, tag, geom: None, launch: Launch::AtForce }, run: RunState::Contraction(Box::new(run)) };
         let value = Arc::new(Structured::new(Family::Comprehension(comp), false, name, location));
@@ -384,7 +464,7 @@ impl Structured {
             }
             RunState::Contraction(run) => {
                 let ContractionKind::Matmul { attrs } = &run.kind else { return None };
-                if run.absorbed_from.load(Ordering::Relaxed) || run.inherited.get().is_some() {
+                if run.inherited.get().is_some() {
                     return None;
                 }
                 let operands = lock(&run.operands);
@@ -398,8 +478,7 @@ impl Structured {
                 let mut sources = SmallVec::from_buf([lhs.src_leaf().ok()?, rhs.src_leaf().ok()?]);
                 // An absorbed epilogue: its structure, and what it reads (the arrays, as they are read, and the scalars, as classes).
                 if let Some(absorbed) = &run.epilogue {
-                    // A value derived from one that is alive is computed with it (one product for both): not a plan of its own.
-                    if absorbed.has_live_ancestor() || absorbed.program.outputs.len() != 1 || absorbed.arrays.len() != absorbed.program.inputs.len() {
+                    if absorbed.program.outputs.len() != 1 || absorbed.arrays.len() != absorbed.program.inputs.len() {
                         return None;
                     }
                     absorbed.program.instrs.hash(hasher);
@@ -485,6 +564,7 @@ impl ContractionRun {
                 let dims = [word(geom.k)?, word(geom.m)?, word(geom.n)?, word(geom.batch())?];
                 Some(Comprehension::contract_batched(lhs.src_leaf().ok()?, rhs.src_leaf().ok()?, dims, geom.lhs_batched, geom.rhs_batched))
             }
+
         }
     }
 
@@ -535,54 +615,11 @@ impl ContractionView<'_> {
 // -- absorption (W3-U4) --
 
 impl Structured {
-    /// Runs a product that has no value to wait for. With an absorbed epilogue: if the value it was derived from is alive its product
-    /// is computed once for both and the last step runs over its buffer (the cost of the unfused code); otherwise the strategy gets the
-    /// whole program, and one that does not take it returns the plain product, over which the program runs as one elementwise pass (bit
-    /// for bit what the consumers would have computed). Pending products that share the left operand go along if a strategy takes them.
+    /// Runs a product that has no value to wait for. With an epilogue the strategy gets the whole program, and one that does not take
+    /// it returns the plain product, over which the program runs as one elementwise pass (bit for bit what the consumers would have
+    /// computed). Pending products that share the left operand go along if a strategy takes them.
     fn run_product(&self, ctx: &Context, [lhs, rhs]: [&Array<f32>; 2], attrs: ContractionAttrs, run: &ContractionRun) -> Result<Arc<Storage>, Failure> {
-        // A consumer that fuses read the value as an expression: it is that expression, over a product computed once.
-        if let Some(Some(chain)) = run.chain.get() {
-            return match chain.force() {
-                Ok(storage) => Ok(Arc::clone(storage)),
-                Err(error) => Err(Failure::Inherited(Arc::clone(error))),
-            };
-        }
         let absorbed = run.epilogue.as_ref();
-        if let Some(absorbed) = absorbed
-            && let Some((ancestor, steps)) = absorbed.nearest_alive()
-        {
-            // The consumers were absorbed for nothing: the product ran for the live value and the chain is a separate pass over it, where
-            // the plain consumers would have fused into the next kernel. The site stops absorbing.
-            ctx.jit().sites.note_wasted(run.slot);
-            let acc = match ancestor.force(ctx) {
-                Ok(storage) => Arc::clone(storage),
-                Err(error) => return Err(Failure::Inherited(Arc::clone(error))),
-            };
-            // The steps after the ancestor: one pass when they compose, else one per step.
-            let mut program = steps[0].0.clone();
-            let mut arrays: SmallVec<[Array<f32>; 3]> = steps[0].1.iter().cloned().collect();
-            let mut composed = true;
-            for (delta, more) in &steps[1..] {
-                match program.then(delta) {
-                    Some(next) => {
-                        program = next;
-                        arrays.extend(more.iter().cloned());
-                    }
-                    None => {
-                        composed = false;
-                        break;
-                    }
-                }
-            }
-            if composed {
-                return apply_separately(ctx, &program, &arrays, Src::Buffer(acc), absorbed.shape, self.location);
-            }
-            let mut acc = acc;
-            for (delta, arrays) in steps {
-                acc = apply_separately(ctx, delta, arrays, Src::Buffer(acc), absorbed.shape, self.location)?;
-            }
-            return Ok(acc);
-        }
         let candidates = if contraction::TAKES_PARTNERS { self.partner_candidates(ctx, lhs, attrs, absorbed) } else { SmallVec::new() };
         let partners: SmallVec<[Partner; 3]> = candidates.iter().map(|candidate| candidate.partner.clone()).collect();
         let view = ContractionView { lhs, rhs, attrs, location: self.location, epilogue: absorbed.map(|absorbed| &*absorbed.program), partners: &partners };
@@ -592,7 +629,9 @@ impl Structured {
                 let mut storages = storages.into_iter();
                 let own = storages.next().expect("the subject's output");
                 for (candidate, storage) in candidates.iter().zip(storages) {
-                    candidate.value.finish_member(storage);
+                    if let Some(value) = candidate.value.upgrade() {
+                        value.finish_member(storage);
+                    }
                     ctx.jit().sites.note_partnered(candidate.slot);
                 }
                 if let RunState::Contraction(run) = &self.comp().run {
@@ -632,6 +671,35 @@ impl Structured {
             return found;
         }
         let Ok(mine) = lhs.src_leaf() else { return found };
+        // The ends of the chains over the pending products of one left operand that have the steps this one has are the values of
+        // those products with the steps: they go along (the chain over a product that something else reads is not converted).
+        if let Some(absorbed) = absorbed {
+            // The tails are taken first and the products let go: a product another holder has is not converted.
+            let tails: SmallVec<[Arc<Node>; 8]> = {
+                let products: SmallVec<[Arc<Structured>; 8]> = lock(&ctx.jit().products).iter().filter_map(Weak::upgrade).collect();
+                products
+                    .iter()
+                    .filter(|value| {
+                        let RunState::Contraction(run) = &value.comp().run else { return false };
+                        let ContractionKind::Matmul { attrs: theirs } = &run.kind else { return false };
+                        run.epilogue.is_none()
+                            && *theirs == attrs
+                            && value.is_unforced()
+                            && value.thread == self.thread
+                            && run.with_operands(|their_lhs, _| Some(their_lhs.shape() == lhs.shape() && their_lhs.src_leaf().ok().is_some_and(|theirs| same_source(&theirs, &mine)))).unwrap_or(false)
+                    })
+                    .filter_map(|value| match &value.comp().run {
+                        RunState::Contraction(run) => lock(&run.tail).upgrade(),
+                        RunState::Reduce { .. } => None,
+                    })
+                    .collect()
+            };
+            for tail in tails {
+                if tail.is_pending() && tail.epilogue().and_then(|side| side.assemble()).is_some_and(|(program, ..)| program.instrs == absorbed.program.instrs && program.outputs == absorbed.program.outputs) {
+                    convert(&tail);
+                }
+            }
+        }
         for value in lock(&ctx.jit().products).iter().filter_map(Weak::upgrade) {
             if found.len() + 1 >= MAX_PARTNERS {
                 break;
@@ -643,7 +711,7 @@ impl Structured {
             }
             let same_epilogue = match (&run.epilogue, absorbed) {
                 (None, None) => true,
-                (Some(theirs), Some(mine)) => !theirs.has_live_ancestor() && theirs.program.instrs == mine.program.instrs && theirs.program.outputs == mine.program.outputs,
+                (Some(theirs), Some(mine)) => theirs.program.instrs == mine.program.instrs && theirs.program.outputs == mine.program.outputs,
                 _ => false,
             };
             if !same_epilogue {
@@ -657,7 +725,7 @@ impl Structured {
             let partner = Partner { rhs: their_rhs.hold(), epilogue: run.epilogue.as_ref().map(|theirs| (Arc::clone(&theirs.program), theirs.arrays.clone())) };
             let slot = run.slot;
             drop(operands);
-            found.push(Candidate { value, partner, slot });
+            found.push(Candidate { value: Arc::downgrade(&value), partner, slot });
         }
         found
     }
@@ -690,7 +758,8 @@ pub(crate) const MAX_PARTNERS: usize = 4;
 
 /// A pending product that may be launched with the one being recorded.
 pub(super) struct Candidate {
-    value: Arc<Structured>,
+    /// Weak: a candidate in a search that is still running must not count as a holder of the product (see [`convert`]).
+    value: Weak<Structured>,
     partner: Partner,
     slot: SiteSlot,
 }
@@ -764,8 +833,9 @@ pub(crate) fn separate_node(ctx: &Context, program: &EpiProgram, arrays: &[Array
     Ok(temps.pop().expect("an epilogue has an instruction"))
 }
 
-/// When a consumer that fuses may read a product's absorbed chain (see [`Structured::fused_chain`]) although no native kernel's hook
-/// applies the epilogue (a shader kernel applies it at its stores).
+
+/// When a consumer that fuses may read the chain a product ends (see [`Array::epilogue_chain`]) although no native kernel's hook applies
+/// the epilogue (a shader kernel applies it at its stores).
 #[derive(Clone, Copy)]
 pub(crate) enum NeedsHook {
     /// Never: the consumer reads the buffer the epilogue was applied into.
@@ -783,128 +853,216 @@ impl NeedsHook {
         }
     }
 }
+
 /// How many stores' worth of work an elementwise or reduction consumer that fuses a product's expression counts as (it evaluates it once per
 /// element, but the stores of a shader kernel are cheaper than the loads of a consumer that has to wait for them): a product's epilogue is
 /// read as an expression there only where the kernel would repeat it more often than this per output (`contraction::store_waste_here`).
 pub(crate) const ELEMENTWISE_READS: u32 = 4;
 
-impl Structured {
-    /// The expression a fusing consumer reads for this value, if it is a product with an absorbed epilogue that is not forced yet
-    /// (see [`ContractionRun::chain`]); `None` for any other value, or where the consumer reads the value itself.
-    ///
-    /// A product whose epilogue a native kernel hooks is read where `hooked_ok` (the consumer reads it once: see `contraction::ONE_TILE`).
-    /// One whose shader kernel would apply it at its stores with most of a tile idle (`store_waste` times the work per output) is read
-    /// wherever the consumer recomputes it fewer times than that (`reads`): the product then runs plain.
-    pub(crate) fn fused_chain(self: &Arc<Self>, ctx: &Context, hooked_ok: bool, reads: u32, needs: NeedsHook) -> Option<Arc<Node>> {
-        self.fused_chain_of(ctx, hooked_ok, reads, needs, true)
-    }
-
-    /// [`Structured::fused_chain`] that changes nothing when it is not `commit`: the expression is built again over the same operands and
-    /// not kept, and the site learns nothing. For a caller that asks whether the kernel of a consumer that reads it is built before it
-    /// decides to read it (see `contraction::lower_tiled`).
-    pub(crate) fn fused_chain_of(self: &Arc<Self>, ctx: &Context, hooked_ok: bool, reads: u32, needs: NeedsHook, commit: bool) -> Option<Arc<Node>> {
-        let RunState::Contraction(run) = &self.comp().run else { return None };
-        let absorbed = run.epilogue.as_ref()?;
-        let wanted = if run.hooked.get().copied().unwrap_or(false) { hooked_ok } else { !needs.hook_required(run) || run.store_waste.get().copied().unwrap_or(1) > reads };
-        if !wanted || !self.is_unforced() || self.forcing.load(Ordering::Relaxed) || self.in_recording || self.thread != std::thread::current().id() {
-            return None;
+/// What a consumer that may fuse `node`, the end of a chain over a product, reads (see [`ChainRead`]).
+///
+/// A product whose epilogue a native kernel hooks is read as an expression where `hooked_ok` (the consumer reads it once: see
+/// `contraction::ONE_TILE`). One whose shader kernel would apply it at its stores with most of a tile idle (`store_waste` times the work per
+/// output) is read wherever the consumer recomputes it fewer times than that (`reads`): the product then runs plain. With `preview` a
+/// hooked product is not read as an expression (its consumers are not gated on a kernel that is built, see `contraction::lower_tiled`).
+pub(crate) fn chain_read(node: &Arc<Node>, hooked_ok: bool, reads: u32, needs: NeedsHook, preview: bool) -> ChainRead {
+    let Some(side) = node.epilogue() else { return ChainRead::Absent };
+    let Some(value) = side.live(node) else { return ChainRead::Absent };
+    let RunState::Contraction(run) = &value.comp().run else { return ChainRead::Absent };
+    let hooked = run.hooked.get().copied().unwrap_or(false);
+    let wanted = if hooked { hooked_ok } else { !needs.hook_required(run) || run.store_waste.get().copied().unwrap_or(1) > reads };
+    match (wanted, preview && hooked) {
+        (true, false) => ChainRead::Fuse(Arc::clone(node)),
+        (true, true) => ChainRead::Absent,
+        // The chain is read where the product would run in its kernel for nothing else; otherwise it is fused, as without absorption.
+        (false, _) => {
+            if side.claimable(node, &value) {
+                ChainRead::Buffer
+            } else {
+                ChainRead::Fuse(Arc::clone(node))
+            }
         }
-        if !commit {
-            // A hooked product's consumers are not gated on a kernel that is built (see `contraction::lower_tiled`).
-            if run.hooked.get().copied().unwrap_or(false) {
-                return None;
-            }
-            return match run.chain.get() {
-                Some(chain) => chain.clone(),
-                None => self.build_chain(ctx, run, absorbed, hooked_ok, reads, needs, false),
-            };
-        }
-        run.chain.get_or_init(|| {
-            // A consumer that fuses read the value: the site's absorptions only cost it a product that is never forced and the chain
-            // above. It absorbs no more (and goes back to eager when nothing else attaches to it).
-            ctx.jit().sites.note_wasted(run.slot);
-            self.build_chain(ctx, run, absorbed, hooked_ok, reads, needs, true)
-        })
-        .clone()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn build_chain(self: &Arc<Self>, ctx: &Context, run: &ContractionRun, absorbed: &Absorbed, hooked_ok: bool, reads: u32, needs: NeedsHook, commit: bool) -> Option<Arc<Node>> {
-        let ContractionKind::Matmul { attrs } = &run.kind else { return None };
-        let len = self.comp().meta.len;
-        // Over the value this one was derived from while it is alive (its product is computed once for both), else over a plain
-        // product of the same operands.
-        let (acc, program, arrays): (Src, &EpiProgram, &[Array<f32>]) = match absorbed.parent.upgrade() {
-            Some(parent) => {
-                let src = match parent.result_if_recorded() {
-                    Some(Ok(storage)) => Src::Buffer(Arc::clone(storage)),
-                    Some(Err(_)) => return None,
-                    None => match parent.fused_chain_of(ctx, hooked_ok, reads, needs, commit) {
-                        Some(node) => Src::Node(node),
-                        None => Src::Node(parent.leaf(ctx, len)),
-                    },
-                };
-                (src, &absorbed.delta, &absorbed.delta_arrays)
-            }
-            None => {
-                let [lhs, rhs] = lock(&run.operands).as_ref().map(|[lhs, rhs]| [lhs.held_clone(), rhs.held_clone()])?;
-                let (_, leaf) = Structured::contraction(ctx, &lhs, &rhs, ContractionKind::Matmul { attrs: *attrs }, len, SiteSlot::NONE, self.location);
-                (Src::Node(leaf), &absorbed.program, &absorbed.arrays)
-            }
-        };
-        separate_node(ctx, program, arrays, acc, absorbed.shape, self.location).ok()
     }
 }
 
-/// Products up to this many elements, whose absorbed epilogue is at most [`REDUCTION_CHAIN_STEPS`] steps, are read as an expression by an
-/// axis reduction. A reduction over the buffer of an absorbed product is a product kernel with the epilogue at its stores plus a
+/// Products up to this many elements, whose epilogue is at most [`REDUCTION_CHAIN_STEPS`] steps, are read as an expression by an
+/// axis reduction. A reduction over the buffer of a product with its epilogue is a product kernel with the epilogue at its stores plus a
 /// `ReduceRows`, and for a product this small (the scores of `attention/single`, T up to 512 d64: 4 to 14 % slower than with the chain
 /// fused into the reduction, RTX 3080 Laptop) the host work of the epilogue and of the second kernel costs more than the fused loads
 /// save. From 2^20 elements (T1024) the two routes measure the same, and the dense, softmax and logistic rows stay absorbed.
 const REDUCTION_CHAIN_ELEMS: usize = 1 << 20;
 const REDUCTION_CHAIN_STEPS: usize = 4;
 
-impl Structured {
-    /// The expression an axis reduction reads for this value instead of its buffer: a small product with a cheap absorbed epilogue (see
-    /// [`REDUCTION_CHAIN_ELEMS`]) that is not forced yet. The decision is made where the reader exists, at the first call of the site; the
-    /// product then runs plain and the reduction's kernel evaluates the chain (the route of 0.5.2: `FusedAxisReduce(Max: Mul)`).
-    pub(crate) fn reduction_chain(self: &Arc<Self>, ctx: &Context) -> Option<Arc<Node>> {
-        // CUDA's absorbed epilogue is cheaper than this expression there (`attention/block` T256 +7 % with the chain, RTX 3080 Laptop).
-        if ctx.backend() == luma_core::BackendKind::Cuda {
-            return None;
+/// Whether an axis reduction reads the value of `node`, the end of a chain over a product, evaluated alone (the steps at the product's
+/// stores) and not the expression: a product the reduction's kernel would fuse is small and cheap (see [`REDUCTION_CHAIN_ELEMS`]).
+pub(crate) fn reduction_wants_buffer(ctx: &Context, node: &Arc<Node>) -> bool {
+    let Some(side) = node.epilogue() else { return false };
+    let Some(value) = side.live(node) else { return false };
+    if !side.claimable(node, &value) {
+        return false;
+    }
+    // CUDA's epilogue at the stores is cheaper than this expression there (`attention/block` T256 +7 % with the chain, RTX 3080 Laptop).
+    if ctx.backend() == luma_core::BackendKind::Cuda {
+        return true;
+    }
+    if node.len() > REDUCTION_CHAIN_ELEMS || usize::from(side.steps) > REDUCTION_CHAIN_STEPS {
+        return true;
+    }
+    matches!(chain_read(node, true, ELEMENTWISE_READS, NeedsHook::UnlessWide, false), ChainRead::Buffer)
+}
+
+/// Makes `node`, the end of a chain over a lazy product, the value of that product with the chain at its stores, if nothing else reads
+/// what the chain consumes: the product, every node of the chain below `node`, and none of those is held by an array. `node` then
+/// stands for a value of its own that is recorded when it is evaluated (one launch, or one with the products that share its left
+/// operand), and the chain below it is released. Otherwise it stays the elementwise node it is, over a product that is recorded plain
+/// when something reads it (the route of the unfused code). Whether `node` stands for a value afterwards.
+pub(crate) fn convert(node: &Arc<Node>) -> bool {
+    let Some(side) = node.epilogue() else { return false };
+    if node.deferred_value().is_some() {
+        return true;
+    }
+    let ctx = node.context();
+    if !node.is_pending() || ctx.recording_here() {
+        return false;
+    }
+    let why = |reason: &str| {
+        if ctx.jit().recording_decisions() {
+            ctx.jit().note_decision(Decision::new("epilogue", node.location(), DecisionSite::Epilogue, format!("chain runs plain: {reason}")));
         }
-        let RunState::Contraction(run) = &self.comp().run else { return None };
-        let absorbed = run.epilogue.as_ref()?;
-        if self.comp().meta.len > REDUCTION_CHAIN_ELEMS || absorbed.program.instrs.len() > REDUCTION_CHAIN_STEPS {
-            return None;
+        false
+    };
+    let Some(value) = side.live(node) else { return why("the product is recorded or being recorded") };
+    // An array that stands for the plain product may be read (the product is recorded plain, for it and the chain).
+    if value.arrays.load(Ordering::Relaxed) > 0 {
+        return why("an array holds the product");
+    }
+    let RunState::Contraction(run) = &value.comp().run else { return false };
+    let ContractionKind::Matmul { attrs } = &run.kind else { return false };
+    if run.epilogue.is_some() || run.inherited.get().is_some() {
+        return false;
+    }
+    let Some((program, arrays, below)) = side.assemble() else { return why("a step is gone or the kernels do not take the steps") };
+    let mut reader = node;
+    for inner in below.iter().rev() {
+        if !inner.is_pending() {
+            return why("a step was evaluated");
         }
-        self.fused_chain(ctx, true, ELEMENTWISE_READS, NeedsHook::UnlessWide)
+        if inner.handle_count() > 0 {
+            return why("an array holds a step");
+        }
+        if inner.has_other_reader(reader) {
+            return why("a step is read elsewhere");
+        }
+        reader = inner;
+    }
+    let Some(operands) = lock(&run.operands).as_ref().map(|[lhs, rhs]| [lhs.hold(), rhs.hold()]) else { return false };
+    let derived_program = Arc::new(program);
+    let once = |cell: &OnceLock<bool>| cell.get().map_or_else(OnceLock::new, |&known| OnceLock::from(known));
+    let derived = ContractionRun {
+        operands: Mutex::new(Some([operands[0].hold(), operands[1].hold()])),
+        kind: ContractionKind::Matmul { attrs: *attrs },
+        slot: run.slot,
+        inherited: OnceLock::new(),
+        leaf_id: AtomicU64::new(node.id()),
+        depth: run.depth,
+        epilogue: Some(Absorbed { program: Arc::clone(&derived_program), arrays: arrays.clone(), shape: side.shape }),
+        tail: Mutex::new(Weak::new()),
+        absorbed_from: std::sync::atomic::AtomicBool::new(false),
+        in_kernel: once(&run.in_kernel),
+        hooked: once(&run.hooked),
+        narrow: once(&run.narrow),
+        store_waste: run.store_waste.get().map_or_else(OnceLock::new, |&known| OnceLock::from(known)),
+    };
+    let comp = Comp { form: Mutex::new(None), meta: Meta { ty: ElemTy::F32, len: value.comp().meta.len, tag: value.comp().meta.tag.clone(), geom: None, launch: Launch::AtForce }, run: RunState::Contraction(Box::new(derived)) };
+    // The kernel that applies the chain in the product's kernel builds on the pool from here, never in a timed call.
+    if !matches!(ctx.backend(), luma_core::BackendKind::Cpu) && ctx.jit().sites.first_epilogue_ask(run.slot) {
+        contraction::request_epilogue_kernel(ctx, &operands[0], &operands[1], *attrs, value.location, &derived_program);
+    }
+    let made = Arc::new(Structured::new(Family::Comprehension(comp), false, value.name, value.location));
+    made.add_leaf(node);
+    if !node.stand_for(Arc::clone(&made)) {
+        return false;
+    }
+    let reader = Arc::downgrade(node);
+    for array in operands.iter().chain(&arrays) {
+        array.add_reader(&reader);
+    }
+    // What the chain was made of is not evaluated on its own any more: a sweep leaves it alone.
+    for inner in &below {
+        inner.mark_read_in_place();
+    }
+    if contraction::TAKES_PARTNERS {
+        ctx.jit().register_product(&made);
+    }
+    if ctx.jit().recording_decisions() {
+        ctx.jit().note_decision(Decision::new("epilogue", node.location(), DecisionSite::Epilogue, format!("chain of {} steps became the value of its product", side.steps)));
+    }
+    true
+}
+
+/// Where a consumer that does not fuse the chain `node` ends is evaluated (its expression is flattened), the end of the chain becomes the
+/// value of the product with the steps in its kernel if nothing else reads what the chain consumes by then (see [`ChainRead::Buffer`]);
+/// the consumer then reads its buffer.
+pub(crate) fn convert_if_wanted(node: &Arc<Node>) {
+    match chain_read(node, true, ELEMENTWISE_READS, NeedsHook::UnlessWide, false) {
+        ChainRead::Buffer => {
+            convert(node);
+        }
+        read => {
+            let ctx = node.context();
+            if ctx.jit().recording_decisions() {
+                let detail = node.epilogue().and_then(|side| side.product.upgrade().map(|value| (side, value))).map(|(side, value)| {
+                    let RunState::Contraction(run) = &value.comp().run else { return "no run".to_owned() };
+                    format!("{} steps, arrays {}, hooked {:?}, narrow {:?}, waste {:?}, claimable {}", side.steps, value.arrays.load(Ordering::Relaxed), run.hooked.get(), run.narrow.get(), run.store_waste.get(), side.claimable(node, &value))
+                });
+                let kind = if matches!(read, ChainRead::Absent) { "absent" } else { "fused" };
+                ctx.jit().note_decision(Decision::new("epilogue", node.location(), DecisionSite::Epilogue, format!("chain runs plain: {kind} {detail:?}")));
+            }
+        }
     }
 }
 
-/// The array that is `this` with `op` applied, if `this` is a lazy product that can take it into its epilogue.
+/// The array that is `this` with `op` applied, if `this` is a lazy product (or the end of a chain over one) that can take it into its epilogue.
 #[inline(always)]
 pub(crate) fn absorb_unary<T: ScalarType, O: ScalarType>(this: &Array<T>, op: UnOp, location: &'static Location<'static>) -> Option<Array<O>> {
-    match this.structured() {
-        Some(value) if matches!(value.comp().run, RunState::Contraction(_)) => absorb(this, value, StepOperand::None, OpKind::Unary(op), None, location),
-        _ => None,
-    }
+    let source = source_of(this)?;
+    absorb(this, source, StepOperand::None, OpKind::Unary(op), None, location)
 }
 
 /// [`absorb_unary`] for `this op rhs`.
 #[inline(always)]
 pub(crate) fn absorb_binary<T: ScalarType, O: ScalarType>(this: &Array<T>, rhs: &Rhs<'_, T>, op: BinOp, scalar_left: bool, location: &'static Location<'static>) -> Option<Array<O>> {
-    let value = this.structured()?;
-    if !matches!(value.comp().run, RunState::Contraction(_)) || op.needs_helper() {
+    if op.needs_helper() {
         return None;
     }
+    let source = source_of(this)?;
     match rhs {
         Rhs::Scalar(x) => {
             let scalar = Scalar::of(*x).ok()?;
-            absorb(this, value, StepOperand::Scalar { value: scalar, scalar_left }, OpKind::Binary(op), None, location)
+            absorb(this, source, StepOperand::Scalar { value: scalar, scalar_left }, OpKind::Binary(op), None, location)
         }
-        Rhs::Array(other) if !scalar_left => absorb(this, value, StepOperand::None, OpKind::Binary(op), Some(*other as &dyn AnyArray), location),
+        Rhs::Array(other) if !scalar_left => absorb(this, source, StepOperand::None, OpKind::Binary(op), Some(*other as &dyn AnyArray), location),
         Rhs::Array(_) => None,
+    }
+}
+
+/// What a step is made over: a lazy product, or the end of a chain of steps over one.
+struct Source {
+    value: Arc<Structured>,
+    chain: Option<(Arc<Node>, Arc<Sidecar>)>,
+}
+
+#[inline(always)]
+fn source_of<T: GpuType>(this: &Array<T>) -> Option<Source> {
+    match this.structured() {
+        Some(value) if matches!(value.comp().run, RunState::Contraction(_)) => Some(Source { value: Arc::clone(value), chain: None }),
+        Some(_) => None,
+        None => {
+            let node = this.pending()?;
+            let side = node.epilogue()?;
+            let value = side.live(node)?;
+            Some(Source { value, chain: Some((Arc::clone(node), Arc::clone(side))) })
+        }
     }
 }
 
@@ -921,14 +1079,15 @@ impl<T: GpuType> AnyArray for Array<T> {
 
 #[cold]
 #[inline(never)]
-fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, base: &Arc<Structured>, operand: StepOperand, kind: OpKind, other: Option<&dyn AnyArray>, location: &'static Location<'static>) -> Option<Array<O>> {
+fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, source: Source, operand: StepOperand, kind: OpKind, other: Option<&dyn AnyArray>, location: &'static Location<'static>) -> Option<Array<O>> {
     let ctx = this.context();
+    let base = &source.value;
     let RunState::Contraction(run) = &base.comp().run else { return None };
     let ContractionKind::Matmul { attrs } = &run.kind else { return None };
     if !base.is_unforced() || base.failure().is_some() || base.in_recording || ctx.recording_here() || base.thread != std::thread::current().id() {
         return None;
     }
-    if this.has_props() || this.view().is_some() || this.as_f32().is_none() || ElemTy::of::<O>().ok()? != ElemTy::F32 {
+    if this.has_props() || this.view().is_some() || std::any::TypeId::of::<T>() != std::any::TypeId::of::<f32>() || ElemTy::of::<O>().ok()? != ElemTy::F32 {
         return None;
     }
     if let OpKind::Unary(UnOp::Id) = kind {
@@ -946,9 +1105,11 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, base: &Arc<Structured>, op
     };
     let shape = this.shape();
     // The other operand: an `f32` array of the output's shape, or one that varies along one axis only.
-    let mut arrays: SmallVec<[Array<f32>; 1]> = SmallVec::new();
-    let operand = match (operand, other) {
-        (operand, None) => operand,
+    let mut input: Option<(EpiMap, Array<f32>)> = None;
+    let mut scalar: Option<(Scalar, bool)> = None;
+    match (operand, other) {
+        (StepOperand::Scalar { value, scalar_left }, None) => scalar = Some((value, scalar_left)),
+        (_, None) => {}
         (_, Some(other)) => {
             let array = other.as_f32_array()?;
             if !ctx.same_as(array.context()) || array.has_props() || array.is_read_view() {
@@ -972,80 +1133,89 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, base: &Arc<Structured>, op
                 note("separate: operand shape".to_owned());
                 return None;
             };
-            let input = EpiInput { src: array.src_leaf().ok()?, map, ty: ElemTy::F32 };
-            arrays.push(array);
-            StepOperand::Input(input)
+            input = Some((map, array));
         }
-    };
-    let delta = Arc::new(EpiProgram::step(kind, operand));
-    let program = match &run.epilogue {
-        Some(parent) => parent.program.then(&delta),
-        None => Some(EpiProgram::clone(&delta)),
-    };
-    let Some(program) = program else {
+    }
+    // What the kernels take of a chain: at most `SHADER_EPILOGUE_INSTRS` steps, `MAX_EPI_INPUTS` arrays and `MAX_EPI_SCALARS` scalars (the
+    // whole program is checked, and made, where the end of the chain is evaluated alone).
+    let prior = source.chain.as_ref().map(|(_, side)| side);
+    let steps = prior.map_or(0, |side| side.steps) + 1;
+    let inputs = prior.map_or(0, |side| side.inputs) + u8::from(input.is_some());
+    let scalars = prior.map_or(0, |side| side.scalars) + u8::from(scalar.is_some());
+    if usize::from(steps) > super::epilogue::MAX_EPILOGUE_INSTRS || usize::from(inputs) > super::epilogue::MAX_EPI_INPUTS || usize::from(scalars) > super::epilogue::MAX_EPI_SCALARS {
         note("separate: limit".to_owned());
         return None;
-    };
-    // A site that learned that its chains run over a live value absorbs no more; and a consumer that reads its own product through the
-    // other operand (`z * z`) would be computed from it, never in the kernel.
-    if ctx.jit().sites.is_wasted(run.slot) {
-        note("separate: the product is alive".to_owned());
-        return None;
     }
+    // A consumer that reads its own product through the other operand (`z * z`) would be computed from it, never in the kernel.
     if other.is_some_and(|other| other.as_f32_array().and_then(|array| array.structured().map(|value| Arc::ptr_eq(value, base))).unwrap_or(false)) {
         note("separate: reads its own product".to_owned());
         return None;
     }
-    let operands = lock(&run.operands).as_ref().map(|[lhs, rhs]| [lhs.hold(), rhs.hold()])?;
     // Only a product whose strategy applies the program at its stores takes a consumer: otherwise it is a separate pass over the product
     // and the consumer loses the fusion it would have had into the next kernel (a prologue, a reduction's input).
-    let in_kernel = *run.in_kernel.get_or_init(|| contraction::takes_epilogue_here(ctx, &operands[0], &operands[1], *attrs, base.location));
-    let hooked = *run.hooked.get_or_init(|| contraction::hooks_epilogue_here(ctx, &operands[0], &operands[1], *attrs, base.location));
-    let narrow = *run.narrow.get_or_init(|| contraction::narrow_product(&operands[0], &operands[1], *attrs, base.location));
-    let store_waste = *run.store_waste.get_or_init(|| contraction::store_waste_here(ctx, &operands[0], &operands[1], *attrs, base.location));
-    if !in_kernel || !contraction::epilogue_fits(&program) {
+    let in_kernel = match run.in_kernel.get() {
+        Some(&known) => known,
+        None => {
+            let operands = lock(&run.operands).as_ref().map(|[lhs, rhs]| [lhs.hold(), rhs.hold()])?;
+            // The traits of the product at this call site for these shapes were found by an earlier call: the strategies are asked once.
+            let key = EpilogueKey::of(base.location, &operands[0], &operands[1], *attrs);
+            let known = lock(&ctx.jit().epilogue_memo).get(&key).copied();
+            let traits = known.unwrap_or_else(|| {
+                let traits = EpilogueTraits {
+                    in_kernel: contraction::takes_epilogue_here(ctx, &operands[0], &operands[1], *attrs, base.location),
+                    hooked: contraction::hooks_epilogue_here(ctx, &operands[0], &operands[1], *attrs, base.location),
+                    narrow: contraction::narrow_product(&operands[0], &operands[1], *attrs, base.location),
+                    store_waste: contraction::store_waste_here(ctx, &operands[0], &operands[1], *attrs, base.location),
+                };
+                let mut memo = lock(&ctx.jit().epilogue_memo);
+                if memo.len() >= 256 {
+                    memo.clear();
+                }
+                memo.insert(key, traits);
+                traits
+            });
+            let _ = run.hooked.set(traits.hooked);
+            let _ = run.narrow.set(traits.narrow);
+            let _ = run.store_waste.set(traits.store_waste);
+            let _ = run.in_kernel.set(traits.in_kernel);
+            traits.in_kernel
+        }
+    };
+    if !in_kernel || usize::from(steps) > contraction::SHADER_EPILOGUE_INSTRS || !contraction::step_fits(kind) {
         note("separate: no epilogue kernel".to_owned());
         return None;
     }
-    let mut all: SmallVec<[Array<f32>; 3]> = run.epilogue.as_ref().map(|parent| parent.arrays.clone()).unwrap_or_default();
-    all.extend(arrays.iter().cloned());
-    let count = program.instrs.len();
-    for array in operands.iter().chain(&all) {
+    let acc = this.src_raw().ok()?;
+    let Src::Node(acc_node) = &acc else { return None };
+    let acc_node = Arc::clone(acc_node);
+    let last = step_node(ctx, kind, scalar, input.as_ref().map(|(_, array)| array), acc, shape, location).ok()?;
+    let out = Array::<O>::from_node(ctx, shape, Arc::clone(&last));
+    // A chain that something else reads already is no chain for the product's kernel (the product is recorded plain, for both): the
+    // step is an ordinary node. So is one that hash-consing found, which is some other chain's end (or a node that is not new).
+    if Arc::ptr_eq(&last, &acc_node) || last.epilogue().is_some() || acc_node.has_other_reader(&last) {
+        return Some(out);
+    }
+    if let Some((_, array)) = &input {
         array.record_for_reader();
     }
-    let earlier: SmallVec<[Link; 3]> = match &run.epilogue {
-        Some(parent) => parent.earlier.iter().map(|link| Link { from: link.from.clone(), delta: Arc::clone(&link.delta), arrays: link.arrays.clone() }).chain([Link { from: parent.parent.clone(), delta: Arc::clone(&parent.delta), arrays: parent.delta_arrays.clone() }]).collect(),
-        None => SmallVec::new(),
-    };
-    let derived = ContractionRun {
-        operands: Mutex::new(Some([operands[0].hold(), operands[1].hold()])),
-        kind: ContractionKind::Matmul { attrs: *attrs },
-        slot: run.slot,
-        inherited: OnceLock::new(),
-        leaf_id: AtomicU64::new(0),
-        depth: run.depth,
-        epilogue: Some(Absorbed { program: Arc::new(program), arrays: all.clone(), shape, parent: Arc::downgrade(base), delta, delta_arrays: arrays, earlier }),
-        absorbed_from: AtomicBool::new(false),
-        in_kernel: OnceLock::from(in_kernel),
-        hooked: OnceLock::from(hooked),
-        narrow: OnceLock::from(narrow),
-        store_waste: OnceLock::from(store_waste),
-        chain: OnceLock::new(),
-    };
-    let comp = Comp { form: Mutex::new(None), meta: Meta { ty: ElemTy::F32, len: base.comp().meta.len, tag: base.comp().meta.tag.clone(), geom: None, launch: Launch::AtForce }, run: RunState::Contraction(Box::new(derived)) };
-    let value = Arc::new(Structured::new(Family::Comprehension(comp), false, base.name, base.location));
-    let leaf = value.leaf(ctx, base.comp().meta.len);
-    let RunState::Contraction(made) = &value.comp().run else { unreachable!("a product") };
-    made.leaf_id.store(leaf.id(), Ordering::Relaxed);
-    let reader = Arc::downgrade(&leaf);
-    for array in operands.iter().chain(&all) {
-        array.add_reader(&reader);
+    let sidecar = Sidecar { product: Arc::downgrade(base), acc: Arc::downgrade(&acc_node), kind, scalar, input, prev: prior.map(Arc::clone), shape, steps, inputs, scalars };
+    if !last.set_epilogue(Arc::new(sidecar)) {
+        return Some(out);
     }
-    if contraction::TAKES_PARTNERS {
-        ctx.jit().register_product(&value);
-    }
+    *lock(&run.tail) = Arc::downgrade(&last);
     run.absorbed_from.store(true, Ordering::Relaxed);
     ctx.jit().sites.note_absorbed(run.slot);
-    note(format!("absorbed {count} ops"));
-    Some(Array::from_product(ctx, shape, value, leaf))
+    note(format!("absorbed {steps} ops"));
+    Some(out)
+}
+
+/// The node of one step over `acc`: `kind` applied to it with the scalar (on the left if its flag says so) or the array `input`.
+fn step_node(ctx: &Context, kind: OpKind, scalar: Option<(Scalar, bool)>, input: Option<&Array<f32>>, acc: Src, shape: Shape, location: &'static Location<'static>) -> Result<Arc<Node>, Failure> {
+    let args = match (scalar, input) {
+        (Some((value, true)), _) => [Src::Scalar(value), acc, Src::unused()],
+        (Some((value, false)), _) => [acc, Src::Scalar(value), Src::unused()],
+        (None, Some(array)) => [acc, array.broadcast_operand(shape, location)?, Src::unused()],
+        (None, None) => [acc, Src::unused(), Src::unused()],
+    };
+    jit::create(ctx, shape.len(), jit::Op::new(kind, ElemTy::F32), args, "epilogue", location)
 }

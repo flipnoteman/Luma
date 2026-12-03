@@ -61,11 +61,45 @@ pub(crate) struct Structured {
     pub(crate) in_recording: bool,
     /// Set while the value is being recorded.
     pub(crate) forcing: AtomicBool,
+    /// How many arrays stand for the value ([`Product`]): a chain over a lazy product is run in the product's kernel only if no array of
+    /// the product is alive to be read.
+    pub(crate) arrays: std::sync::atomic::AtomicU32,
     /// What the rewrite engine made of the value when it was forced (see `rules::t2`); `None` inside: nothing to rewrite.
     pub(crate) planned: OnceLock<Option<Arc<crate::jit::rules::Planned>>>,
     /// What failures are reported as, and where the value was asked for.
     pub(crate) name: &'static str,
     pub(crate) location: &'static Location<'static>,
+}
+
+/// An array's hold on a structured value: the value, counted in [`Structured::arrays`] while the array lives.
+#[derive(Debug)]
+pub(crate) struct Product(Arc<Structured>);
+
+impl Product {
+    pub(crate) fn new(value: Arc<Structured>) -> Product {
+        value.arrays.fetch_add(1, Ordering::Relaxed);
+        Product(value)
+    }
+}
+
+impl Clone for Product {
+    fn clone(&self) -> Product {
+        Product::new(Arc::clone(&self.0))
+    }
+}
+
+impl Drop for Product {
+    fn drop(&mut self) {
+        self.0.arrays.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl std::ops::Deref for Product {
+    type Target = Arc<Structured>;
+
+    fn deref(&self) -> &Arc<Structured> {
+        &self.0
+    }
 }
 
 /// What a structured value is. The comprehension family is every "multiply, then combine" operation that is lazy: reductions today,
@@ -166,6 +200,7 @@ impl Structured {
             thread: std::thread::current().id(),
             in_recording,
             forcing: AtomicBool::new(false),
+            arrays: std::sync::atomic::AtomicU32::new(0),
             planned: OnceLock::new(),
             name,
             location,
@@ -223,6 +258,13 @@ impl Structured {
         }
         leaves.push(Arc::downgrade(&leaf));
         leaf
+    }
+
+    /// Makes `leaf`, a node that stands for the value (see [`Node::stand_for`]), one that gets the buffer when the value is recorded.
+    pub(crate) fn add_leaf(&self, leaf: &Arc<Node>) {
+        let mut leaves = crate::gpu::lock(&self.leaves);
+        self.has_leaves.store(true, Ordering::Release);
+        leaves.push(Arc::downgrade(leaf));
     }
 
     /// Records the value into a new buffer (once) and returns it. Nothing is read back.

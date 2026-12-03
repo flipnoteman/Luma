@@ -766,6 +766,9 @@ impl Graph {
         if !self.boundary.is_empty() && self.boundary.contains(&Arc::as_ptr(node)) {
             return Ok(NONE);
         }
+        if node.epilogue().is_some() {
+            super::structured::lazy::convert_if_wanted(node);
+        }
         let Some(args) = node.operands() else {
             if self.trace {
                 return Err(Failure::New(LumaError::Gpu("traced step reads a node under evaluation".into())));

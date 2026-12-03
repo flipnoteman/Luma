@@ -29,8 +29,9 @@ fn epilogues(ctx: &Context) -> Vec<Decision> {
     ctx.take_decisions().into_iter().filter(|decision| decision.site == DecisionSite::Epilogue).collect()
 }
 
+/// Whether `c` waits: a product, or the end of a chain of steps over one that a strategy may apply in its kernel.
 fn is_lazy(c: &A) -> bool {
-    c.structured().is_some_and(|value| value.is_unforced())
+    c.structured().is_some_and(|value| value.is_unforced()) || c.pending().is_some_and(|node| node.epilogue().is_some())
 }
 
 /// `f` over the product in both modes: the lazy run must absorb (`absorbed` ops), and both give the same bits.
@@ -224,10 +225,10 @@ fn a_consumer_that_reads_its_own_product_is_not_absorbed() {
     assert!(log.iter().any(|d| d.chosen == "separate: reads its own product"), "{log:?}");
 }
 
-/// A chain absorbed from a product whose value is still in use is a separate pass over that value: the site learns it and absorbs no more
-/// (the consumers then fuse into the next kernel, as without absorption).
+/// A chain over a product whose value is still in use is not run in the product's kernel: the product is recorded plain, once, for the
+/// chain and the other reader (the consumers fuse into the next kernel, as without absorption). Nothing about the site changes.
 #[test]
-fn a_site_whose_product_stays_alive_stops_absorbing() {
+fn a_chain_over_a_product_that_stays_alive_runs_the_plain_product_once() {
     // Pinned to the default numerics: under `algebraic()`/`fast()` every product is lazy whatever the mode and no site is tracked
     // (`Sites::decide` gives `SiteSlot::NONE`), so there is no slot to learn from.
     let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default()), |tuning| {
@@ -246,9 +247,9 @@ fn a_site_whose_product_stays_alive_stops_absorbing() {
         seen.push(both);
     }
     assert!(seen.windows(2).all(|w| w[0] == w[1]));
-    let log = epilogues(&ctx);
-    assert!(log.iter().any(|d| d.chosen == "absorbed 1 ops"), "{log:?}");
-    assert!(log.iter().any(|d| d.chosen == "separate: the product is alive"), "{log:?}");
+    let log = ctx.take_decisions();
+    assert!(log.iter().any(|d| d.site == DecisionSite::Epilogue && d.chosen == "absorbed 1 ops"), "{log:?}");
+    assert_eq!(log.iter().filter(|d| d.site == DecisionSite::MatmulPlan).count(), 3, "one product per call: {log:?}");
 }
 
 // -- partners (A2) --
@@ -280,10 +281,10 @@ mod partners {
         let _elsewhere = product(&ctx, &other, &w1);
         let found = seed.structured().unwrap().partner_candidates(&ctx, &a, ATTRS, None);
         assert_eq!(found.len(), 2, "the two that share `a`, not the one over another operand");
-        // A product with an absorbed epilogue has other instructions: not a partner of a plain one.
+        // The chain of steps over a product is nodes: the product is still a plain one, and a partner of a plain one.
         let scaled = &c2 * 2.0;
-        ctx.jit().register_product(scaled.structured().unwrap());
-        assert_eq!(seed.structured().unwrap().partner_candidates(&ctx, &a, ATTRS, None).len(), 2, "the derived one has an epilogue; c2 is still a plain product");
+        assert_eq!(seed.structured().unwrap().partner_candidates(&ctx, &a, ATTRS, None).len(), 2, "c2 is still a plain product");
+        drop(scaled);
         // A recorded one is not a candidate.
         let _ = c3.to_vec().unwrap();
         assert_eq!(seed.structured().unwrap().partner_candidates(&ctx, &a, ATTRS, None).len(), 1, "c3 was recorded");
@@ -364,4 +365,46 @@ fn a_splitting_context_still_absorbs_a_product_that_fits() {
     assert!(is_lazy(&out));
     let _ = out.to_vec().unwrap();
     assert!(epilogues(&ctx).iter().any(|d| d.chosen.starts_with("absorbed")));
+}
+
+/// Evaluated alone, the end of a chain over a product nothing else reads runs as the product with the steps in its kernel (one
+/// launch, and the node is the value of the product); a chain whose product is read elsewhere runs plain.
+#[test]
+fn the_end_of_a_chain_evaluated_alone_runs_in_the_products_kernel_where_nothing_else_reads_it() {
+    let ctx = context(LazyMode::Always);
+    let (a, b) = operands(&ctx);
+    let out = (&a.matmul(&b) * 0.5).abs();
+    let node = out.pending().unwrap().clone();
+    assert!(node.epilogue().is_some() && node.deferred_value().is_none());
+    let want = { let c = a.matmul(&b); c.to_vec().unwrap().iter().map(|v| (v * 0.5).abs()).collect::<Vec<_>>() };
+    assert_eq!(out.to_vec().unwrap(), want);
+    assert!(node.deferred_value().is_some(), "the end of the chain became the value of the product with the steps");
+    // The product is read elsewhere: it is recorded plain.
+    let c = a.matmul(&b);
+    let out = (&c * 0.5).abs();
+    let node = out.pending().unwrap().clone();
+    assert_eq!(out.to_vec().unwrap(), want);
+    assert!(node.deferred_value().is_none(), "an array stands for the plain product");
+    let _ = c;
+}
+
+/// The end of a chain over a product, read as the operand of another product, is evaluated once (the first product runs once, in the
+/// kernel with the chain or plain with the chain as a pass), whatever the strategy of the second one does with an operand it reads
+/// several times.
+#[test]
+fn the_end_of_a_chain_read_by_a_product_is_evaluated_once() {
+    let ctx = context(LazyMode::Always);
+    let (a, b) = operands(&ctx);
+    let c = A::from_slice_on(&ctx, &ints(M * 2, 5), [M, 2]).unwrap();
+    ctx.record_decisions(true);
+    let z = (a.matmul(&b) * 0.5).abs();
+    let out = c.matmul(&z);
+    let got = out.to_vec().unwrap();
+    let plans = ctx.take_decisions().into_iter().filter(|d| d.site == DecisionSite::MatmulPlan).count();
+    assert_eq!(plans, 2, "the chain's product once, the consumer once");
+    let eager = context(LazyMode::Never);
+    let (a, b) = operands(&eager);
+    let c = A::from_slice_on(&eager, &ints(M * 2, 5), [M, 2]).unwrap();
+    let want = c.matmul(&(a.matmul(&b) * 0.5).abs()).to_vec().unwrap();
+    assert_eq!(got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
 }

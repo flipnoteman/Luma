@@ -19,6 +19,7 @@ use crate::error::LumaError;
 use crate::gpu_type::ElemLayout;
 use crate::jit::comprehension::units::UnitDesc;
 use crate::jit::comprehension::Props;
+use crate::jit::structured::lazy::ChainRead;
 use crate::jit::structured::select;
 use crate::jit::program::Ref;
 use smallvec::SmallVec;
@@ -478,7 +479,7 @@ pub(crate) fn takes_epilogue_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f
 /// stores: 1 for any kernel but a tiled shader one. That one issues the epilogue for each warp that holds a valid output, so a product
 /// whose output is a column in a tile 32 wide repeats it 32 times (a `sigmoid` of the million outputs of a matrix-vector product cost
 /// `T128x32` 37 us over the plain product's 266, on an RTX 3080 Laptop). A consumer that recomputes the value fewer times than that
-/// (`Structured::fused_chain`) fuses the expression instead and the product stays plain.
+/// (`Array::epilogue_chain`) fuses the expression instead and the product stays plain.
 pub(crate) fn store_waste_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, location: &'static Location<'static>) -> u32 {
     // On the other backends the consumer's fused kernel is built ahead before it is read (`tiled_sides`: built at the first call it was
     // logreg N1M first_ms 27 -> 62 ms on wgpu, for a 6% median).
@@ -489,13 +490,33 @@ pub(crate) fn store_waste_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>
     let subject = Subject::Contraction(&view);
     let Some((strategy, Params::Contraction(params))) = CONTRACTION_STRATEGIES.iter().find_map(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).ok().map(|params| (strategy, params))) else { return 1 };
     let Some(Ok(plan)) = plan_of(&view, ctx, &params, [false; 2]) else { return 1 };
-    if strategy.id != StrategyId::CONTRACTION_TILED || matches!(plan.tile, MatmulTile::Skinny { .. }) {
+    // A product split over K applies its epilogue in the kernel that sums the slices, which has no tile to repeat it in.
+    if strategy.id != StrategyId::CONTRACTION_TILED || matches!(plan.tile, MatmulTile::Skinny { .. }) || plan.slices > 1 {
         return 1;
     }
     let (rows, cols) = plan.tile.edges();
     let Geometry { m, n, .. } = params.geom;
     let waste = |edge: u32, extent: u32| edge.div_ceil(extent.clamp(1, edge));
     waste(cols, n).max(waste(rows, m))
+}
+
+/// Asks for the shader kernel that would apply `program` at the stores of the product of `lhs` and `rhs` (or in the kernel that sums its
+/// slices, if `K` is split), so that it builds on the compile pool before the product runs; a product that finds it not built runs plain
+/// and applies the program as a pass (see [`epilogue_ready`]). Nothing is compiled by the caller. Only for the tiled shader strategy; the
+/// kernel is asked for the plain launch of it (no triangle word), which is the one most products use.
+pub(crate) fn request_epilogue_kernel(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, location: &'static Location<'static>, program: &EpiProgram) {
+    if attrs.half || ctx.strategy_override(FamilyTag::Contraction).is_some() || !epilogue_fits(program) {
+        return;
+    }
+    let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
+    let subject = Subject::Contraction(&view);
+    let Some((strategy, Params::Contraction(params))) = CONTRACTION_STRATEGIES.iter().find_map(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).ok().map(|params| (strategy, params))) else { return };
+    if strategy.id != StrategyId::CONTRACTION_TILED {
+        return;
+    }
+    let Some(Ok(plan)) = plan_of(&view, ctx, &params, [false; 2]) else { return };
+    let form = crate::jit::comprehension::lower::contract::intern_form(crate::jit::comprehension::lower::contract::ContractForm::with_epilogue(program.key()));
+    let _ = if plan.slices > 1 { ctx.builtin(Builtin::MatmulSumEpilogue { form }, "f32") } else { ctx.builtin(Builtin::matmul_epilogue(plan.tile, plan.aligned, plan.split, false, form), "f32") };
 }
 
 /// Whether the strategy that would run the product applies an absorbed epilogue through a hook of a native kernel (the tensor-core
@@ -1199,7 +1220,13 @@ fn fits_skinny(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<
     let plan = skinny_plan(geom.m, geom.n, geom.k, along_k(view.lhs, geom), ctx.max_workgroups_per_dimension(), ctx.segment_bytes())?;
     if let MatmulTile::Skinny { rows, cols, .. } = plan.tile {
         let reads = [geom.n.div_ceil(u32::from(cols)), geom.m.div_ceil(u32::from(rows))];
-        let costly = [view.lhs, view.rhs].into_iter().zip(reads).any(|(array, reads)| (SKINNY_FUSED_READS..SKINNY_EVALUATE_READS).contains(&reads) && array.pending().is_some_and(jit::is_recomputed));
+        // The end of a chain over a lazy product that `lower_skinny` reads as the value of that product (materialized: converted or
+        // evaluated first, see `side_fusing`) is not a fused expression the kernel would recompute per read; one it keeps fused is.
+        let sides = [(view.lhs, geom.n <= ONE_TILE, geom.n), (view.rhs, geom.m <= ONE_TILE, geom.m)];
+        let costly = sides.into_iter().zip(reads).any(|((array, fuse, extent), reads)| {
+            (SKINNY_FUSED_READS..SKINNY_EVALUATE_READS).contains(&reads)
+                && array.pending().is_some_and(|node| jit::is_recomputed(node) && !(node.epilogue().is_some() && matches!(array.epilogue_chain(fuse, extent), ChainRead::Buffer)))
+        });
         if costly {
             return None;
         }
@@ -1252,6 +1279,9 @@ fn lower_tiled(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> R
     };
     let sides = tiled_sides(ctx, view, &params, &plan, tri)?;
     let applied = epilogue_of(view, params.geom)?;
+    if view.epilogue.is_some() && ctx.jit().recording_decisions() {
+        ctx.jit().note_decision(crate::profile::Decision::new("epilogue", view.location, crate::profile::DecisionSite::Epilogue, format!("tiled: slices {}, program applied {}", plan.slices, applied.is_some())));
+    }
     let plan = if matches!(plan.tile, MatmulTile::T64) { small_or_big(ctx, &sides, plan, params.geom, tri, applied.as_ref())? } else { plan };
     let applied = applied.filter(|applied| epilogue_ready(ctx, &plan, tri != 0, &sides, applied));
     finish(launch(emit, sides, plan, params.geom, None, tri, applied.as_ref())?, applied.is_some())
@@ -1327,7 +1357,11 @@ fn epilogue_ready(ctx: &Context, plan: &Plan, tri: bool, sides: &[MatmulSide; 2]
         }
         return true;
     }
-    kernel.map_or(true, |core| core.raw.is_ready())
+    let ready = kernel.as_ref().map_or(true, |core| core.raw.is_ready());
+    if ctx.jit().recording_decisions() {
+        ctx.jit().note_decision(crate::profile::Decision::new("epilogue", std::panic::Location::caller(), crate::profile::DecisionSite::Epilogue, format!("epilogue kernel ready {ready} (slices {}, sides ready {})", plan.slices, matches!(sides, [MatmulSide::Ready(..), MatmulSide::Ready(..)]))));
+    }
+    ready
 }
 
 /// Tests only: whether [`epilogue_ready`] waits for the kernel to be built (the default of the unit tests) or falls back to the plain
@@ -1346,10 +1380,20 @@ struct Applied {
 /// The longest epilogue the shader kernels apply at their stores: a longer one (a `gelu` after the bias is ten instructions with a
 /// `tanh`) lengthens the store stage of the tile kernels more than its separate pass costs (wgpu, RTX 3090, `dense/gelu` 1024^3: 1.14 x
 /// the separate pass), while the short ones (`relu(acc + bias)`) win 5 to 30 %.
-const SHADER_EPILOGUE_INSTRS: usize = 6;
+pub(crate) const SHADER_EPILOGUE_INSTRS: usize = 6;
 
 /// Whether the shader kernels can apply `program`: one stored value, and per element `f32` arithmetic of the operations the elementwise
 /// kernels write inline (no helper functions, no bit operations), over `f32` inputs and scalars.
+/// Whether one step of `kind` is an instruction the kernels take (see [`epilogue_fits`], which checks the whole program).
+pub(crate) fn step_fits(kind: OpKind) -> bool {
+    match kind {
+        OpKind::Unary(op) => !op.needs_helper() && !op.is_bitwise(),
+        OpKind::Binary(op) => !op.needs_helper() && !op.is_bitwise(),
+        OpKind::Compare(_) | OpKind::Clamp | OpKind::Powf | OpKind::Select => true,
+        _ => false,
+    }
+}
+
 pub(crate) fn epilogue_fits(program: &EpiProgram) -> bool {
     use crate::jit::program::Instr;
     let f32_instr = |instr: &Instr| {
@@ -2062,11 +2106,19 @@ fn side(ctx: &Context, array: &Array<f32>) -> Outcome<MatmulSide> {
 /// operand the kernel reads once (the other side of the product is one tile wide), where recomputing it costs nothing and its buffer
 /// would only be written and read back. A kernel that reads it many times takes the buffer the epilogue was applied into.
 fn side_fusing(ctx: &Context, array: &Array<f32>, fuse: bool, reads: u32) -> Outcome<MatmulSide> {
-    if let Some(chain) = array.fused_chain(fuse, reads) {
-        if chain.len() as u64 * 4 > ctx.segment_bytes() {
-            return Err(LumaError::Chunked("a matrix product of an array split over several buffers").into());
+    match array.epilogue_chain(fuse, reads) {
+        ChainRead::Fuse(chain) => {
+            if chain.len() as u64 * 4 > ctx.segment_bytes() {
+                return Err(LumaError::Chunked("a matrix product of an array split over several buffers").into());
+            }
+            return Ok(MatmulSide::Pending(chain));
         }
-        return Ok(MatmulSide::Pending(chain));
+        // The kernel reads the value the chain's product gives with the steps at its stores.
+        ChainRead::Buffer => {
+            let (pin, bytes) = array.ready()?;
+            return Ok(MatmulSide::Ready(pin, bytes));
+        }
+        ChainRead::Absent => {}
     }
     match array.pending() {
         Some(node) => {
