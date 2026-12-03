@@ -40,7 +40,8 @@ def files(root):
             yield top
             continue
         for d, dirs, names in os.walk(top):
-            dirs[:] = [x for x in dirs if x not in SKIP_DIRS]
+            # tools/tests holds the audit's own fixtures.
+            dirs[:] = [x for x in dirs if x not in SKIP_DIRS and not (entry == "tools" and d == top and x == "tests")]
             for n in names:
                 yield os.path.join(d, n)
 
