@@ -180,7 +180,10 @@ unsafe extern "C" {
 
 /// Runs first among the exit handlers registered by luma and after the driver's own (see [`Relink::start`]).
 extern "C" fn wait_for_relinks() {
-    CLOSED.store(true, Ordering::Release);
+    // Older registrations (see [`Relink::start`]) find the work done.
+    if CLOSED.swap(true, Ordering::AcqRel) {
+        return;
+    }
     let deadline = Instant::now() + RELINK_EXIT_WAIT;
     let mut running = RELINKS.0.lock().unwrap_or_else(PoisonError::into_inner);
     while *running > 0 {
@@ -190,18 +193,17 @@ extern "C" fn wait_for_relinks() {
 }
 
 impl Relink {
-    /// Counts a thread about to start; `None` once the process is exiting. The exit handler is registered whenever no relink was in flight:
-    /// the driver registers its own handlers when its JIT is first used (in the compile that made the kernel being relinked, which is before
-    /// this call) and a handler registered before them would run after them.
+    /// Counts a thread about to start; `None` once the process is exiting. The exit handler is registered again by every relink: the
+    /// driver's libraries (`libnvidia-nvvm`, the PTX JIT) register their own exit handlers when first used, on whichever thread gets there first,
+    /// and a handler registered before them would run after them (the crash this handler is for: nvvm's handler freeing its state under a
+    /// relink inside `cuLinkComplete`). The older registrations find the gate closed and return at once.
     fn start() -> Option<RelinkGuard> {
         let mut running = RELINKS.0.lock().unwrap_or_else(PoisonError::into_inner);
         if CLOSED.load(Ordering::Acquire) {
             return None;
         }
-        if *running == 0 {
-            // SAFETY: `wait_for_relinks` is a plain `extern "C"` function that does not unwind.
-            unsafe { atexit(wait_for_relinks) };
-        }
+        // SAFETY: `wait_for_relinks` is a plain `extern "C"` function that does not unwind.
+        unsafe { atexit(wait_for_relinks) };
         *running += 1;
         Some(RelinkGuard)
     }
