@@ -140,11 +140,10 @@ pub struct Config {
     pub df_split: bool,
     pub chunk_bytes: Option<u64>,
     pub memory_budget: Option<u64>,
-    /// Bytes of a slab of the schedules of arrays split over several buffers (`ContextOptions::slab_bytes`; `Some` also turns
-    /// `SplitMode::Auto` on, so that slabs below segments, ghosts and expansions run).
+    /// Bytes of a slab of the schedules of arrays split over several buffers (`ContextOptions::slab_bytes`; slabs below segments,
+    /// ghosts and expansions run).
     pub slab_bytes: Option<u64>,
-    /// `LUMA_SPLIT=auto` for the program (slab-major execution of the streamed arrays); otherwise the environment's mode. Programs with it also run
-    /// with split off, and the results are compared (see `split_baseline`).
+    /// The program streams: small segments with the budget below the data or not (slab-major execution of the streamed arrays).
     pub split: bool,
     /// The `f32`, `u32` and `i32` inputs are written to a temporary file and opened read-only as file arrays (with small segments and budget, see `engine`).
     pub file_leaves: bool,

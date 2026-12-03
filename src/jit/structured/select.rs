@@ -979,9 +979,7 @@ pub(crate) fn execute(ctx: &Context, subject: &Subject<'_>) -> Result<Output, Fa
         return done;
     }
     // Where the operand spans several segments and the context splits, the one strategy for it (see `crate::jit::split`).
-    if ctx.split_mode() != crate::jit::split::SplitMode::Off
-        && let Some(done) = execute_streamed(ctx, subject)
-    {
+    if let Some(done) = execute_streamed(ctx, subject) {
         return done;
     }
     execute_with::<false>(table(family), plain, ctx, subject, forced)
@@ -1018,9 +1016,7 @@ fn execute_planned(ctx: &Context, subject: &Subject<'_>, plain: bool, forced: Op
     {
         return done;
     }
-    if ctx.split_mode() != crate::jit::split::SplitMode::Off
-        && let Some(done) = execute_streamed(ctx, subject)
-    {
+    if let Some(done) = execute_streamed(ctx, subject) {
         return done;
     }
     execute_with::<true>(table(family), plain, ctx, subject, forced)

@@ -1,16 +1,16 @@
 //! Slabs below segments (`LUMA_SLAB_BYTES`, W3-P4): a stage runs its steps over slabs shorter than the segments, binding each by its
 //! offset. Every test compares with the same program on a context whose arrays fit one buffer, bit for bit.
 
-use luma::{select, Array, Context, ContextOptions, SplitMode};
+use luma::{select, Array, Context, ContextOptions};
 
 /// A context of 4096-byte segments (1024 `f32`), deferring in slabs of `slab` bytes.
 fn slabbed(slab: Option<u64>) -> Context {
-    Context::with_options(ContextOptions::from_env().chunk_bytes(4096).split(SplitMode::Auto).slab_bytes(slab)).expect("a device is available")
+    Context::with_options(ContextOptions::from_env().chunk_bytes(4096).slab_bytes(slab)).expect("a device is available")
 }
 
 /// The same arrays in one segment each.
 fn whole() -> Context {
-    Context::with_options(ContextOptions::from_env().split(SplitMode::Off)).expect("a device is available")
+    Context::with_options(ContextOptions::from_env()).expect("a device is available")
 }
 
 const N: usize = 5 * 1024 + 17;
@@ -108,9 +108,6 @@ fn mixed_element_sizes_share_a_slab_grid() {
     for slab in [None, Some(1 << 8), Some(1 << 12)] {
         assert_eq!(mixed(&slabbed(slab)), want, "slab_bytes {slab:?}");
     }
-    // Kernel-major launches (no schedules) over the same arrays: the old refusal is gone there too.
-    let eager = Context::with_options(ContextOptions::from_env().chunk_bytes(4096).split(SplitMode::Off)).unwrap();
-    assert_eq!(mixed(&eager), want);
 }
 
 #[test]

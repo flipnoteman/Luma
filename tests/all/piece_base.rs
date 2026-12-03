@@ -3,14 +3,14 @@
 //! Every piece source is forced on its own, over arrays of mixed element sizes (`f32` and the 8-byte `C32`, whose segments are half
 //! as long), and compared bit for bit with the same program on a context whose arrays fit one buffer.
 
-use luma::{Array, C32, Context, ContextOptions, PadMode, SplitMode};
+use luma::{Array, C32, Context, ContextOptions, PadMode};
 
 fn whole() -> Context {
-    Context::with_options(ContextOptions::from_env().split(SplitMode::Off)).expect("a device is available")
+    Context::with_options(ContextOptions::from_env()).expect("a device is available")
 }
 
 fn cut(options: ContextOptions) -> Context {
-    Context::with_options(options.chunk_bytes(4096).split(SplitMode::Auto)).expect("a device is available")
+    Context::with_options(options.chunk_bytes(4096)).expect("a device is available")
 }
 
 fn bits(v: Vec<f32>) -> Vec<u32> {
@@ -54,7 +54,7 @@ fn chunks_set_by_chunk_bytes() {
     for chunk in [1024, 2048] {
         for n in [300, 900, 1500] {
             let want = programs(&whole(), n);
-            let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(chunk).split(SplitMode::Auto)).unwrap();
+            let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(chunk)).unwrap();
             assert_eq!(programs(&ctx, n), want, "chunk_bytes {chunk}, {n} elements");
         }
     }

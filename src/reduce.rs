@@ -1439,10 +1439,7 @@ fn reduce_into<T: GpuType>(
     epi: Option<&EpiProgram>,
 ) -> Result<luma_core::Buffer> {
     let count = ops.as_slice().len() as u64;
-    if emit.ctx().split_mode() != jit::split::SplitMode::Off
-        && !ops.as_slice().iter().any(|op| op.is_arg())
-        && jit::split::reduces_in_blocks(emit.ctx(), array.len(), T::LAYOUT)
-    {
+    if !ops.as_slice().iter().any(|op| op.is_arg()) && jit::split::reduces_in_blocks(emit.ctx(), array.len(), T::LAYOUT) {
         return reduce_in_blocks(emit, array, elem, wgsl, ops, scratch, target, epi);
     }
     let run_passes = |emit: &mut Emit<'_>, scratch: &mut Scratch<'_>, current: luma_core::Buffer, n: u32, per_op: bool, target: Option<&luma_core::Buffer>, epi: Option<&EpiProgram>| {

@@ -68,13 +68,12 @@ pub(crate) struct Spec {
     pub(crate) epi: Option<Arc<EpiProgram>>,
 }
 
-/// Whether a reduction over `len` elements of `layout` in `ctx` is done in canonical blocks: the context splits (`LUMA_SPLIT` is not
-/// `off`) and the elements span several segments. The partial of a slab of an integer reduction is exact (the operations are associative
+/// Whether a reduction over `len` elements of `layout` in `ctx` is done in canonical blocks: the elements span several segments. The partial of a slab of an integer reduction is exact (the operations are associative
 /// and commutative on integers, wrapping included), so the same blocks and the same tree give the bits the single pass gives; a float
 /// reduction's bits are the tree's (see the module documentation). A bit-packed `bool` reduction (popcount, any, all) is exact too, and
 /// its blocks are runs of words. Single-segment reductions keep their kernels.
 pub(crate) fn applies(ctx: &Context, len: usize, layout: crate::gpu_type::ElemLayout) -> bool {
-    ctx.split_mode() != super::SplitMode::Off && Storage::segment_count_of(ctx, len, layout) > 1
+    Storage::segment_count_of(ctx, len, layout) > 1
 }
 
 /// Records the canonical-block reduction `spec` of the elements of `fused` (or, when the expression is not fused, of the storage

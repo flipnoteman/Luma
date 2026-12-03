@@ -1,16 +1,16 @@
-//! Schedules (`LUMA_SPLIT`): kernels over arrays of several segments are deferred and run segment by segment. These tests open
-//! their contexts in `split` mode `Auto` (and `Off` where they compare); the pinned tests of `chunked.rs` and `spill.rs` run with
-//! both through `LUMA_SPLIT`.
+//! Schedules: kernels over arrays of several segments are deferred and run segment by segment. Where these tests compare, the oracle is
+//! a context without segments (`whole`): its launches are plain ones.
 
-use luma::{select, Array, Context, ContextOptions, SplitMode};
+use luma::{select, Array, Context, ContextOptions};
 
 /// A context of 4096-byte segments (1024 `f32`), deferring.
 fn deferring() -> Context {
-    Context::with_options(ContextOptions::from_env().chunk_bytes(4096).split(SplitMode::Auto)).expect("a device is available")
+    Context::with_options(ContextOptions::from_env().chunk_bytes(4096)).expect("a device is available")
 }
 
-fn kernel_major() -> Context {
-    Context::with_options(ContextOptions::from_env().chunk_bytes(4096).split(SplitMode::Off)).expect("a device is available")
+/// A context without segments: kernels launch at the call.
+fn whole() -> Context {
+    Context::with_options(ContextOptions::from_env()).expect("a device is available")
 }
 
 const N: usize = 5 * 1024 + 17;
@@ -29,7 +29,7 @@ fn a_chain_over_several_segments_runs_as_a_schedule() {
     let stats = ctx.stream_stats();
     assert!(stats.schedules >= 1, "{stats:?}");
     assert!(stats.steps >= 1 && stats.slabs >= 6, "{stats:?}");
-    let off = kernel_major();
+    let off = whole();
     let x = Array::from_slice_on(&off, &data(), N).unwrap();
     let want = ((&x * 2.0 + 1.0).sqrt() - &x).abs().to_vec().unwrap();
     assert_eq!(got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
@@ -46,7 +46,7 @@ fn single_segment_arrays_never_defer() {
 #[test]
 fn maps_are_bit_equal_to_the_kernel_major_path() {
     let on = deferring();
-    let off = kernel_major();
+    let off = whole();
     let xs = data();
     let us: Vec<u32> = (0..N as u32).map(|i| i.wrapping_mul(2_654_435_761)).collect();
     let is: Vec<i32> = us.iter().map(|&u| u as i32 >> 7).collect();
@@ -182,7 +182,7 @@ fn reductions_and_global_ops_commit_what_they_read() {
 
 #[test]
 fn an_off_context_never_defers() {
-    let ctx = kernel_major();
+    let ctx = whole();
     let x = Array::from_slice_on(&ctx, &data(), N).unwrap();
     let _ = (&x * 2.0).to_vec().unwrap();
     assert_eq!(ctx.stream_stats(), Default::default());
@@ -203,7 +203,7 @@ fn long_chain(ctx: &Context, rounds: usize) -> Vec<f32> {
 fn dead_temporaries_are_never_materialised() {
     let ctx = deferring();
     let got = long_chain(&ctx, 300);
-    let off = kernel_major();
+    let off = whole();
     assert_eq!(got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), long_chain(&off, 300).iter().map(|v| v.to_bits()).collect::<Vec<_>>());
     let stats = ctx.stream_stats();
     assert!(stats.steps >= 2, "the chain is cut into several kernels: {stats:?}");
@@ -218,7 +218,7 @@ fn dead_temporaries_are_never_materialised() {
 fn a_halo_edge_cuts_the_stage() {
     let on = deferring();
     on.set_assume_idle(true);
-    let off = kernel_major();
+    let off = whole();
     off.set_assume_idle(true);
     let run = |ctx: &Context| {
         let x = Array::from_slice_on(ctx, &data(), N).unwrap();
@@ -237,7 +237,7 @@ fn a_halo_edge_cuts_the_stage() {
 #[test]
 fn in_place_chains_match_the_kernel_major_path() {
     let on = deferring();
-    let off = kernel_major();
+    let off = whole();
     let run = |ctx: &Context| {
         let mut x = Array::from_slice_on(ctx, &data(), N).unwrap();
         x += 1.0;
@@ -263,11 +263,10 @@ fn decisions_record_one_schedule_per_commit() {
 
 #[test]
 fn a_chain_over_an_array_above_the_budget_uploads_each_segment_once() {
-    let options = |mode| ContextOptions::from_env().chunk_bytes(1 << 16).memory_budget(1 << 20).split(mode);
+    let options = ContextOptions::from_env().chunk_bytes(1 << 16).memory_budget(1 << 20);
     let n = 1 << 20; // 4 MiB of f32 in 64 segments, four times the budget
     let xs: Vec<f32> = (0..n).map(|i| (i % 1013) as f32 * 0.01).collect();
-    let run = |mode| {
-        let ctx = Context::with_options(options(mode)).expect("a device is available");
+    let run = |ctx: Context| {
         let x = Array::from_slice_on(&ctx, &xs, n).unwrap();
         let before = ctx.paging_stats().uploaded_bytes;
         let mut y = x.clone();
@@ -277,25 +276,20 @@ fn a_chain_over_an_array_above_the_budget_uploads_each_segment_once() {
         let got = y.to_vec().unwrap();
         (got, ctx.paging_stats().uploaded_bytes - before, ctx.stream_stats())
     };
-    let (on, on_up, stats) = run(SplitMode::Auto);
-    let (off, off_up, _) = run(SplitMode::Off);
+    let (on, on_up, stats) = run(Context::with_options(options).expect("a device is available"));
+    let (off, ..) = run(whole());
     assert_eq!(on.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), off.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
-    if ctx_has_budget_paging(on_up, off_up) {
+    // Devices that keep nothing under a budget (software ones) never page: nothing to look at there.
+    if on_up > 0 {
         assert!(on_up <= 4 * n as u64 + (1 << 16), "each input segment crosses once per chain: {on_up} {stats:?}");
         assert!(stats.steps >= 2 && stats.stages == 1, "{stats:?}");
-        assert!(off_up >= 2 * on_up, "kernel-major pages the input in once per kernel: off {off_up}, on {on_up}");
     }
-}
-
-/// Devices that keep nothing under a budget (software ones) never page: nothing to compare there.
-fn ctx_has_budget_paging(on: u64, off: u64) -> bool {
-    on > 0 || off > 0
 }
 
 #[test]
 fn recording_disables_deferral_and_starts_from_committed_state() {
     let on = deferring();
-    let off = kernel_major();
+    let off = whole();
     let run = |ctx: &Context| {
         let x = Array::from_slice_on(ctx, &data(), N).unwrap();
         // A pending streamed step, then a traced loop on a small array and on the streamed one.
@@ -320,8 +314,8 @@ fn plan_cache_does_not_cache_deferred_evaluations() {
     assert_eq!(ctx.plan_cache_hits(), 0, "a deferred evaluation is never a cached plan");
 }
 
-fn above_budget(mode: SplitMode, budget: u64) -> Context {
-    Context::with_options(ContextOptions::from_env().chunk_bytes(1 << 16).memory_budget(budget).split(mode)).expect("a device is available")
+fn above_budget(budget: u64) -> Context {
+    Context::with_options(ContextOptions::from_env().chunk_bytes(1 << 16).memory_budget(budget)).expect("a device is available")
 }
 
 /// `y = |x * 1.5 + 1| - x` over `n` elements, a new array: the input streams in and the output streams out.
@@ -336,8 +330,8 @@ fn map_chain(ctx: &Context, n: usize) -> (Vec<f32>, luma::StreamStats) {
 #[test]
 fn a_streamed_stage_matches_kernel_major_and_moves_each_segment_once() {
     let n = 1 << 20; // 4 MiB of f32 in 64 segments, four times the budget
-    let (on, stats) = map_chain(&above_budget(SplitMode::Auto, 1 << 20), n);
-    let (off, _) = map_chain(&above_budget(SplitMode::Off, 1 << 20), n);
+    let (on, stats) = map_chain(&above_budget(1 << 20), n);
+    let (off, _) = map_chain(&whole(), n);
     assert_eq!(on.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), off.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
     assert_eq!(stats.stages, 1, "{stats:?}");
     eprintln!("{stats:?}");
@@ -354,22 +348,21 @@ fn an_infeasible_stage_falls_back_in_order() {
     let n = 1 << 20;
     let seg = 1u64 << 16;
     // Two slabs in flight of x and y need 4 segments; with room for 3 the window drops to one slab.
-    let (on, stats) = map_chain(&above_budget(SplitMode::Auto, 3 * seg), n);
-    let (off, _) = map_chain(&above_budget(SplitMode::Off, 3 * seg), n);
+    let (on, stats) = map_chain(&above_budget(3 * seg), n);
+    let (off, _) = map_chain(&whole(), n);
     assert_eq!(on, off);
     if stats.streamed > 0 {
         assert!(stats.window1_fallbacks >= 1 && stats.cuts == 0, "window 1 comes first: {stats:?}");
     }
     // One slab of each of x and y does not fit in one segment: the single step fails and names itself.
-    let ctx = above_budget(SplitMode::Auto, seg);
+    let ctx = above_budget(seg);
     let xs = vec![1.0f32; n];
     let x = Array::from_slice_on(&ctx, &xs, n).unwrap();
     let error = (&x * 2.0).abs().to_vec().err();
     assert!(error.is_none_or(|e| e.to_string().contains("budget") || e.to_string().contains("memory")));
     // The chain's stage needs a slab of the input, of the result and of each buffer the cuts store (five segments); one of its kernels
     // needs four. With room for four the stage is cut in two, each half needing less.
-    let chain = |mode| {
-        let ctx = above_budget(mode, 4 * seg);
+    let chain = |ctx: Context| {
         let x = Array::from_slice_on(&ctx, &xs, n).unwrap();
         let mut y = x.clone();
         for k in 0..300 {
@@ -377,9 +370,9 @@ fn an_infeasible_stage_falls_back_in_order() {
         }
         (y.to_vec().unwrap(), ctx.stream_stats())
     };
-    let (got, stats) = chain(SplitMode::Auto);
+    let (got, stats) = chain(above_budget(4 * seg));
     assert!(stats.cuts >= 1 || stats.streamed == 0, "a stage that does not fit is cut: {stats:?}");
-    assert_eq!(got, chain(SplitMode::Off).0);
+    assert_eq!(got, chain(whole()).0);
 }
 
 /// A store into a multi-segment file array that is dropped before the schedule committed still reaches the file: a segment with a home
@@ -457,7 +450,7 @@ fn an_in_place_takeover_waits_for_a_deferred_step_that_reads_the_buffer() {
         let idle = deferring();
         idle.set_assume_idle(true);
         takeover_while_a_step_reads(&idle, how);
-        takeover_while_a_step_reads(&kernel_major(), how);
+        takeover_while_a_step_reads(&whole(), how);
     }
 }
 
@@ -465,7 +458,7 @@ fn an_in_place_takeover_waits_for_a_deferred_step_that_reads_the_buffer() {
 fn a_takeover_inside_the_deferring_schedule_keeps_the_step_order() {
     // `x` is read by the first step and taken over by the second, both deferred into one schedule: no commit is needed in between.
     let ctx = deferring();
-    let off = kernel_major();
+    let off = whole();
     let run = |ctx: &Context| {
         let big = Array::from_slice_on(ctx, &data(), N).unwrap();
         let x = Array::from_slice_on(ctx, &data(), N).unwrap();
@@ -555,8 +548,8 @@ fn two_threads_settling_each_others_schedules_do_not_deadlock() {
 /// segment (the budget below holds two segments and the chain needs more than one colour).
 #[test]
 fn a_chain_over_a_tiny_file_array_runs_in_a_small_budget() {
-    let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(4096).memory_budget(12 * 1024).split(SplitMode::Auto)).expect("a device is available");
-    let off = Context::with_options(ContextOptions::from_env().chunk_bytes(4096).memory_budget(12 * 1024).split(SplitMode::Off)).expect("a device is available");
+    let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(4096).memory_budget(12 * 1024)).expect("a device is available");
+    let off = whole();
     let path = std::env::temp_dir().join(format!("luma-split-test-{}-tiny", std::process::id()));
     let xs: Vec<f32> = (0..100).map(|i| i as f32 * 0.1).collect();
     let run = |ctx: &Context, suffix: &str| {
@@ -601,16 +594,14 @@ fn reopening_a_file_array_with_a_store_pending_sees_the_store() {
 /// The same through a store into a multi-segment array, which defers without committing by itself.
 #[test]
 fn an_in_place_takeover_waits_for_a_deferred_store_that_reads_the_buffer() {
-    for mode in [SplitMode::Auto, SplitMode::Segment] {
-        let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(4096).split(mode)).expect("a device is available");
-        let big = Array::from_slice_on(&ctx, &big_data(), [COLS, ROWS]).unwrap();
-        let s = Array::from_slice_on(&ctx, &row_data(1), [COLS, 1]).unwrap();
-        let mut target = Array::<f32>::zeros_on(&ctx, [COLS, ROWS]).unwrap();
-        (&big + &s).store(&mut target).unwrap();
-        let t = s * 2.0;
-        assert_eq!(t.to_vec().unwrap(), row_data(1).iter().map(|v| v * 2.0).collect::<Vec<_>>());
-        assert_eq!(target.to_vec().unwrap(), broadcast_sum(&row_data(1)));
-    }
+    let ctx = deferring();
+    let big = Array::from_slice_on(&ctx, &big_data(), [COLS, ROWS]).unwrap();
+    let s = Array::from_slice_on(&ctx, &row_data(1), [COLS, 1]).unwrap();
+    let mut target = Array::<f32>::zeros_on(&ctx, [COLS, ROWS]).unwrap();
+    (&big + &s).store(&mut target).unwrap();
+    let t = s * 2.0;
+    assert_eq!(t.to_vec().unwrap(), row_data(1).iter().map(|v| v * 2.0).collect::<Vec<_>>());
+    assert_eq!(target.to_vec().unwrap(), broadcast_sum(&row_data(1)));
 }
 
 /// The planner bench's chain: eight cached stages, each its own kernel, over an array of 16 segments.
@@ -629,8 +620,7 @@ fn a_chain_that_fits_at_window_one_stays_one_stage() {
     let seg = 1u64 << 16;
     let n = 16 * (seg as usize / 4); // 16 segments, 1 MiB
     let xs: Vec<f32> = (0..n).map(|i| (i % 1013) as f32 * 0.01).collect();
-    let run = |mode, budget| {
-        let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(seg).memory_budget(budget).split(mode)).expect("a device is available");
+    let run = |ctx: Context| {
         let x = Array::from_slice_on(&ctx, &xs, n).unwrap();
         chain8(&x).to_vec().unwrap();
         let first = ctx.stream_stats();
@@ -638,8 +628,8 @@ fn a_chain_that_fits_at_window_one_stays_one_stage() {
         (got, first, ctx.stream_stats())
     };
     // Half the array: well below it, with room for a handful of slabs.
-    let (on, first, both) = run(SplitMode::Auto, 8 * seg);
-    let (off, ..) = run(SplitMode::Off, 8 * seg);
+    let (on, first, both) = run(Context::with_options(ContextOptions::from_env().chunk_bytes(seg).memory_budget(8 * seg)).expect("a device is available"));
+    let (off, ..) = run(whole());
     assert_eq!(on, off);
     if both.streamed > 0 {
         let (up, down) = (both.upload_bytes - first.upload_bytes, both.download_bytes - first.download_bytes);
@@ -668,11 +658,11 @@ fn int_data() -> Vec<u32> {
     (0..N as u32).map(|i| i.wrapping_mul(2654435761) ^ (i >> 3)).collect()
 }
 
-/// Integer reductions over several segments run as per-slab partials (exact, so the bits are the single pass's): `off` and `auto` agree
+/// Integer reductions over several segments run as per-slab partials (exact, so the bits are the single pass's): a context of segments and one without agree
 /// for every operation, a product that never forms joins the producer's stage, and an integer sum is a deferred step like a float one.
 #[test]
 fn integer_reductions_over_segments_are_exact_per_slab_partials() {
-    let (on, off) = (deferring(), kernel_major());
+    let (on, off) = (deferring(), whole());
     let run = |ctx: &Context| {
         let xs = Array::<u32>::from_slice_on(ctx, &int_data(), N).unwrap();
         let ys = Array::<u32>::from_slice_on(ctx, &int_data().iter().map(|v| v.rotate_left(7) | 1).collect::<Vec<_>>(), N).unwrap();
@@ -689,19 +679,18 @@ fn integer_reductions_over_segments_are_exact_per_slab_partials() {
 }
 
 /// A streamed input from host memory through a ring of two slots over many slabs: every slot's host stage is refilled and uploaded again
-/// (a transfer that consumed the stage would fail on the second use of a slot), bit-equal to the kernel-major path.
+/// (a transfer that consumed the stage would fail on the second use of a slot), bit-equal to the plain launches.
 #[test]
 fn a_ring_reuses_its_host_stages_over_many_slabs() {
     let n = 64 * 1024;
     let xs: Vec<f32> = (0..n).map(|i| ((i * 37) % 101) as f32 * 0.125 - 5.0).collect();
-    let run = |mode| {
-        let ctx = Context::with_options(ContextOptions::from_env().chunk_bytes(1 << 14).memory_budget(1 << 17).split(mode)).expect("a device is available");
+    let run = |ctx: Context| {
         let x = Array::from_slice_on(&ctx, &xs, n).unwrap();
         let y = ((&x * 2.0 + 1.0).abs().sqrt() - &x).to_vec().unwrap();
         (y.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), ctx.stream_stats())
     };
-    let (on, stats) = run(SplitMode::Auto);
-    let (off, _) = run(SplitMode::Off);
+    let (on, stats) = run(Context::with_options(ContextOptions::from_env().chunk_bytes(1 << 14).memory_budget(1 << 17)).expect("a device is available"));
+    let (off, _) = run(whole());
     assert_eq!(on, off);
     eprintln!("{stats:?}");
     assert!(stats.slabs >= 16, "{stats:?}");

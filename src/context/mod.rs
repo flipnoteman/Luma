@@ -9,7 +9,7 @@ use crate::numerics::Numerics;
 use crate::error::{LumaError, Result};
 use crate::jit::cost;
 use crate::jit::JitState;
-use crate::jit::split::{SplitMode, StreamCounters, StreamStats};
+use crate::jit::split::{StreamCounters, StreamStats};
 use crate::jit::structured::select::StrategyOverride;
 use crate::jit::structured::strategy::{FamilyTag, StrategyId};
 use crate::gpu::pager::{Accounted, Pager};
@@ -72,8 +72,6 @@ struct Inner {
     segment_bytes: u64,
     /// Whether results are checked for NaN and Inf (see [`ContextOptions::check_finite`]).
     check_finite: bool,
-    /// Whether kernels over streamed arrays are deferred into schedules (see [`ContextOptions::split`]).
-    split: SplitMode,
     /// Bytes of a slab pinned by the options (0: the planner chooses), and the elements a test pinned (`usize::MAX`: none).
     slab_bytes: u64,
     slab_len: std::sync::atomic::AtomicUsize,
@@ -317,11 +315,6 @@ pub struct ContextOptions {
     /// investigations: it can change which kernels run, never what a strategy of the same bit class computes.
     #[doc(hidden)]
     pub strategy: Option<&'static str>,
-    /// Defers kernels over arrays of several segments into schedules that run segment by segment (`LUMA_SPLIT` = `off` | `segment` |
-    /// `auto`, the default). Results are bit-identical to kernel-major launches, except that float reductions over arrays of several segments
-    /// combine canonical blocks (see the CHANGELOG). Removed before 0.6.0.
-    #[doc(hidden)]
-    pub split: SplitMode,
     /// Pins the bytes of the slabs of schedules (`LUMA_SLAB_BYTES`): the slab length is `slab_bytes / (widest element)` rounded down to a
     /// power of two, within what the stage allows. For tests and reproduction. Removed before 0.6.0.
     #[doc(hidden)]
@@ -347,7 +340,6 @@ impl Default for ContextOptions {
             numerics: Numerics::default(),
             df_fma: None,
             strategy: None,
-            split: SplitMode::default(),
             slab_bytes: None,
             explore: None,
             tune_cache: None,
@@ -385,13 +377,6 @@ impl ContextOptions {
     #[doc(hidden)]
     pub fn slab_bytes(mut self, bytes: Option<u64>) -> Self {
         self.slab_bytes = bytes;
-        self
-    }
-
-    /// Sets [`ContextOptions::split`].
-    #[doc(hidden)]
-    pub fn split(mut self, mode: SplitMode) -> Self {
-        self.split = mode;
         self
     }
 
@@ -503,7 +488,6 @@ impl ContextOptions {
                 _ => None,
             }),
             strategy: std::env::var("LUMA_STRATEGY").ok().filter(|text| !text.trim().is_empty()).map(intern),
-            split: std::env::var("LUMA_SPLIT").ok().and_then(|text| SplitMode::parse(&text)).unwrap_or_default(),
             slab_bytes: bytes("LUMA_SLAB_BYTES").filter(|&b| b > 0),
             explore: None,
             tune_cache: None,
@@ -873,7 +857,6 @@ impl Context {
                 released: Mutex::new(Vec::new()),
                 segment_bytes,
                 check_finite: options.check_finite,
-                split: options.split,
                 slab_bytes: options.slab_bytes.unwrap_or(0),
                 slab_len: std::sync::atomic::AtomicUsize::new(usize::MAX),
                 schedules_open: std::sync::atomic::AtomicU32::new(0),
@@ -1146,12 +1129,6 @@ impl Context {
         self.inner.max_buffer_bytes
     }
 
-    /// Whether kernels over streamed arrays are deferred (see [`ContextOptions::split`]).
-    #[inline(always)]
-    pub(crate) fn split_mode(&self) -> SplitMode {
-        self.inner.split
-    }
-
     /// The bytes the options pin for a slab (0: none).
     pub(crate) fn slab_bytes(&self) -> u64 {
         self.inner.slab_bytes
@@ -1191,7 +1168,7 @@ impl Context {
         self.inner.id
     }
 
-    /// What schedules did on this context (see `LUMA_SPLIT`).
+    /// What schedules did on this context (see [`crate::StreamStats`]).
     #[doc(hidden)]
     pub fn stream_stats(&self) -> StreamStats {
         self.inner.streams.snapshot()

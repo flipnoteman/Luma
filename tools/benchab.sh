@@ -16,7 +16,7 @@
 #   --chunk   units per alternation step (default: auto, at most 48 steps per suite; 1 = every group alternates on its own)
 #   --timeout gpuq timeout of the job (default 7200). gpuq copies out/ back only when the job ends by itself, so the
 #             job stops starting runs 300 s before the timeout and ends normally (the results so far are kept).
-# Environment: every LUMA_* variable set in the caller's environment (for example LUMA_SPLIT=auto) is passed to the job and applies
+# Environment: every LUMA_* variable set in the caller's environment (for example LUMA_SLAB_BYTES=65536) is passed to the job and applies
 # to both binaries alike (LUMA_BACKEND, LUMA_CACHE_DIR, LUMA_CACHE, LUMA_CALIBRATE and LUMA_BENCH_REF are set by the job itself and not passed).
 # luma-bench exits 1 when a case is skipped (its check failed) or failed; that round still has the JSON of every case
 # that ran. The runs' stdout is kept next to it (out/<label>-<backend>-<suite>-<side><n>.txt) and the job log ends with
