@@ -7,6 +7,7 @@ name = "afcompare"
 version = "0.0.0"
 dependencies = [
  "arrayfire",
+ "half 1.8.3",
  "libc",
  "luma",
 ]
@@ -484,6 +485,7 @@ version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
 dependencies = [
+ "bytemuck",
  "cfg-if",
  "crunchy",
  "num-traits",
@@ -649,21 +651,24 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "luma"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "bytemuck",
  "encase",
+ "half 2.7.1",
  "log",
  "luma-hal-core",
  "luma-hal-cpu",
  "luma-hal-cuda",
  "luma-hal-metal",
  "luma-hal-wgpu",
+ "luma-io",
+ "smallvec",
 ]
 
 [[package]]
 name = "luma-hal-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "libc",
  "log",
@@ -672,7 +677,7 @@ dependencies = [
 
 [[package]]
 name = "luma-hal-cpu"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -687,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "luma-hal-cuda"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "cudarc",
  "libloading 0.8.9",
@@ -697,7 +702,7 @@ dependencies = [
 
 [[package]]
 name = "luma-hal-metal"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "block2",
  "bytemuck",
@@ -710,7 +715,7 @@ dependencies = [
 
 [[package]]
 name = "luma-hal-wgpu"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "ash",
  "bytemuck",
@@ -720,6 +725,14 @@ dependencies = [
  "naga",
  "pollster",
  "wgpu",
+]
+
+[[package]]
+name = "luma-io"
+version = "0.5.2"
+dependencies = [
+ "libc",
+ "log",
 ]
 
 [[package]]

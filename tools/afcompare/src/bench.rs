@@ -42,6 +42,8 @@ pub struct Bench {
     pub quick: bool,
     pub rows: Vec<Row>,
     pub failures: Vec<(String, String)>,
+    /// The case group being run (`--only` name), recorded in every JSON row.
+    pub group: String,
     json: Option<std::io::BufWriter<std::fs::File>>,
 }
 
@@ -113,7 +115,7 @@ impl Bench {
             *PANIC.lock().unwrap() = format!("{msg}{loc}");
         }));
         let json = json.map(|p| std::io::BufWriter::new(std::fs::File::create(p).expect("cannot create the JSON file")));
-        Bench { ctx, filter, quick, rows: Vec::new(), failures: Vec::new(), json }
+        Bench { ctx, filter, quick, rows: Vec::new(), failures: Vec::new(), group: String::new(), json }
     }
 
     /// Whether a case group named `group` is selected by `--only` (substring of the name).
@@ -127,6 +129,7 @@ impl Bench {
             return;
         }
         println!("== {group}");
+        self.group = group.to_string();
         let result = catch_unwind(AssertUnwindSafe(|| f(self)));
         if result.is_err() {
             let msg = PANIC.lock().unwrap().clone().replace('\n', " | ");
@@ -236,7 +239,8 @@ impl Bench {
             let num = |v: Option<f64>| v.map_or("null".to_string(), |x| format!("{x}"));
             let _ = writeln!(
                 j,
-                "{{\"case\":\"{}\",\"size\":\"{}\",\"luma_ms\":{},\"af_ms\":{},\"luma_min_ms\":{},\"af_min_ms\":{},\"ratio\":{},\"reps_per_side\":{},\"agree\":\"{}\",\"ok\":{},\"note\":\"{}\"}}",
+                "{{\"group\":\"{}\",\"case\":\"{}\",\"size\":\"{}\",\"luma_ms\":{},\"af_ms\":{},\"luma_min_ms\":{},\"af_min_ms\":{},\"ratio\":{},\"reps_per_side\":{},\"agree\":\"{}\",\"ok\":{},\"note\":\"{}\"}}",
+                esc(&self.group),
                 esc(&row.case),
                 esc(&row.size),
                 num(row.luma_ms),
