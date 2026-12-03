@@ -32,7 +32,10 @@ pub enum CudaArgAbi {
     /// A device pointer to the storage buffer.
     DevicePtr,
     /// The uniform bytes passed by value as a kernel parameter of `size` bytes.
-    InlineUniform { size: usize },
+    InlineUniform {
+        /// Bytes of the parameter.
+        size: usize,
+    },
     /// A device pointer to the uniform bytes (too large to pass by value).
     UniformPtr,
     /// The 64-bit handle of a texture object (`CUtexObject`).
@@ -41,6 +44,7 @@ pub enum CudaArgAbi {
     Unbound,
 }
 
+/// A kernel translated to NVVM IR, with how its bindings are passed.
 #[derive(Clone, Debug)]
 pub struct CudaTranslated {
     /// NVVM IR text.
@@ -51,7 +55,7 @@ pub struct CudaTranslated {
     /// `i32 %_luma_len{binding}` parameters (ascending). The count is the bound byte range
     /// divided by the binding's element stride.
     pub array_lengths: Vec<u32>,
-    /// Whether some loop increment of `source` is marked `add nuw` (see [`mark_counted_increments`]).
+    /// Whether some loop increment of `source` is marked `add nuw` (see `mark_counted_increments`).
     pub counted: bool,
 }
 

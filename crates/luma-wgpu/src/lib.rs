@@ -2,6 +2,7 @@
 //! [`Backend`] that batches work into single compute passes.
 
 #![recursion_limit = "256"]
+#![warn(missing_docs)]
 
 pub use wgpu;
 

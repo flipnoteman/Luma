@@ -6,6 +6,8 @@
 //! Licence: luma's code is MIT OR Apache-2.0. The embedded `vendor/libdevice.10.bc` (NVIDIA's
 //! libdevice) is redistributed under the NVIDIA CUDA Toolkit EULA, `vendor/NVIDIA-CUDA-EULA.txt`.
 
+#![warn(missing_docs)]
+
 #[macro_use]
 mod ptx;
 pub mod backend;

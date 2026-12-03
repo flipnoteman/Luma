@@ -309,7 +309,7 @@ impl Drop for ExecBlob {
 }
 
 /// Learned execution cost of one kernel, in 1/1024 ns per workgroup (`0` = not measured yet), and the prior the first launch of a
-/// kernel that knows its work uses instead (nanoseconds per workgroup, `0` = none: [`CostHint::set_prior`]).
+/// kernel that knows its work uses instead (nanoseconds per workgroup, `0` = none: `CostHint::set_prior`).
 ///
 /// Every dispatch times the work each participant does and folds it in, so [`WorkgroupPool`] can
 /// run launches too small to pay for a hand-off inline and wake only as many workers as the
