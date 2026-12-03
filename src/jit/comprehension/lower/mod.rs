@@ -43,18 +43,25 @@ pub(crate) const MAX_TILES: u64 = 4096;
 /// The reduce extent from which a single output point is reduced by the whole-array reduction (below it one workgroup per line is as fast).
 const WHOLE_REDUCE_MIN: u64 = 1 << 16;
 
-/// Points one node of a tile may have: every index in the kernel fits `u32`. `LUMA_TILE_BUDGET` lowers it (a test hook, so that the
-/// tiler and the chunked reduction run at test size).
+/// Points one node of a tile may have: every index in the kernel fits `u32`. In debug builds `LUMA_TILE_BUDGET` lowers it (a test
+/// hook, so that the tiler and the chunked reduction run at test size); release builds do not read it.
 pub(crate) fn tile_budget() -> u64 {
     #[cfg(test)]
     if let Some(budget) = TEST_BUDGET.with(std::cell::Cell::get) {
         return budget;
     }
-    static BUDGET: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
-        let cap = u64::from(u32::MAX);
-        std::env::var("LUMA_TILE_BUDGET").ok().and_then(|text| text.trim().parse::<u64>().ok()).map_or(cap, |budget| budget.clamp(1, cap))
-    });
-    *BUDGET
+    #[cfg(debug_assertions)]
+    {
+        static BUDGET: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+            let cap = u64::from(u32::MAX);
+            std::env::var("LUMA_TILE_BUDGET").ok().and_then(|text| text.trim().parse::<u64>().ok()).map_or(cap, |budget| budget.clamp(1, cap))
+        });
+        *BUDGET
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        u64::from(u32::MAX)
+    }
 }
 
 #[cfg(test)]
