@@ -316,7 +316,7 @@ pub struct ContextOptions {
     #[doc(hidden)]
     pub strategy: Option<&'static str>,
     /// Pins the bytes of the slabs of schedules (`LUMA_SLAB_BYTES`): the slab length is `slab_bytes / (widest element)` rounded down to a
-    /// power of two, within what the stage allows. For tests and reproduction. Removed before 0.6.0.
+    /// power of two, within what the stage allows. For tests and reproduction (a diagnostic option: hidden, not covered by semver).
     #[doc(hidden)]
     pub slab_bytes: Option<u64>,
     /// Runs rival strategies now and then to learn which is fastest, verified against the trusted result before they are trusted
