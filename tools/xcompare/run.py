@@ -368,15 +368,30 @@ def parse_lines(text):
     return rows
 
 
+def cuda_path_env():
+    """Burn's CUDA backend compiles math kernels against libdevice from a CUDA toolkit; with no toolkit
+    installed, point CUDA_PATH at a directory holding the vendored copy of luma-cuda (the same NVIDIA file)."""
+    if os.environ.get("CUDA_PATH"):
+        return {}
+    src = os.path.join(REPO, "crates", "luma-cuda", "vendor", "libdevice.10.bc")
+    if not os.path.exists(src):
+        return {}
+    root = os.path.join(tempfile.gettempdir(), "xcompare-cuda-path")
+    os.makedirs(os.path.join(root, "nvvm", "libdevice"), exist_ok=True)
+    shutil.copyfile(src, os.path.join(root, "nvvm", "libdevice", "libdevice.10.bc"))
+    return {"CUDA_PATH": root}
+
+
 def make_runners(names):
+    cuda_env = cuda_path_env()
     venv = os.path.expanduser("~/.venvs/xcompare/bin/python")
     PY = os.environ.get("XCOMPARE_PYTHON") or (venv if os.path.exists(venv) else "python3")
     xc = HERE
     table = {
         "luma": lambda: ProcRunner("luma", [os.path.join(xc, "runners/luma/target/release/xcompare-luma")],
                                    {} if (os.environ.get("LUMA_BACKEND") or os.environ.get("LUMA_DEVICE")) else {"LUMA_BACKEND": "cuda"}),
-        "burn-cuda": lambda: ProcRunner("burn-cuda", [os.path.join(xc, "runners/burn/target/release/xcompare-burn"), "--backend", "cuda"]),
-        "burn-wgpu": lambda: ProcRunner("burn-wgpu", [os.path.join(xc, "runners/burn/target/release/xcompare-burn"), "--backend", "wgpu"]),
+        "burn-cuda": lambda: ProcRunner("burn-cuda", [os.path.join(xc, "runners/burn/target/release/xcompare-burn"), "--backend", "cuda"], cuda_env),
+        "burn-wgpu": lambda: ProcRunner("burn-wgpu", [os.path.join(xc, "runners/burn/target/release/xcompare-burn"), "--backend", "wgpu"], cuda_env),
         "cupy": lambda: ProcRunner("cupy", [PY, os.path.join(xc, "runners/cupy_run.py")]),
         "jax": lambda: ProcRunner("jax", [PY, os.path.join(xc, "runners/jax_run.py")]),
     }
