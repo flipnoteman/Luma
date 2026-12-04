@@ -24,8 +24,8 @@ SCAN = ["src", "crates", "tests", "tools", "benches", "examples", "guide", "READ
 SKIP_DIRS = {"target", ".git", "node_modules", "out", "book", "results"}
 LEDGER = os.path.join("tools", "env-vars.txt")
 REMOVED = os.path.join("tools", "removed-symbols.txt")
-# The two places a removed name may still be written: the history and the migration guide.
-REMOVED_OK = {"CHANGELOG.md", os.path.join("guide", "src", "migration.md")}
+# The places a removed name may still be written: the history, the migration guide and the record of the API breaks.
+REMOVED_OK = {"CHANGELOG.md", os.path.join("guide", "src", "migration.md"), os.path.join("tools", "public-api", "breaks-0.6.0.txt")}
 ENV_DOC = os.path.join("guide", "src", "environment.md")
 # user: public or configuration (a ContextOptions field: semver surface); tuning and diagnostic: documented, may change in a
 # minor release; test: test and bench hooks; internal: prefix wildcards of the docs; dev: temporary, gone before a release.
