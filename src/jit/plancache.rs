@@ -338,6 +338,8 @@ struct Walk {
     nodes: Vec<Arc<Node>>,
     /// The buffers the graph reads, in the order they were met.
     leaves: Vec<Arc<Storage>>,
+    /// Where each of `leaves` is (by storage id), once there are more than [`CLASS_SCAN`] of them: a walk of a few leaves finds one by
+    /// looking at them all, which costs less than hashing (a replayed call walks its graph every time).
     leaf_at: FxMap<u64, u32>,
     /// The distinct scalar values (by type and bits) in the order they were met.
     classes: Vec<Class>,
@@ -404,15 +406,26 @@ impl Walk {
 
     /// Notes the buffer `storage` as a leaf of the graph; `None` for one a replay cannot rebind.
     fn leaf(&mut self, storage: &Arc<Storage>) -> Option<u32> {
-        if let Some(&at) = self.leaf_at.get(&storage.id()) {
+        let id = storage.id();
+        if self.leaves.len() <= CLASS_SCAN {
+            if let Some(at) = self.leaves.iter().position(|leaf| leaf.id() == id) {
+                return Some(at as u32);
+            }
+        } else if let Some(&at) = self.leaf_at.get(&id) {
             return Some(at);
         }
         if storage.segments() != 1 || storage.is_alias() || storage.is_window() {
             return None;
         }
         let at = self.leaves.len() as u32;
-        self.leaf_at.insert(storage.id(), at);
         self.leaves.push(Arc::clone(storage));
+        if self.leaves.len() > CLASS_SCAN {
+            if self.leaf_at.is_empty() {
+                self.leaf_at.extend(self.leaves.iter().enumerate().map(|(at, leaf)| (leaf.id(), at as u32)));
+            } else {
+                self.leaf_at.insert(id, at);
+            }
+        }
         self.mix.word(5);
         self.mix.word(storage.len() as u64);
         storage.layout().hash(&mut self.mix);
@@ -1631,7 +1644,7 @@ impl Recorder {
         Recorder {
             nodes: walk.nodes.iter().map(Arc::downgrade).collect(),
             node_at: walk.nodes.iter().enumerate().map(|(at, node)| (node.id, at as u32)).collect(),
-            leaf_at: walk.leaf_at.clone(),
+            leaf_at: walk.leaves.iter().enumerate().map(|(at, leaf)| (leaf.id(), at as u32)).collect(),
             classes: walk.classes.clone(),
             class_of_word: FxMap::default(),
             class_indexed: 0,
