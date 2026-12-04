@@ -1098,9 +1098,10 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, source: Source, operand: S
     {
         return None;
     }
-    let note = |chosen: String| {
+    // (The text is made only while decisions are recorded: this runs for every consumer of a product.)
+    let note = |chosen: &dyn Fn() -> String| {
         if ctx.jit().recording_decisions() {
-            ctx.jit().note_decision(Decision::new("epilogue", location, DecisionSite::Epilogue, chosen));
+            ctx.jit().note_decision(Decision::new("epilogue", location, DecisionSite::Epilogue, chosen()));
         }
     };
     let shape = this.shape();
@@ -1117,7 +1118,7 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, source: Source, operand: S
             }
             // An operand that is still an expression would be evaluated first, as a pass of its own: the consumer would have fused it.
             if array.pending().is_some() {
-                note("separate: operand pending".to_owned());
+                note(&|| "separate: operand pending".to_owned());
                 return None;
             }
             let (out, mine) = (shape.dims(), array.shape().dims());
@@ -1130,7 +1131,7 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, source: Source, operand: S
             } else if mine == [1, 1, 1, 1] {
                 EpiMap::Scalar
             } else {
-                note("separate: operand shape".to_owned());
+                note(&|| "separate: operand shape".to_owned());
                 return None;
             };
             input = Some((map, array));
@@ -1143,12 +1144,12 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, source: Source, operand: S
     let inputs = prior.map_or(0, |side| side.inputs) + u8::from(input.is_some());
     let scalars = prior.map_or(0, |side| side.scalars) + u8::from(scalar.is_some());
     if usize::from(steps) > super::epilogue::MAX_EPILOGUE_INSTRS || usize::from(inputs) > super::epilogue::MAX_EPI_INPUTS || usize::from(scalars) > super::epilogue::MAX_EPI_SCALARS {
-        note("separate: limit".to_owned());
+        note(&|| "separate: limit".to_owned());
         return None;
     }
     // A consumer that reads its own product through the other operand (`z * z`) would be computed from it, never in the kernel.
     if other.is_some_and(|other| other.as_f32_array().and_then(|array| array.structured().map(|value| Arc::ptr_eq(value, base))).unwrap_or(false)) {
-        note("separate: reads its own product".to_owned());
+        note(&|| "separate: reads its own product".to_owned());
         return None;
     }
     // Only a product whose strategy applies the program at its stores takes a consumer: otherwise it is a separate pass over the product
@@ -1182,7 +1183,7 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, source: Source, operand: S
         }
     };
     if !in_kernel || usize::from(steps) > contraction::SHADER_EPILOGUE_INSTRS || !contraction::step_fits(kind) {
-        note("separate: no epilogue kernel".to_owned());
+        note(&|| "separate: no epilogue kernel".to_owned());
         return None;
     }
     let acc = this.src_raw().ok()?;
@@ -1209,7 +1210,7 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, source: Source, operand: S
     *lock(&run.tail) = Arc::downgrade(&last);
     run.chained.store(true, Ordering::Relaxed);
     ctx.jit().sites.note_chain(run.slot);
-    note(format!("absorbed {steps} ops"));
+    note(&|| format!("absorbed {steps} ops"));
     Some(out)
 }
 
