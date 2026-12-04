@@ -110,7 +110,9 @@ batch = 256
 dims = [784, 512, 512, 10]
 lr = 0.5
 variants = ["exact", "tf32"]
-tol = { exact = 1e-4, tf32 = 2e-3 }
+# TF32 rounds the operands to 10 bits; a ReLU input near zero may flip, which moves single gradient entries
+# (w2: CuPy and JAX TF32 both measured 2.8e-3 normwise against the f64 reference), so this one row is 5e-3.
+tol = { exact = 1e-4, tf32 = 5e-3 }
 outputs = ["w1", "b1", "w2", "b2", "w3", "b3", "loss"]
 
 [[case]]

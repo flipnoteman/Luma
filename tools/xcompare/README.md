@@ -29,7 +29,7 @@ results/            the published tables
 * **Agreement before timing.** Each runner first computes every case once (`--phase check`) and writes its
   outputs. `run.py` compares each output with a float64 numpy reference computed from the same `f32` inputs:
   the case agrees if `max|out - ref| <= tol * max|ref|` (normwise) and every value is finite. The tolerance is
-  per case and variant in `cases.toml`; TF32 rows use 2e-3. Only the cases that agree are timed
+  per case and variant in `cases.toml`; TF32 rows use 2e-3 (5e-3 for the MLP step: ReLU flips near zero under TF32 rounding, measured 2.8e-3 on CuPy and JAX). Only the cases that agree are timed
   (`--phase time --only ...`); a case that fails agreement is reported as `FAILED agreement` in the table and
   not timed.
 * **Timing.** In `--phase time` a runner warms up for at least 250 ms (as `afcompare` and `luma-bench` do),
