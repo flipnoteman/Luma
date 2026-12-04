@@ -813,10 +813,23 @@ pub(crate) fn select_in(entries: &'static [Strategy], ctx: &Context, subject: &S
     // A product of stored operands asks what it asked before: the entries that fit, their parameters and their order (steps 1-5)
     // are a function of the key of `staged_key`, so they are looked up. The gate of step 6 is live.
     let key = if forced.is_none() { staged_key(entries, ctx, subject, res) } else { None };
-    let Staged { mut skipped, params, fitted, order, .. } = match key.and_then(|key| staged_probe(&key)) {
+    // (Debug builds compare 1 hit in 16 with the full `fits`, below.)
+    if let Some(key) = key.as_ref().filter(|_| !cfg!(debug_assertions) || !sampled()) {
+        // A hit whose first entry is a baseline (step 6 passes it as it is) makes the selection where it is kept: nothing is copied out.
+        if let Some(selection) = STAGED.with(|slots| {
+            let slots = slots.borrow();
+            let (held, staged) = slots[key.slot()].as_ref()?;
+            let at = usize::from(staged.order[0]);
+            (held == key && entries[at].baseline).then(|| assemble(entries, staged, at, &staged.skipped))
+        }) {
+            return Some(selection);
+        }
+    }
+    let staged = match key.as_ref().and_then(staged_probe) {
         Some(staged) => {
+            // A hit gets here in debug builds when it was sampled above, or when its first entry is gated.
             #[cfg(debug_assertions)]
-            if sampled() {
+            {
                 let live = stage(entries, ctx, subject, res, forced).expect("a staged selection that fitted fits");
                 assert!(
                     live.order == staged.order && live.params == staged.params,
@@ -834,6 +847,7 @@ pub(crate) fn select_in(entries: &'static [Strategy], ctx: &Context, subject: &S
             live
         }
     };
+    let Staged { mut skipped, params, fitted, order } = staged;
 
     // 6. The first candidate may not be one a call can wait for (see the module documentation).
     let mut at = usize::from(order[0]);
@@ -857,24 +871,29 @@ pub(crate) fn select_in(entries: &'static [Strategy], ctx: &Context, subject: &S
             }
         }
     }
+    Some(assemble(entries, &staged, at, &skipped))
+}
 
+/// The selection of entry `at` of what steps 1-5 decided (`staged`), the others in rank order behind it.
+#[inline(always)]
+fn assemble(entries: &'static [Strategy], staged: &Staged, at: usize, skipped: &[Skip; MAX_PER_FAMILY]) -> Selection {
     let mut rest = Rest::new();
-    for &other in &order[..fitted] {
+    for &other in &staged.order[..staged.fitted] {
         let other = usize::from(other);
         if other != at && skipped[other] == Skip::None {
-            rest.push((entries[other].id, params[other].expect("fits")));
+            rest.push((entries[other].id, staged.params[other].expect("fits")));
         }
     }
-    Some(Selection {
+    Selection {
         id: entries[at].id,
-        params: params[at].expect("fits"),
+        params: staged.params[at].expect("fits"),
         rest,
-        skipped,
+        skipped: *skipped,
         #[cfg(test)]
-        order,
+        order: staged.order,
         #[cfg(test)]
-        fitted: fitted as u8,
-    })
+        fitted: staged.fitted as u8,
+    }
 }
 
 /// Ranks the entries of `fit_mask` into `order`: blocks of one `group` by cost, groups in table order.
