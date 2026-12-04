@@ -637,7 +637,8 @@ pub(crate) fn select(ctx: &Context, subject: &Subject<'_>, res: &Residencies) ->
 
 // -- The staged selections of products --
 //
-// The `fits` of a product without epilogue or partners read only what the key below holds: the extents (a stored operand's leading
+// The `fits` of a product without partners read only what the key below holds (none reads the absorbed epilogue, whose presence the
+// key holds too): the extents (a stored operand's leading
 // dimension, offset and alignment follow from them), what they read of an operand that is a pending expression (whether it is one,
 // whether the backend's own kernels can take it, its layout, see `contraction::operand_bits`; a shape a skinny kernel can take reads
 // the expressions themselves and is not staged when an operand is pending), the precision asked for and the context (fixed when it opens, and its generation, see the selection cache above). The key also holds the epoch of the telemetry
@@ -655,7 +656,8 @@ struct StagedKey {
     attrs: u64,
     dims: [u32; 4],
     res: ResClass,
-    /// What the `fits` read of pending operands (`contraction::operand_bits`), 0 where both are stored.
+    /// What the `fits` read of pending operands (`contraction::operand_bits`, 0 where both are stored), and above bit 30 whether the
+    /// product has an absorbed epilogue.
     operands: u32,
 }
 
@@ -676,7 +678,6 @@ fn staged_key(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &
     let Subject::Contraction(view) = subject else { return None };
     let state = &ctx.jit().selcache;
     if state.gate.load(Ordering::Relaxed) != 0
-        || view.epilogue.is_some()
         || !view.partners.is_empty()
         || !view.lhs.context().same_as(ctx)
         || !view.rhs.context().same_as(ctx)
@@ -690,6 +691,9 @@ fn staged_key(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &
     }
     // A pending operand is keyed by what the `fits` read of it; a shape a skinny kernel takes is not staged then.
     let operands = if view.lhs.pending().is_some() || view.rhs.pending().is_some() { super::contraction::operand_bits(view, ctx)? } else { 0 };
+    // No `fits` or cost reads the absorbed epilogue (the strategies that take one apply it when they lower); the key still tells
+    // the two apart.
+    let operands = operands | u32::from(view.epilogue.is_some()) << 31;
     let mut hasher = FxHasher::default();
     view.attrs.hash(&mut hasher);
     Some(StagedKey {
