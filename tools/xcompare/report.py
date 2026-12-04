@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """xcompare report: results.jsonl -> results/<device>.md.
 
-usage: report.py RESULTS.jsonl [--out FILE | --out-dir DIR]
+usage: report.py RESULTS.jsonl [RESULTS2.jsonl ...] [--out FILE | --out-dir DIR]
        report.py --self-test            (canned JSONL, no GPU)
 
 Ratio columns are `framework time / luma time` of the same case and precision variant: above 1 luma is
@@ -21,18 +21,27 @@ LABEL = {"luma": "luma", "burn-cuda": "Burn (CUDA)", "burn-wgpu": "Burn (wgpu)",
 WORDS = {"not_installed": "not installed", "skipped": "skipped", "failed_agreement": "FAILED agreement", "error": "error"}
 
 
-def load(path):
+def load(paths):
+    """One results.jsonl or several (jobs split by case list): rows are merged, the first meta wins, case orders join."""
     meta, rows = {}, {}
+    for path in ([paths] if isinstance(paths, str) else paths):
+        _load_one(path, meta, rows)
+    return meta, rows
+
+
+def _load_one(path, meta, rows):
     for line in open(path):
         line = line.strip()
         if not line:
             continue
         o = json.loads(line)
         if o.get("event") == "meta":
-            meta = o
+            if meta:
+                meta["case_order"] = meta.get("case_order", []) + o.get("case_order", [])
+            else:
+                meta.update(o)
         elif o.get("event") == "row":
             rows[(o["runner"], o["case"], o["variant"])] = o
-    return meta, rows
 
 
 def fmt_ms(v):
@@ -195,7 +204,7 @@ def self_test():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("results", nargs="?")
+    ap.add_argument("results", nargs="*")
     ap.add_argument("--out", default="")
     ap.add_argument("--out-dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "results"))
     ap.add_argument("--self-test", action="store_true")
