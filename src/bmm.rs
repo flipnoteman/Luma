@@ -181,8 +181,9 @@ impl Array<f32> {
     /// batches are `[B]` or `[B2, B3]` (axes 2 and 3) and otherwise must be equal.
     ///
     /// The whole batch is one launch when the products are up to 128 on a side (and `K` up to
-    /// 1024); bigger ones are one launch of the backend's own matrix kernels where it has them (CUDA), else one
-    /// [`matmul_f32`](Array::matmul_f32) each: batched products are always in full `f32`
+    /// 1024); bigger ones are one launch of the backend's own matrix kernels where it has them (CUDA), else of the tiles of
+    /// [`Array::matmul`] (products of at least 64 on a side), else one [`matmul_f32`](Array::matmul_f32) each: batched
+    /// products are always in full `f32`
     /// precision, whatever the context's [`numerics`](crate::ContextOptions::numerics) say. The operands are evaluated
     /// first, and the product is recorded when this is called, like [`Array::matmul`]'s.
     ///
@@ -224,7 +225,8 @@ pub(crate) fn matmul_batched_numerics(lhs: &Array<f32>, rhs: &Array<f32>) -> Arr
 }
 
 /// The batched product made at `location`: one launch of the batched kernel ([`route`]), else one launch of the backend's own
-/// matrix kernels over the batch (`contraction::batched_gemm`, in TF32 if `tf32`), else a product per matrix ([`looped`]).
+/// matrix kernels over the batch (`contraction::batched_gemm`, in TF32 if `tf32`), else one of the shader tiles ([`tiled`]), else a
+/// product per matrix ([`looped`]).
 fn batched_at(lhs: &Array<f32>, rhs: &Array<f32>, tf32: bool, location: &'static Location<'static>) -> Array<f32> {
     let geometry = match Geometry::new(lhs, rhs) {
         Ok(geometry) => geometry,
@@ -237,7 +239,7 @@ fn batched_at(lhs: &Array<f32>, rhs: &Array<f32>, tf32: bool, location: &'static
     }
     match run(lhs, rhs, &geometry) {
         Ok(Some(out)) => out,
-        Ok(None) => match gemm(lhs, rhs, &geometry, shape, tf32) {
+        Ok(None) => match gemm(lhs, rhs, &geometry, shape, tf32).or_else(|| tiled(lhs, rhs, &geometry)) {
             Some(Ok(out)) => out,
             Some(Err(failure)) => Array::resolve(lhs.context(), shape, Err(failure), "matmul_batched", location),
             None => looped(lhs, rhs, &geometry),
@@ -251,6 +253,61 @@ fn gemm(lhs: &Array<f32>, rhs: &Array<f32>, g: &Geometry, shape: crate::Shape, t
     let word = |extent: usize| u32::try_from(extent).ok();
     let geometry = contraction::BatchGeometry { m: word(g.m)?, n: word(g.n)?, k: word(g.k)?, batch: word(g.batch())?, batched: [g.lhs_batched, g.rhs_batched] };
     contraction::batched_gemm(lhs, rhs, &geometry, shape, tf32)
+}
+
+/// Smallest side of the products [`tiled`] takes: below it a `T64` tile is mostly padding, and a product with a long K and a small
+/// output is better split over K, one product at a time.
+const TILED_MIN_EDGE: usize = 64;
+
+/// The batch as one launch of the shader kernels of [`Array::matmul`] (`T128`, or `T64` where the bigger tiles would not fill the
+/// device), product `z` in grid layer `z` ([`Builtin::MatmulBatch`]): on a backend without its own matrix kernels or native products,
+/// for products too big for the batched kernel. The operands are evaluated first. `None` where it does not apply.
+fn tiled(lhs: &Array<f32>, rhs: &Array<f32>, g: &Geometry) -> Option<Outcome<Array<f32>>> {
+    use crate::matmul::MatmulTile;
+    let ctx = lhs.context();
+    let tuning = ctx.tuning();
+    let max_groups = ctx.max_workgroups_per_dimension();
+    if tuning.native_gemm != 0 || g.m.min(g.n) < TILED_MIN_EDGE || g.batch() < 2 || g.batch() > max_groups as usize || g.k == 0 {
+        return None;
+    }
+    let word = |extent: usize| u32::try_from(extent).ok();
+    let (m, n, k, batch) = (word(g.m)?, word(g.n)?, word(g.k)?, word(g.batch())?);
+    let (sa, sb, sc) = (if g.lhs_batched { m.checked_mul(k)? } else { 0 }, if g.rhs_batched { k.checked_mul(n)? } else { 0 }, m.checked_mul(n)?);
+    // Every index of a kernel is 32-bit.
+    if [sa, sb, sc].iter().any(|&s| u64::from(s) * u64::from(batch) > u64::from(u32::MAX)) || u64::from(sc) * u64::from(batch) * 4 > ctx.segment_bytes() {
+        return None;
+    }
+    let tiles = |edge: u32| m.div_ceil(edge) * n.div_ceil(edge) * batch;
+    let tile = if m.min(n) >= 128 && tiles(128) >= 2 * tuning.compute_units.max(1) { MatmulTile::T128 } else { MatmulTile::T64 };
+    let edge = tile.edges().0;
+    let aligned = m.is_multiple_of(edge) && n.is_multiple_of(edge) && k.is_multiple_of(crate::matmul::SLICE);
+    let [x, y, _] = crate::ops::fold_grid(m.div_ceil(edge) * n.div_ceil(edge), max_groups);
+    if y > max_groups {
+        return None;
+    }
+    Some((|| {
+        let (a, a_bytes) = lhs.ready()?;
+        let (b, b_bytes) = rhs.ready()?;
+        if !ctx.same_as(rhs.context()) {
+            return Err(LumaError::ContextMismatch.into());
+        }
+        // A `b` bound off a 16-byte boundary is read element by element (same bits).
+        let aligned = aligned && crate::matmul::vec_b_fits(tile, aligned, b.buffer().offset());
+        let out = Array::<f32>::alloc(ctx, g.out_shape().into())?;
+        let storage = Arc::clone(out.storage()?);
+        let pin = storage.pin_single()?;
+        let words = [m, n, k, k, batch, sa, sb, sc];
+        let core = ctx.builtin(Builtin::MatmulBatch { tile, aligned }, "f32")?;
+        ctx.launch(
+            &core,
+            [x, y, batch],
+            [n, m, batch],
+            &[RawArg::write(pin.buffer(), storage.byte_len()), RawArg::read(a.buffer(), a_bytes), RawArg::read(b.buffer(), b_bytes), RawArg::Uniform(bytemuck::cast_slice(&words))],
+        )?;
+        drop(pin);
+        jit::check_finite(ctx, &storage, jit::ElemTy::F32)?;
+        Ok(Array::from_storage(ctx, g.out_shape().into(), storage))
+    })())
 }
 
 /// The product as one [`Array::matmul_f32`] per matrix of the batch, stacked along axis 2 ([`crate::stack_slice`]).

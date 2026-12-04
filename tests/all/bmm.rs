@@ -192,8 +192,8 @@ fn lazy_and_transposed_operands_are_evaluated_first() {
 #[test]
 fn big_products_read_stored_transposed_and_shared_operands_in_place() {
     // Products past the batched kernel's tiles: one launch of the backend's own matrix kernels where it has them (any layout and
-    // alignment), else one product each.
-    for (k, m, n, batch) in [(64, 256, 256, 6), (37, 133, 141, 3), (48, 160, 200, 4), (1100, 40, 36, 3)] {
+    // alignment), else of the shader tiles of `matmul` (`T64`, `T128` for many big ones, aligned or not), else one product each.
+    for (k, m, n, batch) in [(64, 256, 256, 6), (37, 133, 141, 3), (48, 160, 200, 4), (1100, 40, 36, 3), (32, 256, 256, 48), (40, 260, 300, 40)] {
         let case = Case::new(k, m, n, batch, [true, true]);
         let what = format!("k {k} m {m} n {n} batch {batch}");
         case.check(&case.lhs().matmul_batched(&case.rhs()), &case.a, &case.b, None, &what);
