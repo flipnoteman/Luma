@@ -69,11 +69,26 @@ impl Config {
     /// touch 32 different banks. A thread reads `k = 2 tg, 2 tg + 1` (see [`ptx_hooked`]): transposed, the rows `2 tg` of a warp fall
     /// 8 banks apart (stride 4 mod 32); along `k`, the `v2` loads of a half warp (rows `gid` 0..4) 8 banks apart (see [`k_stride`]).
     fn a_stride(&self) -> u32 {
-        if self.lhs_t { self.bm + 4 } else { k_stride(self.bk) }
+        match (self.lhs_t, self.kperm()) {
+            (true, true) => self.bm + 4,
+            (true, false) => self.bm + 8,
+            (false, _) => k_stride(self.bk),
+        }
     }
 
     fn b_stride(&self) -> u32 {
-        if self.rhs_t { k_stride(self.bk) } else { self.bn + 4 }
+        match (self.rhs_t, self.kperm()) {
+            (true, _) => k_stride(self.bk),
+            (false, true) => self.bn + 4,
+            (false, false) => self.bn + 8,
+        }
+    }
+
+    /// Whether `k` is permuted (a thread's `k = tg, tg + 4` read at `2 tg, 2 tg + 1`): where an operand is read along `k` and gains a
+    /// `v2` load from it. Not for `A` transposed with `B` along `n` (`matmul_tn`, Gram matrices): neither reads along `k`, and the
+    /// unpermuted rows are faster there (1024^3 0.093 ms against 0.102 on an RTX 3090).
+    fn kperm(&self) -> bool {
+        !self.lhs_t || self.rhs_t
     }
 
     /// The columns a thread's `B` fragments cover, as a group (the columns of a warp's tile permuted, see [`ptx_hooked`]): 4 (in
@@ -353,8 +368,11 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
     // A: element (m, k) of the warp tile row group, see the module docs.
     p!(w, "mul.lo.u32 %r23, %r9, {warp_rows};"); // warp row base
     // The `k` of a thread's first fragment element: `2 tg` (the permutation of `k`, see below).
-    let ktg = "%r36";
+    let kperm = config.kperm();
+    let ktg = if kperm { "%r36" } else { "%r8" };
     p!(w, "shl.b32 %r36, %r8, 1;");
+    // The `k` of a thread's second fragment element, from its first.
+    let k2 = if kperm { 1 } else { 4 };
     if !lhs_t {
         p!(w, "add.u32 %r23, %r23, %r7;");
         p!(w, "mul.lo.u32 %r23, %r23, {sa};");
@@ -437,7 +455,7 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
                     p!(w, "ld.shared.v2.b32 {{%fa{}, %fa{}}}, [%r21+{off}];", i * 4 + dm / 8, i * 4 + 2 + dm / 8);
                 }
             } else {
-                for (q, (dm, dk)) in [(0u32, 0u32), (8, 0), (0, 1), (8, 1)].into_iter().enumerate() {
+                for (q, (dm, dk)) in [(0u32, 0u32), (8, 0), (0, k2), (8, k2)].into_iter().enumerate() {
                     let off = ((kk * 8 + dk) * sa + i * 16 + dm) * 4;
                     p!(w, "ld.shared.b32 %fa{}, [%r21+{off}];", i * 4 + q as u32);
                 }
@@ -445,7 +463,7 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
         }
         if !rhs_t {
             for q in 0..2u32 {
-                let row = (kk * 8 + q) * sb;
+                let row = (kk * 8 + q * k2) * sb;
                 match ng {
                     4 => {
                         for h in 0..nt / 4 {
@@ -694,12 +712,14 @@ mod tests {
                     let (gid, tg) = (|lane: u32| lane / 4, |lane: u32| lane % 4);
                     let what = format!("{rows}x{cols} {lhs_t}/{rhs_t} warps {wm}x{wn} bk {bk}: strides {sa}, {sb}");
                     // A: `v2` of `k = 2 tg, 2 tg + 1` along a row, or one word per row `2 tg` (+ 1) transposed.
-                    assert!(if lhs_t { conflict_free(1, |l| 2 * tg(l) * sa + gid(l)) } else { conflict_free(2, |l| gid(l) * sa + 2 * tg(l)) }, "A {what}");
+                    // The row of `k` a thread starts at: `2 tg` permuted, `tg` not.
+                    let kr = |l: u32| if config.kperm() { 2 * tg(l) } else { tg(l) };
+                    assert!(if lhs_t { conflict_free(1, |l| kr(l) * sa + gid(l)) } else { conflict_free(2, |l| gid(l) * sa + 2 * tg(l)) }, "A {what}");
                     // B: rows `2 tg` read along `n` in groups of `n_group`, or `v2` along `k` transposed.
                     let ok = match (rhs_t, config.n_group()) {
                         (true, _) => conflict_free(2, |l| gid(l) * sb + 2 * tg(l)),
-                        (false, 0) => conflict_free(1, |l| 2 * tg(l) * sb + gid(l)),
-                        (false, g) => conflict_free(g, |l| 2 * tg(l) * sb + g * gid(l)),
+                        (false, 0) => conflict_free(1, |l| kr(l) * sb + gid(l)),
+                        (false, g) => conflict_free(g, |l| kr(l) * sb + g * gid(l)),
                     };
                     assert!(ok, "B {what} (group {})", config.n_group());
                     assert!(nt == 0 || config.n_group() <= 4);

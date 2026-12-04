@@ -692,6 +692,9 @@ const RAGGED_MIN_K: usize = 64;
 /// 0.238 against 0.252 (0.181) on an RTX 3080 Laptop; `f32` 0.287 against 0.317 (0.297) on the laptop. The padded copies cost a
 /// read and a write of both operands, which a large product (4097^3) amortises better than the slower lanes.
 const RAGGED_LANE_FACTOR: f64 = 0.88;
+/// The same for the `f32` kernels, whose multiply-adds hide the lanes almost entirely: `1001^3` ragged 0.286 ms against 0.293 for the
+/// aligned `1024^3` on an RTX 3080 Laptop (0.311 padded), 0.133 against 0.123 on an RTX 3090 (0.151 padded).
+const RAGGED_LANE_FACTOR_F32: f64 = 0.97;
 /// The products of any shape (and leading dimension and offset) that the backend's own kernels take: `exact` in `f32`, else TF32.
 /// Not the skinny shapes (their shader kernels read the operands once), the products below [`GEMM_MIN_EXTENT`] on a side (a tile
 /// would be mostly padding: the same bounds as the aligned kernels, see [`aligned_shape`]), nor those below [`RAGGED_MIN_FMAS`].
@@ -751,7 +754,7 @@ fn cost_cut(subject: &Subject<'_>, params: &Params, ctx: &Context, _: &Residenci
         let base = UnitDesc::of(gemm_unit(by)).rate;
         let rate = base * f32_tile_rate((rows, cols), workgroups, ctx.tuning().compute_units, useful) * model.f32_ops_per_ns / CostModel::NVIDIA.f32_ops_per_ns;
         let flops = 2.0 * f64::from(m) * f64::from(n) * f64::from(k);
-        let lanes = if is_padded(by) { 1.0 } else { RAGGED_LANE_FACTOR };
+        let lanes = if is_padded(by) { 1.0 } else if is_exact(by) { RAGGED_LANE_FACTOR_F32 } else { RAGGED_LANE_FACTOR };
         let mut ns = model.launch_us * 1e3 + flops / (rate * lanes);
         let copied = copies(view, by);
         let copy_elems: u64 = [(copied[0], u64::from(m) * u64::from(k)), (copied[1], u64::from(n) * u64::from(k))].into_iter().filter(|&(copied, _)| copied).map(|(_, elems)| elems).sum();
