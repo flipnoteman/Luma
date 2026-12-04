@@ -1766,7 +1766,7 @@ impl Tile {
 /// as functions called per shift.
 pub(super) fn plan_tile(key: &FusedKey, scalars: &[u32], len: usize, tuning: &Tuning) -> Option<Tile> {
     // Staged values are 4 bytes wide; programs of the 8-byte types call their sub-programs.
-    if key.tail != Tail::Store || key.subs.is_empty() || !key.spans.is_empty() || key.inlines() || !key.plain_words() || key.writes_bits() || key.writes_small() {
+    if !matches!(key.tail, Tail::Store) || key.subs.is_empty() || !key.spans.is_empty() || key.inlines() || !key.plain_words() || key.writes_bits() || key.writes_small() {
         return None;
     }
     let programs: Vec<&[Instr]> = std::iter::once(key.instrs.as_slice()).chain(key.subs.iter().map(Vec::as_slice)).collect();

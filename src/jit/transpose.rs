@@ -85,7 +85,7 @@ pub(super) fn plan(ctx: &Context, key: &FusedKey, inputs: &[Arc<Storage>], len: 
     let OpKind::Shift(ShiftKind::View { map, edge: Edge::None }) = instr.op.kind else { return None };
     let ty = instr.op.out_ty();
     word_ty(ty)?;
-    if key.tail != Tail::Store
+    if !matches!(key.tail, Tail::Store)
         || key.outputs.as_slice() != [last]
         || !key.subs.is_empty()
         || !key.in_place.is_empty()
@@ -244,7 +244,7 @@ fn cache_hash(key: &FusedKey) -> u64 {
 /// Whether [`plan_fused`] looks further at the store program `key` over `len` elements: it has a transposed operand and is long enough.
 pub(super) fn may_fuse(key: &FusedKey, len: usize) -> bool {
     len >= MIN_FUSED_LEN
-        && key.tail == Tail::Store
+        && matches!(key.tail, Tail::Store)
         && key.instrs.iter().any(|instr| matches!(instr.op.kind, OpKind::Shift(ShiftKind::View { map, edge: Edge::None }) if map.axes[0].from != 0 && map.out_len() == len))
 }
 

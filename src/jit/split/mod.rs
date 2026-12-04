@@ -479,7 +479,7 @@ pub(super) fn deferred(ctx: &Context, key: &FusedKey, outputs: &[&Storage], inpu
 }
 
 fn deferred_here(ctx: &Context, key: &FusedKey, outputs: &[&Storage], inputs: &[Arc<Storage>]) -> bool {
-    key.tail == Tail::Store
+    matches!(key.tail, Tail::Store)
         && !outputs.is_empty()
         && outputs.iter().all(|out| out.segments() > 0)
         && inputs.iter().all(|input| input.segments() > 0)

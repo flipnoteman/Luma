@@ -293,10 +293,10 @@ fn flatten_bounded(node: &Arc<Node>, mut args: Args, tail: Tail) -> Result<(Fuse
 /// shift or view reads (its ghost buffer). Nothing for programs that cannot be deferred as slabs, and none unless an input is split
 /// or streamed (single-segment programs cut where they did).
 fn ghost_bindings(ctx: &crate::context::Context, fused: &Fused) -> usize {
-    if fused.key.tail != Tail::Store || !fused.inputs.iter().any(|input| input.segments() > 1 || input.is_streamed()) {
+    if !matches!(fused.key.tail, Tail::Store) || !fused.inputs.iter().any(|input| input.segments() > 1 || input.is_streamed()) {
         return 0;
     }
-    let layout = out_elems(&fused.key).first().copied().unwrap_or(4);
+    let layout = out_elems(&fused.key).next().unwrap_or(4);
     let seg = fused.inputs.iter().filter(|input| input.segments() > 1).map(|input| input.segment_len()).fold(crate::array::segment_len_of_stride(ctx, layout as usize), usize::min);
     let stride = fused.inputs.iter().map(|input| input.layout().stride() as u64).fold(layout, u64::max);
     if !split::below_segment(ctx, seg, stride) {
@@ -656,7 +656,7 @@ pub(crate) fn force_group(nodes: &[Arc<Node>]) -> Result<(), Failure> {
 pub(super) fn in_place_eligible(key: &FusedKey, k: u32) -> bool {
     let Some(&input_ty) = key.input_tys.get(k as usize) else { return false };
     let out_ty = key.outputs.first().and_then(|&at| key.instrs.get(at as usize)).map(|instr| instr.op.out_ty());
-    key.tail == Tail::Store
+    matches!(key.tail, Tail::Store)
         && key.outputs.len() == 1
         && out_ty == Some(input_ty)
         && !key.instrs.iter().any(|instr| {
@@ -719,7 +719,7 @@ fn plan_shifts(
     // own: a launch binds them by slab, which lies in one segment of each (see `launch_store`).
     // Outputs of several element sizes have segments of several lengths: the launch runs in pieces of the shortest (see `piece_len`),
     // so a program that reads through shifts or views needs `base` as soon as the widest output spans two segments.
-    let widest = if matches!(key.tail, Tail::Reduce(_) | Tail::AxisReduce(_)) { layout } else { out_elems(key).into_iter().fold(layout, u64::max) };
+    let widest = if matches!(key.tail, Tail::Reduce(_) | Tail::AxisReduce(_)) { layout } else { out_elems(key).fold(layout, u64::max) };
     let c = crate::array::segment_len_of_stride(ctx, widest as usize);
     // A reduction folds segment by segment, which needs one segmentation (a store binds by slab instead).
     if matches!(key.tail, Tail::Reduce(_) | Tail::AxisReduce(_)) {
@@ -744,28 +744,33 @@ fn plan_shifts(
     // Slabs shorter than the segment (a pin) restart the grid of a kernel with shifts or views at every slab: it needs `base`, which
     // the segmented variant passes, even for arrays that fit one segment (they run as slabs when an input is streamed, see
     // `split::deferred`).
-    let below = !ctx.recording_here() && {
-        // The schedule bounds a slab by the segment of every array it binds (`split::plan`, `seg_min`), also one of a single segment that is
-        // shorter than the output's (an array of a wider element size).
-        let seg = inputs.iter().map(|input| input.segment_len()).fold(c, usize::min);
-        let stride = inputs.iter().map(|input| input.layout().stride() as u64).fold(layout, u64::max);
-        seg < c || split::below_segment(ctx, seg, stride)
+    // (Asked only where it decides: most launches return below without it.)
+    let below = || {
+        !ctx.recording_here() && {
+            // The schedule bounds a slab by the segment of every array it binds (`split::plan`, `seg_min`), also one of a single segment that is
+            // shorter than the output's (an array of a wider element size).
+            let seg = inputs.iter().map(|input| input.segment_len()).fold(c, usize::min);
+            let stride = inputs.iter().map(|input| input.layout().stride() as u64).fold(layout, u64::max);
+            seg < c || split::below_segment(ctx, seg, stride)
+        }
     };
     // The launch runs slabs exactly when `split::deferred` defers it; an output of one segment does so only for a streamed input.
-    let runs_slabs = key.tail == Tail::Store && !ctx.check_finite() && inputs.iter().any(|input| input.is_streamed());
+    let runs_slabs = || matches!(key.tail, Tail::Store) && !ctx.check_finite() && inputs.iter().any(|input| input.is_streamed());
     // The launch runs in pieces of the shortest segment among its outputs and the inputs split over several segments (see `piece_len`): an input
     // of a wider element size than the outputs has shorter segments, and a program with shifts or views needs `base` in every piece after the first.
-    let piece = inputs.iter().filter(|input| input.segments() > 1).map(|input| input.segment_len()).fold(c, usize::min);
-    let pieces = len > piece && key.tail == Tail::Store && key.instrs.iter().any(|instr| matches!(instr.op.kind, OpKind::Shift(_)));
-    if len <= c && !split && !pieces && !(below && runs_slabs && key.instrs.iter().any(|instr| matches!(instr.op.kind, OpKind::Shift(_)))) {
+    let piece = || inputs.iter().filter(|input| input.segments() > 1).map(|input| input.segment_len()).fold(c, usize::min);
+    let shifted = || key.instrs.iter().any(|instr| matches!(instr.op.kind, OpKind::Shift(_)));
+    let pieces = || len > piece() && matches!(key.tail, Tail::Store) && shifted();
+    if len <= c && !split && !pieces() && !(runs_slabs() && shifted() && below()) {
         return Ok(None);
     }
+    let below = below();
     if !key.subs.is_empty() {
         return Err(LumaError::Chunked("a lazy expression read through a view or shift on arrays split over several buffers"));
     }
     // Ghosts replace the slots in schedules that run slabs; recorded launches keep the slots.
     // They pay off only below the segment: a slab that is a segment reads whole neighbour segments, which slots bind without a copy.
-    let ghosts = below && key.tail == Tail::Store;
+    let ghosts = below && matches!(key.tail, Tail::Store);
     let Some((counts, ids, reaches)) = spans(key, inputs, scalars, len, c, ctx.jit().max_inputs() + 1, ghosts)? else {
         return Ok(None);
     };
@@ -775,41 +780,37 @@ fn plan_shifts(
 
 /// `ElemLayout::stride` of every output of `key`: one per stored value, or the one value a
 /// reduction folds (a `bool` is a word of partial results there, as it is for the segmentation).
-fn out_elems(key: &FusedKey) -> Vec<u64> {
-    let bytes = |at: u32| {
+fn out_elems(key: &FusedKey) -> impl Iterator<Item = u64> + '_ {
+    let bytes = move |at: u32| {
         key.instrs
             .get(at as usize)
             .map_or(4, |instr| instr.op.out_ty().stride())
     };
-    match key.tail {
+    // (No `Vec`: this runs for every launch.)
+    let (outputs, folded): (&[u32], Option<u64>) = match key.tail {
         Tail::Store
         | Tail::StoreMapped(_)
         | Tail::ParamStoreMapped { .. }
         | Tail::Matmul { .. }
         | Tail::Radix(_)
-        | Tail::Solve(_) => key.outputs.iter().map(|&at| bytes(at)).collect(),
+        | Tail::Solve(_) => (&key.outputs, None),
         Tail::Scatter { .. }
         | Tail::ParamScatter { .. }
         | Tail::ScatterAdd { .. }
         | Tail::Stack { .. }
-        | Tail::ParamStack { .. } => key.outputs.iter().take(1).map(|&at| bytes(at)).collect(),
-        Tail::Reduce(_) | Tail::AxisReduce(_) => vec![
-            key.instrs
-                .len()
-                .checked_sub(1)
-                .map_or(4, |at| bytes(at as u32)),
-        ],
-    }
+        | Tail::ParamStack { .. } => (&key.outputs[..key.outputs.len().min(1)], None),
+        Tail::Reduce(_) | Tail::AxisReduce(_) => (&[], Some(key.instrs.len().checked_sub(1).map_or(4, |at| bytes(at as u32)))),
+    };
+    outputs.iter().map(move |&at| bytes(at)).chain(folded)
 }
 
 /// Bytes per element of the arrays whose segmentation the launch follows: the outputs of a
 /// store, the inputs of the length `len` of a reduction (a reduction writes only partial
 /// results, so what it folds does not matter).
 fn layout_elem(key: &FusedKey, inputs: &[Arc<Storage>], len: usize) -> u64 {
-    let outs = out_elems(key);
     match key.tail {
-        Tail::Reduce(_) => inputs.iter().find(|input| input.len() == len).map_or_else(|| outs.first().copied().unwrap_or(4), |input| input.layout().stride() as u64),
-        _ => outs.first().copied().unwrap_or(4),
+        Tail::Reduce(_) => inputs.iter().find(|input| input.len() == len).map_or_else(|| out_elems(key).next().unwrap_or(4), |input| input.layout().stride() as u64),
+        _ => out_elems(key).next().unwrap_or(4),
     }
 }
 
@@ -2192,7 +2193,7 @@ pub(super) fn reduce_fused(
     let shifted = plan_shifts(ctx, &mut key, &inputs, &scalars, len)?;
     let core = ctx.jit().kernel(ctx, &mut key, &mut scalars)?;
 
-    let cell = out_elems(&key).first().copied().unwrap_or(4) * ops.as_slice().len() as u64;
+    let cell = out_elems(&key).next().unwrap_or(4) * ops.as_slice().len() as u64;
     let mut partials = Vec::with_capacity(segments);
     for j in 0..segments {
         let range = first.range(j);
@@ -2296,7 +2297,7 @@ pub(super) fn reduce_and_store_fused(
         return Err(LumaError::Chunked("a fused store and reduction on an array of several segments").into());
     }
 
-    let cell = out_elems(&key).first().copied().unwrap_or(4) * ops.as_slice().len() as u64;
+    let cell = out_elems(&key).next().unwrap_or(4) * ops.as_slice().len() as u64;
     let out_bytes = u64::from(groups) * cell;
     let partial = match target {
         Some(target) if groups == 1 => target.clone(),
