@@ -1430,12 +1430,11 @@ impl Context {
 
     /// Holds the buffers released while the guard lives, and gives them to the pool, newest buffer first, when the last guard drops.
     ///
-    /// The pool hands out the buffer it got last, so the buffers a call takes in some order come back to the same operations in the
-    /// next call only if they were released in the opposite order (the order in which the locals of straight-line code drop). A lazy
-    /// expression forced by a read drops its operands in the order of its tree instead, which is the order they were made in: the next
-    /// call of the site, recorded as it was made, then took the buffers of two equal-sized intermediates swapped, and bound them in new
-    /// bind groups (attention T128 on wgpu: three of them, 11 us of a 130 us first call). Buffers are made in increasing id, so
-    /// releasing them by decreasing id is that opposite order.
+    /// A lazy expression forced by a read drops its operands in the order of its tree; while the pool handed out the buffer it got
+    /// last, the next call of the site took the buffers of two equal-sized intermediates swapped and bound them in new bind groups
+    /// (attention T128 on wgpu: three of them, 11 us of a 130 us first call). The pool now hands out the idle buffer with the lowest
+    /// id, whatever the order of the releases (see `BufferPool::take`); the batch still keeps the operands out of the pool until the
+    /// force has recorded everything that reads them.
     pub(crate) fn release_batch(&self) -> Option<ReleaseBatch<'_>> {
         // Only a backend that caches bind groups by buffer pays for a swapped assignment (CUDA's `ml/train/sgd_medium` ran 3.5 % slower
         // with it, median and first_ms).
