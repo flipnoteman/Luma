@@ -4494,7 +4494,7 @@ impl JitState {
         let job = spawn();
         // The unit tests want a kernel built at the first call (see `WAIT_FOR_AHEAD_BUILDS`).
         #[cfg(test)]
-        if WAIT_FOR_AHEAD_BUILDS.load(Ordering::Relaxed) {
+        if WAIT_FOR_AHEAD_BUILDS.with(std::cell::Cell::get) {
             while !job.is_done() {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
@@ -4913,10 +4913,14 @@ impl JitState {
     }
 }
 
-/// Tests only: whether the kernels built ahead (see [`JitState::kernel_ahead`]) are waited for at the first ask (the default of the
-/// unit tests, which check the route a built kernel takes) or not, as everywhere else.
 #[cfg(test)]
-pub(crate) static WAIT_FOR_AHEAD_BUILDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+std::thread_local! {
+    /// Tests only: whether the kernels built ahead (see [`JitState::kernel_ahead`]) are waited for at the first ask (the default of
+    /// the unit tests, which check the route a built kernel takes) or not, as everywhere else. Per thread: a test that turns it off
+    /// must not change the route of the tests running beside it (the rules harness read the instruction count of the members'
+    /// route while a merged-axis-group test had it off).
+    pub(crate) static WAIT_FOR_AHEAD_BUILDS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
 
 /// How long after its first ask the kernel of a 64x64 product is built (see [`JitState::kernel_ahead_after`]): the first calls of a
 /// workload, which may build kernels of their own, are over by then. RTX 3090 and 3080 wgpu, 5 rounds: with 15 ms `dense/launches_cholesky`

@@ -424,10 +424,10 @@ fn a_merged_axis_group_runs_on_its_members_kernels_until_its_own_are_built() {
     struct Waits;
     impl Drop for Waits {
         fn drop(&mut self) {
-            crate::jit::WAIT_FOR_AHEAD_BUILDS.store(true, std::sync::atomic::Ordering::Relaxed);
+            crate::jit::WAIT_FOR_AHEAD_BUILDS.with(|wait| wait.set(true));
         }
     }
-    crate::jit::WAIT_FOR_AHEAD_BUILDS.store(false, std::sync::atomic::Ordering::Relaxed);
+    crate::jit::WAIT_FOR_AHEAD_BUILDS.with(|wait| wait.set(false));
     let _waits = Waits;
     let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| {
         tuning.axis_defer_weight = 0;
@@ -469,10 +469,10 @@ fn a_merged_axis_group_at_a_new_size_runs_at_once_in_the_kernel_another_size_bui
     struct Waits;
     impl Drop for Waits {
         fn drop(&mut self) {
-            crate::jit::WAIT_FOR_AHEAD_BUILDS.store(true, std::sync::atomic::Ordering::Relaxed);
+            crate::jit::WAIT_FOR_AHEAD_BUILDS.with(|wait| wait.set(true));
         }
     }
-    crate::jit::WAIT_FOR_AHEAD_BUILDS.store(false, std::sync::atomic::Ordering::Relaxed);
+    crate::jit::WAIT_FOR_AHEAD_BUILDS.with(|wait| wait.set(false));
     let _waits = Waits;
     let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |tuning| {
         tuning.axis_defer_weight = 0;
@@ -529,10 +529,10 @@ fn a_group_whose_kernel_is_not_built_runs_its_roots_that_are_and_gives_the_same_
     struct Waits;
     impl Drop for Waits {
         fn drop(&mut self) {
-            crate::jit::WAIT_FOR_AHEAD_BUILDS.store(true, std::sync::atomic::Ordering::Relaxed);
+            crate::jit::WAIT_FOR_AHEAD_BUILDS.with(|wait| wait.set(true));
         }
     }
-    crate::jit::WAIT_FOR_AHEAD_BUILDS.store(false, std::sync::atomic::Ordering::Relaxed);
+    crate::jit::WAIT_FOR_AHEAD_BUILDS.with(|wait| wait.set(false));
     let _waits = Waits;
     let ctx = ctx();
     let x = Array::from_slice_on(&ctx, &values(64 * 300, 41, 0.0, 1.0), crate::shape::Shape::from([64usize, 300])).unwrap();
