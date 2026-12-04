@@ -340,6 +340,25 @@ fn along_k(lhs: &Array<f32>, geom: Geometry) -> bool {
     lhs.pending().is_none_or(|node| jit::stored_along_k(&MatmulSide::Pending(Arc::clone(node)), [geom.k, geom.m]))
 }
 
+/// What the `fits` and costs of [`CONTRACTION_STRATEGIES`] read of operands that are pending expressions, besides the shapes, packed
+/// for the key of the staged selections (`select::staged_key`): per side whether it is pending, whether the backend's own kernels
+/// cannot take it ([`gemm_operand`]), and its layout's alignment and transposition; and whether the left operand is read along `K`.
+/// `None` for a shape a skinny kernel can take: its `fits` reads the operands' expressions themselves (`fits_skinny`).
+pub(crate) fn operand_bits(view: &ContractionView<'_>, ctx: &Context) -> Option<u32> {
+    let geom = view.geometry()?;
+    let lhs_along_k = along_k(view.lhs, geom);
+    if skinny_plan(geom.m, geom.n, geom.k, lhs_along_k, ctx.max_workgroups_per_dimension(), ctx.segment_bytes()).is_some() {
+        return None;
+    }
+    let mut bits = u32::from(lhs_along_k);
+    for (side, array) in [view.lhs, view.rhs].into_iter().enumerate() {
+        let layout = layout(array);
+        let state = u32::from(array.pending().is_some()) | u32::from(!gemm_operand(ctx, array)) << 1 | u32::from(layout.vector_aligned()) << 2 | u32::from(layout.transposed) << 3;
+        bits |= state << (1 + 4 * side);
+    }
+    Some(bits)
+}
+
 /// Whether the product runs on tensor cores where the device has them: the numerics ask for TF32 and the device can.
 fn tf32_here(view: &ContractionView<'_>, ctx: &Context) -> bool {
     view.wants_tf32(ctx) && ctx.caps().contains(Caps::TF32)
