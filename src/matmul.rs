@@ -406,6 +406,21 @@ pub(crate) fn builtin_source(tile: MatmulTile, aligned: bool, split: bool, tri: 
     )
 }
 
+/// The kernel of [`Builtin::MatmulBatch`]: [`builtin_source`] over a batch of products in the third grid dimension.
+pub(crate) fn batch_source(tile: MatmulTile, aligned: bool) -> String {
+    let form = ContractForm { batch: true, ..ContractForm::DEFAULT };
+    format!(
+        "struct Params {{ m: u32, n: u32, k: u32, kc: u32, nb: u32, sa: u32, sb: u32, sc: u32 }}
+@group(1) @binding(0) var<storage, read_write> c: array<f32>;
+@group(1) @binding(1) var<storage, read> a: array<f32>;
+@group(1) @binding(2) var<storage, read> b: array<{}>;
+@group(1) @binding(3) var<uniform> p: Params;
+{}",
+        b_ty(tile, aligned),
+        body(tile, aligned, false, false, MatmulOperand::Buffer, rhs_buffer(tile, aligned), &form)
+    )
+}
+
 /// The kernel of [`Builtin::MatmulEpilogue`]: [`builtin_source`] with the epilogue of the interned form `form` at its stores, its
 /// inputs the buffers `e0, ..` after `b`, its scalars the fields of the uniform after `kc`.
 pub(crate) fn builtin_epilogue_source(tile: MatmulTile, aligned: bool, split: bool, tri: bool, form: u16) -> String {
@@ -552,7 +567,10 @@ pub(crate) fn body(tile: MatmulTile, aligned: bool, split: bool, tri: bool, lhs:
         batch: form.batch,
         vec_b: rhs == MatmulOperand::BufferVec4,
     };
-    debug_assert!(!form.is_generic() || matches!(tile, MatmulTile::T32), "a generic contraction runs on the T32 tile");
+    debug_assert!(
+        !form.is_generic() || matches!(tile, MatmulTile::T32) || (form.batch && matches!(form.mac, crate::jit::comprehension::lower::contract::Mac::Fma) && matches!(tile, MatmulTile::T64 | MatmulTile::T128)),
+        "a generic contraction runs on the T32 tile (a plain batch also on T64 and T128)"
+    );
     debug_assert!(form.epilogue.is_none() || !split || matches!(tile, MatmulTile::Skinny { .. }), "an epilogue runs where the slices of K are not summed after");
     let epi = form.epilogue.is_some();
     debug_assert!(!epi || !matches!(tile, MatmulTile::T128Half | MatmulTile::GemmHalf { .. } | MatmulTile::NativeHalf { .. }), "a half-work kernel mirrors its stores: no epilogue");
@@ -606,6 +624,12 @@ impl Loads {
         let bt = |e: &str| format!("bt[{}] = load_b(col0, k0, {e}{ke});", self.rhs.lanes.stored(e));
         format!("{}\n        {}\n        {}\n        {}", at("t"), at("t + 256u"), bt("t"), bt("t + 256u"))
     }
+}
+
+/// What a kernel of a batch adds (`Loads::batch`): the private `zi` declared and set to the grid layer of the workgroup (its product),
+/// and the store offset `out` of the layer, `zi * p.sc` (a batch is never split over K).
+fn batch_layer<'a>(loads: &Loads, out: &'a str) -> (&'static str, &'static str, &'a str) {
+    if loads.batch { ("var<private> zi: u32 = 0u;\n", "    zi = wid.z;\n", "zi * p.sc + ") } else { ("", "", out) }
 }
 
 /// The statements that start a workgroup of a kernel: the range of K it covers (`k_begin`,
@@ -678,7 +702,7 @@ fn range(aligned: bool, split: bool, cut: Option<(u32, u32)>) -> Range {
 /// The load of the 4-row (column) group of slot `e` of a slice of `T128`: `fn load_a(row0, k0, e)`
 /// for the left operand (`rows` is `p.m`, the matrix `M x K`), `load_b` for the right one
 /// (`p.n`, `K x N`).
-fn t128_load(left: bool, aligned: bool, vec4: bool, lanes: Lanes, groups: u32, load: &dyn Fn(&str) -> String) -> String {
+fn t128_load(left: bool, aligned: bool, vec4: bool, batch: bool, lanes: Lanes, groups: u32, load: &dyn Fn(&str) -> String) -> String {
     let (k, group) = lanes.split(groups);
     let (name, base, rows) = if left { ("load_a", "row0", "p.m") } else { ("load_b", "col0", "p.n") };
     let values: Vec<String> = if aligned {
@@ -704,7 +728,8 @@ fn t128_load(left: bool, aligned: bool, vec4: bool, lanes: Lanes, groups: u32, l
     };
     let body = if vec4 {
         // `r` is a multiple of 4 and `p.n` of the tile: the four columns are one aligned vec4 of `b`.
-        format!("    let r = {base} + ({group}) * 4u;\n    let k = k0 + {k};\n    return b[(k * p.n + r) >> 2u];")
+        let batch = if batch { "zi * p.sb + " } else { "" };
+        format!("    let r = {base} + ({group}) * 4u;\n    let k = k0 + {k};\n    return b[({batch}k * p.n + r) >> 2u];")
     } else if aligned {
         let i = if left { "r * p.k + k" } else { "k * p.n + r" };
         format!("    let r = {base} + ({group}) * 4u;\n    let k = k0 + {k};\n    let i = {i};\n    return vec4<f32>({});", values.join(", "))
@@ -721,9 +746,10 @@ fn t128_load(left: bool, aligned: bool, vec4: bool, lanes: Lanes, groups: u32, l
 
 fn t128(aligned: bool, split: bool, tri: bool, loads: &Loads, half: bool, epi: bool) -> String {
     const LANES: [&str; 4] = ["x", "y", "z", "w"];
-    let load_a = t128_load(true, aligned, false, loads.lhs.lanes, 32, &|index| loads.lhs(index));
-    let load_b = t128_load(false, aligned, loads.vec_b, loads.rhs.lanes, 32, &|index| loads.rhs(index));
+    let load_a = t128_load(true, aligned, false, loads.batch, loads.lhs.lanes, 32, &|index| loads.lhs(index));
+    let load_b = t128_load(false, aligned, loads.vec_b, loads.batch, loads.rhs.lanes, 32, &|index| loads.rhs(index));
     let Range { declare, k_begin, k_end, out } = range(aligned, split, (tri && !half).then_some((128, 128)));
+    let (private, set_zi, out) = batch_layer(loads, out);
     let end = if aligned { "" } else { ", ke" };
     // Accumulator `c{2 i + h}` holds row `i` (of 8), columns half `h`. The loops are unrolled
     // here so the accumulators stay in registers.
@@ -788,7 +814,7 @@ fn t128(aligned: bool, split: bool, tri: bool, loads: &Loads, half: bool, epi: b
         .to_owned()
     };
     format!(
-        "var<workgroup> at: array<vec4<f32>, 512>;
+        "{private}var<workgroup> at: array<vec4<f32>, 512>;
 var<workgroup> bt: array<vec4<f32>, 512>;
 
 // Slot `e` of a slice stored k-major: k `e % 16`, row groups `e / 16`.
@@ -799,7 +825,7 @@ fn k_major(e: u32) -> u32 {{ return (e % 16u) * 32u + e / 16u; }}
 @compute @workgroup_size(16, 16)
 fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {{
     // The output tiles are numbered along the folded grid (see `plan`).
-{numbering}    let t = lid.y * 16u + lid.x;
+{set_zi}{numbering}    let t = lid.y * 16u + lid.x;
 {declare}    {decl}
     for (var k0 = {k_begin}; k0 < {k_end}; k0 = k0 + 16u) {{
         {stage}
@@ -818,9 +844,10 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec
 /// workgroups of `T128` for the same output, for the products that have fewer 128x128 tiles than the device has multiprocessors.
 fn t64(aligned: bool, split: bool, tri: bool, loads: &Loads, epi: bool) -> String {
     const LANES: [&str; 4] = ["x", "y", "z", "w"];
-    let load_a = t128_load(true, aligned, false, loads.lhs.lanes, 16, &|index| loads.lhs(index));
-    let load_b = t128_load(false, aligned, loads.vec_b, loads.rhs.lanes, 16, &|index| loads.rhs(index));
+    let load_a = t128_load(true, aligned, false, loads.batch, loads.lhs.lanes, 16, &|index| loads.lhs(index));
+    let load_b = t128_load(false, aligned, loads.vec_b, loads.batch, loads.rhs.lanes, 16, &|index| loads.rhs(index));
     let Range { declare, k_begin, k_end, out } = range(aligned, split, tri.then_some((64, 64)));
+    let (private, set_zi, out) = batch_layer(loads, out);
     let end = if aligned { "" } else { ", ke" };
     let mut decl = String::new();
     let mut update = String::new();
@@ -848,7 +875,7 @@ fn t64(aligned: bool, split: bool, tri: bool, loads: &Loads, epi: bool) -> Strin
         loads.rhs.lanes.stored("t")
     );
     format!(
-        "var<workgroup> at: array<vec4<f32>, 256>;
+        "{private}var<workgroup> at: array<vec4<f32>, 256>;
 var<workgroup> bt: array<vec4<f32>, 256>;
 
 // Slot `e` of a slice stored k-major: k `e % 16`, row groups `e / 16`.
@@ -859,7 +886,7 @@ fn k_major(e: u32) -> u32 {{ return (e % 16u) * 16u + e / 16u; }}
 @compute @workgroup_size(16, 16)
 fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {{
     // The output tiles are numbered along the folded grid (see `plan`).
-    let columns = (p.n + 63u) / 64u;
+{set_zi}    let columns = (p.n + 63u) / 64u;
     let tile = wid.x + wid.y * nwg.x;
     if (tile >= columns * ((p.m + 63u) / 64u)) {{ return; }}
     let row0 = (tile / columns) * 64u;
@@ -910,8 +937,7 @@ fn t32(aligned: bool, split: bool, tri: bool, loads: &Loads, form: &ContractForm
     let load_b = t32_load(false, aligned, loads.rhs.lanes, &|index| loads.rhs(index));
     let Range { declare, k_begin, k_end, out } = range(aligned, split, tri.then_some((32, 32)));
     let end = if aligned { "" } else { ", ke" };
-    // A batch writes its layer at `zi * p.sc`.
-    let out = if loads.batch { "zi * p.sc + " } else { out };
+    let (private, set_zi, out) = batch_layer(loads, out);
     // Rows `lid.y` and `lid.y + 16`, columns `lid.x` and `lid.x + 16` of the tile.
     let epi = form.epilogue.is_some();
     let store = |acc: &str, row: &str, col: &str| {
@@ -926,8 +952,6 @@ fn t32(aligned: bool, split: bool, tri: bool, loads: &Loads, form: &ContractForm
     let steps = if !form.is_generic() || aligned { "16u".to_owned() } else { format!("min(16u, {k_end} - k0)") };
     let init = form.identity();
     let (u00, u01, u10, u11) = (form.update("c00", "a0", "b0"), form.update("c01", "a0", "b1"), form.update("c10", "a1", "b0"), form.update("c11", "a1", "b1"));
-    let private = if loads.batch { "var<private> zi: u32 = 0u;\n" } else { "" };
-    let set_zi = if loads.batch { "    zi = wid.z;\n" } else { "" };
     let mac = form.mac_function();
     let stores = [("c00", "lid.y", "lid.x"), ("c01", "lid.y", "lid.x + 16u"), ("c10", "lid.y + 16u", "lid.x"), ("c11", "lid.y + 16u", "lid.x + 16u")]
         .iter()
@@ -1003,7 +1027,7 @@ fn store_vec4(aligned: bool, out: &str, row: &str, col: &str, acc: &str, epi: bo
 /// `lid.x + 16`.
 fn t128x32(aligned: bool, split: bool, tri: bool, loads: &Loads, epi: bool) -> String {
     const LANES: [&str; 4] = ["x", "y", "z", "w"];
-    let load_a = t128_load(true, aligned, false, loads.lhs.lanes, 32, &|index| loads.lhs(index));
+    let load_a = t128_load(true, aligned, false, loads.batch, loads.lhs.lanes, 32, &|index| loads.lhs(index));
     let load_b = t32_load(false, aligned, loads.rhs.lanes, &|index| loads.rhs(index));
     let Range { declare, k_begin, k_end, out } = range(aligned, split, tri.then_some((128, 32)));
     let end = if aligned { "" } else { ", ke" };
@@ -1077,7 +1101,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec
 /// as in `T128`; each invocation owns rows `lid.y` and `lid.y + 16`, two groups of 4 columns.
 fn t32x128(aligned: bool, split: bool, tri: bool, loads: &Loads, epi: bool) -> String {
     let load_a = t32_load(true, aligned, loads.lhs.lanes, &|index| loads.lhs(index));
-    let load_b = t128_load(false, aligned, false, loads.rhs.lanes, 32, &|index| loads.rhs(index));
+    let load_b = t128_load(false, aligned, false, false, loads.rhs.lanes, 32, &|index| loads.rhs(index));
     let Range { declare, k_begin, k_end, out } = range(aligned, split, tri.then_some((32, 128)));
     let end = if aligned { "" } else { ", ke" };
     let mut decl = String::new();
@@ -1248,6 +1272,21 @@ mod tests {
     use super::*;
 
     /// Every shader kernel of the plain products (no `TriangularK`).
+    /// The kernels of a batch of big products parse and validate, read the layer's matrices and store at its offset; `b` as vec4s
+    /// (the aligned tiles) moves by the layer too.
+    #[test]
+    fn batched_tiles_offset_every_load_and_store_by_the_layer() {
+        for tile in [MatmulTile::T64, MatmulTile::T128] {
+            for aligned in [false, true] {
+                let text = batch_source(tile, aligned);
+                luma_core::kir::parse_wgsl(&text, "main", None, luma_core::Features::empty(), [256; 3], 256, 64, true).unwrap_or_else(|e| panic!("{tile:?} {aligned}: {e}\n{text}"));
+                assert!(text.contains("zi = wid.z;") && text.contains("zi * p.sc + r * p.n") && text.contains("zi * p.sa + "), "{tile:?} {aligned}");
+                assert_eq!(text.contains("b[(zi * p.sb + k * p.n + r) >> 2u]"), aligned, "{tile:?} {aligned}");
+                assert!(!builtin_source(tile, aligned, false, false).contains("zi"));
+            }
+        }
+    }
+
     fn plain_sources() -> String {
         let tiles = [MatmulTile::T128, MatmulTile::T128x32, MatmulTile::T32x128, MatmulTile::T32, MatmulTile::T128Half, MatmulTile::Skinny { rows: 2, cols: 2, groups: 4, width: 64, along_k: true }];
         let mut text = String::new();

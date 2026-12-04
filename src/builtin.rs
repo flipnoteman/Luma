@@ -1318,6 +1318,10 @@ pub(crate) enum Builtin {
     MatmulEpilogue { tile: crate::matmul::MatmulTile, aligned: bool, split: bool, form: u16 },
     /// [`Builtin::MatmulEpilogue`] with the word `tri` (see [`Builtin::MatmulTri`]).
     MatmulEpilogueTri { tile: crate::matmul::MatmulTile, aligned: bool, split: bool, form: u16 },
+    /// [`Builtin::Matmul`] of a batch of products, product `z` in grid layer `z` (the `T64` and `T128` tiles, never split): the
+    /// products too big for [`Builtin::Bmm`] in one launch. Arguments: out, a, b, uniform `{m, n, k, kc, nb, sa, sb, sc}` (`sa`, `sb`,
+    /// `sc` the elements between the matrices of `a`, `b` and `out`; 0 shares an operand).
+    MatmulBatch { tile: crate::matmul::MatmulTile, aligned: bool },
     /// Tiled products of a batch of matrices in one launch; see [`crate::bmm`]. Arguments: out, a,
     /// b, uniform `{m, n, k, matrices, a_stride, b_stride, _, _}`.
     Bmm(crate::bmm::Bmm),
@@ -3202,6 +3206,7 @@ impl Builtin {
             Builtin::MatmulEpilogue { tile, aligned, split, form } => wgsl(crate::matmul::builtin_epilogue_source(tile, aligned, split, false, form)),
             Builtin::MatmulEpilogueTri { tile, aligned, split, form } => wgsl(crate::matmul::builtin_epilogue_source(tile, aligned, split, true, form)),
             Builtin::Bmm(kernel) => wgsl(crate::bmm::source(kernel)),
+            Builtin::MatmulBatch { tile, aligned } => wgsl(crate::matmul::batch_source(tile, aligned)),
             Builtin::MatmulSum => BuiltinKernel::Module(matmul_sum_module()),
             Builtin::MatmulSumEpilogue { form } => wgsl(crate::matmul::sum_epilogue_source(form)),
             Builtin::FilterCount => wgsl(crate::filter::count_source()),
