@@ -18,7 +18,7 @@ if [ -z "${PIN:-}" ] && command -v taskset >/dev/null && command -v lscpu >/dev/
   PIN=$(lscpu -p=CPU,CORE,SOCKET 2>/dev/null | grep -v '^#' | sort -t, -k3,3n -k2,2n -k1,1n | awk -F, '!seen[$3 "," $2]++ {print $1}' | head -8 | paste -sd,)
 fi
 pin=(); [ -n "${PIN:-}" ] && [ "$PIN" != off ] && pin=(taskset -c "$PIN") && echo "benchab: runs pinned to cpus $PIN"
-[ "${CACHE:-}" = shared ] && CB=$CA        # diagnostics: one cache dir for both sides / none at all
+[ "${CACHE:-}" = shared ] && CB=$CA        # diagnostics: one cache dir for both sides / none at all / a new one per run (fresh)
 [ "${CACHE:-}" = off ] && export LUMA_CACHE=off
 extra=(); [ -n "${QUICK:-}" ] && extra+=(--quick); [ -n "${ONLY:-}" ] && extra+=(--only "$ONLY")
 total_units=0 ran=0 failed=0
@@ -44,7 +44,10 @@ sample_run() {
   in_time || { echo "benchab: $side $be $suite sample $n not started: deadline"; return 0; }
   tmp=$(mktemp -d)
   [ -n "$units" ] && sel=(--group "$units" --warm)
-  LUMA_BACKEND=$be LUMA_CACHE_DIR=$(cache_of "$side") LUMA_BENCH_REF=$lab "${pin[@]}" "$(bin_of "$side")" --suite "$suite" "${extra[@]}" "${sel[@]}" \
+  local cache; cache=$(cache_of "$side")
+  # CACHE=fresh: every run starts from an empty cache (cold first calls), with the job's cost model only.
+  if [ "${CACHE:-}" = fresh ]; then cache=$tmp/cache; mkdir -p "$cache"; cp "$(cache_of "$side")"/cost-*.bin "$(cache_of "$side")"/fma-*.bin "$cache"/ 2>/dev/null; fi
+  LUMA_BACKEND=$be LUMA_CACHE_DIR=$cache LUMA_BENCH_REF=$lab "${pin[@]}" "$(bin_of "$side")" --suite "$suite" "${extra[@]}" "${sel[@]}" \
     --json "$tmp/j" > "$tmp/t" 2>> out/stderr-"$side".log
   rc=$?
   # no case in this unit on this side (the other side may have it; a unit that neither side ran fails the job at the end)
