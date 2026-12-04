@@ -462,14 +462,10 @@ enum Masking {
 /// A chain read by a reduction of itself, through `masking` (attention's scores: `s = q k^T * scale`, then the maximum of what is made of
 /// them): it can never run in the product's kernel. Where a launch reaches the device when it is recorded, the site returns to eager at
 /// once, and the calls after the first launch the product at the call (the first calls of 0.5.2 did; the lazy ones cost host time for
-/// nothing). On a GPU backend the maximum is a deferred reduction and the assertion runs; the CPU's computes it at once, and only the
-/// values are checked there.
+/// nothing). On CUDA the maximum is a deferred reduction and the assertion runs; elsewhere only the values are checked.
 fn own_reduction_case(masking: Masking) {
-    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default()), |tuning| {
-        tuning.lazy = LazyMode::Site;
-        tuning.lazy_probe_every = 256;
-    })
-    .unwrap();
+    // Site mode, probes every 256 calls (the default): the first call probes.
+    let ctx = Context::with_options(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default())).unwrap();
     // Scores larger than the host path takes.
     let (k, m, n) = (16, 512, 256);
     let q = A::from_slice_on(&ctx, &ints(k * m, 1), [k, m]).unwrap();
@@ -495,8 +491,9 @@ fn own_reduction_case(masking: Masking) {
         assert_eq!(*first.get_or_insert_with(|| values.clone()), values);
     }
     assert!(lazy[0], "the first call probes");
-    if ctx.backend() != luma_core::BackendKind::Cpu {
-        assert!(deferred, "{masking:?}: the maximum is a deferred reduction on a GPU backend");
+    // On CUDA the maximum is left pending at these sizes, so the assertion below runs there (wgpu defers from more cells, the CPU never).
+    if ctx.backend() == luma_core::BackendKind::Cuda {
+        assert!(deferred, "{masking:?}: the maximum is a deferred reduction on CUDA");
     }
     if deferred && ctx.hal().launches_on_record() {
         assert_eq!(&lazy[1..], [false, false, false], "{masking:?}: a site whose chain is read by its own reduction waits for nothing");
