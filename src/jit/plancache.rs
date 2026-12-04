@@ -1413,9 +1413,23 @@ pub(super) fn with_tape<R>(f: impl FnOnce(&mut Recorder) -> R) -> Option<R> {
     TAPE.with_borrow_mut(|recorder| recorder.as_mut().map(f))
 }
 
+/// Fewest nodes a [`Recorder`] notes between two sweeps of the dead ones (see [`Recorder::sweep_nodes`]).
+const NODE_SWEEP_MIN: usize = 256;
+
+/// Nodes at the start of a step without a launch that, all gone, end its recording (see [`Recorder::dropped_its_start`]).
+const DEAD_PREFIX: usize = 256;
+
 /// Watches an evaluation that no plan covers, to make one.
 pub(super) struct Recorder {
     nodes: Vec<Weak<Node>>,
+    /// The entries of `nodes` below `swept` whose node was alive at the last [`Recorder::sweep_nodes`].
+    survivors: Vec<u32>,
+    /// The entries of `nodes` the last sweep looked at.
+    swept: usize,
+    /// The length of `nodes` at which the dead ones are let go next.
+    sweep_at: usize,
+    /// The entries at the start of `nodes` whose nodes were all gone at the last sweep.
+    dead_prefix: usize,
     node_at: FxMap<u64, u32>,
     leaf_at: FxMap<u64, u32>,
     classes: Vec<Class>,
@@ -1505,6 +1519,10 @@ impl Recorder {
             frames: Vec::new(),
             tail: None,
             retry: false,
+            survivors: Vec::new(),
+            swept: 0,
+            sweep_at: NODE_SWEEP_MIN,
+            dead_prefix: 0,
         }
     }
 
@@ -1517,6 +1535,9 @@ impl Recorder {
     pub(super) fn note_node(&mut self, node: &Arc<Node>) -> u32 {
         let at = self.nodes.len() as u32;
         self.nodes.push(Arc::downgrade(node));
+        if self.nodes.len() >= self.sweep_at {
+            self.sweep_nodes();
+        }
         self.node_at.insert(node.id, at);
         self.fused_before.push(node.fused.load(Ordering::Relaxed));
         self.done.push(false);
@@ -1526,6 +1547,37 @@ impl Recorder {
             self.lens.insert(place, len);
         }
         at
+    }
+
+    /// Lets go of the nodes noted so far that are gone. A `Weak` keeps the memory of its node allocated, so a step that makes and
+    /// drops many nodes (the graph of a step built and dropped without an evaluation) would otherwise put every new node in fresh
+    /// memory, cold in every cache and faulted in page by page, where memory freed at once is reused while it is cached (see
+    /// `ConsTable::sweep`). An entry of a dead node reads as one of a call that made none: `upgrade` and `strong_count` say the same.
+    /// Looks at the survivors of the last sweep and the entries noted since, and runs again after as many more entries as survived
+    /// (at least [`NODE_SWEEP_MIN`]), which keeps what it costs per entry constant.
+    fn sweep_nodes(&mut self) {
+        let Self { nodes, survivors, swept, .. } = self;
+        let len = nodes.len();
+        let mut alive = |at: &u32| {
+            let node = &mut nodes[*at as usize];
+            if node.strong_count() == 0 {
+                *node = Weak::new();
+                false
+            } else {
+                true
+            }
+        };
+        survivors.retain(&mut alive);
+        survivors.extend((*swept as u32..len as u32).filter(|at| alive(at)));
+        *swept = len;
+        self.dead_prefix = survivors.first().map_or(len, |&at| at as usize);
+        self.sweep_at = len + survivors.len().max(NODE_SWEEP_MIN);
+    }
+
+    /// Whether the step launched nothing yet and the first [`DEAD_PREFIX`] nodes it made are gone: what it did so far left nothing
+    /// for an evaluation to replay (a graph built and dropped unevaluated, again and again), and recording more of it only costs memory.
+    pub(super) fn dropped_its_start(&self) -> bool {
+        self.dead_prefix >= DEAD_PREFIX && self.steps.is_empty()
     }
 
     /// Notes an entry that made no node (hash-consing handed one out).
@@ -1596,6 +1648,10 @@ impl Recorder {
             frames: Vec::new(),
             tail: None,
             retry: false,
+            survivors: Vec::new(),
+            swept: 0,
+            sweep_at: NODE_SWEEP_MIN,
+            dead_prefix: 0,
         }
     }
 
