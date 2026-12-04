@@ -717,3 +717,27 @@ fn a_step_that_cannot_be_followed_is_recorded_ever_less_often() {
         assert!(stats.replayed >= 100, "{stats:?}");
     }
 }
+
+#[test]
+fn graphs_built_and_dropped_unevaluated_end_the_recording() {
+    // The host cost of recording a step alone (the `*_build_step` benches): graphs made and dropped with no evaluation. Their nodes
+    // are let go as they die and the recording ends once the start of the step is gone, instead of taping every call of a step that
+    // never ends; a loop that evaluates afterwards still replays.
+    let stats = both(|ctx| {
+        let x = A::from_slice_on(ctx, &data(1), N).unwrap();
+        for s in 0..40 {
+            std::hint::black_box(chain(&x, 100, s));
+        }
+        let mut out = Vec::new();
+        for s in 0..8 {
+            let y = chain(&x, 10, s);
+            y.eval().unwrap();
+            out.extend(bits(&y.to_vec().unwrap()));
+        }
+        out
+    });
+    assert!(stats.abandoned >= 1, "{stats:?}");
+    if on_cpu() {
+        assert!(stats.replayed >= 2, "{stats:?}");
+    }
+}

@@ -1219,6 +1219,9 @@ impl Rec {
         if self.poisoned.is_none() && self.entries.len() >= MAX_ENTRIES {
             self.poison("too long");
         }
+        if self.poisoned.is_none() && plancache::with_tape(|recorder| recorder.dropped_its_start()).unwrap_or(false) {
+            self.poison("the nodes the step made first are gone and nothing was launched");
+        }
         self.call = None;
         if self.poisoned.is_some() {
             return Begun::Go(Go::Skip);
