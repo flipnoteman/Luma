@@ -4232,14 +4232,13 @@ impl JitState {
     /// [`Node::thread`]).
     pub(crate) fn evaluate_requested(&self) {
         let me = current_thread();
-        let requested = std::mem::take(&mut lock(&self.requested).nodes);
-        let mut others = Vec::new();
-        let mut pending: Vec<Arc<Node>> = Vec::with_capacity(requested.len());
-        for weak in requested {
-            let Some(node) = weak.upgrade() else { continue };
+        // The list keeps what other threads requested, and goes back with its capacity (the next request does not allocate it again).
+        let mut list = std::mem::take(&mut lock(&self.requested).nodes);
+        let mut pending: Vec<Arc<Node>> = Vec::with_capacity(list.len());
+        list.retain(|weak| {
+            let Some(node) = weak.upgrade() else { return false };
             if node.thread != me {
-                others.push(weak);
-                continue;
+                return true;
             }
             node.requested.store(false, Ordering::Relaxed);
             if node.is_pending() {
@@ -4248,9 +4247,15 @@ impl JitState {
                 }
                 pending.push(node);
             }
-        }
-        if !others.is_empty() {
-            lock(&self.requested).nodes.extend(others);
+            false
+        });
+        {
+            let mut requested = lock(&self.requested);
+            if requested.nodes.is_empty() {
+                requested.nodes = list;
+            } else {
+                requested.nodes.append(&mut list);
+            }
         }
         plancache::evaluate(self, pending, |pending| self.evaluate_pending(pending));
     }

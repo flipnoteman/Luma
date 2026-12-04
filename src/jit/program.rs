@@ -854,6 +854,9 @@ fn zero_shift(kind: ShiftKind) -> ShiftKind {
     }
 }
 
+/// Distinct scalars a flattening finds by scanning (see `Flattener::scalar_known`).
+const SCALAR_SCAN: usize = 8;
+
 #[derive(Default)]
 struct Flattener {
     /// Flattening for [`flatten_step`]: nothing may be evaluated, and a shifted expression is
@@ -869,6 +872,9 @@ struct Flattener {
     /// The first slot of every distinct scalar emitted so far, by type and value: equal scalars
     /// are one uniform field, so that the code computes what is derived from them once. The key
     /// is the type and the [`Scalar::words`] (the unused ones are zero).
+    /// The first [`SCALAR_SCAN`] of them are found by looking at them all (a program has a few: no hash or table to make), the
+    /// others in `scalar_slots`.
+    scalar_known: smallvec::SmallVec<[((ElemTy, [u32; 3]), u32); SCALAR_SCAN]>,
     scalar_slots: FxMap<(ElemTy, [u32; 3]), u32>,
     /// Where the value of every item emitted so far in the program being built lives, by item
     /// (`Ref::Unused`: nowhere yet).
@@ -1059,7 +1065,15 @@ impl Flattener {
     fn scalar(&mut self, scalar: &Scalar, source: ScalarSrc) -> Ref {
         let words = scalar.words();
         let at = u32::try_from(self.scalars.len()).unwrap_or(u32::MAX);
-        let first = *self.scalar_slots.entry((scalar.ty, words)).or_insert(at);
+        let key = (scalar.ty, words);
+        let first = match self.scalar_known.iter().find(|(known, _)| *known == key) {
+            Some(&(_, first)) => first,
+            None if self.scalar_known.len() < SCALAR_SCAN => {
+                self.scalar_known.push((key, at));
+                at
+            }
+            None => *self.scalar_slots.entry(key).or_insert(at),
+        };
         if first != at {
             if let Some(record) = &mut self.record {
                 record.aliases.push((first, source));
