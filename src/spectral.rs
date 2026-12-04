@@ -142,10 +142,14 @@ fn radices_of(d: u32) -> Vec<u8> {
 }
 
 /// The sizes of the passes of an `n`-point transform: as few as the tile allows, balanced, the
-/// largest first.
-fn partition(n: u32, tile: u32) -> Vec<u32> {
+/// largest first. `contiguous`: the lines are contiguous in memory (`inner` 1), so a single pass
+/// over a whole line that fits a tile reads and writes it in full sectors.
+fn partition(n: u32, tile: u32, contiguous: bool) -> Vec<u32> {
     if n == 1 {
         return vec![1];
+    }
+    if contiguous && n <= tile {
+        return vec![n];
     }
     let mut factors = prime_factors(n);
     factors.sort_unstable_by(|a, b| b.cmp(a));
@@ -219,7 +223,7 @@ pub(crate) fn run_lines(ctx: &Context, scratch: &mut Scratch<'_>, job: &Lines<'_
         return Err(too_large(total as usize));
     }
     let tile = tile_elems(ctx);
-    let sizes = partition(n, tile);
+    let sizes = partition(n, tile, inner == 1 && !job.post);
     let passes = sizes.len();
     let line_bytes = total * 8;
     // The buffers the intermediate results go to, alternating; the output itself is one of them
@@ -716,7 +720,7 @@ fn real_forward(
         // The even and odd samples as one complex signal of half the length; the packing step
         // separates their spectra.
         let h = n / 2;
-        let sizes = partition(h, tile_elems(ctx));
+        let sizes = partition(h, tile_elems(ctx), false);
         if inner == 1 && sizes.len() >= 2 && sizes.last().is_some_and(|&d| 2 * d <= tile_elems(ctx)) {
             // The last pass unpacks the spectrum in workgroup memory.
             site.note(ctx, "spectral::real_fwd_fused");
