@@ -635,11 +635,12 @@ pub(crate) fn select(ctx: &Context, subject: &Subject<'_>, res: &Residencies) ->
     select_in(table(subject.family()), ctx, subject, res, ctx.strategy_override(subject.family()))
 }
 
-// -- The staged selections of stored products --
+// -- The staged selections of products --
 //
-// The `fits` of a product whose operands are both stored (no pending expression, no epilogue, no partners) read only what the key
-// below holds: the extents (a stored operand's leading dimension, offset and alignment follow from them), the precision asked for and
-// the context (fixed when it opens, and its generation, see the selection cache above). The key also holds the epoch of the telemetry
+// The `fits` of a product without epilogue or partners read only what the key below holds: the extents (a stored operand's leading
+// dimension, offset and alignment follow from them), what they read of an operand that is a pending expression (whether it is one,
+// whether the backend's own kernels can take it, its layout, see `contraction::operand_bits`; a shape a skinny kernel can take reads
+// the expressions themselves and is not staged when an operand is pending), the precision asked for and the context (fixed when it opens, and its generation, see the selection cache above). The key also holds the epoch of the telemetry
 // (a measurement changes the ranking). A call with that key reuses the entries that fit, their parameters and their order. It is
 // not used where the tuning file or exploration measures, a recording is open or `LUMA_SELCACHE` is not `on`; the gate of step 6 (a
 // kernel still compiling, the variant budget) is live. Debug builds compare 1 hit in 16 with the full `fits`.
@@ -654,6 +655,8 @@ struct StagedKey {
     attrs: u64,
     dims: [u32; 4],
     res: ResClass,
+    /// What the `fits` read of pending operands (`contraction::operand_bits`), 0 where both are stored.
+    operands: u32,
 }
 
 thread_local! {
@@ -675,8 +678,6 @@ fn staged_key(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &
     if state.gate.load(Ordering::Relaxed) != 0
         || view.epilogue.is_some()
         || !view.partners.is_empty()
-        || view.lhs.pending().is_some()
-        || view.rhs.pending().is_some()
         || !view.lhs.context().same_as(ctx)
         || !view.rhs.context().same_as(ctx)
         || ctx.jit().explorer.measuring()
@@ -687,9 +688,12 @@ fn staged_key(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &
     if crate::linalg::tuning_forced() {
         return None;
     }
+    // A pending operand is keyed by what the `fits` read of it; a shape a skinny kernel takes is not staged then.
+    let operands = if view.lhs.pending().is_some() || view.rhs.pending().is_some() { super::contraction::operand_bits(view, ctx)? } else { 0 };
     let mut hasher = FxHasher::default();
     view.attrs.hash(&mut hasher);
     Some(StagedKey {
+        operands,
         generation: state.generation.load(Ordering::Acquire),
         epoch: ctx.jit().telemetry.epoch(),
         table: entries.as_ptr() as usize,
