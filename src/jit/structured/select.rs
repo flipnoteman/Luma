@@ -872,7 +872,17 @@ pub(crate) fn select_in(entries: &'static [Strategy], ctx: &Context, subject: &S
 /// Ranks the entries of `fit_mask` into `order`: blocks of one `group` by cost, groups in table order.
 #[allow(clippy::too_many_arguments)]
 fn rank(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &Residencies, params: &[Option<Params>; MAX_PER_FAMILY], fit_mask: u32, forced: Option<StrategyId>, order: &mut [u8; MAX_PER_FAMILY]) {
-    let fitting: Vec<usize> = (0..entries.len()).filter(|&at| fit_mask >> at & 1 == 1).collect();
+    // The fitting entries in table order, on the stack: a product ranks at every call (products are not staged unless their operands
+    // are stored), so this part runs per matmul.
+    let mut fit_at = [0usize; MAX_PER_FAMILY];
+    let mut fit_len = 0;
+    for at in 0..entries.len() {
+        if fit_mask >> at & 1 == 1 {
+            fit_at[fit_len] = at;
+            fit_len += 1;
+        }
+    }
+    let fitting = &fit_at[..fit_len];
     // Nothing to learn from costs unless some block of at least two entries has them all: table order, no cache.
     let costed = fitting.chunk_by(|&a, &b| entries[a].group == entries[b].group).any(|block| block.len() > 1 && block.iter().all(|&at| entries[at].cost.is_some()));
     if !costed {
