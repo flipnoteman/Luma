@@ -1513,7 +1513,7 @@ pub fn triangle_tile(w: u32) -> (u32, u32) {
 /// offsets to be multiples of 4 (16-byte copies); [`GemmLanes::Vec4Tails`] only the leading
 /// dimensions and offsets; [`GemmLanes::Scalar`] nothing. Every lane gives the same bits for the
 /// same slices of K.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GemmSpec {
     /// Rows of an output tile.
     pub rows: u32,
@@ -1534,6 +1534,11 @@ pub struct GemmSpec {
     pub half: bool,
     /// The epilogue hook the kernel applies to each output before it stores it (see [`HookId`]); `None`: the plain product.
     pub hook: Option<HookId>,
+    /// A batch of products in the third grid dimension instead of slices of K: grid layer `z` multiplies the matrices at
+    /// `a_off + z * sa` of `a` and `b_off + z * sb` of `b` over the whole of K and writes its product at `z * m * n` of `c`. The
+    /// strides `sa` and `sb` (elements, 0 for an operand every product shares) are words 9 and 10 of the uniform; `kc` is not
+    /// read. Not with `half` or a `hook`.
+    pub batched: bool,
 }
 
 /// The identity of an epilogue hook of a [`GemmSpec`]: a hash of the structure of the program it was made from, so that a kernel is
@@ -1599,11 +1604,32 @@ pub enum GemmLanes {
     Scalar,
 }
 
+/// The derived format, with `batched` only when it is set: the keys made from the format of a spec (kernels, stored verdicts, see
+/// [`verify::variant_key`]) stay those of the specs before the field.
+impl fmt::Debug for GemmSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut s = f.debug_struct("GemmSpec");
+        s.field("rows", &self.rows)
+            .field("cols", &self.cols)
+            .field("lhs_transposed", &self.lhs_transposed)
+            .field("rhs_transposed", &self.rhs_transposed)
+            .field("unit", &self.unit)
+            .field("out", &self.out)
+            .field("lanes", &self.lanes)
+            .field("half", &self.half)
+            .field("hook", &self.hook);
+        if self.batched {
+            s.field("batched", &self.batched);
+        }
+        s.finish()
+    }
+}
+
 impl GemmSpec {
     /// A product on tiles of `rows` x `cols`, `lhs_transposed` / `rhs_transposed` if the operand's buffer holds the matrix
     /// transposed, on `unit`, on [`GemmLanes::Vec4`]. Build a spec with this, not with a struct literal: the struct grows fields.
     pub const fn new(rows: u32, cols: u32, lhs_transposed: bool, rhs_transposed: bool, unit: GemmUnit) -> Self {
-        GemmSpec { rows, cols, lhs_transposed, rhs_transposed, unit, out: GemmOut::F32, lanes: GemmLanes::Vec4, half: false, hook: None }
+        GemmSpec { rows, cols, lhs_transposed, rhs_transposed, unit, out: GemmOut::F32, lanes: GemmLanes::Vec4, half: false, hook: None, batched: false }
     }
 
     /// The same product copying its operands with `lanes`.
@@ -1624,6 +1650,11 @@ impl GemmSpec {
     /// The same product applying the epilogue hook `hook` to every output (the module is passed to [`Backend::compile_gemm`]).
     pub const fn with_hook(self, hook: HookId) -> Self {
         GemmSpec { hook: Some(hook), ..self }
+    }
+
+    /// The same product as a batch of products (see [`GemmSpec::batched`]).
+    pub const fn with_batched(self) -> Self {
+        GemmSpec { batched: true, ..self }
     }
 }
 
@@ -2077,6 +2108,14 @@ impl FreeUploads {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The format of a spec keys kernels and stored verdicts: a spec that is not batched formats as before the field.
+    #[test]
+    fn a_spec_formats_its_batch_only_when_set() {
+        let spec = GemmSpec::new(64, 128, false, true, GemmUnit::Fma);
+        assert_eq!(format!("{spec:?}"), "GemmSpec { rows: 64, cols: 128, lhs_transposed: false, rhs_transposed: true, unit: Fma, out: F32, lanes: Vec4, half: false, hook: None }");
+        assert!(format!("{:?}", spec.with_batched()).ends_with("hook: None, batched: true }"));
+    }
 
     #[derive(Debug)]
     struct Fake(u32);

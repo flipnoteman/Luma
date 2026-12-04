@@ -391,7 +391,7 @@ fn compile_gemm_ptx(shared: &CudaShared, spec: &GemmSpec, hook: Option<&KernelMo
             luma_core::GemmLanes::Vec4Tails => "tails",
             _ => "scalar",
         };
-        let name = format!("{}-{}x{}-{}{}-{lanes}{}.ptx", match spec.unit { GemmUnit::Fma => "sgemm", GemmUnit::F16 => "tensor-f16", GemmUnit::F16Operands => "tensor-f16of32", GemmUnit::Bf16Operands => "tensor-bf16of32", GemmUnit::Bf16 => "tensor-bf16", _ => "tensor" }, spec.rows, spec.cols, u8::from(spec.lhs_transposed), u8::from(spec.rhs_transposed), spec.hook.map_or(String::new(), |id| format!("-hook{:08x}", id.0 as u32)));
+        let name = format!("{}-{}x{}-{}{}-{lanes}{}.ptx", match spec.unit { GemmUnit::Fma => "sgemm", GemmUnit::F16 => "tensor-f16", GemmUnit::F16Operands => "tensor-f16of32", GemmUnit::Bf16Operands => "tensor-bf16of32", GemmUnit::Bf16 => "tensor-bf16", _ => "tensor" }, spec.rows, spec.cols, u8::from(spec.lhs_transposed), u8::from(spec.rhs_transposed), spec.hook.map_or(String::new(), |id| format!("-hook{:08x}", id.0 as u32)) + if spec.batched { "-batched" } else { "" });
         let _ = std::fs::write(dir.join(name), &source);
     }
     shared.ctx.bind_to_thread().map_err(gpu)?;
@@ -1776,6 +1776,10 @@ impl Backend for CudaBackend {
     fn compile_gemm(&self, spec: &GemmSpec, hook: Option<&Arc<KernelModule>>) -> Option<RawKernel> {
         // The half units' generator takes the plain products of its tiles and lanes.
         if matches!(spec.unit, GemmUnit::F16 | GemmUnit::Bf16 | GemmUnit::F16Operands | GemmUnit::Bf16Operands) && (self.shared.cc.0 < 8 || crate::tensor16::Config16::of(spec).is_none()) {
+            return None;
+        }
+        // A batch of products runs on the `f32` and TF32 kernels, without a hook or a half-work tile.
+        if spec.batched && (!matches!(spec.unit, GemmUnit::Fma | GemmUnit::Tf32) || spec.hook.is_some() || spec.half) {
             return None;
         }
         // A hooked product needs its module, and only the tensor-core kernels take one.

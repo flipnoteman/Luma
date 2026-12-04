@@ -39,6 +39,8 @@ pub(crate) struct Config {
     /// `tx <= ty`, of `luma_core::triangle_tile`. The epilogue stores the lower triangle of the output as the full kernel computes it
     /// and its transpose above, so the output is bit-symmetric.
     pub half: bool,
+    /// A batch of products in the third grid dimension (`GemmSpec::batched`).
+    pub batched: bool,
 }
 
 impl Config {
@@ -51,7 +53,7 @@ impl Config {
         // Two stages of the big tile fit two workgroups in a multiprocessor (38 KB each), which hides
         // more latency than a third stage: 32.2 TFLOP/s against 29.1 at 4096^3 on an RTX 3090.
         let stages = if spec.rows * spec.cols >= 128 * 128 { 2 } else { 4 };
-        Config { bm: spec.rows, bn: spec.cols, wm, wn, stages, bk: 16, lhs_t: spec.lhs_transposed, rhs_t: spec.rhs_transposed, group: 8, mode: Mode::of(spec.lanes), half: spec.half }
+        Config { bm: spec.rows, bn: spec.cols, wm, wn, stages, bk: 16, lhs_t: spec.lhs_transposed, rhs_t: spec.rhs_transposed, group: 8, mode: Mode::of(spec.lanes), half: spec.half, batched: spec.batched }
     }
 
     pub(crate) fn threads(&self) -> u32 {
@@ -96,7 +98,7 @@ pub(crate) fn ptx(config: &Config) -> String {
 /// product. The hook is called on every accumulator, first, with `row` and `col` clamped into the matrix, and the stores follow
 /// (guarded as before): a load of the hook never waits for a store. `Err` if the hook's text is not one the expander takes.
 pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String, String> {
-    let Config { bm, bn, wm, wn, stages, bk, lhs_t, rhs_t, group, mode, half } = *config;
+    let Config { bm, bn, wm, wn, stages, bk, lhs_t, rhs_t, group, mode, half, batched } = *config;
     assert!(!half || bm == bn, "a half-work product has square tiles");
     assert!(!half || hook.is_none(), "a half-work product takes no hook");
     let threads = config.threads();
@@ -141,6 +143,9 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
     // r50 lda, r51 ldb (elements), r52 a_off, r53 b_off
     w.text.push('\n');
     gemm_copy::load_uniform(&mut w);
+    if batched {
+        gemm_copy::batch_offsets(&mut w);
+    }
     p!(w, "mov.u32 %r4, %tid.x;");
     p!(w, "and.b32 %r5, %r4, 31;");
     p!(w, "shr.u32 %r6, %r4, 5;");
@@ -197,11 +202,7 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
     }
     p!(w, "mul.lo.u32 %r11, %r25, {bm};");
     p!(w, "mul.lo.u32 %r12, %r26, {bn};");
-    p!(w, "mov.u32 %r25, %ctaid.z;");
-    p!(w, "mul.lo.u32 %r13, %r25, %r3;");
-    // klen = min(k, kbeg + kc) - kbeg
-    p!(w, "add.u32 %r26, %r13, %r3;");
-    p!(w, "min.u32 %r26, %r26, %r2;");
+    gemm_copy::k_slice(&mut w, batched);
     gemm_copy::k_range(&mut w, bm, bn);
     p!(w, "add.u32 %r15, %r14, {};", bk - 1);
     p!(w, "shr.u32 %r15, %r15, {};", bk.trailing_zeros());
@@ -543,6 +544,9 @@ mod tests {
                     let config = Config::of(&GemmSpec::new(rows, cols, lhs_transposed, rhs_transposed, GemmUnit::Tf32).with_lanes(lanes));
                     let text = ptx(&config);
                     assert!(text.contains(".entry main(") && text.trim_end().ends_with('}'));
+                    let batched = ptx(&Config::of(&GemmSpec::new(rows, cols, lhs_transposed, rhs_transposed, GemmUnit::Tf32).with_lanes(lanes).with_batched()));
+                    assert!(batched.contains("[pu+36]") && batched.contains("mov.u32 %r13, 0;") && !text.contains("[pu+36]"));
+                    assert_eq!(batched.matches("mma.sync").count(), text.matches("mma.sync").count(), "{rows}x{cols}");
                     if rows == cols {
                         let half = ptx(&Config::of(&GemmSpec::new(rows, cols, lhs_transposed, rhs_transposed, GemmUnit::Tf32).with_lanes(lanes).with_half()));
                         assert!(half.contains("sqrt.rn.f32") && half.contains("st.global.f32 [%rd6]") && half.trim_end().ends_with('}'), "{rows}x{cols}");
