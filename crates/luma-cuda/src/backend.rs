@@ -1205,7 +1205,29 @@ impl CudaBackend {
             params: Params::default(),
             profiler: None,
         };
-        Ok(CudaBackend { shared, stream, transfer, readback, capture: Mutex::new(None), pending: AtomicU32::new(0), state: Arc::new(Mutex::new(state)) })
+        let backend = CudaBackend { shared, stream, transfer, readback, capture: Mutex::new(None), pending: AtomicU32::new(0), state: Arc::new(Mutex::new(state)) };
+        backend.prime_timing_events();
+        Ok(backend)
+    }
+
+    /// Makes the first pair of timing events now, and has the driver time them once: a sampled launch (strategy telemetry, one execution
+    /// in `telemetry_every`) otherwise pays for their creation and for the driver's first query of a timing event (together about 12 us
+    /// on a laptop RTX 3080) inside the call that happens to be sampled, which in a program of many small operations is its first.
+    fn prime_timing_events(&self) {
+        let made = (|| -> Result<(CudaEvent, CudaEvent), DriverError> {
+            self.shared.ctx.bind_to_thread()?;
+            let flags = Some(sys::CUevent_flags::CU_EVENT_DEFAULT);
+            let (start, end) = (self.shared.ctx.new_event(flags)?, self.shared.ctx.new_event(flags)?);
+            start.record(&self.stream)?;
+            end.record(&self.stream)?;
+            start.elapsed_ms(&end)?;
+            Ok((start, end))
+        })();
+        if let Ok((start, end)) = made {
+            let mut st = lock(&self.state);
+            st.free_timing_events.push(end);
+            st.free_timing_events.push(start);
+        }
     }
 
     fn bind(&self) -> Result<(), BackendError> {
