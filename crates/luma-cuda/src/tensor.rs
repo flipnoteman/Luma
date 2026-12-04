@@ -46,28 +46,52 @@ pub(crate) struct Config {
 impl Config {
     /// The kernel of `spec`: its tile, layouts and lanes.
     pub(crate) fn of(spec: &GemmSpec) -> Config {
-        let (wm, wn) = match (spec.rows, spec.cols) {
-            (128, 128) => (2, 4),
-            _ => (2, 2),
+        // Four warps of 64 x 64 (128 x 128) or 64 x 32 / 32 x 32 outputs. Two stages of the big tile fit two workgroups in a
+        // multiprocessor (41 KB each), which hides more latency than deeper stages: at 4096^3 3.87 ms on an RTX 3090 and 8.5 on an RTX
+        // 3080 Laptop, against 4.45 / 10.2 with four stages (one workgroup).
+        // 128 x 64 and 64 x 128 stage 32 `k` three times (one workgroup of 88 KB per multiprocessor): fewer barriers per multiply-add,
+        // 1024^3 in 0.181 ms against 0.188 with four stages of 16 on an RTX 3080 Laptop. 64 x 64 keeps four stages of 16, two
+        // workgroups per multiprocessor (1024^3 0.094 ms against 0.106 with three of 32 on an RTX 3090).
+        let (wm, wn) = (2, 2);
+        let (stages, bk) = match spec.rows * spec.cols {
+            16384.. => (2, 16),
+            8192.. => (3, 32),
+            _ => (4, 16),
         };
-        // Two stages of the big tile fit two workgroups in a multiprocessor (38 KB each), which hides
-        // more latency than a third stage: 32.2 TFLOP/s against 29.1 at 4096^3 on an RTX 3090.
-        let stages = if spec.rows * spec.cols >= 128 * 128 { 2 } else { 4 };
-        Config { bm: spec.rows, bn: spec.cols, wm, wn, stages, bk: 16, lhs_t: spec.lhs_transposed, rhs_t: spec.rhs_transposed, group: 8, mode: Mode::of(spec.lanes), half: spec.half, batched: spec.batched }
+        Config { bm: spec.rows, bn: spec.cols, wm, wn, stages, bk, lhs_t: spec.lhs_transposed, rhs_t: spec.rhs_transposed, group: 8, mode: Mode::of(spec.lanes), half: spec.half, batched: spec.batched }
     }
 
     pub(crate) fn threads(&self) -> u32 {
         self.wm * self.wn * 32
     }
 
-    /// Floats per row of the staged `A` tile (`K` along rows) / of the transposed one, padded so
-    /// that the fragment loads of a warp touch 32 different banks.
+    /// Floats per row of the staged `A` tile (`K` along rows) / of the transposed one, padded so that the fragment loads of a warp
+    /// touch 32 different banks. A thread reads `k = 2 tg, 2 tg + 1` (see [`ptx_hooked`]): transposed, the rows `2 tg` of a warp fall
+    /// 8 banks apart (stride 4 mod 32); along `k`, the `v2` loads of a half warp (rows `gid` 0..4) 8 banks apart (see [`k_stride`]).
     fn a_stride(&self) -> u32 {
-        if self.lhs_t { self.bm + 8 } else { self.bk + 4 }
+        if self.lhs_t { self.bm + 4 } else { k_stride(self.bk) }
     }
 
     fn b_stride(&self) -> u32 {
-        if self.rhs_t { self.bk + 4 } else { self.bn + 8 }
+        if self.rhs_t { k_stride(self.bk) } else { self.bn + 4 }
+    }
+
+    /// The columns a thread's `B` fragments cover, as a group (the columns of a warp's tile permuted, see [`ptx_hooked`]): 4 (in
+    /// halves of 32 columns), 2 or 1; 0 where the columns are not permuted: `B` transposed, or guarded stores, which go element by
+    /// element and stay coalesced only in the natural order (a warp's store covers 8 consecutive columns of a row).
+    fn n_group(&self) -> u32 {
+        let nt = self.bn / self.wn / 8;
+        if self.rhs_t || self.mode.guarded() { 0 } else if nt.is_multiple_of(4) { 4 } else { nt.min(2) }
+    }
+
+    /// The column of the output of fragment `j`, element `q` (0, 1) of a thread, from the thread's base column (see `ptx_hooked`).
+    fn col_off(&self, j: u32, q: u32) -> u32 {
+        match self.n_group() {
+            4 => (j / 4) * 32 + 4 * q + j % 4,
+            2 => 2 * q + j,
+            1 => q,
+            _ => 8 * j + q,
+        }
     }
 
     fn a_bytes(&self) -> u32 {
@@ -88,6 +112,12 @@ impl Config {
     }
 }
 
+/// The stride of a staged tile whose rows run along `k`, read as `v2` (`k = 2 tg, 2 tg + 1`) by the 16 lanes of a half warp (rows
+/// `gid` 0..4): at least `bk`, 8 mod 16, so that the four rows fall on distinct banks.
+fn k_stride(bk: u32) -> u32 {
+    (bk..).step_by(4).find(|s| s % 16 == 8).expect("a stride exists")
+}
+
 /// The PTX of the kernel `main` for `config`.
 pub(crate) fn ptx(config: &Config) -> String {
     ptx_hooked(config, None).expect("a product without a hook always generates")
@@ -99,6 +129,7 @@ pub(crate) fn ptx(config: &Config) -> String {
 /// (guarded as before): a load of the hook never waits for a store. `Err` if the hook's text is not one the expander takes.
 pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String, String> {
     let Config { bm, bn, wm, wn, stages, bk, lhs_t, rhs_t, group, mode, half, batched } = *config;
+    let ng = config.n_group();
     assert!(!half || bm == bn, "a half-work product has square tiles");
     assert!(!half || hook.is_none(), "a half-work product takes no hook");
     let threads = config.threads();
@@ -137,6 +168,16 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
     w.text.push_str(&format!("    .reg .b32 %fb<{}>;\n", nt * 2));
     gemm_copy::declare_chunks(&mut w.text, "a", a_per);
     gemm_copy::declare_chunks(&mut w.text, "b", b_per);
+    let scalar = mode == Mode::Scalar;
+    let lanes = [
+        gemm_copy::ElementLanes { x: "a", rows: if lhs_t { bk } else { bm }, len: if lhs_t { bm } else { bk }, k_contig: !lhs_t, stride: sa, region: 0, base: "%rd1", origin: "%r11", dim: "%r0", ld: "%r50", threads },
+        gemm_copy::ElementLanes { x: "b", rows: if rhs_t { bn } else { bk }, len: if rhs_t { bk } else { bn }, k_contig: rhs_t, stride: sb, region: a_bytes, base: "%rd2", origin: "%r12", dim: "%r1", ld: "%r51", threads },
+    ];
+    if scalar {
+        for lane in &lanes {
+            lane.declare(&mut w.text);
+        }
+    }
     // r0 m, r1 n, r2 k, r3 kc, r4 tid, r5 lane, r6 warp, r7 gid, r8 tg, r9 wm_i, r10 wn_i
     // r11 bm0, r12 bn0, r13 kbeg, r14 klen, r15 ktiles, r16 kt, r17 rd_off, r18 wr_off, r19 kleft
     // r20 smem base, r21 pa (frag base), r22 pb, r23 a thread off, r24 b thread off
@@ -213,10 +254,15 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
         p!(w, "mov.f32 %c{i}, 0f00000000;");
     }
 
+    if scalar {
+        for lane in &lanes {
+            lane.setup(&mut w);
+        }
+    }
     // Per-thread copy state. Chunk `c = tid + j * threads` of an operand tile.
     // Left operand: normal => tile rows are M (bm) with bk/4 chunks each; transposed => rows are K.
     // `%z`, the elements left in the row of a chunk that runs along `m` or `n`, is only read by the guarded lanes.
-    for j in 0..a_per {
+    for j in (0..a_per).filter(|_| !scalar) {
         p!(w, "add.u32 %r27, %r4, {};", j * threads);
         if !lhs_t {
             let cpr = bk / 4;
@@ -254,7 +300,7 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
             p!(w, "shl.b32 %da{j}, %r31, 2;");
         }
     }
-    for j in 0..b_per {
+    for j in (0..b_per).filter(|_| !scalar) {
         p!(w, "add.u32 %r27, %r4, {};", j * threads);
         if !rhs_t {
             // rows are K, bn/4 chunks each
@@ -306,35 +352,51 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
     // Fragment base offsets (bytes, within a stage).
     // A: element (m, k) of the warp tile row group, see the module docs.
     p!(w, "mul.lo.u32 %r23, %r9, {warp_rows};"); // warp row base
+    // The `k` of a thread's first fragment element: `2 tg` (the permutation of `k`, see below).
+    let ktg = "%r36";
+    p!(w, "shl.b32 %r36, %r8, 1;");
     if !lhs_t {
         p!(w, "add.u32 %r23, %r23, %r7;");
         p!(w, "mul.lo.u32 %r23, %r23, {sa};");
-        p!(w, "add.u32 %r23, %r23, %r8;");
+        p!(w, "add.u32 %r23, %r23, {ktg};");
     } else {
         p!(w, "add.u32 %r23, %r23, %r7;"); // m = warp base + gid
-        p!(w, "mad.lo.u32 %r23, %r8, {sa}, %r23;"); // + tg * sa
+        p!(w, "mad.lo.u32 %r23, {ktg}, {sa}, %r23;"); // + tg * sa
     }
     p!(w, "shl.b32 %r23, %r23, 2;");
     p!(w, "mul.lo.u32 %r24, %r10, {warp_cols};");
     if !rhs_t {
-        p!(w, "add.u32 %r24, %r24, %r7;"); // n = warp base + gid
-        p!(w, "mad.lo.u32 %r24, %r8, {sb}, %r24;");
+        // n = warp base + gid (permuted: + gid * the group, see `Config::n_group`)
+        if ng > 1 {
+            p!(w, "mad.lo.u32 %r24, %r7, {ng}, %r24;");
+        } else {
+            p!(w, "add.u32 %r24, %r24, %r7;");
+        }
+        p!(w, "mad.lo.u32 %r24, {ktg}, {sb}, %r24;");
     } else {
         p!(w, "add.u32 %r24, %r24, %r7;");
         p!(w, "mul.lo.u32 %r24, %r24, {sb};");
-        p!(w, "add.u32 %r24, %r24, %r8;");
+        p!(w, "add.u32 %r24, %r24, {ktg};");
     }
     p!(w, "shl.b32 %r24, %r24, 2;");
     p!(w, "add.u32 %r24, %r24, {a_bytes};");
 
     // Issue the copies of tile `t`: into stage offset %r18 with `kleft` %r19 elements left.
+    let issues = std::cell::Cell::new(0u32);
     let issue = |w: &mut Ptx| {
-        for j in 0..a_per {
+        if scalar {
+            let id = issues.get();
+            issues.set(id + 1);
+            for (lane, step) in lanes.iter().zip(["%rd10", "%rd11"]) {
+                lane.issue(w, "%r19", step, id);
+            }
+        }
+        for j in (0..a_per).filter(|_| !scalar) {
             p!(w, "add.u32 %r33, %r20, %r18;");
             p!(w, "add.u32 %r33, %r33, %da{j};");
             gemm_copy::copy_chunk(w, mode, !lhs_t, "a", j, "%r33", "%r19", "%rd10");
         }
-        for j in 0..b_per {
+        for j in (0..b_per).filter(|_| !scalar) {
             p!(w, "add.u32 %r33, %r20, %r18;");
             p!(w, "add.u32 %r33, %r33, %db{j};");
             p!(w, "add.u32 %r33, %r33, {a_bytes};");
@@ -366,18 +428,46 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
     p!(w, "add.u32 %r22, %r20, %r17;");
     p!(w, "add.u32 %r22, %r22, %r24;");
     for kk in 0..bk / 8 {
-        // A fragments.
+        // The fragments' `k` are permuted within each group of 8: the elements a thread holds for `k = tg` and `tg + 4` are those of
+        // `k = 2 tg` and `2 tg + 1`, in `A` and `B` alike, so each `mma` sums the same eight products and a thread's two `k` are
+        // adjacent (one `v2` load along `k`). Where `B` is read along `n`, the columns of a warp's tile are permuted too (fragment `j`'s
+        // column `gid` is column `gid * group + j`, see `Config::n_group`), so a thread's `B` elements of one `k` are adjacent (`v4`) and
+        // its outputs of a row are runs of 4 columns (`Config::col_off`).
         for i in 0..mt {
-            let regs: [(u32, u32); 4] = [(0, 0), (8, 0), (0, 4), (8, 4)]; // (m delta, k delta)
-            for (q, (dm, dk)) in regs.into_iter().enumerate() {
-                let off = if !lhs_t { ((i * 16 + dm) * sa + kk * 8 + dk) * 4 } else { ((kk * 8 + dk) * sa + i * 16 + dm) * 4 };
-                p!(w, "ld.shared.b32 %fa{}, [%r21+{off}];", i * 4 + q as u32);
+            if !lhs_t {
+                for dm in [0u32, 8] {
+                    let off = ((i * 16 + dm) * sa + kk * 8) * 4;
+                    p!(w, "ld.shared.v2.b32 {{%fa{}, %fa{}}}, [%r21+{off}];", i * 4 + dm / 8, i * 4 + 2 + dm / 8);
+                }
+            } else {
+                for (q, (dm, dk)) in [(0u32, 0u32), (8, 0), (0, 1), (8, 1)].into_iter().enumerate() {
+                    let off = ((kk * 8 + dk) * sa + i * 16 + dm) * 4;
+                    p!(w, "ld.shared.b32 %fa{}, [%r21+{off}];", i * 4 + q as u32);
+                }
             }
         }
-        for j in 0..nt {
-            for (q, dk) in [0u32, 4].into_iter().enumerate() {
-                let off = if !rhs_t { ((kk * 8 + dk) * sb + j * 8) * 4 } else { (j * 8 * sb + kk * 8 + dk) * 4 };
-                p!(w, "ld.shared.b32 %fb{}, [%r22+{off}];", j * 2 + q as u32);
+        if !rhs_t {
+            for q in 0..2u32 {
+                let row = (kk * 8 + q) * sb;
+                match ng {
+                    4 => {
+                        for h in 0..nt / 4 {
+                            let r = |e: u32| (h * 4 + e) * 2 + q;
+                            p!(w, "ld.shared.v4.b32 {{%fb{}, %fb{}, %fb{}, %fb{}}}, [%r22+{}];", r(0), r(1), r(2), r(3), (row + h * 32) * 4);
+                        }
+                    }
+                    2 => p!(w, "ld.shared.v2.b32 {{%fb{}, %fb{}}}, [%r22+{}];", q, 2 + q, row * 4),
+                    1 => p!(w, "ld.shared.b32 %fb{q}, [%r22+{}];", row * 4),
+                    _ => {
+                        for j in 0..nt {
+                            p!(w, "ld.shared.b32 %fb{}, [%r22+{}];", j * 2 + q, (row + j * 8) * 4);
+                        }
+                    }
+                }
+            }
+        } else {
+            for j in 0..nt {
+                p!(w, "ld.shared.v2.b32 {{%fb{}, %fb{}}}, [%r22+{}];", j * 2, j * 2 + 1, (j * 8 * sb + kk * 8) * 4);
             }
         }
         // Bring the operands to TF32 (the tensor core drops the low 13 bits): multiplying by
@@ -423,7 +513,10 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
     p!(w, "add.u32 %r27, %r27, %r7;"); // row of fragment (0,0)
     p!(w, "mul.lo.u32 %r28, %r10, {warp_cols};");
     p!(w, "add.u32 %r28, %r28, %r12;");
-    p!(w, "shl.b32 %r29, %r8, 1;");
+    // The thread's base column: `2 tg` (`4 tg` / `8 tg` with columns permuted in groups of 2 / 4); fragment `j`, element `q` is
+    // `Config::col_off(j, q)` from it.
+    let tg_cols = match ng { 4 => 3, 2 => 2, _ => 1 };
+    p!(w, "shl.b32 %r29, %r8, {tg_cols};");
     p!(w, "add.u32 %r28, %r28, %r29;"); // col of fragment (0,0)
     if let Some(hook) = hook {
         for e in 0..operands {
@@ -440,14 +533,9 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
                 for j in 0..nt {
                     let c = (i * nt + j) * 4 + h * 2;
                     p!(w, "add.u32 %r30, %r27, {};", i * 16 + h * 8);
-                    p!(w, "add.u32 %r32, %r28, {};", j * 8);
                     for q in 0..2u32 {
-                        let col = if q == 0 {
-                            "%r32"
-                        } else {
-                            p!(w, "add.u32 %hc, %r32, 1;");
-                            "%hc"
-                        };
+                        p!(w, "add.u32 %hc, %r28, {};", config.col_off(j, q));
+                        let col = "%hc";
                         p!(w, "min.u32 %hr, %r30, %hm0;");
                         p!(w, "min.u32 %hk, {col}, %hm1;");
                         let acc = format!("%c{}", c + q);
@@ -473,7 +561,7 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
                 for j in 0..nt {
                     for e in 0..2u32 {
                         let c = (i * nt + j) * 4 + h * 2 + e;
-                        p!(w, "add.u32 %r32, %r28, {};", j * 8 + e);
+                        p!(w, "add.u32 %r32, %r28, {};", config.col_off(j, e));
                         p!(w, "setp.lt.u32 %p5, %r32, %r1;");
                         p!(w, "and.pred %p5, %p5, %p4;");
                         p!(w, "setp.ge.u32 %p8, %r30, %r32;");
@@ -513,6 +601,32 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
             p!(w, "add.u64 %rd5, %rd5, %rd4;");
             p!(w, "shl.b64 %rd5, %rd5, 2;");
             p!(w, "add.u64 %rd5, %rd5, %rd0;");
+            if ng > 0 {
+                // Permuted columns: the thread's outputs of the row, by column from its base.
+                let mut outs: Vec<(u32, u32)> = (0..nt).flat_map(|j| (0..2u32).map(move |q| (j, q))).map(|(j, q)| (config.col_off(j, q), (i * nt + j) * 4 + h * 2 + q)).collect();
+                outs.sort_unstable();
+                if mode.guarded() {
+                    for &(off, c) in &outs {
+                        p!(w, "add.u32 %r32, %r28, {off};");
+                        p!(w, "setp.lt.u32 %p5, %r32, %r1;");
+                        p!(w, "and.pred %p5, %p5, %p4;");
+                        p!(w, "@%p5 st.global.f32 [%rd5+{}], %c{c};", off * 4);
+                    }
+                } else {
+                    // `n` is a multiple of 4: a run of 4 (2) from an aligned column is inside or outside as a whole.
+                    let run = if ng == 1 { 2 } else { 4 };
+                    for chunk in outs.chunks(run) {
+                        let off = chunk[0].0;
+                        debug_assert!(off.is_multiple_of(run as u32) && chunk.iter().enumerate().all(|(e, &(o, _))| o == off + e as u32));
+                        p!(w, "add.u32 %r32, %r28, {off};");
+                        p!(w, "setp.lt.u32 %p5, %r32, %r1;");
+                        p!(w, "and.pred %p5, %p5, %p4;");
+                        let regs: Vec<String> = chunk.iter().map(|&(_, c)| format!("%c{c}")).collect();
+                        p!(w, "@%p5 st.global.v{run}.f32 [%rd5+{}], {{{}}};", off * 4, regs.join(", "));
+                    }
+                }
+                continue;
+            }
             for j in 0..nt {
                 p!(w, "add.u32 %r32, %r28, {};", j * 8);
                 let c = (i * nt + j) * 4 + h * 2;
@@ -563,19 +677,36 @@ mod tests {
         }
     }
 
-    #[test]
-    fn staged_rows_are_padded_to_distinct_banks() {
-        // The fragment loads of a warp (`gid` 0..8 across, `tg` 0..4 down) must hit 32 banks.
-        let banks = |stride: u32, gid_step: u32, tg_step: u32| {
+    /// Whether the lanes of one shared-memory access (`(lane, first word)` for `width` words each) are free of bank conflicts: a warp's
+    /// access of `width` words runs in `width` phases of `32 / width` consecutive lanes, each of which must touch distinct banks.
+    fn conflict_free(width: u32, addr: impl Fn(u32) -> u32) -> bool {
+        (0..width).all(|phase| {
+            let lanes = 32 / width;
             let mut seen = std::collections::HashSet::new();
-            (0..8).all(|gid| (0..4).all(|tg| seen.insert((gid * gid_step + tg * tg_step) % 32))) && stride > 0
-        };
-        for (rows, cols) in [(128, 128), (64, 64)] {
-            for (lhs_transposed, rhs_transposed) in [(false, false), (true, true)] {
-                let config = Config::of(&GemmSpec::new(rows, cols, lhs_transposed, rhs_transposed, GemmUnit::Tf32));
-                let (sa, sb) = (config.a_stride(), config.b_stride());
-                assert!(if lhs_transposed { banks(sa, 1, sa) } else { banks(sa, sa, 1) }, "A stride {sa}");
-                assert!(if rhs_transposed { banks(sb, sb, 1) } else { banks(sb, 1, sb) }, "B stride {sb}");
+            (phase * lanes..(phase + 1) * lanes).all(|lane| (0..width).all(|e| seen.insert((addr(lane) + e) % 32)))
+        })
+    }
+
+    #[test]
+    fn permuted_fragment_loads_are_free_of_bank_conflicts() {
+        for (rows, cols) in [(128, 256), (256, 128), (128, 128), (128, 64), (64, 128), (64, 64)] {
+            for (lhs_t, rhs_t) in [(false, false), (true, false), (false, true), (true, true)] {
+                for ((wm, wn, bk), lanes) in [(2, 2, 16), (2, 4, 16), (4, 2, 16), (2, 2, 32), (2, 1, 16)].into_iter().flat_map(|c| [luma_core::GemmLanes::Vec4, luma_core::GemmLanes::Scalar].map(|l| (c, l))) {
+                    let config = Config { wm, wn, bk, ..Config::of(&GemmSpec::new(rows, cols, lhs_t, rhs_t, GemmUnit::Tf32).with_lanes(lanes)) };
+                    let (sa, sb, nt) = (config.a_stride(), config.b_stride(), cols / wn / 8);
+                    let (gid, tg) = (|lane: u32| lane / 4, |lane: u32| lane % 4);
+                    let what = format!("{rows}x{cols} {lhs_t}/{rhs_t} warps {wm}x{wn} bk {bk}: strides {sa}, {sb}");
+                    // A: `v2` of `k = 2 tg, 2 tg + 1` along a row, or one word per row `2 tg` (+ 1) transposed.
+                    assert!(if lhs_t { conflict_free(1, |l| 2 * tg(l) * sa + gid(l)) } else { conflict_free(2, |l| gid(l) * sa + 2 * tg(l)) }, "A {what}");
+                    // B: rows `2 tg` read along `n` in groups of `n_group`, or `v2` along `k` transposed.
+                    let ok = match (rhs_t, config.n_group()) {
+                        (true, _) => conflict_free(2, |l| gid(l) * sb + 2 * tg(l)),
+                        (false, 0) => conflict_free(1, |l| 2 * tg(l) * sb + gid(l)),
+                        (false, g) => conflict_free(g, |l| 2 * tg(l) * sb + g * gid(l)),
+                    };
+                    assert!(ok, "B {what} (group {})", config.n_group());
+                    assert!(nt == 0 || config.n_group() <= 4);
+                }
             }
         }
     }

@@ -49,13 +49,15 @@ pub(crate) struct Config {
 
 /// The tiles of the kernels the planner picks from, largest first: `(rows, cols)`. A 128 x 128 tile
 /// (256 threads) is no faster than 64 x 128 on an RTX 3090 or an RTX 3080 Laptop, and fills the
-/// device later.
-pub(crate) const TILES: [(u32, u32); 6] = [(64, 128), (128, 64), (64, 64), (64, 32), (32, 64), (32, 32)];
+/// device later. 128 x 256 (eight warps of 128 x 32, 128 outputs per thread) loads a third fewer fragments per multiply-add: 4096^3
+/// in 13.1 ms against 15.1 for 64 x 128 on an RTX 3080 Laptop; it is one workgroup per multiprocessor and needs many tiles.
+pub(crate) const TILES: [(u32, u32); 7] = [(128, 256), (64, 128), (128, 64), (64, 64), (64, 32), (32, 64), (32, 32)];
 
 impl Config {
     pub(crate) fn of(spec: &GemmSpec) -> Config {
         // (tm, tn, warps along M, warps along N): a warp covers `8 tm` rows and `4 tn` columns.
         let (tm, tn, wm, wn) = match (spec.rows, spec.cols) {
+            (128, 256) => (16, 8, 1, 8),
             (128, 128) => (8, 8, 2, 4),
             (128, 64) => (8, 8, 2, 2),
             (64, 128) => (8, 8, 1, 4),
@@ -69,7 +71,8 @@ impl Config {
         // read `B` along `n` and for the smallest one (a short K); 8 where the transposing copies
         // of `B` or a 64-thread workgroup's registers make the deeper stage lose.
         let bk = if (spec.rows, spec.cols) == (32, 32) || ((spec.rows, spec.cols) == (64, 128) && !spec.rhs_transposed) { 16 } else { 8 };
-        Config { bm: spec.rows, bn: spec.cols, tm, tn, wm, wn, stages: 3, bk, lhs_t: spec.lhs_transposed, rhs_t: spec.rhs_transposed, group: 8, mode: Mode::of(spec.lanes), half: spec.half, batched: spec.batched }
+        let stages = if (spec.rows, spec.cols) == (128, 256) { 4 } else { 3 };
+        Config { bm: spec.rows, bn: spec.cols, tm, tn, wm, wn, stages, bk, lhs_t: spec.lhs_transposed, rhs_t: spec.rhs_transposed, group: 8, mode: Mode::of(spec.lanes), half: spec.half, batched: spec.batched }
     }
 
     pub(crate) fn threads(&self) -> u32 {
@@ -183,6 +186,7 @@ fn setup(w: &mut Ptx, o: &Operand, threads: u32, bk: u32, mode: Mode) {
 pub(crate) fn ptx(config: &Config) -> String {
     let Config { bm, bn, tm, tn, wm: _, wn, stages, bk, lhs_t, rhs_t, group, mode, half, batched } = *config;
     assert!(bk == 8 || bk == 16);
+    assert!(config.wm * 8 * tm == bm && config.wn * 4 * tn == bn, "the warps cover the tile: {config:?}");
     assert!(!half || bm == bn, "a half-work product has square tiles");
     let threads = config.threads();
     let (warp_rows, warp_cols) = (8 * tm, 4 * tn);
@@ -207,6 +211,23 @@ pub(crate) fn ptx(config: &Config) -> String {
     w.text.push_str(&format!("    .reg .f32 %c<{}>;\n    .reg .f32 %hf<3>;\n", tm * tn));
     for buffer in 0..2 {
         w.text.push_str(&format!("    .reg .f32 %fa{buffer}x<{tm}>;\n    .reg .f32 %fb{buffer}x<{tn}>;\n"));
+    }
+    // The operands copied by `cp.async` with 4-byte lanes go in element-major order (see `gemm_copy::ElementLanes`).
+    let scalar = mode == Mode::Scalar;
+    let lanes: Vec<gemm_copy::ElementLanes> = ops
+        .iter()
+        .filter(|o| scalar && !o.staged)
+        .map(|o| gemm_copy::ElementLanes { x: o.name, rows: bk, len: o.extent, k_contig: false, stride: o.stride, region: if o.name == "a" { 0 } else { a_bytes }, base: o.base, origin: o.origin, dim: o.dim, ld: o.ld, threads })
+        .collect();
+    for lane in &lanes {
+        lane.declare(&mut w.text);
+    }
+    // A staged operand with 4-byte lanes: element `tid + e * threads` of its `extent x bk` tile (`k` along a row), so that the lanes of
+    // a warp read whole rows of the tile.
+    let staged_rows = threads / bk;
+    for o in ops.iter().filter(|o| scalar && o.staged) {
+        let x = o.name;
+        w.text.push_str(&format!("    .reg .b64 %ge{x}, %se{x}, %pe{x};\n    .reg .b32 %de{x}, %fe{x}, %oe{x}, %ke{x};\n"));
     }
     for o in &ops {
         let (x, n) = (o.name, o.per_thread);
@@ -289,8 +310,26 @@ pub(crate) fn ptx(config: &Config) -> String {
     for i in 0..tm * tn {
         p!(w, "mov.f32 %c{i}, 0f00000000;");
     }
-    for o in &ops {
+    for o in ops.iter().filter(|_| !scalar) {
         setup(&mut w, o, threads, bk, mode);
+    }
+    for o in ops.iter().filter(|o| scalar && o.staged) {
+        let x = o.name;
+        p!(w, "shr.u32 %r28, %r4, {};", bk.trailing_zeros()); // row0
+        p!(w, "and.b32 %r29, %r4, {};", bk - 1); // k0
+        p!(w, "mov.u32 %oe{x}, %r29;");
+        p!(w, "add.u32 %r30, {}, %r28;", o.origin);
+        p!(w, "sub.s32 %fe{x}, {}, %r30;", o.dim);
+        p!(w, "mad.lo.u32 %r31, %r30, {}, %r13;", o.ld);
+        p!(w, "add.u32 %r31, %r31, %r29;");
+        p!(w, "mul.wide.u32 %rd3, %r31, 4;");
+        p!(w, "add.u64 %ge{x}, {}, %rd3;", o.base);
+        p!(w, "mul.wide.u32 %se{x}, {}, {};", o.ld, 4 * staged_rows);
+        p!(w, "mad.lo.u32 %r31, %r29, {}, %r28;", o.stride);
+        p!(w, "shl.b32 %de{x}, %r31, 2;");
+    }
+    for lane in &lanes {
+        lane.setup(&mut w);
     }
     // Bytes the global pointers advance per tile.
     if !lhs_t {
@@ -314,9 +353,15 @@ pub(crate) fn ptx(config: &Config) -> String {
 
     // `cp.async` copies of the operands that are not staged, into the write stage %r18 with %r19
     // elements of K left.
+    let issues = std::cell::Cell::new(0u32);
     let issue = |w: &mut Ptx| {
         p!(w, "add.u32 %r35, %r20, %r18;");
-        for o in ops.iter().filter(|o| !o.staged) {
+        let id = issues.get();
+        issues.set(id + 1);
+        for lane in &lanes {
+            lane.issue(w, "%r19", if lane.x == "a" { "%rd10" } else { "%rd11" }, id);
+        }
+        for o in ops.iter().filter(|o| !o.staged && !scalar) {
             let (x, step) = (o.name, if o.name == "a" { "%rd10" } else { "%rd11" });
             let region = if o.name == "a" { 0 } else { a_bytes };
             for j in 0..o.per_thread {
@@ -354,7 +399,41 @@ pub(crate) fn ptx(config: &Config) -> String {
             p!(w, "bra LDONE{id};");
             w.text.push_str(&format!("LSLOW{id}:\n"));
         }
-        for o in ops.iter().filter(|o| o.staged) {
+        for o in ops.iter().filter(|o| o.staged && scalar) {
+            let (x, step) = (o.name, if o.name == "a" { "%rd10" } else { "%rd11" });
+            let count = o.per_thread * 4;
+            p!(w, "sub.s32 %ke{x}, %r38, %oe{x};");
+            // Every row of the tile inside the matrix and the thread's `k` inside the slice: the loads unguarded.
+            p!(w, "setp.gt.s32 %p13, %fe{x}, {};", (count - 1) * staged_rows);
+            p!(w, "setp.gt.and.s32 %p13, %ke{x}, 0, %p13;");
+            p!(w, "@!%p13 bra SLS{x}{id};");
+            for guarded in [false, true] {
+                if guarded {
+                    w.text.push_str(&format!("SLS{x}{id}:\n"));
+                }
+                p!(w, "mov.b64 %pe{x}, %ge{x};");
+                for e in 0..count {
+                    let (j, q) = (e / 4, e % 4);
+                    if e > 0 {
+                        p!(w, "add.u64 %pe{x}, %pe{x}, %se{x};");
+                    }
+                    if guarded {
+                        p!(w, "mov.f32 %s{x}{j}x{q}, 0f00000000;");
+                        p!(w, "setp.gt.s32 %p12, %fe{x}, {};", e * staged_rows);
+                        p!(w, "setp.gt.and.s32 %p12, %ke{x}, 0, %p12;");
+                        p!(w, "@%p12 ld.global.f32 %s{x}{j}x{q}, [%pe{x}];");
+                    } else {
+                        p!(w, "ld.global.f32 %s{x}{j}x{q}, [%pe{x}];");
+                    }
+                }
+                if !guarded {
+                    p!(w, "bra SLD{x}{id};");
+                }
+            }
+            w.text.push_str(&format!("SLD{x}{id}:\n"));
+            p!(w, "add.u64 %ge{x}, %ge{x}, {step};");
+        }
+        for o in ops.iter().filter(|o| o.staged && !scalar) {
             let x = o.name;
             for j in 0..o.per_thread {
                 for q in 0..4 {
@@ -394,7 +473,7 @@ pub(crate) fn ptx(config: &Config) -> String {
         if tails {
             w.text.push_str(&format!("LDONE{id}:\n"));
         }
-        for o in ops.iter().filter(|o| o.staged) {
+        for o in ops.iter().filter(|o| o.staged && !scalar) {
             let (x, step) = (o.name, if o.name == "a" { "%rd10" } else { "%rd11" });
             for j in 0..o.per_thread {
                 p!(w, "add.u64 %g{x}{j}, %g{x}{j}, {step};");
@@ -405,7 +484,15 @@ pub(crate) fn ptx(config: &Config) -> String {
     // Stores them transposed into the stage at %r39.
     let store = |w: &mut Ptx| {
         p!(w, "add.u32 %r40, %r20, %r39;");
-        for o in ops.iter().filter(|o| o.staged) {
+        for o in ops.iter().filter(|o| o.staged && scalar) {
+            let x = o.name;
+            let region = if o.name == "a" { 0 } else { a_bytes };
+            p!(w, "add.u32 %r41, %r40, %de{x};");
+            for e in 0..o.per_thread * 4 {
+                p!(w, "st.shared.f32 [%r41+{}], %s{x}{}x{};", region + e * staged_rows * 4, e / 4, e % 4);
+            }
+        }
+        for o in ops.iter().filter(|o| o.staged && !scalar) {
             let (x, stride) = (o.name, o.stride);
             let region = if o.name == "a" { 0 } else { a_bytes };
             for j in 0..o.per_thread {
