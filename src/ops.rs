@@ -421,6 +421,15 @@ impl<T: ScalarType> Array<T> {
             let result = self.run_unary(by, location);
             return Array::resolve(self.context(), self.shape(), result, name, location);
         }
+        // A step between an expression and a reduction of a chain it reads (softmax's `s - s.max_axis(0)`, masked or not): see
+        // `lazy::note_reduction_of_own_chain`.
+        if let Rhs::Array(other) = &rhs {
+            for (value, reduced) in [(self.pending(), other.structured()), (other.pending(), self.structured())] {
+                if let (Some(value), Some(reduced)) = (value, reduced) {
+                    crate::jit::structured::lazy::note_reduction_of_own_chain(value, reduced);
+                }
+            }
+        }
         if let Some(absorbed) = crate::jit::structured::lazy::absorb_binary::<T, T>(self, &rhs, op, scalar_left, location) {
             return absorbed;
         }

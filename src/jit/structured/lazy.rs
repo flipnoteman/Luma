@@ -1119,13 +1119,11 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, source: Source, operand: S
             // A reduction of the chain itself (`s - s.max_axis(0)`, softmax's): the chain is read by it, so it can never run in the
             // product's kernel, whatever later calls do. The step is an ordinary node (the maximum is not recorded here, which would
             // record the product in an evaluation of its own), and the site has nothing to wait for (`Sites::note_chain_ran_plain`).
+            // (The site was told where the step was asked for: `note_reduction_of_own_chain`.)
             if let Some(reduced) = array.structured().filter(|value| value.is_unforced() && value.is_reduction())
                 && let Some(chain) = source.chain.as_ref().map(|(node, _)| node).or(this.pending())
-                && reduced.operand().operands().is_some_and(|args| matches!(&args[0], Src::Node(read) if Arc::ptr_eq(read, chain)))
+                && chain_ends_below(reduced.operand()).iter().any(|(end, _)| Arc::ptr_eq(end, chain))
             {
-                if ctx.hal().launches_on_record() {
-                    ctx.jit().sites.note_chain_ran_plain(run.slot);
-                }
                 note(&|| "separate: operand reduces the chain".to_owned());
                 return None;
             }
@@ -1236,4 +1234,65 @@ fn step_node(ctx: &Context, kind: OpKind, scalar: Option<(Scalar, bool)>, input:
         (None, None) => [acc, Src::unused(), Src::unused()],
     };
     jit::create(ctx, shape.len(), jit::Op::new(kind, ElemTy::F32), args, "epilogue", location)
+}
+
+/// The ends of chains over lazy products, not recorded yet, that `root` reads through at most [`OWN_REDUCTION_WALK`] nodes of its
+/// expression (its own end included).
+fn chain_ends_below(root: &Arc<Node>) -> SmallVec<[(Arc<Node>, Arc<Structured>); 2]> {
+    let mut found = SmallVec::new();
+    let mut stack: SmallVec<[Arc<Node>; 8]> = SmallVec::new();
+    stack.push(Arc::clone(root));
+    let mut seen = 0;
+    while let Some(node) = stack.pop() {
+        seen += 1;
+        if seen > OWN_REDUCTION_WALK {
+            break;
+        }
+        if let Some(side) = node.epilogue()
+            && let Some(value) = side.live(&node)
+        {
+            if !found.iter().any(|(end, _): &(Arc<Node>, Arc<Structured>)| Arc::ptr_eq(end, &node)) {
+                found.push((Arc::clone(&node), value));
+            }
+            continue;
+        }
+        if !node.is_pending() {
+            continue;
+        }
+        if let Some(args) = node.operands() {
+            stack.extend(args.iter().take(node.op.kind.arity()).filter_map(|arg| match arg {
+                Src::Node(operand) => Some(Arc::clone(operand)),
+                _ => None,
+            }));
+        }
+    }
+    found
+}
+
+/// How many nodes [`note_reduction_of_own_chain`] looks at on either side.
+const OWN_REDUCTION_WALK: usize = 24;
+
+/// An elementwise step between `value` (a pending expression) and `reduced` (an axis reduction not recorded yet) is about to be made:
+/// where both read the end of one chain over a lazy product (the reduction through elementwise steps: `s - s.max_axis(0)`, and the
+/// causal or masked `m = select(mask, -inf, s); m - m.max_axis(0)`), that chain is read by a reduction of itself, so it can never run
+/// in the product's kernel, and the site has nothing to wait for (see [`Sites::note_chain_ran_plain`]).
+pub(crate) fn note_reduction_of_own_chain(value: &Arc<Node>, reduced: &Structured) {
+    if !reduced.is_unforced() || !reduced.is_reduction() {
+        return;
+    }
+    let ctx = value.context();
+    if !ctx.hal().launches_on_record() {
+        return;
+    }
+    let below = chain_ends_below(reduced.operand());
+    if below.is_empty() {
+        return;
+    }
+    for (end, product) in chain_ends_below(value) {
+        if below.iter().any(|(other, _)| Arc::ptr_eq(other, &end))
+            && let RunState::Contraction(run) = &product.comp().run
+        {
+            ctx.jit().sites.note_chain_ran_plain(run.slot);
+        }
+    }
 }

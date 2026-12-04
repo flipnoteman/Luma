@@ -448,37 +448,68 @@ fn the_end_of_a_chain_read_by_a_product_is_evaluated_once() {
     assert_eq!(got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
 }
 
-/// A chain read by a reduction of itself (attention's scores: `s = q k^T * scale`, then `s - s.max_axis(0)`) can never run in the
-/// product's kernel: where a launch reaches the device when it is recorded, the site returns to eager at once, and the calls after the
-/// first launch the product at the call (the first calls of 0.5.2 did; the lazy ones cost host time for nothing).
-#[test]
-fn a_site_whose_chain_is_read_by_its_own_reduction_is_eager_from_the_second_call() {
+/// How the scores are read before their own row maximum in [`own_reduction_case`].
+#[derive(Clone, Copy, Debug)]
+enum Masking {
+    /// `s - s.max_axis(0)`.
+    None,
+    /// Causal: `m = select(row > col, -inf, s)`, then `m - m.max_axis(0)`.
+    Causal,
+    /// A mask array multiplied in: `m = s * mask + bias`, then `m - m.max_axis(0)`.
+    Array,
+}
+
+/// A chain read by a reduction of itself, through `masking` (attention's scores: `s = q k^T * scale`, then the maximum of what is made of
+/// them): it can never run in the product's kernel. Where a launch reaches the device when it is recorded, the site returns to eager at
+/// once, and the calls after the first launch the product at the call (the first calls of 0.5.2 did; the lazy ones cost host time for
+/// nothing). On a GPU backend the maximum is a deferred reduction and the assertion runs; the CPU's computes it at once, and only the
+/// values are checked there.
+fn own_reduction_case(masking: Masking) {
     let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default()), |tuning| {
         tuning.lazy = LazyMode::Site;
         tuning.lazy_probe_every = 256;
     })
     .unwrap();
-    // Scores larger than the host path takes, so that the maximum is a deferred reduction on every backend.
+    // Scores larger than the host path takes.
     let (k, m, n) = (16, 512, 256);
     let q = A::from_slice_on(&ctx, &ints(k * m, 1), [k, m]).unwrap();
     let kt = A::from_slice_on(&ctx, &ints(n * k, 2), [n, k]).unwrap();
+    let mask = A::from_slice_on(&ctx, &ints(n * m, 3), [n, m]).unwrap();
     let mut lazy = Vec::new();
     let mut first = None;
-    // Whether the maximum is a reduction left pending (the GPU backends; the CPU's runs at once).
     let mut deferred = true;
     for _ in 0..4 {
         let c = q.matmul(&kt);
         lazy.push(is_lazy(&c));
         let s = &c * 0.25;
-        let max = s.max_axis(0);
+        let scores = match masking {
+            Masking::None => s,
+            Masking::Causal => crate::ops::select(&s.index(0).gt(s.index(1)), f32::NEG_INFINITY, &s),
+            Masking::Array => &(&s * &mask) + 1.0,
+        };
+        let max = scores.max_axis(0);
         deferred &= max.structured().is_some();
-        let out = &s - &max;
+        let out = &scores - &max;
         let values = out.to_vec().unwrap();
         // The same values whatever the route.
         assert_eq!(*first.get_or_insert_with(|| values.clone()), values);
     }
     assert!(lazy[0], "the first call probes");
-    if deferred && ctx.hal().launches_on_record() {
-        assert_eq!(&lazy[1..], [false, false, false], "a site whose chain runs plain for good waits for nothing");
+    if ctx.backend() != luma_core::BackendKind::Cpu {
+        assert!(deferred, "{masking:?}: the maximum is a deferred reduction on a GPU backend");
     }
+    if deferred && ctx.hal().launches_on_record() {
+        assert_eq!(&lazy[1..], [false, false, false], "{masking:?}: a site whose chain is read by its own reduction waits for nothing");
+    }
+}
+
+#[test]
+fn a_site_whose_chain_is_read_by_its_own_reduction_is_eager_from_the_second_call() {
+    own_reduction_case(Masking::None);
+}
+
+#[test]
+fn a_site_whose_masked_chain_is_read_by_its_own_reduction_is_eager_from_the_second_call() {
+    own_reduction_case(Masking::Causal);
+    own_reduction_case(Masking::Array);
 }
