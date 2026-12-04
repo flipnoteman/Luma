@@ -1474,6 +1474,7 @@ impl Node {
         if ran {
             self.settled();
         }
+        follow::read_end(self);
         result
     }
 
@@ -4039,7 +4040,10 @@ impl JitState {
 
     #[cfg(test)]
     pub(crate) fn set_simplify(&self, on: bool) {
-        self.simplify.store(on, Ordering::Relaxed);
+        // The plans and tapes made with the other setting hold its programs: a new epoch retires them.
+        if self.simplify.swap(on, Ordering::Relaxed) != on {
+            self.plan_epoch.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     #[cfg(test)]
