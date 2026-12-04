@@ -697,6 +697,28 @@ fn steps_of_different_kinds_that_alternate_each_keep_a_tape() {
 }
 
 #[test]
+fn steps_of_twelve_kinds_in_turn_each_keep_their_tape() {
+    // A call that makes a step of each of twelve kinds in turn (the heads of `attention/heads`): more kinds than a thread kept tapes
+    // for, each tape went before it was followed and every step was recorded.
+    let stats = both(|ctx| {
+        let xs: Vec<A> = (0..12).map(|i| A::from_slice_on(ctx, &data(i)[..N - i as usize], N - i as usize).unwrap()).collect();
+        let mut out = Vec::new();
+        for salt in 0..10 {
+            for x in &xs {
+                let y = chain(x, 6, salt);
+                y.eval().unwrap();
+                out.extend(bits(&y.to_vec().unwrap()));
+            }
+        }
+        out
+    });
+    if on_cpu() {
+        assert!(stats.recorded <= 14, "{stats:?}");
+        assert!(stats.replayed >= 90, "{stats:?}");
+    }
+}
+
+#[test]
 fn a_step_that_cannot_be_followed_is_recorded_ever_less_often() {
     let stats = both(|ctx| {
         let x = A::from_slice_on(ctx, &data(1), N).unwrap();

@@ -485,6 +485,8 @@ struct StepKind {
     used: u64,
     /// How many calls the last step of this kind that was recorded to its end made (what the next recording makes room for).
     calls: usize,
+    /// The kind's tape was dropped to make room for another one before a step followed it.
+    lost: bool,
 }
 
 /// Kinds of steps a thread keeps (the one longest unused goes first). A kind without a tape is
@@ -494,8 +496,10 @@ const MAX_KINDS: usize = 64;
 /// Most calls a recording makes room for before they are made.
 const RESERVE_CALLS: usize = 2048;
 
-/// Tapes a thread keeps (the one longest unused goes first).
-const MAX_TAPES: usize = 8;
+/// Tapes a thread keeps (the one longest unused goes first). A tape holds descriptors, not buffers: a few hundred bytes a call of its
+/// step. A call that makes its steps of several kinds in turn needs one per kind (`ml/attention/heads H16`: 16 kinds, which 8 tapes
+/// dropped one after the other before any was followed); a call that makes more kinds still backs them off (`StepKind::lost`).
+const MAX_TAPES: usize = 32;
 
 struct State {
     jit: u64,
@@ -564,7 +568,7 @@ impl State {
                     let oldest = (0..self.kinds.len()).min_by_key(|&at| self.kinds[at].used).unwrap_or(0);
                     self.kinds.swap_remove(oldest);
                 }
-                self.kinds.push(StepKind { key, tape: None, fails: 0, cooldown: 0, used: 0, calls: 0 });
+                self.kinds.push(StepKind { key, tape: None, fails: 0, cooldown: 0, used: 0, calls: 0, lost: false });
                 self.kinds.len() - 1
             }
         };
@@ -579,6 +583,7 @@ impl State {
             && let Some(oldest) = self.kinds.iter_mut().filter(|kind| kind.tape.is_some() && kind.key != key).min_by_key(|kind| kind.used)
         {
             oldest.tape = None;
+            oldest.lost = true;
         }
         let kind = self.kind(key);
         kind.calls = tape.entries.len();
@@ -607,6 +612,7 @@ impl State {
         let kind = self.kind(key);
         kind.fails = 0;
         kind.cooldown = 0;
+        kind.lost = false;
         self.streak = 0;
         QUIET.set(0);
     }
@@ -750,10 +756,11 @@ impl State {
             self.set(Phase::Fol(Box::new(fol)));
             return self.follow(ctx, len, op, args, arity, name, location);
         }
-        // A tape of this kind that does not fit this step (another plan-cache stamp, or another count of pending arrays at its start:
-        // a program that makes several steps of one kind per call, each at another depth, `attention/heads`) was recorded in vain:
-        // the kind backs off as after a failure, or it would record every one of its steps and follow none.
-        if kind.tape.as_ref().is_some_and(|tape| tape.jit == jit.id) {
+        // A tape of this kind that does not fit this step (another plan-cache stamp, or another count of pending arrays at its start),
+        // or that was dropped for the tape of another kind before a step followed it (a call that makes more kinds of steps than a
+        // thread keeps tapes, `attention/heads H16`, in turn), was recorded in vain: the kind backs off as after a failure, or it would
+        // record every one of its steps and follow none.
+        if kind.tape.as_ref().map_or(kind.lost, |tape| tape.jit == jit.id) {
             self.failed(key, true);
             let kind = self.kind(key);
             if kind.cooldown > 0 {
