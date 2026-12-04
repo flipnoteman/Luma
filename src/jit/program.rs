@@ -857,6 +857,9 @@ fn zero_shift(kind: ShiftKind) -> ShiftKind {
 /// Distinct scalars a flattening finds by scanning (see `Flattener::scalar_known`).
 const SCALAR_SCAN: usize = 8;
 
+/// A distinct scalar of a flattening: its type and [`Scalar::words`].
+type ScalarKey = (ElemTy, [u32; 3]);
+
 #[derive(Default)]
 struct Flattener {
     /// Flattening for [`flatten_step`]: nothing may be evaluated, and a shifted expression is
@@ -874,7 +877,7 @@ struct Flattener {
     /// is the type and the [`Scalar::words`] (the unused ones are zero).
     /// The first [`SCALAR_SCAN`] of them are found by looking at them all (a program has a few: no hash or table to make), the
     /// others in `scalar_slots`.
-    scalar_known: smallvec::SmallVec<[((ElemTy, [u32; 3]), u32); SCALAR_SCAN]>,
+    scalar_known: smallvec::SmallVec<[(ScalarKey, u32); SCALAR_SCAN]>,
     scalar_slots: FxMap<(ElemTy, [u32; 3]), u32>,
     /// Where the value of every item emitted so far in the program being built lives, by item
     /// (`Ref::Unused`: nowhere yet).
