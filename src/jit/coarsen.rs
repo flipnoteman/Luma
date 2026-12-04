@@ -27,7 +27,7 @@ pub(crate) const MAX_COARSEN: u8 = 8;
 /// per segment, write the bits of `bool` arrays (invocations share a word), build runs, or are
 /// not a plain store keep one element per invocation.
 pub(super) fn coarsenable(key: &FusedKey) -> bool {
-    key.tail == Tail::Store
+    matches!(key.tail, Tail::Store)
         && key.tile.is_none()
         && key.staging.is_none()
         && !key.runs
@@ -63,15 +63,19 @@ pub(super) fn plan(ctx: &Context, key: &FusedKey, single_buffers: bool, len: usi
 /// The groups of 4 elements per invocation of the vector variant of the launch, if it runs one.
 fn vector_plan(ctx: &Context, key: &FusedKey, single_buffers: bool, len: usize) -> Option<u8> {
     let tuning = ctx.tuning();
-    if tuning.vector == VectorMode::Off || !single_buffers || !len.is_multiple_of(4) || len > (1 << 30) || !vectorizable(key) {
-        return None;
-    }
-    // A 16-byte access needs a 16-byte aligned binding (see `Backend::storage_offset_align`).
-    if ctx.hal().storage_offset_align() < 16 {
+    if tuning.vector == VectorMode::Off || !single_buffers || !len.is_multiple_of(4) || len > (1 << 30) {
         return None;
     }
     let units = f64::from(tuning.compute_units.max(1));
     let waves = len as f64 / (units * RESIDENT_PER_UNIT);
+    // Auto takes only grids of `VECTOR_WAVES` and short programs: judged before the program is scanned (most launches are outside).
+    if tuning.vector != VectorMode::Force && !(waves >= VECTOR_WAVES.0 && waves < VECTOR_WAVES.1 && (2..=VECTOR_AUTO_OPS).contains(&key.instrs.len())) {
+        return None;
+    }
+    // A 16-byte access needs a 16-byte aligned binding (see `Backend::storage_offset_align`).
+    if !vectorizable(key) || ctx.hal().storage_offset_align() < 16 {
+        return None;
+    }
     if tuning.vector == VectorMode::Force {
         let count = match tuning.coarsen {
             Coarsen::Fixed(n) => n.clamp(1, MAX_COARSEN),
@@ -83,7 +87,7 @@ fn vector_plan(ctx: &Context, key: &FusedKey, single_buffers: bool, len: usize) 
     // A pure copy (one instruction) stays scalar: its vector kernel gained 3 to 6 % but its first call took 0.2 ms longer on the wgpu
     // driver of an RTX 3080 Laptop. Only short programs otherwise: the body is emitted four times, and chains of 128 and 512 operations over a million elements ran 6 and
     // 17 % slower (and compiled 30 % later) on an RTX 3090, where a chain of 32 gained 5 %.
-    (waves >= VECTOR_WAVES.0 && waves < VECTOR_WAVES.1 && (2..=VECTOR_AUTO_OPS).contains(&key.instrs.len()) && 4 * peak_live(key) <= tuning.max_live).then_some(1)
+    (4 * peak_live(key) <= tuning.max_live).then_some(1)
 }
 
 /// Most instructions of the program of a launch that runs the vector variant in `Auto`.
@@ -97,17 +101,17 @@ const VECTOR_WAVES: (f64, f64) = (8.0, BANDWIDTH_WAVES);
 
 fn plan_scalar(ctx: &Context, key: &FusedKey, len: usize) -> u8 {
     let tuning = ctx.tuning();
-    if tuning.coarsen == Coarsen::Off || len > (1 << 30) || !coarsenable(key) {
+    if tuning.coarsen == Coarsen::Off || len > (1 << 30) {
         return 1;
     }
     match tuning.coarsen {
         Coarsen::Off => 1,
-        Coarsen::Fixed(n) => n.clamp(1, MAX_COARSEN),
+        Coarsen::Fixed(n) => if coarsenable(key) { n.clamp(1, MAX_COARSEN) } else { 1 },
         Coarsen::Auto => {
             // The grid is judged before the program is looked at: a program is scanned only for
             // launches big enough to be coarsened.
             let waves = len as f64 / (f64::from(tuning.compute_units.max(1)) * RESIDENT_PER_UNIT);
-            if waves < MIN_WAVES {
+            if waves < MIN_WAVES || !coarsenable(key) {
                 return 1;
             }
             pick(&Features::of(key, &ctx.cost_model()), waves, tuning.max_live)

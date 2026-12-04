@@ -2335,7 +2335,7 @@ impl<'a> Build<'a> {
         if key.runs {
             return Variant::Runs;
         }
-        if key.tail == Tail::Store && key.writes_bits() {
+        if matches!(key.tail, Tail::Store) && key.writes_bits() {
             return Variant::Packed;
         }
         if key.pack_factor() > 1 {

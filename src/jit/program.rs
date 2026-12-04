@@ -345,7 +345,7 @@ impl FusedKey {
     /// Whether the program is a store with a `bool` output: the workgroup packs the bits it
     /// computes into whole words (see `kirgen::Build::packed`), so the kernel is not tiled or staged.
     pub(crate) fn writes_bits(&self) -> bool {
-        self.tail == Tail::Store
+        matches!(self.tail, Tail::Store)
             && self.outputs.iter().any(|&at| self.instrs.get(at as usize).is_some_and(|instr| instr.op.out_ty() == ElemTy::Bool))
     }
 
@@ -353,7 +353,7 @@ impl FusedKey {
     /// writes bits, each invocation computes the elements of whole words and writes them as words
     /// (see `kirgen::Build::words`), so the kernel is not tiled, staged or coarsened.
     pub(crate) fn writes_small(&self) -> bool {
-        self.tail == Tail::Store
+        matches!(self.tail, Tail::Store)
             && self.outputs.iter().any(|&at| self.instrs.get(at as usize).is_some_and(|instr| instr.op.out_ty().is_small()))
     }
 
@@ -2378,7 +2378,7 @@ pub(super) fn validate(key: &FusedKey, inputs: usize, scalars: usize) -> Result<
         let in_sub = key.subs.iter().flatten().any(|instr| instr.args.contains(&Ref::Input(k)));
         // Mapped and scatter kernels (`run_mapped`) may read their base through shifts: the
         // caller of `jit::assign` proved no element is read after another invocation wrote it.
-        if key.tail == Tail::Store && (shifted || in_sub) {
+        if matches!(key.tail, Tail::Store) && (shifted || in_sub) {
             return Err(format!("in-place input {k} is read through a shift or in a sub-program"));
         }
     }
