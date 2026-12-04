@@ -179,50 +179,42 @@ impl ElementLanes {
     }
 
     /// The copies of the stage at shared offset `%r18` with `kleft` elements of K left, then the advance of the global address by
-    /// `step` (a 64-bit register). A stage whose copies are all inside the matrix (every tile but the last row or column of tiles,
-    /// and every stage but the slice's last) takes the unguarded copies; `id` makes its labels unique. Clobbers `%r32`, `%r33`,
-    /// `%p12`, `%p13`.
-    pub(crate) fn issue(&self, w: &mut Ptx, kleft: &str, step: &str, id: u32) {
+    /// `step` (a 64-bit register). Straight-line code (a branch around the guards would keep the scheduler from interleaving the
+    /// copies with the multiply-adds that follow them, 12 % slower on an RTX 3090). Clobbers `%r32`, `%r33`, `%p12`, `%p13`.
+    pub(crate) fn issue(&self, w: &mut Ptx, kleft: &str, step: &str) {
         let x = self.x;
         p!(w, "add.u32 %r33, %r20, %r18;");
         p!(w, "add.u32 %r33, %r33, %de{x};");
         p!(w, "sub.s32 %ke{x}, {kleft}, %oe{x};");
-        let last = self.at(self.count() - 1);
-        let span = |(row, col): (u32, u32)| if self.k_contig { (row, col) } else { (col, row) };
-        let (fixed_max, k_max) = (0..self.count()).map(|e| span(self.at(e))).fold((0, 0), |(f, k), (a, b)| (f.max(a), k.max(b)));
-        debug_assert!(last.0 <= self.rows);
-        p!(w, "setp.gt.s32 %p13, %fe{x}, {fixed_max};");
-        p!(w, "setp.gt.and.s32 %p13, %ke{x}, {k_max}, %p13;");
-        p!(w, "@!%p13 bra ELS{x}{id};");
-        for guarded in [false, true] {
-            if guarded {
-                w.text.push_str(&format!("ELS{x}{id}:\n"));
-            }
-            p!(w, "mov.b64 %pe{x}, %ge{x};");
-            let mut row_at = 0;
-            for e in 0..self.count() {
-                let (row, col) = self.at(e);
-                if row != row_at {
-                    p!(w, "add.u64 %pe{x}, %pe{x}, %se{x};");
-                    row_at = row;
-                }
-                let (dst, src) = (self.region + 4 * (row * self.stride + col), 4 * col);
-                if guarded {
-                    // Inside along `m` / `n` (fixed for the whole product) and along `k` (this stage).
-                    let (fixed, along_k) = span((row, col));
-                    p!(w, "setp.gt.s32 %p12, %fe{x}, {fixed};");
-                    p!(w, "setp.gt.and.s32 %p12, %ke{x}, {along_k}, %p12;");
-                    p!(w, "selp.b32 %r32, 4, 0, %p12;");
-                    p!(w, "cp.async.ca.shared.global [%r33+{dst}], [%pe{x}+{src}], 4, %r32;");
-                } else {
-                    p!(w, "cp.async.ca.shared.global [%r33+{dst}], [%pe{x}+{src}], 4;");
-                }
-            }
-            if !guarded {
-                p!(w, "bra ELD{x}{id};");
+        p!(w, "mov.b64 %pe{x}, %ge{x};");
+        // Where a thread's copies share their column (`threads >= len`), the check along it is one predicate for the stage, `%p13`.
+        let shared_col = self.threads >= self.len;
+        if shared_col {
+            if self.k_contig {
+                p!(w, "setp.gt.s32 %p13, %ke{x}, 0;");
+            } else {
+                p!(w, "setp.gt.s32 %p13, %fe{x}, 0;");
             }
         }
-        w.text.push_str(&format!("ELD{x}{id}:\n"));
+        let mut row_at = 0;
+        for e in 0..self.count() {
+            let (row, col) = self.at(e);
+            if row != row_at {
+                p!(w, "add.u64 %pe{x}, %pe{x}, %se{x};");
+                row_at = row;
+            }
+            // Inside along `m` / `n` (fixed for the whole product) and along `k` (this stage).
+            let (fixed, along_k) = if self.k_contig { (row, col) } else { (col, row) };
+            if shared_col {
+                let (reg, at) = if self.k_contig { ("fe", fixed) } else { ("ke", along_k) };
+                p!(w, "setp.gt.and.s32 %p12, %{reg}{x}, {at}, %p13;");
+            } else {
+                p!(w, "setp.gt.s32 %p12, %fe{x}, {fixed};");
+                p!(w, "setp.gt.and.s32 %p12, %ke{x}, {along_k}, %p12;");
+            }
+            p!(w, "selp.b32 %r32, 4, 0, %p12;");
+            p!(w, "cp.async.ca.shared.global [%r33+{}], [%pe{x}+{}], 4, %r32;", self.region + 4 * (row * self.stride + col), 4 * col);
+        }
         p!(w, "add.u64 %ge{x}, %ge{x}, {step};");
     }
 }

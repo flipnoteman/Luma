@@ -382,13 +382,10 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
     p!(w, "add.u32 %r24, %r24, {a_bytes};");
 
     // Issue the copies of tile `t`: into stage offset %r18 with `kleft` %r19 elements left.
-    let issues = std::cell::Cell::new(0u32);
     let issue = |w: &mut Ptx| {
         if scalar {
-            let id = issues.get();
-            issues.set(id + 1);
             for (lane, step) in lanes.iter().zip(["%rd10", "%rd11"]) {
-                lane.issue(w, "%r19", step, id);
+                lane.issue(w, "%r19", step);
             }
         }
         for j in (0..a_per).filter(|_| !scalar) {
