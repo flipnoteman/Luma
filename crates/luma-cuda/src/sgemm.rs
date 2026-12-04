@@ -353,13 +353,10 @@ pub(crate) fn ptx(config: &Config) -> String {
 
     // `cp.async` copies of the operands that are not staged, into the write stage %r18 with %r19
     // elements of K left.
-    let issues = std::cell::Cell::new(0u32);
     let issue = |w: &mut Ptx| {
         p!(w, "add.u32 %r35, %r20, %r18;");
-        let id = issues.get();
-        issues.set(id + 1);
         for lane in &lanes {
-            lane.issue(w, "%r19", if lane.x == "a" { "%rd10" } else { "%rd11" }, id);
+            lane.issue(w, "%r19", if lane.x == "a" { "%rd10" } else { "%rd11" });
         }
         for o in ops.iter().filter(|o| !o.staged && !scalar) {
             let (x, step) = (o.name, if o.name == "a" { "%rd10" } else { "%rd11" });
@@ -402,35 +399,19 @@ pub(crate) fn ptx(config: &Config) -> String {
         for o in ops.iter().filter(|o| o.staged && scalar) {
             let (x, step) = (o.name, if o.name == "a" { "%rd10" } else { "%rd11" });
             let count = o.per_thread * 4;
+            // The thread's `k` inside the slice: one predicate for the stage; the rows inside the matrix: one compare each.
             p!(w, "sub.s32 %ke{x}, %r38, %oe{x};");
-            // Every row of the tile inside the matrix and the thread's `k` inside the slice: the loads unguarded.
-            p!(w, "setp.gt.s32 %p13, %fe{x}, {};", (count - 1) * staged_rows);
-            p!(w, "setp.gt.and.s32 %p13, %ke{x}, 0, %p13;");
-            p!(w, "@!%p13 bra SLS{x}{id};");
-            for guarded in [false, true] {
-                if guarded {
-                    w.text.push_str(&format!("SLS{x}{id}:\n"));
+            p!(w, "setp.gt.s32 %p13, %ke{x}, 0;");
+            p!(w, "mov.b64 %pe{x}, %ge{x};");
+            for e in 0..count {
+                let (j, q) = (e / 4, e % 4);
+                if e > 0 {
+                    p!(w, "add.u64 %pe{x}, %pe{x}, %se{x};");
                 }
-                p!(w, "mov.b64 %pe{x}, %ge{x};");
-                for e in 0..count {
-                    let (j, q) = (e / 4, e % 4);
-                    if e > 0 {
-                        p!(w, "add.u64 %pe{x}, %pe{x}, %se{x};");
-                    }
-                    if guarded {
-                        p!(w, "mov.f32 %s{x}{j}x{q}, 0f00000000;");
-                        p!(w, "setp.gt.s32 %p12, %fe{x}, {};", e * staged_rows);
-                        p!(w, "setp.gt.and.s32 %p12, %ke{x}, 0, %p12;");
-                        p!(w, "@%p12 ld.global.f32 %s{x}{j}x{q}, [%pe{x}];");
-                    } else {
-                        p!(w, "ld.global.f32 %s{x}{j}x{q}, [%pe{x}];");
-                    }
-                }
-                if !guarded {
-                    p!(w, "bra SLD{x}{id};");
-                }
+                p!(w, "mov.f32 %s{x}{j}x{q}, 0f00000000;");
+                p!(w, "setp.gt.and.s32 %p12, %fe{x}, {}, %p13;", e * staged_rows);
+                p!(w, "@%p12 ld.global.f32 %s{x}{j}x{q}, [%pe{x}];");
             }
-            w.text.push_str(&format!("SLD{x}{id}:\n"));
             p!(w, "add.u64 %ge{x}, %ge{x}, {step};");
         }
         for o in ops.iter().filter(|o| o.staged && !scalar) {
