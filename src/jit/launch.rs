@@ -467,27 +467,32 @@ const MAX_DEFERRED_ROOTS: usize = 8;
 /// The kernel key and scalars that [`run_store`] would ask for with `fused` (the buffer of input `in_place` taken over, if given), made
 /// as it makes them but without running or deciding anything: `None` where the launch takes a route of its own (a transpose, a plan over
 /// segments) or the key cannot be made.
-fn store_key(ctx: &crate::context::Context, len: usize, fused: &Fused, in_place: Option<usize>) -> Option<(FusedKey, Vec<u32>)> {
+fn store_key(ctx: &crate::context::Context, len: usize, fused: &Fused, in_place: Option<usize>) -> Option<FusedKey> {
     let mut key = fused.key.clone();
-    let mut inputs = fused.inputs.clone();
-    let scalars = fused.scalars.clone();
-    if let Some(k) = in_place {
-        inputs.remove(k);
-        key.in_place = vec![(k as u32, 0)];
-    }
-    if super::transpose::may_fuse(&key, len) || super::transpose::plan(ctx, &key, &inputs, len).is_some() {
+    // (Borrowed: a group asks this at every evaluation, and only the key is kept.)
+    let taken: Vec<Arc<Storage>>;
+    let inputs: &[Arc<Storage>] = match in_place {
+        Some(k) => {
+            taken = fused.inputs.iter().enumerate().filter(|&(at, _)| at != k).map(|(_, input)| Arc::clone(input)).collect();
+            key.in_place = vec![(k as u32, 0)];
+            &taken
+        }
+        None => &fused.inputs,
+    };
+    let scalars = &fused.scalars;
+    if super::transpose::may_fuse(&key, len) || super::transpose::plan(ctx, &key, inputs, len).is_some() {
         return None;
     }
-    if plan_shifts(ctx, &mut key, &inputs, &scalars, len).ok()?.is_some() {
+    if plan_shifts(ctx, &mut key, inputs, scalars, len).ok()?.is_some() {
         return None;
     }
     settle_staging(&mut key, len);
     if key.staging.is_none() {
-        key.tile = super::codegen::plan_tile(&key, &scalars, len, ctx.tuning());
+        key.tile = super::codegen::plan_tile(&key, scalars, len, ctx.tuning());
     }
     let single = Storage::segment_count_of(ctx, len, ElemTy::F32.layout()) == 1 && inputs.iter().all(|input| input.as_seg().segment_count() == 1);
     (key.coarsen, key.vec) = super::coarsen::plan(ctx, &key, single, len);
-    Some((key, scalars))
+    Some(key)
 }
 
 /// Whether the group `roots` (program `fused`, several outputs) runs as its roots one by one for now (W4): its kernel is not built,
@@ -504,7 +509,7 @@ fn defers_to_roots(roots: &[(Arc<Node>, Args)], fused: &Fused) -> bool {
         return false;
     }
     let jit = ctx.jit();
-    let Some((mut key, mut scalars)) = store_key(ctx, len, fused, None) else { return false };
+    let Some(mut key) = store_key(ctx, len, fused, None) else { return false };
     if jit.kernel_built(&key) {
         return false;
     }
@@ -513,7 +518,7 @@ fn defers_to_roots(roots: &[(Arc<Node>, Args)], fused: &Fused) -> bool {
         let Ok(single) = flatten(&[(Arc::clone(node), args.clone())], Tail::Store) else { return false };
         instrs += single.key.instrs.len();
         // The kernel of the root alone is the one that takes over the buffer of an input that nothing else holds, if it can (see `run_store`).
-        let built = |in_place| store_key(ctx, len, &single, in_place).is_some_and(|(key, _)| jit.kernel_built(&key));
+        let built = |in_place| store_key(ctx, len, &single, in_place).is_some_and(|key| jit.kernel_built(&key));
         let taken = |k: &usize| {
             let input = &single.inputs[*k];
             !input.is_alias() && !input.is_window() && !input.is_homed() && in_place_eligible(&single.key, *k as u32)
@@ -526,6 +531,7 @@ fn defers_to_roots(roots: &[(Arc<Node>, Args)], fused: &Fused) -> bool {
     if instrs > 2 * fused.key.instrs.len() {
         return false;
     }
+    let mut scalars = fused.scalars.clone();
     matches!(jit.kernel_ahead(ctx, &mut key, &mut scalars), Ok(None))
 }
 
