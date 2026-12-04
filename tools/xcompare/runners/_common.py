@@ -68,12 +68,15 @@ def bench(call, sync, min_warm_s=0.25, target_s=0.5):
     t = time.perf_counter()
     sync(call())
     first = (time.perf_counter() - t) * 1e3
-    start, n = time.perf_counter(), 0
-    while n < 2 or time.perf_counter() - start < min_warm_s:
-        sync(call())
-        n += 1
-    est = (time.perf_counter() - start) / n
-    reps = max(5, min(200, int(target_s / max(est, 1e-9))))
+    if first > 2000:  # a call of seconds: the first call was the warm-up; 3 timed reps
+        est, reps = first / 1e3, 3
+    else:
+        start, n = time.perf_counter(), 0
+        while n < 2 or time.perf_counter() - start < min_warm_s:
+            sync(call())
+            n += 1
+        est = (time.perf_counter() - start) / n
+        reps = max(5, min(200, int(target_s / max(est, 1e-9))))
     ts = []
     for _ in range(reps):
         t = time.perf_counter()

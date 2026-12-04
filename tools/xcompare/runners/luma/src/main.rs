@@ -318,14 +318,19 @@ fn bench(ctx: &Context, run: &Run) -> Value {
     let t = Instant::now();
     eval(ctx, &run());
     let first = ms(t);
-    let start = Instant::now();
-    let mut n = 0u32;
-    while n < 2 || start.elapsed().as_millis() < 250 {
-        eval(ctx, &run());
-        n += 1;
-    }
-    let est = start.elapsed().as_secs_f64() / f64::from(n);
-    let reps = ((0.5 / est.max(1e-9)) as usize).clamp(5, 200);
+    // A call of seconds: the first call was the warm-up and 3 repetitions are timed.
+    let reps = if first > 2000.0 {
+        3
+    } else {
+        let start = Instant::now();
+        let mut n = 0u32;
+        while n < 2 || start.elapsed().as_millis() < 250 {
+            eval(ctx, &run());
+            n += 1;
+        }
+        let est = start.elapsed().as_secs_f64() / f64::from(n);
+        ((0.5 / est.max(1e-9)) as usize).clamp(5, 200)
+    };
     let mut ts: Vec<f64> = (0..reps)
         .map(|_| {
             let t = Instant::now();
