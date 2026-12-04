@@ -4,10 +4,13 @@ use crate::gpu::hash::FxMap;
 
 use luma_core::{Buffer, BufferUsage};
 
-/// Free lists of idle buffers keyed by (size class, usage flags), each oldest first.
+type Key = (u64, BufferUsage);
+
+/// Free lists of idle buffers keyed by (size class, usage flags), each sorted by decreasing
+/// buffer id (the lowest id last), with the stamp of each buffer's return.
 #[derive(Debug)]
 pub(crate) struct BufferPool {
-    free: FxMap<(u64, BufferUsage), VecDeque<(u64, Buffer)>>,
+    free: FxMap<Key, VecDeque<(u64, Buffer)>>,
     pooled_bytes: u64,
     /// Stamps buffers in the order they were returned.
     clock: u64,
@@ -41,12 +44,9 @@ impl BufferPool {
         let octave = class.next_power_of_two();
         let mut at = class;
         loop {
-            if let Some(list) = self.free.get_mut(&(at, usage)) {
-                let lowest = list.iter().enumerate().min_by_key(|(_, (_, buffer))| buffer.id()).map(|(i, _)| i);
-                if let Some((_, buffer)) = lowest.and_then(|i| list.remove(i)) {
-                    self.pooled_bytes -= at;
-                    return Some(buffer);
-                }
+            if let Some((_, buffer)) = self.free.get_mut(&(at, usage)).and_then(VecDeque::pop_back) {
+                self.pooled_bytes -= at;
+                return Some(buffer);
             }
             at = luma_core::hal::size_class(at + 1, u64::MAX).filter(|&next| next <= octave)?;
         }
@@ -59,22 +59,27 @@ impl BufferPool {
     #[inline]
     pub(crate) fn put(&mut self, buffer: Buffer) -> Vec<Buffer> {
         let class = buffer.size();
+        let id = buffer.id();
         self.clock += 1;
         self.pooled_bytes += class;
-        self.free.entry((class, buffer.usage())).or_default().push_back((self.clock, buffer));
+        let list = self.free.entry((class, buffer.usage())).or_default();
+        // A loop returns the low ids it took: the insertion point is near the end (an insertion moves the shorter side).
+        let at = list.partition_point(|(_, idle)| idle.id() > id);
+        list.insert(at, (self.clock, buffer));
         let mut released = Vec::new();
         while self.pooled_bytes > self.cap {
+            // The least recently returned buffer (only past the cap, so the scan does not cost the loops that stay below it).
             let oldest = self
                 .free
                 .iter()
-                .filter_map(|(key, list)| list.front().map(|(stamp, _)| (*stamp, *key)))
-                .min_by_key(|(stamp, _)| *stamp);
-            let Some((stamp, key)) = oldest else { break };
+                .flat_map(|(key, list)| list.iter().enumerate().map(move |(at, (stamp, _))| (*stamp, *key, at)))
+                .min_by_key(|(stamp, _, _)| *stamp);
+            let Some((stamp, key, at)) = oldest else { break };
             if stamp == self.clock {
                 // Only the buffer just returned is left.
                 break;
             }
-            if let Some((_, old)) = self.free.get_mut(&key).and_then(VecDeque::pop_front) {
+            if let Some((_, old)) = self.free.get_mut(&key).and_then(|list| list.remove(at)) {
                 self.pooled_bytes -= key.0;
                 released.push(old);
             }
@@ -122,6 +127,67 @@ mod tests {
     }
 
     const MAX: u64 = 1 << 32;
+
+    #[test]
+    fn past_the_cap_the_least_recently_returned_buffers_go() {
+        let usage = BufferUsage::STORAGE;
+        let made: Vec<Buffer> = (0..4).map(|_| Buffer::new(4096, usage, Fake)).collect();
+        let mut pool = BufferPool::new(2 * 4096);
+        assert!(pool.put(made[2].clone()).is_empty());
+        assert!(pool.put(made[0].clone()).is_empty());
+        let released: Vec<u64> = pool.put(made[3].clone()).iter().map(Buffer::id).collect();
+        assert_eq!(released, [made[2].id()]);
+        let released: Vec<u64> = pool.put(made[1].clone()).iter().map(Buffer::id).collect();
+        assert_eq!(released, [made[0].id()]);
+        assert_eq!(pool.pooled_bytes(), 2 * 4096);
+        assert_eq!(pool.take(4096, usage).map(|b| b.id()), Some(made[1].id()));
+        assert_eq!(pool.take(4096, usage).map(|b| b.id()), Some(made[3].id()));
+        assert_eq!(pool.pooled_bytes(), 0);
+    }
+
+    #[test]
+    fn matches_a_model_of_lowest_id_takes_and_oldest_return_releases() {
+        let usage = BufferUsage::STORAGE;
+        let classes = [4096u64, 8192, 16384];
+        let made: Vec<Buffer> = (0..48).map(|i| Buffer::new(classes[i % 3], usage, Fake)).collect();
+        let mut pool = BufferPool::new(10 * 8192);
+        // The model: the idle buffers with their return stamps.
+        let mut idle: Vec<(u64, Buffer)> = Vec::new();
+        let mut live: Vec<Buffer> = made.clone();
+        let (mut clock, mut state) = (0u64, 0x2545_F491_4F6C_DD1Du64);
+        for _ in 0..20_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            if state % 2 == 0 && !live.is_empty() {
+                let buffer = live.swap_remove((state >> 8) as usize % live.len());
+                clock += 1;
+                idle.push((clock, buffer.clone()));
+                let mut want = Vec::new();
+                let total = |idle: &[(u64, Buffer)]| idle.iter().map(|(_, b)| b.size()).sum::<u64>();
+                while total(&idle) > 10 * 8192 {
+                    let oldest = idle.iter().enumerate().min_by_key(|(_, (stamp, _))| *stamp).map(|(i, _)| i).unwrap();
+                    if idle[oldest].0 == clock {
+                        break;
+                    }
+                    want.push(idle.remove(oldest).1.id());
+                }
+                let got: Vec<u64> = pool.put(buffer).iter().map(Buffer::id).collect();
+                assert_eq!(got, want);
+            } else {
+                let class = classes[(state >> 8) as usize % 3];
+                let want = idle.iter().enumerate().filter(|(_, (_, b))| b.size() == class).min_by_key(|(_, (_, b))| b.id()).map(|(i, _)| i);
+                let want = want.map(|i| idle.remove(i).1);
+                let got = pool.take(class, usage);
+                assert_eq!(got.as_ref().map(Buffer::id), want.as_ref().map(Buffer::id));
+                // Released buffers are gone for good; a taken one is live again.
+                if let Some(buffer) = got {
+                    live.push(buffer);
+                }
+            }
+            assert_eq!(pool.pooled_bytes(), idle.iter().map(|(_, b)| b.size()).sum::<u64>());
+        }
+    }
 
     #[test]
     fn small_sizes_round_up_to_power_of_two_with_minimum() {
