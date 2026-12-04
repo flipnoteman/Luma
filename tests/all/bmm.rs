@@ -190,6 +190,29 @@ fn lazy_and_transposed_operands_are_evaluated_first() {
 }
 
 #[test]
+fn big_products_read_stored_transposed_and_shared_operands_in_place() {
+    // Products past the batched kernel's tiles: one launch of the backend's own matrix kernels where it has them (any layout and
+    // alignment), else one product each.
+    for (k, m, n, batch) in [(64, 256, 256, 6), (37, 133, 141, 3), (48, 160, 200, 4), (1100, 40, 36, 3)] {
+        let case = Case::new(k, m, n, batch, [true, true]);
+        let what = format!("k {k} m {m} n {n} batch {batch}");
+        case.check(&case.lhs().matmul_batched(&case.rhs()), &case.a, &case.b, None, &what);
+        // Both operands stored transposed per matrix: `[M, K, B]` and `[K, N, B]`.
+        let transpose = |v: &[f32], rows: usize, cols: usize| -> Vec<f32> {
+            (0..batch).flat_map(|i| (0..rows * cols).map(move |j| (i, j))).map(|(i, j)| v[i * rows * cols + (j % cols) * rows + j / cols]).collect()
+        };
+        let lhs = Array::from_slice_on(&case.ctx, &transpose(&case.a, k, m), [m, k, batch]).unwrap().transpose();
+        let rhs = Array::from_slice_on(&case.ctx, &transpose(&case.b, n, k), [k, n, batch]).unwrap().transpose();
+        case.check(&lhs.matmul_batched(&rhs), &case.a, &case.b, None, &format!("{what}, transposed"));
+        case.check(&case.lhs().matmul_batched(&rhs), &case.a, &case.b, None, &format!("{what}, right transposed"));
+        for batched in [[true, false], [false, true]] {
+            let case = Case::new(k, m, n, batch, batched);
+            case.check(&case.lhs().matmul_batched(&case.rhs()), &case.a, &case.b, None, &format!("{what}, {batched:?}"));
+        }
+    }
+}
+
+#[test]
 fn a_huge_batch_folds_its_workgroups_over_the_grid() {
     // 8x8 products, four tiles to a workgroup on a GPU: 400000 products are 100000 workgroups.
     let (k, m, n, batch) = (8, 8, 8, 400_000);

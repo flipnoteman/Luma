@@ -13,6 +13,10 @@
 //! 4. product and sum: a contraction whose operands carry the same labels (a dot, a batched dot) is the fused product of the two
 //!    views and one `sum_axis` per contracted label.
 //!
+//! A pair runs in the precision `matmul` has under the context's numerics: a batch of products too big for the batched kernel runs
+//! as one launch of the backend's own matrix kernels (TF32 where `matmul` would be, see `bmm::matmul_batched_numerics`); the batched
+//! kernel of small products is always exact `f32`.
+//!
 //! The sum of one pair over its contracted labels has an order that depends on its lowering. The matrix-product tiers (1 and 3)
 //! flatten the labels into one `K` axis, the first label of the spec string the slowest, and sum it as the `matmul` kernel does. The
 //! product-and-sum tier (4) sums one label at a time: the last contracted label of the spec string first (each line of it summed
@@ -394,7 +398,7 @@ fn matmul_pair(a: &Term, b: &Term, k: u8, m: Option<u8>, n: Option<u8>, batch: &
     let (b0, b1) = (batch.first().copied(), batch.get(1).copied());
     let lhs = a.permuted(&[Some(k), m, b0, b1], location);
     let rhs = b.permuted(&[n, Some(k), b0, b1], location);
-    let array = if batch.is_empty() { lhs.matmul(&rhs) } else { lhs.matmul_batched(&rhs) };
+    let array = if batch.is_empty() { lhs.matmul(&rhs) } else { crate::bmm::matmul_batched_numerics(&lhs, &rhs) };
     Term { slots: [n, m, b0, b1], array }
 }
 
@@ -406,7 +410,7 @@ fn copy_then_matmul(labels: &Labels, a: &Term, b: &Term, k: &[u8], m: &[u8], n: 
     let [kc, mc, nc, bc] = [k, m, n, batch].map(|group| labels.product(group));
     let lhs = a.merged(&pack(&[k, m, batch].concat()), [kc, mc, bc, 1], location);
     let rhs = b.merged(&pack(&[n, k, batch].concat()), [nc, kc, bc, 1], location);
-    let product = if batch.is_empty() { lhs.matmul(&rhs) } else { lhs.matmul_batched(&rhs) };
+    let product = if batch.is_empty() { lhs.matmul(&rhs) } else { crate::bmm::matmul_batched_numerics(&lhs, &rhs) };
     let slots = pack(&[n, m, batch].concat());
     let dims = slots.map(|slot| slot.map_or(1, |label| labels.extent(label)));
     Term { slots, array: product.reshape(dims) }

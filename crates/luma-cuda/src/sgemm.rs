@@ -43,6 +43,8 @@ pub(crate) struct Config {
     /// A half-work product of a matrix with itself (square tiles): grid `[T (T + 1) / 2, 1, 1]`, workgroup `w` the tile `(ty, tx)`,
     /// `tx <= ty`, of `luma_core::triangle_tile`; the epilogue stores every output of an off-diagonal tile at its transpose too.
     pub half: bool,
+    /// A batch of products in the third grid dimension (`GemmSpec::batched`).
+    pub batched: bool,
 }
 
 /// The tiles of the kernels the planner picks from, largest first: `(rows, cols)`. A 128 x 128 tile
@@ -67,7 +69,7 @@ impl Config {
         // read `B` along `n` and for the smallest one (a short K); 8 where the transposing copies
         // of `B` or a 64-thread workgroup's registers make the deeper stage lose.
         let bk = if (spec.rows, spec.cols) == (32, 32) || ((spec.rows, spec.cols) == (64, 128) && !spec.rhs_transposed) { 16 } else { 8 };
-        Config { bm: spec.rows, bn: spec.cols, tm, tn, wm, wn, stages: 3, bk, lhs_t: spec.lhs_transposed, rhs_t: spec.rhs_transposed, group: 8, mode: Mode::of(spec.lanes), half: spec.half }
+        Config { bm: spec.rows, bn: spec.cols, tm, tn, wm, wn, stages: 3, bk, lhs_t: spec.lhs_transposed, rhs_t: spec.rhs_transposed, group: 8, mode: Mode::of(spec.lanes), half: spec.half, batched: spec.batched }
     }
 
     pub(crate) fn threads(&self) -> u32 {
@@ -179,7 +181,7 @@ fn setup(w: &mut Ptx, o: &Operand, threads: u32, bk: u32, mode: Mode) {
 
 /// The PTX of the kernel `main` for `config`.
 pub(crate) fn ptx(config: &Config) -> String {
-    let Config { bm, bn, tm, tn, wm: _, wn, stages, bk, lhs_t, rhs_t, group, mode, half } = *config;
+    let Config { bm, bn, tm, tn, wm: _, wn, stages, bk, lhs_t, rhs_t, group, mode, half, batched } = *config;
     assert!(bk == 8 || bk == 16);
     assert!(!half || bm == bn, "a half-work product has square tiles");
     let threads = config.threads();
@@ -223,6 +225,9 @@ pub(crate) fn ptx(config: &Config) -> String {
     // staged tile, r39 stage the staged tile goes to, r50 lda, r51 ldb, r52 a_off, r53 b_off.
     w.text.push('\n');
     gemm_copy::load_uniform(&mut w);
+    if batched {
+        gemm_copy::batch_offsets(&mut w);
+    }
     p!(w, "mov.u32 %r4, %tid.x;");
     p!(w, "and.b32 %r5, %r4, 31;");
     p!(w, "shr.u32 %r6, %r4, 5;");
@@ -276,10 +281,7 @@ pub(crate) fn ptx(config: &Config) -> String {
     }
     p!(w, "mul.lo.u32 %r11, %r25, {bm};");
     p!(w, "mul.lo.u32 %r12, %r26, {bn};");
-    p!(w, "mov.u32 %r25, %ctaid.z;");
-    p!(w, "mul.lo.u32 %r13, %r25, %r3;");
-    p!(w, "add.u32 %r26, %r13, %r3;");
-    p!(w, "min.u32 %r26, %r26, %r2;");
+    gemm_copy::k_slice(&mut w, batched);
     gemm_copy::k_range(&mut w, bm, bn);
     p!(w, "add.u32 %r15, %r14, {};", bk - 1);
     p!(w, "shr.u32 %r15, %r15, {};", bk.trailing_zeros());
@@ -583,6 +585,11 @@ mod tests {
                         assert_eq!(half.matches("fma.rn.f32").count() as u32, config.tm * config.tn * config.bk + 1, "{rows}x{cols}");
                     }
                     assert!(text.contains(".entry main(") && text.trim_end().ends_with('}'));
+                    // A batch: the same loop, the pointers moved to the layer's matrices, the whole of K per layer.
+                    let batched = ptx(&Config::of(&GemmSpec::new(rows, cols, lhs_transposed, rhs_transposed, GemmUnit::Fma).with_lanes(lanes).with_batched()));
+                    assert!(batched.contains("[pu+36]") && batched.contains("mov.u32 %r13, 0;") && !batched.contains("mul.lo.u32 %r13, %r25, %r3;"));
+                    assert!(!text.contains("[pu+36]") && text.contains("mul.lo.u32 %r13, %r25, %r3;"));
+                    assert_eq!(batched.matches("fma.rn.f32").count(), text.matches("fma.rn.f32").count());
                     // One multiply-add per output per `k` of a stage.
                     assert_eq!(text.matches("fma.rn.f32").count() as u32, config.tm * config.tn * config.bk, "{rows}x{cols}");
                     assert!(config.shared_bytes() <= 99 * 1024, "{rows}x{cols}: {} bytes of shared memory", config.shared_bytes());

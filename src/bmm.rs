@@ -34,6 +34,7 @@ use crate::builtin::Builtin;
 use crate::context::{Context, RawArg};
 use crate::error::LumaError;
 use crate::jit;
+use crate::jit::structured::contraction;
 use crate::jit::structured::lazy;
 use crate::ops::Outcome;
 
@@ -180,7 +181,8 @@ impl Array<f32> {
     /// batches are `[B]` or `[B2, B3]` (axes 2 and 3) and otherwise must be equal.
     ///
     /// The whole batch is one launch when the products are up to 128 on a side (and `K` up to
-    /// 1024); bigger ones are one [`matmul_f32`](Array::matmul_f32) each: batched products are always in full `f32`
+    /// 1024); bigger ones are one launch of the backend's own matrix kernels where it has them (CUDA), else one
+    /// [`matmul_f32`](Array::matmul_f32) each: batched products are always in full `f32`
     /// precision, whatever the context's [`numerics`](crate::ContextOptions::numerics) say. The operands are evaluated
     /// first, and the product is recorded when this is called, like [`Array::matmul`]'s.
     ///
@@ -211,7 +213,19 @@ impl Array<f32> {
 /// [`Array::matmul_batched`] as a function.
 #[track_caller]
 pub fn matmul_batched(lhs: &Array<f32>, rhs: &Array<f32>) -> Array<f32> {
-    let location = Location::caller();
+    batched_at(lhs, rhs, false, Location::caller())
+}
+
+/// [`matmul_batched`] where the products whose matrices are too big for the batched kernel may run in TF32 if `tf32` (and the
+/// context's numerics allow it, as for [`Array::matmul`]): `einsum`'s batched pairs.
+#[track_caller]
+pub(crate) fn matmul_batched_numerics(lhs: &Array<f32>, rhs: &Array<f32>) -> Array<f32> {
+    batched_at(lhs, rhs, lhs.context().numerics().tf32_matmul(), Location::caller())
+}
+
+/// The batched product made at `location`: one launch of the batched kernel ([`route`]), else one launch of the backend's own
+/// matrix kernels over the batch (`contraction::batched_gemm`, in TF32 if `tf32`), else a product per matrix ([`looped`]).
+fn batched_at(lhs: &Array<f32>, rhs: &Array<f32>, tf32: bool, location: &'static Location<'static>) -> Array<f32> {
     let geometry = match Geometry::new(lhs, rhs) {
         Ok(geometry) => geometry,
         Err(error) => return Array::resolve(lhs.context(), lhs.shape(), Err(error.into()), "matmul_batched", location),
@@ -223,9 +237,20 @@ pub fn matmul_batched(lhs: &Array<f32>, rhs: &Array<f32>) -> Array<f32> {
     }
     match run(lhs, rhs, &geometry) {
         Ok(Some(out)) => out,
-        Ok(None) => looped(lhs, rhs, &geometry),
+        Ok(None) => match gemm(lhs, rhs, &geometry, shape, tf32) {
+            Some(Ok(out)) => out,
+            Some(Err(failure)) => Array::resolve(lhs.context(), shape, Err(failure), "matmul_batched", location),
+            None => looped(lhs, rhs, &geometry),
+        },
         Err(failure) => Array::resolve(lhs.context(), shape, Err(failure), "matmul_batched", location),
     }
+}
+
+/// The batch as one launch of the backend's own matrix kernels, `None` where it has none or they do not take it.
+fn gemm(lhs: &Array<f32>, rhs: &Array<f32>, g: &Geometry, shape: crate::Shape, tf32: bool) -> Option<Outcome<Array<f32>>> {
+    let word = |extent: usize| u32::try_from(extent).ok();
+    let geometry = contraction::BatchGeometry { m: word(g.m)?, n: word(g.n)?, k: word(g.k)?, batch: word(g.batch())?, batched: [g.lhs_batched, g.rhs_batched] };
+    contraction::batched_gemm(lhs, rhs, &geometry, shape, tf32)
 }
 
 /// The product as one [`Array::matmul_f32`] per matrix of the batch, stacked along axis 2.

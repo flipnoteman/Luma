@@ -126,6 +126,17 @@ fn a_batched_product_is_matmul_batched_bitwise() {
 }
 
 #[test]
+fn an_attention_shaped_pair_of_big_products_is_one_batched_product() {
+    // The scores of attention: products past the batched kernel's tiles, the keys read transposed (on CUDA one launch of the
+    // backend's own kernels over the batch). Small integers: exact in TF32 too.
+    let sizes = [('b', 2), ('h', 2), ('q', 136), ('k', 132), ('d', 36)];
+    tiers();
+    check_in("bhqd,bhkd->bhqk", &sizes);
+    assert_eq!(tiers(), [1]);
+    check_in("bhqd,bhkd->bhkq", &sizes);
+}
+
+#[test]
 fn single_operand_specs_are_the_operations_they_name() {
     let ctx = cpu();
     let sizes = [('i', 6), ('j', 4)];

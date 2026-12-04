@@ -9,8 +9,8 @@ use luma_core::GemmLanes;
 
 use crate::ptx::Ptx;
 
-/// The words of the uniform: `{m, n, k, kc, lda, ldb, a_off, b_off, tri, 0, 0, 0}` (`tri` is `TriangularK`'s word, see [`k_range`]; the last three
-/// are reserved). A launch that passes fewer words has the rest zero.
+/// The words of the uniform: `{m, n, k, kc, lda, ldb, a_off, b_off, tri, sa, sb, 0}` (`tri` is `TriangularK`'s word, see [`k_range`]; `sa`
+/// and `sb` the batch strides of a batched product, see [`batch_offsets`]; the last is reserved). A launch that passes fewer words has the rest zero.
 pub(crate) const UNIFORM_BYTES: usize = 48;
 
 /// How the copies of a kernel guard the edges of the matrices.
@@ -135,6 +135,35 @@ pub(crate) fn load_uniform(w: &mut Ptx) {
     p!(w, "mul.wide.u32 %rd3, %r52, 4;");
     p!(w, "add.u64 %rd1, %rd1, %rd3;");
     p!(w, "mul.wide.u32 %rd3, %r53, 4;");
+    p!(w, "add.u64 %rd2, %rd2, %rd3;");
+}
+
+/// The first `k` of the workgroup's slice in `%r13` and one past its last in `%r26`: grid layer `z` is slice `z` of `kc` elements
+/// (`%r3`), or with `batched` (see [`batch_offsets`]) every layer covers the whole of K (`%r2`). Clobbers `%r25`.
+pub(crate) fn k_slice(w: &mut Ptx, batched: bool) {
+    if batched {
+        p!(w, "mov.u32 %r13, 0;");
+        p!(w, "mov.u32 %r26, %r2;");
+    } else {
+        p!(w, "mov.u32 %r25, %ctaid.z;");
+        p!(w, "mul.lo.u32 %r13, %r25, %r3;");
+        // klen = min(k, kbeg + kc) - kbeg
+        p!(w, "add.u32 %r26, %r13, %r3;");
+        p!(w, "min.u32 %r26, %r26, %r2;");
+    }
+}
+
+/// A batched product (`GemmSpec::batched`): advances the pointers `%rd1` and `%rd2` to the matrices of grid layer `z`, `z * sa` and
+/// `z * sb` elements on (`sa` and `sb` the uniform's words 9 and 10), in 64 bits. Clobbers `%r55..%r57` and `%rd3`.
+pub(crate) fn batch_offsets(w: &mut Ptx) {
+    p!(w, "ld.param.u32 %r55, [pu+36];");
+    p!(w, "ld.param.u32 %r56, [pu+40];");
+    p!(w, "mov.u32 %r57, %ctaid.z;");
+    p!(w, "mul.wide.u32 %rd3, %r57, %r55;");
+    p!(w, "shl.b64 %rd3, %rd3, 2;");
+    p!(w, "add.u64 %rd1, %rd1, %rd3;");
+    p!(w, "mul.wide.u32 %rd3, %r57, %r56;");
+    p!(w, "shl.b64 %rd3, %rd3, 2;");
     p!(w, "add.u64 %rd2, %rd2, %rd3;");
 }
 
