@@ -34,6 +34,7 @@ import tomllib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
+RUNNER_TIMEOUT = 420
 ALL_RUNNERS = ["luma", "burn-cuda", "burn-wgpu", "cupy", "jax"]
 CHUNK = 1 << 23
 
@@ -341,10 +342,10 @@ class ProcRunner:
         log.write("$ " + " ".join(cmd) + "\n")
         log.flush()
         try:
-            r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=log, text=True, timeout=1500,
+            r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=log, text=True, timeout=RUNNER_TIMEOUT,
                                env={**os.environ, **self.env})
         except subprocess.TimeoutExpired as e:
-            return [{"event": "error", "reason": "runner timed out"}] + parse_lines(e.stdout or "")
+            return parse_lines(e.stdout or "") + [{"event": "error", "reason": f"runner timed out after {RUNNER_TIMEOUT} s (cases not reported above)"}]
         out = parse_lines(r.stdout)
         if r.returncode != 0:
             out.append({"event": "error", "reason": f"runner exited {r.returncode} (see log)"})
@@ -521,8 +522,11 @@ def main():
     ap.add_argument("--keep-work", action="store_true")
     ap.add_argument("--commit", default="")
     ap.add_argument("--device", default="", help="device name for the results header (default: nvidia-smi, else cpu)")
+    ap.add_argument("--runner-timeout", type=int, default=420, help="seconds per runner invocation; cases not reported by then are errors")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()
+    global RUNNER_TIMEOUT
+    RUNNER_TIMEOUT = a.runner_timeout
     if a.self_test:
         return self_test()
 
