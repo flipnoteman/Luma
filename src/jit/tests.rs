@@ -2658,6 +2658,8 @@ fn a_third_view_reader_recomputes_the_expression_inside_the_one_kernel() {
 #[test]
 fn graphs_of_one_shape_over_other_buffers_and_scalars_reuse_the_program() {
     let ctx = ctx();
+    // A step that trace following replays is not flattened at all: this is a test of the flattener.
+    ctx.jit().set_follow(false);
     let n = 200;
     for round in 0..5u64 {
         let xs = values(n, 300 + round, 0.5, 2.0);

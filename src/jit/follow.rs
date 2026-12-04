@@ -1660,9 +1660,18 @@ impl Drop for Settling {
     }
 }
 
+thread_local! {
+    /// The node whose read ends the step being recorded (0: none), and the recording it ends (see [`escape`], [`read_end`]).
+    static READ_NODE: Cell<u64> = const { Cell::new(0) };
+    static READ_END: RefCell<Option<Box<Recording>>> = const { RefCell::new(None) };
+}
+
 /// Something outside the tape is about to evaluate `node` by itself (a read of the array): the end
 /// of the step. A followed step replays when `node` is all it computes, and goes on as ever
-/// otherwise; a recorded one is left unfinished. `true` if the node was evaluated.
+/// otherwise. A recorded one whose node `node` is ends with that evaluation as with an `eval` of
+/// it: the read evaluates the node as it always does, and [`read_end`] makes the tape of what it
+/// launched, so that a loop whose step ends with a read of its result (`loss.to_vec()`, a check)
+/// is followed from its next step on. `true` if the node was evaluated.
 pub(super) fn escape(node: &Arc<Node>) -> bool {
     let jit = node.context().jit();
     if SETTLING.with(Cell::get) > 0 {
@@ -1676,6 +1685,21 @@ pub(super) fn escape(node: &Arc<Node>) -> bool {
             }
             match &state.phase {
                 Phase::Fol(_) => true,
+                Phase::Rec(rec)
+                    if rec.poisoned.is_none()
+                        && rec.call.is_none()
+                        && READ_NODE.get() == 0
+                        && !node.context().can_run_on_host()
+                        && plancache::with_tape(|recorder| recorder.node_index(node.id)).flatten().is_some() =>
+                {
+                    let Phase::Rec(rec) = std::mem::replace(&mut state.phase, Phase::Idle) else { unreachable!("matched") };
+                    state.set(Phase::Skip);
+                    if let Eval::Normal(Some(recording)) = state.record_end(jit, rec, std::slice::from_ref(node)) {
+                        READ_END.with_borrow_mut(|slot| *slot = Some(recording));
+                        READ_NODE.set(node.id);
+                    }
+                    false
+                }
                 Phase::Rec(rec) => {
                     let kind = rec.kind;
                     jit.follow.stats.abandoned.fetch_add(1, Ordering::Relaxed);
@@ -1683,6 +1707,8 @@ pub(super) fn escape(node: &Arc<Node>) -> bool {
                     state.set(Phase::Idle);
                     false
                 }
+                // A read inside the read that ends a recorded step is part of it.
+                Phase::Skip if READ_NODE.get() != 0 => false,
                 Phase::Skip => {
                     state.set(Phase::Idle);
                     false
@@ -1695,6 +1721,22 @@ pub(super) fn escape(node: &Arc<Node>) -> bool {
         return false;
     }
     matches!(eval_begin(jit, std::slice::from_ref(node)), Eval::Replayed)
+}
+
+/// `node` got its result: if its read ends the step being recorded (see [`escape`]), the tape is made of what the read launched.
+#[inline(always)]
+pub(super) fn read_end(node: &Node) {
+    if READ_NODE.get() == node.id {
+        read_end_slow(node);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn read_end_slow(node: &Node) {
+    READ_NODE.set(0);
+    let recording = READ_END.with_borrow_mut(Option::take);
+    eval_end(node.context().jit(), recording);
 }
 
 /// Something that reads the lists phantoms are not on is about to run (a write, a sweep of the

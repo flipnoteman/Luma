@@ -108,6 +108,33 @@ fn a_step_that_ends_with_a_read_replays_too() {
 }
 
 #[test]
+fn a_step_recorded_up_to_a_read_is_followed_by_its_next_one() {
+    // The first step ends with a read of its result (a check, a printed loss), the others with an `eval`: the recording the read
+    // finished is the tape they follow, so no step after the first one is recorded again.
+    let stats = both(|ctx| {
+        let x = A::from_slice_on(ctx, &data(1), N).unwrap();
+        let mut out = bits(&chain(&x, 12, 3).to_vec().unwrap());
+        for salt in 0..10 {
+            let y = chain(&x, 12, salt);
+            y.eval().unwrap();
+            out.extend(bits(&y.to_vec().unwrap()));
+        }
+        // A loop of steps that each end with a read.
+        for salt in 0..10 {
+            out.extend(bits(&chain(&x, 8, salt).to_vec().unwrap()));
+        }
+        out
+    });
+    if on_cpu() {
+        // The shorter chain of the second loop begins like the first one's tape: one divergence, then a tape of its own.
+        assert_eq!(stats.recorded, 2, "{stats:?}");
+        assert_eq!(stats.abandoned, 0, "{stats:?}");
+        assert!(stats.replayed >= 18, "{stats:?}");
+        assert!(stats.diverged <= 1, "{stats:?}");
+    }
+}
+
+#[test]
 fn wide_steps_with_shared_leaves_and_state_replay() {
     let stats = both(|ctx| {
         let x = A::from_slice_on(ctx, &data(1), N).unwrap();
@@ -724,7 +751,33 @@ fn a_step_that_cannot_be_followed_is_recorded_ever_less_often() {
         let x = A::from_slice_on(ctx, &data(1), N).unwrap();
         let mut out = Vec::new();
         for salt in 0..160 {
-            // A read in the middle of the step ends it: the first half is never a step that evaluates, the second one is.
+            // The step begins the same way every time and goes on another way every time: its tape never fits the next one.
+            let first = &x * scalar(0, salt);
+            let mid = match salt % 3 {
+                0 => first.abs(),
+                1 => &first + scalar(1, salt) * 1e-3,
+                _ => &first - scalar(2, salt) * 1e-3,
+            };
+            let y = chain(&mid, 5, salt);
+            y.eval().unwrap();
+            out.extend(bits(&y.to_vec().unwrap()));
+        }
+        out
+    });
+    if on_cpu() {
+        // The kind backs off (1, 1, 2, 4 ... steps skipped between attempts).
+        assert!(stats.recorded + stats.diverged <= 30, "{stats:?}");
+    }
+}
+
+#[test]
+fn a_step_that_ends_with_a_read_in_its_middle_follows_in_both_halves() {
+    let stats = both(|ctx| {
+        let x = A::from_slice_on(ctx, &data(1), N).unwrap();
+        let mut out = Vec::new();
+        for salt in 0..160 {
+            // A read in the middle of the step ends it: the first half is a step that ends with the read, the second one with the
+            // evaluation.
             let mid = chain(&x, 6, salt);
             out.extend(bits(&mid.to_vec().unwrap()));
             let y = &mid + scalar(0, salt);
@@ -734,9 +787,8 @@ fn a_step_that_cannot_be_followed_is_recorded_ever_less_often() {
         out
     });
     if on_cpu() {
-        // The kind of the first half backs off (1, 1, 2, 4 ... steps skipped between attempts); the second half follows.
-        assert!(stats.abandoned <= 12, "{stats:?}");
-        assert!(stats.replayed >= 100, "{stats:?}");
+        assert_eq!(stats.abandoned, 0, "{stats:?}");
+        assert!(stats.replayed >= 300, "{stats:?}");
     }
 }
 
