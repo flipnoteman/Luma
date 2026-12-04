@@ -112,6 +112,121 @@ pub(crate) fn row_bytes(w: &mut Ptx, x: &str, j: u32) {
     p!(w, "shl.b32 %z{x}{j}, %z{x}{j}, 2;");
 }
 
+/// The 4-byte copies of one operand's tile in element-major order ([`Mode::Scalar`], any leading dimension and offset): copy `e` of a
+/// thread is element `tid + e * threads` of the staged tile (`rows` rows of `len` elements, contiguous in memory along a row), so the
+/// lanes of a warp copy consecutive elements of a row and each copy instruction reads whole sectors. The tile's rows run along `m`
+/// / `n` with `k` along a row (`k_contig`), or along `k`.
+pub(crate) struct ElementLanes {
+    pub(crate) x: &'static str,
+    pub(crate) rows: u32,
+    pub(crate) len: u32,
+    pub(crate) k_contig: bool,
+    pub(crate) stride: u32,
+    /// Byte offset of the operand's tile in a stage.
+    pub(crate) region: u32,
+    pub(crate) base: &'static str,
+    pub(crate) origin: &'static str,
+    pub(crate) dim: &'static str,
+    pub(crate) ld: &'static str,
+    pub(crate) threads: u32,
+}
+
+impl ElementLanes {
+    /// Copies per thread and stage.
+    fn count(&self) -> u32 {
+        self.rows * self.len / self.threads
+    }
+
+    /// Copy `e`'s row and column in the tile, from the thread's first.
+    fn at(&self, e: u32) -> (u32, u32) {
+        if self.threads >= self.len { (e * (self.threads / self.len), 0) } else { (e / (self.len / self.threads), (e % (self.len / self.threads)) * self.threads) }
+    }
+
+    /// Registers: `%ge` the global address of the thread's first copy in the next stage, `%se` the bytes between the rows of two
+    /// successive copies, `%de` the shared offset of the first copy, `%fe` the copies' room along `m` / `n` (rows or columns left in
+    /// the matrix), `%oe` the thread's first `k` in a stage, `%ke` the room along `k` of the stage being issued.
+    pub(crate) fn declare(&self, text: &mut String) {
+        let x = self.x;
+        text.push_str(&format!("    .reg .b64 %ge{x}, %se{x}, %pe{x};\n    .reg .b32 %de{x}, %fe{x}, %oe{x}, %ke{x};\n"));
+    }
+
+    /// The thread's state: its first element `(row0, col0) = (tid / len, tid % len)`. Needs `%r13` (first `k` of the slice). Clobbers
+    /// `%r28..%r31`, `%rd3`.
+    pub(crate) fn setup(&self, w: &mut Ptx) {
+        let (x, len) = (self.x, self.len);
+        p!(w, "shr.u32 %r28, %r4, {};", len.trailing_zeros()); // row0
+        p!(w, "and.b32 %r29, %r4, {};", len - 1); // col0
+        if self.k_contig {
+            // Rows along `m` / `n`, `k` along a row.
+            p!(w, "add.u32 %r30, {}, %r28;", self.origin);
+            p!(w, "sub.s32 %fe{x}, {}, %r30;", self.dim);
+            p!(w, "mov.u32 %oe{x}, %r29;");
+            p!(w, "mad.lo.u32 %r31, %r30, {}, %r13;", self.ld);
+            p!(w, "add.u32 %r31, %r31, %r29;");
+        } else {
+            p!(w, "add.u32 %r30, {}, %r29;", self.origin);
+            p!(w, "sub.s32 %fe{x}, {}, %r30;", self.dim);
+            p!(w, "mov.u32 %oe{x}, %r28;");
+            p!(w, "add.u32 %r31, %r13, %r28;");
+            p!(w, "mad.lo.u32 %r31, %r31, {}, %r30;", self.ld);
+        }
+        p!(w, "mul.wide.u32 %rd3, %r31, 4;");
+        p!(w, "add.u64 %ge{x}, {}, %rd3;", self.base);
+        p!(w, "mad.lo.u32 %r31, %r28, {}, %r29;", self.stride);
+        p!(w, "shl.b32 %de{x}, %r31, 2;");
+        let rows_per_step = if self.threads >= len { self.threads / len } else { 1 };
+        p!(w, "mul.wide.u32 %se{x}, {}, {};", self.ld, 4 * rows_per_step);
+    }
+
+    /// The copies of the stage at shared offset `%r18` with `kleft` elements of K left, then the advance of the global address by
+    /// `step` (a 64-bit register). A stage whose copies are all inside the matrix (every tile but the last row or column of tiles,
+    /// and every stage but the slice's last) takes the unguarded copies; `id` makes its labels unique. Clobbers `%r32`, `%r33`,
+    /// `%p12`, `%p13`.
+    pub(crate) fn issue(&self, w: &mut Ptx, kleft: &str, step: &str, id: u32) {
+        let x = self.x;
+        p!(w, "add.u32 %r33, %r20, %r18;");
+        p!(w, "add.u32 %r33, %r33, %de{x};");
+        p!(w, "sub.s32 %ke{x}, {kleft}, %oe{x};");
+        let last = self.at(self.count() - 1);
+        let span = |(row, col): (u32, u32)| if self.k_contig { (row, col) } else { (col, row) };
+        let (fixed_max, k_max) = (0..self.count()).map(|e| span(self.at(e))).fold((0, 0), |(f, k), (a, b)| (f.max(a), k.max(b)));
+        debug_assert!(last.0 <= self.rows);
+        p!(w, "setp.gt.s32 %p13, %fe{x}, {fixed_max};");
+        p!(w, "setp.gt.and.s32 %p13, %ke{x}, {k_max}, %p13;");
+        p!(w, "@!%p13 bra ELS{x}{id};");
+        for guarded in [false, true] {
+            if guarded {
+                w.text.push_str(&format!("ELS{x}{id}:\n"));
+            }
+            p!(w, "mov.b64 %pe{x}, %ge{x};");
+            let mut row_at = 0;
+            for e in 0..self.count() {
+                let (row, col) = self.at(e);
+                if row != row_at {
+                    p!(w, "add.u64 %pe{x}, %pe{x}, %se{x};");
+                    row_at = row;
+                }
+                let (dst, src) = (self.region + 4 * (row * self.stride + col), 4 * col);
+                if guarded {
+                    // Inside along `m` / `n` (fixed for the whole product) and along `k` (this stage).
+                    let (fixed, along_k) = span((row, col));
+                    p!(w, "setp.gt.s32 %p12, %fe{x}, {fixed};");
+                    p!(w, "setp.gt.and.s32 %p12, %ke{x}, {along_k}, %p12;");
+                    p!(w, "selp.b32 %r32, 4, 0, %p12;");
+                    p!(w, "cp.async.ca.shared.global [%r33+{dst}], [%pe{x}+{src}], 4, %r32;");
+                } else {
+                    p!(w, "cp.async.ca.shared.global [%r33+{dst}], [%pe{x}+{src}], 4;");
+                }
+            }
+            if !guarded {
+                p!(w, "bra ELD{x}{id};");
+            }
+        }
+        w.text.push_str(&format!("ELD{x}{id}:\n"));
+        p!(w, "add.u64 %ge{x}, %ge{x}, {step};");
+    }
+}
+
 /// Declares the registers of the chunks of an operand: `n` chunks of operand `x`.
 pub(crate) fn declare_chunks(text: &mut String, x: &str, n: u32) {
     text.push_str(&format!("    .reg .b64 %g{x}<{n}>;\n    .reg .b32 %d{x}<{n}>;\n    .reg .b32 %k{x}<{n}>;\n    .reg .b32 %z{x}<{n}>;\n    .reg .pred %v{x}<{n}>;\n"));

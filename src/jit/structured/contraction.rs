@@ -687,8 +687,11 @@ const RAGGED_MIN_FMAS: u64 = 1 << 20;
 /// Shortest K of a ragged or padded product: a short K is memory-bound and the shader kernels (and their skinny plans) do as well
 /// (`2001 x 37 x 2001` was 1.21x slower on the ragged kernel, 4096 x 33 x 4096 4 % faster).
 const RAGGED_MIN_K: usize = 64;
-/// What the 4-byte lanes of a ragged kernel reach of the rate of the 16-byte ones (to be set from the bench rows of the gate).
-const RAGGED_LANE_FACTOR: f64 = 0.6;
+/// What the 4-byte lanes of a ragged kernel reach of the rate of the 16-byte ones. The lanes copy in element-major order (whole rows
+/// of a tile per warp): `1001^3` TF32 runs in 0.105 ms ragged against 0.126 padded (0.094 for the aligned `1024^3`) on an RTX 3090,
+/// 0.238 against 0.252 (0.181) on an RTX 3080 Laptop; `f32` 0.287 against 0.317 (0.297) on the laptop. The padded copies cost a
+/// read and a write of both operands, which a large product (4097^3) amortises better than the slower lanes.
+const RAGGED_LANE_FACTOR: f64 = 0.88;
 /// The products of any shape (and leading dimension and offset) that the backend's own kernels take: `exact` in `f32`, else TF32.
 /// Not the skinny shapes (their shader kernels read the operands once), the products below [`GEMM_MIN_EXTENT`] on a side (a tile
 /// would be mostly padding: the same bounds as the aligned kernels, see [`aligned_shape`]), nor those below [`RAGGED_MIN_FMAS`].
@@ -2127,6 +2130,12 @@ fn f32_split(tuning: &Tuning, tiles: u32, k: u32, bytes: u64, max_bytes: u64) ->
 /// of 64 x 64 at 16.8, with 256 of 32 x 32 at 12.5, with 64 of 64 x 128 at 6.5).
 fn f32_tile_rate(tile: (u32, u32), workgroups: u32, units: u32, useful: f64) -> f64 {
     let area = tile.0 * tile.1;
+    if area >= 32768 {
+        // 128 x 256: eight warps, one workgroup per multiprocessor, so the last round of workgroups counts whole (1.15 the rate of
+        // 64 x 128 at 4096^3 on an RTX 3080 Laptop).
+        let waves = f64::from(workgroups) / f64::from(units.max(1));
+        return 1.15 * useful * waves / waves.ceil().max(1.0);
+    }
     let (rate, warps) = match area {
         8192.. => (1.0, 4.0),
         4096.. => (0.95, 2.0),
@@ -2158,6 +2167,10 @@ pub(crate) fn gemm_plan(m: u32, n: u32, k: u32, tuning: &Tuning, half_per_sm: u3
             .fold(None::<((u32, u32), f64)>, |best, tile| {
                 let tile_count = count(&tile);
                 let slices = f32_split(tuning, tile_count, k, out_bytes, max_bytes).map_or(1, |(slices, _)| slices);
+                // The eight-warp tile is for products with many tiles: one it would split over K takes the four-warp tiles.
+                if tile.0 * tile.1 >= 32768 && slices > 1 {
+                    return best;
+                }
                 let useful = f64::from(m) * f64::from(n) / (f64::from(tile_count) * f64::from(tile.0 * tile.1));
                 let rate = f32_tile_rate(tile, tile_count.saturating_mul(slices), units, useful);
                 if best.is_none_or(|(_, top)| rate > top * 1.0001) { Some((tile, rate)) } else { best }
@@ -2515,6 +2528,15 @@ mod tests {
         assert!(p.slices >= 4 && p.groups.iter().product::<u32>() >= 256, "{p:?}");
         let p = plan(128, 128, 1 << 18, 82);
         assert!(p.groups.iter().product::<u32>() >= 900, "{p:?}");
+        // The eight-warp 128 x 256 tile where its rounds of one workgroup per multiprocessor are nearly full, the others elsewhere.
+        const WITH_WIDE: [(u32, u32); 7] = [(128, 256), (64, 128), (128, 64), (64, 64), (64, 32), (32, 64), (32, 32)];
+        let wide = |m, n, k, units: u32| gemm_plan(m, n, k, &Tuning { compute_units: units, ..Tuning::for_tests() }, GEMM_HALF_TILES_PER_SM, &WITH_WIDE, [false; 2], GemmUnit::Fma, 65535, u64::MAX).unwrap().tile;
+        assert_eq!(wide(4096, 4096, 4096, 82), tile(128, 256));
+        assert_eq!(wide(4096, 4096, 4096, 48), tile(128, 256));
+        assert_eq!(wide(8192, 8192, 8192, 82), tile(128, 256));
+        assert_eq!(wide(2048, 2048, 2048, 82), tile(64, 128));
+        assert_eq!(wide(1024, 1024, 1024, 48), tile(64, 128));
+        assert_eq!(wide(256, 1024, 1024, 82), tile(32, 32));
     }
 
     // -- the table --
