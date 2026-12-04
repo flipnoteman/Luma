@@ -1116,6 +1116,19 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, source: Source, operand: S
             if !ctx.same_as(array.context()) || array.has_props() || array.is_read_view() {
                 return None;
             }
+            // A reduction of the chain itself (`s - s.max_axis(0)`, softmax's): the chain is read by it, so it can never run in the
+            // product's kernel, whatever later calls do. The step is an ordinary node (the maximum is not recorded here, which would
+            // record the product in an evaluation of its own), and the site has nothing to wait for (`Sites::note_chain_ran_plain`).
+            if let Some(reduced) = array.structured().filter(|value| value.is_unforced() && value.is_reduction())
+                && let Some(chain) = source.chain.as_ref().map(|(node, _)| node).or(this.pending())
+                && reduced.operand().operands().is_some_and(|args| matches!(&args[0], Src::Node(read) if Arc::ptr_eq(read, chain)))
+            {
+                if ctx.hal().launches_on_record() {
+                    ctx.jit().sites.note_chain_ran_plain(run.slot);
+                }
+                note(&|| "separate: operand reduces the chain".to_owned());
+                return None;
+            }
             // An operand that is still an expression would be evaluated first, as a pass of its own: the consumer would have fused it.
             if array.pending().is_some() {
                 note(&|| "separate: operand pending".to_owned());

@@ -77,6 +77,8 @@ impl State {
     const ABSORBED: u32 = 24;
     const WAITED: u32 = 32;
     const IDLE: u32 = 40;
+    /// In the byte of `WAITED` (whose count stays far below it): a chain over a product of the site has run in the product's kernel.
+    const RAN_IN_KERNEL: u8 = 0x80;
 
     const fn calls(self) -> u8 {
         self.byte(Self::CALLS)
@@ -85,6 +87,21 @@ impl State {
     /// The lone forces so far.
     const fn alone(self) -> u8 {
         self.byte(Self::ALONE)
+    }
+
+    /// The probe periods waited since the last probe.
+    const fn waited(self) -> u8 {
+        self.byte(Self::WAITED) & !Self::RAN_IN_KERNEL
+    }
+
+    /// Whether a chain over a product of the site has run in the product's kernel (see [`Sites::note_chain_ran_plain`]).
+    const fn ran_in_kernel(self) -> bool {
+        self.byte(Self::WAITED) & Self::RAN_IN_KERNEL != 0
+    }
+
+    /// `WAITED` set to `waited`, the flag kept.
+    const fn with_waited(self, waited: u8) -> State {
+        self.with(Self::WAITED, waited | (self.byte(Self::WAITED) & Self::RAN_IN_KERNEL))
     }
 
     /// Whether the site fused an epilogue or took a partner before: a lazy value has something to attach to there.
@@ -214,9 +231,9 @@ impl Sites {
         let period = probe_every != 0 && u32::from(state.calls()) & (probe_every - 1) == 0;
         // A site whose first three probes found nothing waits for every second, fourth, eighth period (see `MAX_BACKOFF`): an early
         // probe may find the kernel of an epilogue still compiling.
-        let waited = state.byte(State::WAITED);
+        let waited = state.waited();
         let probe = period && u16::from(waited) + 1 >= 1 << state.byte(State::IDLE).saturating_sub(2);
-        let state = if period { state.with(State::WAITED, if probe { 0 } else { waited + 1 }) } else { state };
+        let state = if period { state.with_waited(if probe { 0 } else { waited + 1 }) } else { state };
         let lazy = state.attached() || probe;
         cell.store(state.with(State::CALLS, state.calls().wrapping_add(1)).0, Ordering::Relaxed);
         (if lazy { Laziness::Lazy } else { Laziness::Eager }, SiteSlot(key.slot))
@@ -249,6 +266,25 @@ impl Sites {
     /// A lazy value of `slot` had an epilogue absorbed into it (W3-U4): the site stays lazy.
     pub(crate) fn note_absorbed(&self, slot: SiteSlot) {
         self.bump(slot, State::ABSORBED);
+        let Some(cell) = self.slots.get(usize::from(slot.0)) else { return };
+        let state = State(cell.load(Ordering::Relaxed));
+        cell.store(state.with(State::WAITED, state.byte(State::WAITED) | State::RAN_IN_KERNEL).0, Ordering::Relaxed);
+    }
+
+    /// A chain over a lazy product of `slot` was found to run plain for good: a later step reads a reduction of the chain itself
+    /// (`s - s.max_axis(0)`), so the chain is read before it could run in the product's kernel. Where a launch reaches the device when it
+    /// is recorded (`launches_on_record`), a site none of whose chains has run in a kernel yet returns to eager at once: its laziness was
+    /// only the chance [`Sites::note_chain`] gave the first chain. Waiting for the `ALONE_LIMIT` lone forces cost the first calls of such
+    /// a program host time for nothing (cuda `attention/single` T128 first_ms 0.072 ms against 0.5.2's 0.046, RTX 3090). A site that has
+    /// run a chain in a kernel is left as it is: its product's lone force is counted where it is recorded.
+    pub(crate) fn note_chain_ran_plain(&self, slot: SiteSlot) {
+        let Some(cell) = self.slots.get(usize::from(slot.0)) else { return };
+        let state = State(cell.load(Ordering::Relaxed));
+        if state.ran_in_kernel() || state.byte(State::PARTNERED) > 0 {
+            return;
+        }
+        let idle = state.byte(State::IDLE).saturating_add(1).min(MAX_BACKOFF + 2);
+        cell.store(state.with(State::ALONE, 0).with(State::ABSORBED, 0).with(State::IDLE, idle).0, Ordering::Relaxed);
     }
 
     /// A chain of elementwise steps was made over a lazy value of `slot` (deferred absorption, W4): a site that has not found waiting
@@ -419,6 +455,34 @@ mod tests {
             }
         }
         assert_eq!(lazy, [1, 5, 9, 17, 33, 65, 97, 129]);
+    }
+
+    #[test]
+    fn a_site_whose_first_chain_ran_plain_is_eager_at_once() {
+        let sites = Sites::default();
+        // The first call probes and a chain is made over its product, which runs plain.
+        let (laziness, slot) = sites.decide_site(KEY, 256);
+        assert_eq!(laziness, Laziness::Lazy);
+        sites.note_chain(slot);
+        sites.note_chain_ran_plain(slot);
+        assert_eq!(sites.decide_site(KEY, 256).0, Laziness::Eager, "no chain of the site ran in a kernel");
+        // A later chain is not given the chance again before the next probe.
+        sites.note_chain(slot);
+        assert_eq!(sites.decide_site(KEY, 256).0, Laziness::Eager);
+    }
+
+    #[test]
+    fn a_site_whose_chain_ran_in_the_kernel_waits_for_the_lone_forces() {
+        let sites = Sites::default();
+        let (_, slot) = sites.decide_site(KEY, 256);
+        sites.note_chain(slot);
+        sites.note_absorbed(slot);
+        for call in 0..ALONE_LIMIT {
+            assert_eq!(sites.decide_site(KEY, 256).0, Laziness::Lazy, "call {call}");
+            sites.note_chain_ran_plain(slot);
+            sites.note_forced_alone(slot);
+        }
+        assert_eq!(sites.decide_site(KEY, 256).0, Laziness::Eager);
     }
 
     #[test]
