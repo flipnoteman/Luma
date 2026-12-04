@@ -159,6 +159,100 @@ pub(crate) fn upgrade_later(ctx: &Arc<CudaContext>, function: &LoadedFunction, p
     drop(spawned);
 }
 
+/// Runs `job` later on a worker thread of its own, one job at a time in the order given, each only once `idle` returns `None` (the builds
+/// have been quiet a while; otherwise it returns how long to sleep before asking again), and what is left when the process exits, in
+/// parallel. The jobs are compiles a later process needs (see `CudaShared::cached_function`). Compiles in the process, even well before a
+/// build and on a thread of their own, made the module loads of the later cold builds slower (a fully cold first call +0.5-1.2 ms of 12),
+/// so a process that keeps building leaves them to its exit. No call waits for the worker; exit waits for it, as for the relinks. At most
+/// [`LATER_QUEUE`] jobs wait; more are dropped.
+pub(crate) fn run_later(idle: fn() -> Option<Duration>, job: Box<dyn FnOnce() + Send>) {
+    let mut queue = LATER.lock().unwrap_or_else(PoisonError::into_inner);
+    if queue.jobs.len() >= LATER_QUEUE {
+        return;
+    }
+    queue.jobs.push_back(job);
+    if queue.running {
+        return;
+    }
+    // Counted with the relinks, so exit waits for the worker; once exit has begun nothing new starts.
+    let Some(running) = Relink::start() else {
+        queue.jobs.clear();
+        return;
+    };
+    queue.running = true;
+    drop(queue);
+    let spawned = std::thread::Builder::new().name("luma-later".into()).spawn(move || {
+        loop {
+            while let Some(wait) = idle() {
+                if Relink::closed() {
+                    break;
+                }
+                std::thread::sleep(wait);
+            }
+            if Relink::closed() {
+                drain_at_exit();
+                break;
+            }
+            let Some(job) = next_later() else { break };
+            job();
+        }
+        drop(running);
+    });
+    if spawned.is_err() {
+        let mut queue = LATER.lock().unwrap_or_else(PoisonError::into_inner);
+        queue.jobs.clear();
+        queue.running = false;
+    }
+}
+
+/// The next job of [`run_later`]'s queue; `None` (and the worker marked gone) when it is empty.
+fn next_later() -> Option<Box<dyn FnOnce() + Send>> {
+    let mut queue = LATER.lock().unwrap_or_else(PoisonError::into_inner);
+    let next = queue.jobs.pop_front();
+    if next.is_none() {
+        queue.running = false;
+    }
+    next
+}
+
+/// Runs what is left of [`run_later`]'s queue once the process exits, on this thread and helpers (the compiles run in parallel; exit waits
+/// for all of them, as for the relinks). Called by the worker, which is counted until it returns, so the helpers it counts in keep exit
+/// waiting.
+fn drain_at_exit() {
+    let left = LATER.lock().unwrap_or_else(PoisonError::into_inner).jobs.len();
+    let helpers = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).min(left).saturating_sub(1);
+    let work = || {
+        while let Some(job) = next_later() {
+            job();
+        }
+    };
+    let spawned: Vec<_> = (0..helpers)
+        .filter_map(|_| {
+            let guard = Relink::join();
+            std::thread::Builder::new()
+                .name("luma-later".into())
+                .spawn(move || {
+                    work();
+                    drop(guard);
+                })
+                .ok()
+        })
+        .collect();
+    work();
+    drop(spawned);
+}
+
+/// The jobs waiting for [`run_later`]'s worker, and whether it runs.
+struct LaterQueue {
+    jobs: std::collections::VecDeque<Box<dyn FnOnce() + Send>>,
+    running: bool,
+}
+
+static LATER: Mutex<LaterQueue> = Mutex::new(LaterQueue { jobs: std::collections::VecDeque::new(), running: false });
+
+/// The most jobs waiting for [`run_later`]'s worker.
+const LATER_QUEUE: usize = 256;
+
 /// Loads the driver's PTX JIT library now, so that what it registers with `atexit` is older than the exit handlers of luma.
 ///
 /// The driver loads `libnvidia-ptxjitcompiler` inside the first `cuLinkAddData` / `cuModuleLoadDataEx` of a PTX, which on a compile pool
@@ -242,6 +336,12 @@ impl Relink {
     fn closed() -> bool {
         CLOSED.load(Ordering::Acquire)
     }
+
+    /// Counts one more thread whatever the gate: for a thread started by one already counted, which keeps exit waiting meanwhile.
+    fn join() -> RelinkGuard {
+        *RELINKS.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        RelinkGuard
+    }
 }
 
 /// A relink thread counted in [`RELINKS`] until dropped.
@@ -255,7 +355,7 @@ impl Drop for RelinkGuard {
 }
 
 /// What [`upgrade_later`] hands to its `store`: the cubin of the better build, or that the module load of the PTX is the better build (the
-/// disk cache then keeps the PTX for the module load, as no cubin can be taken from it).
+/// disk cache then keeps the whole-program compiler's cubin of the PTX, the module load's own, or the PTX where that compiler is missing).
 pub(crate) enum Upgrade<'a> {
     Cubin(&'a [u8]),
     Module,
