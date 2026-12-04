@@ -23,19 +23,30 @@ impl BufferPool {
         BufferPool { free: FxMap::default(), pooled_bytes: 0, clock: 0, cap }
     }
 
-    /// Takes the most recently returned idle buffer with exactly `usage` of `class` bytes or, if
+    /// Takes the idle buffer with the lowest id with exactly `usage` of `class` bytes or, if
     /// there is none, of the nearest larger class within the same octave (up to the next power of
     /// two, the size a power-of-two rule would have given the request), if one exists. A request
     /// then reuses everything the old rule would have, at most as wasteful, so finer classes
     /// cannot leave more idle buffers behind.
+    ///
+    /// The lowest id, not the most recently returned buffer: which buffer a request gets then
+    /// depends only on which buffers are idle, not on the order they came back in. A loop whose
+    /// calls take and return the same buffers gets every operation the same buffer as in the
+    /// previous call even where the drops of a call come in another order than its takes (the
+    /// operands of a forced lazy expression, a value kept until the next step): wgpu then binds
+    /// the same bind groups instead of making new ones for the permuted buffers (`particles/leapfrog`
+    /// 4096: 12 new bind groups a call with the most recent buffer).
     #[inline]
     pub(crate) fn take(&mut self, class: u64, usage: BufferUsage) -> Option<Buffer> {
         let octave = class.next_power_of_two();
         let mut at = class;
         loop {
-            if let Some((_, buffer)) = self.free.get_mut(&(at, usage)).and_then(VecDeque::pop_back) {
-                self.pooled_bytes -= at;
-                return Some(buffer);
+            if let Some(list) = self.free.get_mut(&(at, usage)) {
+                let lowest = list.iter().enumerate().min_by_key(|(_, (_, buffer))| buffer.id()).map(|(i, _)| i);
+                if let Some((_, buffer)) = lowest.and_then(|i| list.remove(i)) {
+                    self.pooled_bytes -= at;
+                    return Some(buffer);
+                }
             }
             at = luma_core::hal::size_class(at + 1, u64::MAX).filter(|&next| next <= octave)?;
         }
@@ -86,6 +97,29 @@ impl BufferPool {
 #[cfg(test)]
 mod tests {
     use luma_core::hal::size_class;
+    use luma_core::{Buffer, BufferUsage};
+
+    use super::BufferPool;
+
+    #[derive(Debug)]
+    struct Fake;
+    impl luma_core::hal::NativeBuffer for Fake {}
+
+    #[test]
+    fn take_depends_on_the_idle_buffers_not_on_the_order_they_came_back() {
+        let usage = BufferUsage::STORAGE;
+        let made: Vec<Buffer> = (0..4).map(|_| Buffer::new(4096, usage, Fake)).collect();
+        let ids: Vec<u64> = made.iter().map(Buffer::id).collect();
+        for order in [[0, 1, 2, 3], [3, 1, 0, 2], [2, 3, 1, 0]] {
+            let mut pool = BufferPool::new(1 << 30);
+            for &i in &order {
+                assert!(pool.put(made[i].clone()).is_empty());
+            }
+            let taken: Vec<u64> = (0..4).map(|_| pool.take(4096, usage).unwrap().id()).collect();
+            assert_eq!(taken, ids, "returned in the order {order:?}");
+            assert!(pool.take(4096, usage).is_none());
+        }
+    }
 
     const MAX: u64 = 1 << 32;
 
