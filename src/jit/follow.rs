@@ -750,6 +750,19 @@ impl State {
             self.set(Phase::Fol(Box::new(fol)));
             return self.follow(ctx, len, op, args, arity, name, location);
         }
+        // A tape of this kind that does not fit this step (another plan-cache stamp, or another count of pending arrays at its start:
+        // a program that makes several steps of one kind per call, each at another depth, `attention/heads`) was recorded in vain:
+        // the kind backs off as after a failure, or it would record every one of its steps and follow none.
+        if kind.tape.as_ref().is_some_and(|tape| tape.jit == jit.id) {
+            self.failed(key, true);
+            let kind = self.kind(key);
+            if kind.cooldown > 0 {
+                kind.cooldown -= 1;
+                self.set(Phase::Skip);
+                return Entered::Done(Begun::Go(Go::Skip));
+            }
+        }
+        let kind = self.kind(key);
         // The tape of the step before stays until a step makes another.
         let calls = kind.calls.min(RESERVE_CALLS);
         plancache::tape_begin(calls);
