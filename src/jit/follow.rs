@@ -1470,8 +1470,7 @@ fn eval_begin_slow(jit: &JitState, pending: &[Arc<Node>]) -> Eval {
     let usable = plancache::usable(jit, &ctx) && jit.plan_skip.load(Ordering::Relaxed) == 0;
     let roots_match = pending.len() == tape.roots.len()
         && pending.iter().zip(&tape.roots).all(|(root, &j)| fol.nodes.get(j as usize).is_some_and(|weak| std::ptr::eq(weak.as_ptr(), Arc::as_ptr(root))));
-    let full = fol.pos == tape.entries.len()
-        && usable
+    let fits = fol.pos == tape.entries.len()
         && roots_match
         && fol.next_step() == tape.eval_from
         && jit.pending_nodes.load(Ordering::Relaxed) == tape.pending_eval
@@ -1481,12 +1480,18 @@ fn eval_begin_slow(jit: &JitState, pending: &[Arc<Node>]) -> Eval {
         && fol.classes.len() == tape.classes.len()
         && fol.nodes.iter().enumerate().all(|(at, weak)| tape.roots.contains(&(at as u32)) || weak.strong_count() == tape.strong[at] as usize)
         && !takes_over(&fol);
-    if !full {
+    if !(fits && usable) {
         fol.register_all();
         jit.follow.stats.diverged.fetch_add(1, Ordering::Relaxed);
         STATE.with_borrow_mut(|state| {
-            state.failed(kind, false);
-            state.set(Phase::Idle);
+            // A step that fits its tape but ends while the plan cache sits this evaluation out (a profiled call, a recording of the
+            // context, a run of misses) says nothing about the tape: it is kept, and the kind keeps its trust.
+            if fits {
+                state.set(Phase::Idle);
+            } else {
+                state.failed(kind, false);
+                state.set(Phase::Idle);
+            }
         });
         return Eval::Normal(None);
     }
