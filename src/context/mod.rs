@@ -1524,6 +1524,7 @@ impl Context {
             // `can_run_on_host` reads whether the device is profiling.
             self.jit().selcache.bump();
             enabled?;
+            self.jit().set_follow_paused(true);
             self.jit().start_decisions();
         }
         Ok(())
@@ -1549,6 +1550,7 @@ impl Context {
         let decisions = self.jit().stop_decisions();
         self.notify_released();
         let finished = self.hal().finish_profiling();
+        self.jit().set_follow_paused(false);
         self.jit().selcache.bump();
         let mut profile = finished?;
         profile.set_cuts(
