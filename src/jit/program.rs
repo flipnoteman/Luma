@@ -1732,7 +1732,10 @@ fn flatten_once(
             .iter()
             .chain(&sub_members)
             .copied()
-            .filter(|&at| !alone && !is_root(at) && super::worth_storing(&graph.items[at as usize].node) && graph.items[at as usize].node.has_consumer_outside(inside))
+            .filter(|&at| {
+                let node = &graph.items[at as usize].node;
+                !alone && !is_root(at) && super::worth_storing_over(node, node.weight(), graph.read_extent(at)) && node.has_consumer_outside(inside)
+            })
             .collect();
         let shared: Vec<Arc<Node>> = graph
             .to_store(&read_outside)
@@ -1830,6 +1833,21 @@ impl Graph {
     /// that scales them would all be stored too, each product weighing as much as the whole
     /// expression it reads. The candidates are judged from the innermost out, so that one that is
     /// not stored counts with its expression in those above it.
+    /// How many elements of item `at` the program reads: the sum of the lengths of its readers in the graph if every one reads it
+    /// through a shift (a view, slice or flip reads one element per element of its own), at most its length; its length otherwise.
+    fn read_extent(&self, at: u32) -> usize {
+        let len = self.items[at as usize].node.len();
+        let mut read = 0usize;
+        for item in &self.items {
+            let Some(slot) = item.kids.iter().position(|&kid| kid == at) else { continue };
+            if !(item.shift && slot == 0) {
+                return len;
+            }
+            read = read.saturating_add(item.node.len());
+        }
+        if read == 0 { len } else { read.min(len) }
+    }
+
     fn to_store(&self, candidates: &[u32]) -> Vec<u32> {
         if candidates.is_empty() {
             return Vec::new();
@@ -1849,7 +1867,7 @@ impl Graph {
             let operands: f64 = item.kids.iter().filter(|&&kid| kid != NONE).map(|&kid| weight[kid as usize]).sum();
             let own = (cost::op_weight(item.node.op(), &cost) + operands).min(item.node.weight());
             weight[at as usize] = own;
-            if is_candidate[at as usize] && super::worth_storing_at(&item.node, own) {
+            if is_candidate[at as usize] && super::worth_storing_over(&item.node, own, self.read_extent(at)) {
                 stored.push(at);
                 weight[at as usize] = STORED_READ_WEIGHT;
             }

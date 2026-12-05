@@ -3234,6 +3234,13 @@ pub(crate) fn worth_storing(node: &Node) -> bool {
 /// [`worth_storing`] for an expression of `weight` operations: the weight the node would have if
 /// the nodes below it that are stored too were read as buffers (see `Graph::to_store`).
 pub(crate) fn worth_storing_at(node: &Node, weight: f64) -> bool {
+    worth_storing_over(node, weight, node.len())
+}
+
+/// [`worth_storing_at`] for an expression that the kernel being built reads at `read` of its elements (fewer than its length where
+/// it reads it only through shifts of a smaller extent, a face or a slice): computing it once more costs that many elements, storing
+/// it costs its whole length.
+pub(crate) fn worth_storing_over(node: &Node, weight: f64, read: usize) -> bool {
     if node.looped.get().is_some() {
         return true;
     }
@@ -3244,7 +3251,8 @@ pub(crate) fn worth_storing_at(node: &Node, weight: f64) -> bool {
     }
     let cost = node.context().cost_model();
     let len = node.len() as f64;
-    weight * len / cost.f32_ops_per_ns > cost::kernel_ns(&cost, len * node.op().out_ty().traffic() * 2.0, 0.0)
+    let read = read.min(node.len()) as f64;
+    weight * read / cost.f32_ops_per_ns > cost::kernel_ns(&cost, len * node.op().out_ty().traffic() * 2.0, 0.0)
 }
 
 /// Whether the pending expression of `node` gathers (`take`): each evaluation of it reads whole memory sectors for single
