@@ -17,6 +17,11 @@ fn ctx(follow: bool) -> Context {
     let ctx = Context::with_options(ContextOptions::from_env().calibrate(false)).unwrap();
     ctx.set_cost_model(CostModel::TEST);
     ctx.jit().set_follow(follow);
+    // Which kernels run must follow the program, not the GPU's speed: a busy GPU postpones `eval` and fuses several steps of a
+    // loop into one kernel, and a device compiler may contract `a * b + c` into an `fma` differently in a kernel of another shape,
+    // so two runs of one program can differ by an ulp (the library does not promise otherwise, see "Custom kernels" in the guide).
+    // Following itself never changes what a kernel computes, which is what these tests compare.
+    ctx.set_assume_idle(true);
     ctx
 }
 
