@@ -906,6 +906,9 @@ struct CudaShared {
     ctx: Arc<CudaContext>,
     info: DeviceInfo,
     disk: Arc<DiskCache>,
+    /// The compiled kernels' part of `disk` (cubins, module-load PTX, the counted-or-plain picks): a directory of this code revision
+    /// (see `DiskCache::kernels`).
+    kernels: Arc<DiskCache>,
     cost: Arc<OnceLock<CostModel>>,
     /// L2 cache size, bytes, from the device attribute.
     l2_cache_bytes: Option<u64>,
@@ -936,24 +939,24 @@ impl CudaShared {
     /// Starts the search for a better cubin of the kernel `func` built from `image` (see `jit::upgrade_later`): the disk cache keeps it
     /// in place of the cubin of `stem` when there is one.
     fn upgrade_later(&self, func: &crate::jit::LoadedFunction, image: Vec<u8>, entry: &str, stem: &str) {
-        upgrade_kept(&self.ctx, &self.disk, func, image, entry, stem);
+        upgrade_kept(&self.ctx, &self.kernels, func, image, entry, stem);
     }
 
     /// The function `entry` of the cubin of `stem` in the disk cache; on a miss the PTX `ptx` yields (and its NVVM time) is compiled
     /// and its cubin stored, so that a later process loads it and compiles nothing. Cubins are made for the device's compute capability
     /// by the driver's compiler: `stem` names both (see `CudaShared::stem_salt`).
     fn cached_function(&self, stem: &str, entry: &str, ptx: impl FnOnce() -> Result<(String, Duration), BackendError>) -> Result<(crate::jit::LoadedFunction, Phases), BackendError> {
-        if let Some(cubin) = self.disk.load_blob(stem, CUBIN_MAGIC) {
+        if let Some(cubin) = self.kernels.load_blob(stem, CUBIN_MAGIC) {
             let started = Instant::now();
             match crate::jit::load(&self.ctx, &cubin, entry) {
                 Ok(func) => return Ok((func, Phases { nvvm: None, load: started.elapsed(), ptx_bytes: 0 })),
                 // A stale cache entry: rebuild it.
-                Err(_) => self.disk.remove_blob(stem),
+                Err(_) => self.kernels.remove_blob(stem),
             }
         }
         // A PTX whose module load beat every cubin of it, kept until its whole-program cubin is made, or where the driver's whole-program
         // compiler is missing (see `upgrade_kept`): loaded as it was.
-        if let Some(mut image) = self.disk.load_blob(&format!("cumod-{}", stem.trim_start_matches("cubin-")), PTX_MAGIC).filter(|bytes| !bytes.contains(&0)) {
+        if let Some(mut image) = self.kernels.load_blob(&format!("cumod-{}", stem.trim_start_matches("cubin-")), PTX_MAGIC).filter(|bytes| !bytes.contains(&0)) {
             image.push(0);
             let started = Instant::now();
             if let Ok(func) = crate::jit::load_ptx(&self.ctx, &image, entry) {
@@ -972,8 +975,8 @@ impl CudaShared {
         // for the first kernels of a cold process) and `jit::run_later`'s worker makes the cubin the next process loads, without the JIT.
         let func = if BUILDING.load(Ordering::Relaxed) <= 1 {
             let func = crate::jit::load_ptx(&self.ctx, &image, entry).map_err(gpu)?;
-            if self.disk.dir().is_some() {
-                let (ctx, disk, stem, entry) = (Arc::clone(&self.ctx), Arc::clone(&self.disk), stem.to_owned(), entry.to_owned());
+            if self.kernels.dir().is_some() {
+                let (ctx, disk, stem, entry) = (Arc::clone(&self.ctx), Arc::clone(&self.kernels), stem.to_owned(), entry.to_owned());
                 crate::jit::run_later(
                     builds_idle,
                     Box::new(move || {
@@ -992,7 +995,7 @@ impl CudaShared {
         } else {
             let cubin = crate::jit::compile_cubin(&self.ctx, &image, whole_program).map_err(gpu)?;
             let func = crate::jit::load(&self.ctx, &cubin, entry).map_err(gpu)?;
-            self.disk.store_blob(stem, CUBIN_MAGIC, &cubin);
+            self.kernels.store_blob(stem, CUBIN_MAGIC, &cubin);
             self.upgrade_later(&func, image, entry, stem);
             func
         };
@@ -1009,7 +1012,7 @@ impl CudaShared {
         // The choice is kept next to the cubins: a kernel built before costs one build (and one emission).
         let pick_stem = format!("pick-{:016x}", cache::fnv1a(counted.as_bytes()) ^ cuda_code_revision().rotate_left(31));
         let plain = codegen::without_nuw(counted);
-        match self.disk.load_blob(&pick_stem, PTX_MAGIC).as_deref() {
+        match self.kernels.load_blob(&pick_stem, PTX_MAGIC).as_deref() {
             Some([1]) => return self.build_function(counted, label),
             Some([0]) => return self.build_function(&plain, label),
             _ => {}
@@ -1029,7 +1032,7 @@ impl CudaShared {
                 // The unroll must pay for its prologue and remainder: a quarter more registers (a staging loop of a reduction 28 -> 37-40;
                 // a tridiagonal solve 38 -> 40-44 ran 4% slower).
                 let unrolled = regs(&c.0) * 4 >= regs(&p.0) * 5;
-                self.disk.store_blob(&pick_stem, PTX_MAGIC, &[u8::from(unrolled)]);
+                self.kernels.store_blob(&pick_stem, PTX_MAGIC, &[u8::from(unrolled)]);
                 Ok(if unrolled { c } else { p })
             }
             (Ok(c), Err(_)) => Ok(c),
@@ -1107,15 +1110,10 @@ impl CudaShared {
         let identity = format!("{name}\n{major}.{minor}\n{driver}");
         let key = format!("cuda-sm{major}{minor}-{:016x}", cache::fnv1a(identity.as_bytes()));
         let disk = DiskCache::open(cache::directory(), key);
-        // Earlier versions kept PTX (`ptx-*.bin`); nothing reads those any more.
-        if let Some(dir) = disk.dir() {
-            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                let name = entry.file_name();
-                if name.to_str().is_some_and(|n| n.starts_with("ptx-") && n.ends_with(".bin")) {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
-        }
+        // Earlier versions kept their kernel files (and before them PTX, `ptx-*.bin`) flat in the cache directory: `DiskCache::kernels`
+        // deletes them once, in the background (reading the directory here cost 35-40 ms of every open where the CPU backend's kernels
+        // had filled it: 254k files).
+        let kernels = disk.kernels("cuda", cuda_code_revision());
 
         let info = DeviceInfo {
             backend: BackendKind::Cuda,
@@ -1143,7 +1141,7 @@ impl CudaShared {
         };
         let pool = if attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED)? != 0 { DevicePool::create(&ctx) } else { None };
         let textures = texture::caps(&attribute);
-        Ok(CudaShared { ctx, info, disk, cost: Arc::new(OnceLock::new()), l2_cache_bytes: u64::try_from(l2_bytes).ok().filter(|&n| n > 0), cc: (major, minor), stem_salt: cache::fnv1a(format!("sm_{major}{minor}\n{driver}").as_bytes()), nvvm, pool, textures })
+        Ok(CudaShared { ctx, info, disk, kernels, cost: Arc::new(OnceLock::new()), l2_cache_bytes: u64::try_from(l2_bytes).ok().filter(|&n| n > 0), cc: (major, minor), stem_salt: cache::fnv1a(format!("sm_{major}{minor}\n{driver}").as_bytes()), nvvm, pool, textures })
     }
 }
 
@@ -2483,7 +2481,7 @@ mod tests {
             return;
         };
         let shared = &backend.shared;
-        if shared.disk.dir().is_none() {
+        if shared.kernels.dir().is_none() {
             println!("SKIPPED: the disk cache is off");
             return;
         }
@@ -2494,18 +2492,18 @@ mod tests {
         assert!(first.nvvm.is_some(), "a fresh stem is built");
         // A lone build: a thread of its own stores the cubin.
         let start = Instant::now();
-        while shared.disk.load_blob(&stem, CUBIN_MAGIC).is_none() {
+        while shared.kernels.load_blob(&stem, CUBIN_MAGIC).is_none() {
             assert!(start.elapsed() < Duration::from_secs(60), "the cubin of a lone build is never stored");
             std::thread::sleep(Duration::from_millis(2));
         }
         let (_, second) = shared.cached_function(&stem, "kernel_a", || panic!("the cubin is in the cache")).expect("the cubin loads");
         assert!(second.nvvm.is_none(), "the second load takes the cubin");
         // A stored image that is not a cubin is dropped and rebuilt.
-        assert!(shared.disk.store_blob(&stem, CUBIN_MAGIC, b"not a cubin"));
+        assert!(shared.kernels.store_blob(&stem, CUBIN_MAGIC, b"not a cubin"));
         let ptx = ".version 7.8\n.target sm_80\n.address_size 64\n.visible .entry kernel_a()\n{\nret;\n}\n".to_owned();
         let (_, fourth) = shared.cached_function(&stem, "kernel_a", || Ok((ptx, Duration::ZERO))).expect("a stale entry is rebuilt");
         assert!(fourth.nvvm.is_some());
-        shared.disk.remove_blob(&stem);
+        shared.kernels.remove_blob(&stem);
     }
 
     #[test]
@@ -2515,7 +2513,7 @@ mod tests {
             return;
         };
         let shared = &backend.shared;
-        if shared.disk.dir().is_none() {
+        if shared.kernels.dir().is_none() {
             println!("SKIPPED: the disk cache is off");
             return;
         }
@@ -2526,13 +2524,13 @@ mod tests {
         let (_, first) = shared.cached_function(&stem, "kernel_b", || Ok((ptx, Duration::ZERO))).expect("the PTX compiles");
         assert!(first.nvvm.is_some(), "a fresh stem is built");
         let start = Instant::now();
-        while shared.disk.load_blob(&stem, CUBIN_MAGIC).is_none() {
+        while shared.kernels.load_blob(&stem, CUBIN_MAGIC).is_none() {
             assert!(start.elapsed() < Duration::from_secs(60), "the cubin of a lone build is never stored");
             std::thread::sleep(Duration::from_millis(2));
         }
         let (_, second) = shared.cached_function(&stem, "kernel_b", || panic!("the cubin is in the cache")).expect("the cubin loads");
         assert!(second.nvvm.is_none());
-        shared.disk.remove_blob(&stem);
+        shared.kernels.remove_blob(&stem);
     }
 
     fn wait_ready(kernel: &RawKernel) {

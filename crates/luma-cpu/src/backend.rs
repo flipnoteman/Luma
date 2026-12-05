@@ -46,6 +46,8 @@ struct CpuShared {
     pool: Arc<WorkgroupPool>,
     info: DeviceInfo,
     disk: Arc<DiskCache>,
+    /// The compiled kernels' part of `disk`: a directory of this code revision (see `DiskCache::kernels`).
+    kernels: Arc<DiskCache>,
     cost: Arc<OnceLock<CostModel>>,
 }
 
@@ -86,10 +88,13 @@ static SHARED: LazyLock<CpuShared> = LazyLock::new(|| {
         "cpu-{:016x}",
         cache::fnv1a(crate::codegen::host_isa_key().as_bytes())
     );
+    let disk = DiskCache::open(cache::directory(), key);
+    let kernels = disk.kernels("cpu", code_revision());
     CpuShared {
         pool,
         info,
-        disk: DiskCache::open(cache::directory(), key),
+        disk,
+        kernels,
         cost: Arc::new(OnceLock::new()),
     }
 });
@@ -100,6 +105,7 @@ type ProfileSamples = Vec<(Arc<str>, Duration)>;
 pub struct CpuBackend {
     info: DeviceInfo,
     disk: Arc<DiskCache>,
+    kernels: Arc<DiskCache>,
     cost: Arc<OnceLock<CostModel>>,
     pool: Arc<WorkgroupPool>,
     dispatches: AtomicU32,
@@ -126,6 +132,7 @@ pub fn open() -> Result<Box<dyn Backend>, BackendError> {
     Ok(Box::new(CpuBackend {
         info: shared.info.clone(),
         disk: Arc::clone(&shared.disk),
+        kernels: Arc::clone(&shared.kernels),
         cost: Arc::clone(&shared.cost),
         pool: Arc::clone(&shared.pool),
         dispatches: AtomicU32::new(0),
@@ -623,7 +630,7 @@ impl Backend for CpuBackend {
         trust: luma_core::KernelTrust,
     ) -> Result<RawKernel, BackendError> {
         self.check_module(module, used, label)?;
-        compile_native(&self.disk, self.info.limits.max_workgroup_storage_bytes, module, used, label, trust).map(RawKernel::new)
+        compile_native(&self.kernels, self.info.limits.max_workgroup_storage_bytes, module, used, label, trust).map(RawKernel::new)
     }
 
     fn compile_kernel_deferred(
@@ -634,7 +641,7 @@ impl Backend for CpuBackend {
         trust: luma_core::KernelTrust,
     ) -> Result<RawKernel, BackendError> {
         self.check_module(&module, used.as_deref(), label)?;
-        let disk = Arc::clone(&self.disk);
+        let disk = Arc::clone(&self.kernels);
         let max_shared = self.info.limits.max_workgroup_storage_bytes;
         let label = label.to_owned();
         Ok(RawKernel::spawn(move || compile_native(&disk, max_shared, &module, used.as_deref(), &label, trust)))
@@ -853,7 +860,7 @@ impl Backend for CpuBackend {
         if spec.half || self.check_module(tile, None, &tile.label).is_err() {
             return None;
         }
-        let (spec, tile, disk) = (*spec, Arc::clone(tile), Arc::clone(&self.disk));
+        let (spec, tile, disk) = (*spec, Arc::clone(tile), Arc::clone(&self.kernels));
         let max_shared = self.info.limits.max_workgroup_storage_bytes;
         // The tile kernel compiles on a worker thread, like the elementwise kernels: the launch that needs it waits (or runs the product
         // plain while it compiles, which is the caller's choice, see `RawKernel::is_ready`).

@@ -204,6 +204,44 @@ fn write_checked(path: &Path, magic: [u8; 8], payload: &[u8], checksum: u64) -> 
     written
 }
 
+/// How long the kernel directory of a code revision (see [`DiskCache::kernels`]) is kept after the last process that used it.
+pub const KERNEL_DIR_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// Prefixes of the kernel files versions before [`DiskCache::kernels`] kept flat in the cache directory (all named by a code revision).
+const FLAT_KERNEL_PREFIXES: [&str; 6] = ["cpu-", "cubin-", "cuptx-", "cumod-", "pick-", "ptx-"];
+
+/// Marks `base/namespace` used (its modification time) and deletes the directories `base/{family}-k*` unused for `max_age`, and once per
+/// `base` the flat kernel files of older versions (see [`DiskCache::kernels`]). Best effort: a failure leaves files for the next sweep.
+fn sweep_kernels(base: &Path, family: &str, namespace: &str, max_age: Duration) {
+    let own = base.join(namespace);
+    // A file renamed into the directory touches it (and creates it).
+    if write_blob(&own.join("used.bin"), *b"LUMAUSED", &[]).is_err() {
+        return;
+    }
+    let prefix = format!("{family}-k");
+    let marker = base.join("kernels-flat-swept");
+    let flat = !marker.exists();
+    let now = std::time::SystemTime::now();
+    for entry in std::fs::read_dir(base).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            let stale = name.starts_with(&prefix)
+                && name != namespace
+                && entry.metadata().and_then(|m| m.modified()).is_ok_and(|modified| now.duration_since(modified).is_ok_and(|age| age > max_age));
+            if stale {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        } else if flat && kind.is_file() && name.ends_with(".bin") && FLAT_KERNEL_PREFIXES.iter().any(|p| name.starts_with(p)) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    if flat {
+        let _ = std::fs::write(marker, b"");
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -340,6 +378,28 @@ impl DiskCache {
                 false
             }
         }
+    }
+
+    /// The cache of the kernel binaries of the backend `family` (`"cuda"`, `"cpu"`) built by code of `revision`: the subdirectory
+    /// `{family}-k{revision}` of this cache's directory (off where this one is off). A code revision names every kernel file anew, so the
+    /// files of other revisions are dead weight: a directory per revision lets them go at once. Once per process and family a background
+    /// sweep marks this revision's directory used and deletes the directories of the family's other revisions unused for
+    /// [`KERNEL_DIR_MAX_AGE`] (another version of luma on the machine keeps its own), and, once per cache directory, the kernel files of
+    /// versions that kept them flat in it (unreadable by this version: their names hold another revision). Nothing here reads the
+    /// directory on the calling thread.
+    pub fn kernels(&self, family: &str, revision: u64) -> Arc<DiskCache> {
+        let namespace = format!("{family}-k{revision:016x}");
+        let dir = self.dir.as_ref().map(|dir| dir.join(&namespace));
+        if let Some(base) = self.dir.clone() {
+            static SWEPT: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+            let mut swept = lock(&SWEPT);
+            if !swept.iter().any(|(b, f)| *b == base && f == family) {
+                swept.push((base.clone(), family.to_owned()));
+                let family = family.to_owned();
+                let _ = std::thread::Builder::new().name("luma-cache-sweep".into()).spawn(move || sweep_kernels(&base, &family, &namespace, KERNEL_DIR_MAX_AGE));
+            }
+        }
+        Arc::new(DiskCache { dir, key: self.key.clone(), pipelines_hash: Mutex::new(0), memory: OnceLock::new() })
     }
 
     /// Deletes `{stem}.bin`.
@@ -531,6 +591,66 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("luma-cache-unit-{name}-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn kernel_files_live_in_a_directory_per_revision_and_old_ones_go() {
+        let base = scratch("kernels");
+        std::fs::create_dir_all(&base).unwrap();
+        let disk = DiskCache::open(Some(base.clone()), "k".into());
+        // Flat files of an older version: kernels go, everything else stays.
+        for name in ["cpu-0000000000000001.bin", "cubin-0000000000000002.bin", "cuptx-3.bin", "pick-4.bin", "ptx-5.bin"] {
+            std::fs::write(base.join(name), b"old").unwrap();
+        }
+        assert!(disk.store_blob("cost-k", COST, b"calibration"));
+        assert!(disk.store_blob("axm-0000000000000006", *b"LUMAAXM1", &[1]));
+        // Another revision's directory, unused for long, and one used lately.
+        let stale = base.join("cuda-k00000000000000aa");
+        let recent = base.join("cuda-k00000000000000bb");
+        let other_family = base.join("cpu-k00000000000000aa");
+        for dir in [&stale, &recent, &other_family] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("cubin-1.bin"), b"x").unwrap();
+        }
+        let long_ago = std::time::SystemTime::now() - Duration::from_secs(40 * 24 * 60 * 60);
+        for dir in [&stale, &other_family] {
+            std::fs::File::open(dir).unwrap().set_modified(long_ago).unwrap();
+        }
+
+        // Where the files of a revision go (another directory: `kernels` starts a sweep of its own in the background).
+        let elsewhere = scratch("kernels-path");
+        let other = DiskCache::open(Some(elsewhere.clone()), "k".into());
+        let kernels = other.kernels("cuda", 0xcc);
+        assert!(kernels.store_blob("cubin-7", CUBIN_MAGIC, b"cubin"));
+        assert_eq!(kernels.load_blob("cubin-7", CUBIN_MAGIC).as_deref(), Some(&b"cubin"[..]));
+        assert!(elsewhere.join("cuda-k00000000000000cc").join("cubin-7.bin").exists());
+        assert_eq!(other.load_blob("cubin-7", CUBIN_MAGIC), None, "kernel files are not in the base directory");
+        let _ = std::fs::remove_dir_all(&elsewhere);
+        std::fs::create_dir_all(base.join("cuda-k00000000000000cc")).unwrap();
+        std::fs::write(base.join("cuda-k00000000000000cc").join("cubin-7.bin"), b"x").unwrap();
+
+        sweep_kernels(&base, "cuda", "cuda-k00000000000000cc", KERNEL_DIR_MAX_AGE);
+        assert!(!stale.exists(), "a revision unused for long goes");
+        assert!(recent.exists(), "a revision used lately stays");
+        assert!(other_family.exists(), "another backend's directories are its own sweep's");
+        assert!(base.join("cuda-k00000000000000cc").join("cubin-7.bin").exists());
+        for name in ["cpu-0000000000000001.bin", "cubin-0000000000000002.bin", "cuptx-3.bin", "pick-4.bin", "ptx-5.bin"] {
+            assert!(!base.join(name).exists(), "{name}");
+        }
+        assert!(disk.load_blob("cost-k", COST).is_some());
+        assert!(disk.load_blob("axm-0000000000000006", *b"LUMAAXM1").is_some());
+        assert!(base.join("kernels-flat-swept").exists());
+        // The flat sweep runs once per directory: later flat files (an older version still in use) are left alone.
+        std::fs::write(base.join("cpu-0000000000000009.bin"), b"old").unwrap();
+        sweep_kernels(&base, "cuda", "cuda-k00000000000000cc", KERNEL_DIR_MAX_AGE);
+        assert!(base.join("cpu-0000000000000009.bin").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn kernels_of_a_cache_that_is_off_are_off() {
+        let disk = DiskCache::open(None, "k".into());
+        assert!(disk.kernels("cpu", 1).dir().is_none());
     }
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
