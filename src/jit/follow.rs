@@ -773,10 +773,12 @@ impl State {
         // A tape of this kind that does not fit this step (another plan-cache stamp, or another count of pending arrays at its start),
         // or that was dropped for the tape of another kind before a step followed it (a call that makes more kinds of steps than a
         // thread keeps tapes, `attention/heads H16`, in turn), was recorded in vain: the kind backs off as after a failure, or it would
-        // record every one of its steps and follow none.
+        // record every one of its steps and follow none. The tape goes (and the kind is no longer `lost`): the step after the backoff
+        // records a tape that fits, instead of finding the old one again and backing off for good.
         if kind.tape.as_ref().map_or(kind.lost, |tape| tape.jit == jit.id) {
-            self.failed(key, true);
+            self.failed(key, false);
             let kind = self.kind(key);
+            kind.lost = false;
             if kind.cooldown > 0 {
                 kind.cooldown -= 1;
                 self.set(Phase::Skip);
