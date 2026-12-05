@@ -66,37 +66,24 @@ impl Config {
     }
 
     /// Floats per row of the staged `A` tile (`K` along rows) / of the transposed one, padded so that the fragment loads of a warp
-    /// touch 32 different banks. A thread reads `k = 2 tg, 2 tg + 1` (see [`ptx_hooked`]): transposed, the rows `2 tg` of a warp fall
-    /// 8 banks apart (stride 4 mod 32); along `k`, the `v2` loads of a half warp (rows `gid` 0..4) 8 banks apart (see [`k_stride`]).
+    /// touch 32 different banks: along `k`, the 8 rows of 16 bytes an `ldmatrix` phase reads (stride 4 mod 32); transposed, the rows
+    /// `tg` of a warp's word loads 8 banks apart (stride 8 mod 32).
     fn a_stride(&self) -> u32 {
-        match (self.lhs_t, self.kperm()) {
-            (true, true) => self.bm + 4,
-            (true, false) => self.bm + 8,
-            (false, _) => k_stride(self.bk),
-        }
+        if self.lhs_t { self.bm + 8 } else { self.bk + 4 }
     }
 
+    /// As [`Config::a_stride`]: along `k` (`B` transposed) for `ldmatrix`, along `n` for the `v4` / word loads of rows `tg`.
     fn b_stride(&self) -> u32 {
-        match (self.rhs_t, self.kperm()) {
-            (true, _) => k_stride(self.bk),
-            (false, true) => self.bn + 4,
-            (false, false) => self.bn + 8,
-        }
-    }
-
-    /// Whether `k` is permuted (a thread's `k = tg, tg + 4` read at `2 tg, 2 tg + 1`): where an operand is read along `k` and gains a
-    /// `v2` load from it. Not for `A` transposed with `B` along `n` (`matmul_tn`, Gram matrices): neither reads along `k`, and the
-    /// unpermuted rows are faster there (1024^3 0.093 ms against 0.102 on an RTX 3090).
-    fn kperm(&self) -> bool {
-        !self.lhs_t || self.rhs_t
+        if self.rhs_t { self.bk + 4 } else { self.bn + 8 }
     }
 
     /// The columns a thread's `B` fragments cover, as a group (the columns of a warp's tile permuted, see [`ptx_hooked`]): 4 (in
-    /// halves of 32 columns), 2 or 1; 0 where the columns are not permuted: `B` transposed, or guarded stores, which go element by
-    /// element and stay coalesced only in the natural order (a warp's store covers 8 consecutive columns of a row).
+    /// halves of 32 columns), 2 or 1; 0 where the columns are not permuted: `B` transposed, or the stores that go element by element
+    /// (guarded, or a half-work product's), which stay coalesced only in the natural order (a warp's store covers 8 consecutive columns
+    /// of a row).
     fn n_group(&self) -> u32 {
         let nt = self.bn / self.wn / 8;
-        if self.rhs_t || self.mode.guarded() { 0 } else if nt.is_multiple_of(4) { 4 } else { nt.min(2) }
+        if self.rhs_t || self.mode.guarded() || self.half { 0 } else if nt.is_multiple_of(4) { 4 } else { nt.min(2) }
     }
 
     /// The column of the output of fragment `j`, element `q` (0, 1) of a thread, from the thread's base column (see `ptx_hooked`).
@@ -125,12 +112,6 @@ impl Config {
     pub(crate) fn shared_bytes(&self) -> u32 {
         self.stages * self.stage_bytes()
     }
-}
-
-/// The stride of a staged tile whose rows run along `k`, read as `v2` (`k = 2 tg, 2 tg + 1`) by the 16 lanes of a half warp (rows
-/// `gid` 0..4): at least `bk`, 8 mod 16, so that the four rows fall on distinct banks.
-fn k_stride(bk: u32) -> u32 {
-    (bk..).step_by(4).find(|s| s % 16 == 8).expect("a stride exists")
 }
 
 /// The PTX of the kernel `main` for `config`.
@@ -367,19 +348,23 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
     // Fragment base offsets (bytes, within a stage).
     // A: element (m, k) of the warp tile row group, see the module docs.
     p!(w, "mul.lo.u32 %r23, %r9, {warp_rows};"); // warp row base
-    // The `k` of a thread's first fragment element: `2 tg` (the permutation of `k`, see below).
-    let kperm = config.kperm();
-    let ktg = if kperm { "%r36" } else { "%r8" };
-    p!(w, "shl.b32 %r36, %r8, 1;");
-    // The `k` of a thread's second fragment element, from its first.
-    let k2 = if kperm { 1 } else { 4 };
+    // Read along `k` (`A`, or `B` transposed), the fragments load by `ldmatrix`: lane `l` gives the row address of its 8 x 8 (16-bit)
+    // matrix `l / 8`, row `l % 8`, which for 32-bit elements is an 8 x 4 block, so that thread `(gid, tg)` receives element `(gid, tg)`
+    // of each block: `A`'s blocks are rows 0..8 / 8..16 by `k` 0..4 / 4..8 (the fragment's four registers in order), `B`'s rows `n`
+    // of fragment `j` by `k` 0..4, 4..8, then fragment `j + 1`. `%r37` holds `l % 8` and `%r38` `l / 8`.
+    p!(w, "and.b32 %r37, %r5, 7;");
+    p!(w, "shr.u32 %r38, %r5, 3;");
     if !lhs_t {
-        p!(w, "add.u32 %r23, %r23, %r7;");
+        // row = warp base + l % 8 + 8 (l / 8 % 2), k = 4 (l / 16)
+        p!(w, "add.u32 %r23, %r23, %r37;");
+        p!(w, "and.b32 %r39, %r38, 1;");
+        p!(w, "mad.lo.u32 %r23, %r39, 8, %r23;");
         p!(w, "mul.lo.u32 %r23, %r23, {sa};");
-        p!(w, "add.u32 %r23, %r23, {ktg};");
+        p!(w, "shr.u32 %r39, %r38, 1;");
+        p!(w, "mad.lo.u32 %r23, %r39, 4, %r23;");
     } else {
         p!(w, "add.u32 %r23, %r23, %r7;"); // m = warp base + gid
-        p!(w, "mad.lo.u32 %r23, {ktg}, {sa}, %r23;"); // + tg * sa
+        p!(w, "mad.lo.u32 %r23, %r8, {sa}, %r23;"); // + tg * sa
     }
     p!(w, "shl.b32 %r23, %r23, 2;");
     p!(w, "mul.lo.u32 %r24, %r10, {warp_cols};");
@@ -390,11 +375,15 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
         } else {
             p!(w, "add.u32 %r24, %r24, %r7;");
         }
-        p!(w, "mad.lo.u32 %r24, {ktg}, {sb}, %r24;");
+        p!(w, "mad.lo.u32 %r24, %r8, {sb}, %r24;");
     } else {
-        p!(w, "add.u32 %r24, %r24, %r7;");
+        // n = warp base + l % 8 + 8 (l / 16), k = 4 (l / 8 % 2)
+        p!(w, "add.u32 %r24, %r24, %r37;");
+        p!(w, "shr.u32 %r39, %r38, 1;");
+        p!(w, "mad.lo.u32 %r24, %r39, 8, %r24;");
         p!(w, "mul.lo.u32 %r24, %r24, {sb};");
-        p!(w, "add.u32 %r24, %r24, {ktg};");
+        p!(w, "and.b32 %r39, %r38, 1;");
+        p!(w, "mad.lo.u32 %r24, %r39, 4, %r24;");
     }
     p!(w, "shl.b32 %r24, %r24, 2;");
     p!(w, "add.u32 %r24, %r24, {a_bytes};");
@@ -443,19 +432,15 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
     p!(w, "add.u32 %r22, %r20, %r17;");
     p!(w, "add.u32 %r22, %r22, %r24;");
     for kk in 0..bk / 8 {
-        // The fragments' `k` are permuted within each group of 8: the elements a thread holds for `k = tg` and `tg + 4` are those of
-        // `k = 2 tg` and `2 tg + 1`, in `A` and `B` alike, so each `mma` sums the same eight products and a thread's two `k` are
-        // adjacent (one `v2` load along `k`). Where `B` is read along `n`, the columns of a warp's tile are permuted too (fragment `j`'s
-        // column `gid` is column `gid * group + j`, see `Config::n_group`), so a thread's `B` elements of one `k` are adjacent (`v4`) and
-        // its outputs of a row are runs of 4 columns (`Config::col_off`).
+        // Where `B` is read along `n`, the columns of a warp's tile are permuted (fragment `j`'s column `gid` is column `gid * group + j`,
+        // see `Config::n_group`), so a thread's `B` elements of one `k` are adjacent (`v4`) and its outputs of a row are runs of 4 columns
+        // (`Config::col_off`). Each `mma` sums the same `k` in the same slots whatever the layout, so the bits do not depend on it.
         for i in 0..mt {
             if !lhs_t {
-                for dm in [0u32, 8] {
-                    let off = ((i * 16 + dm) * sa + kk * 8) * 4;
-                    p!(w, "ld.shared.v2.b32 {{%fa{}, %fa{}}}, [%r21+{off}];", i * 4 + dm / 8, i * 4 + 2 + dm / 8);
-                }
+                let off = (i * 16 * sa + kk * 8) * 4;
+                p!(w, "ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{%fa{}, %fa{}, %fa{}, %fa{}}}, [%r21+{off}];", i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 3);
             } else {
-                for (q, (dm, dk)) in [(0u32, 0u32), (8, 0), (0, k2), (8, k2)].into_iter().enumerate() {
+                for (q, (dm, dk)) in [(0u32, 0u32), (8, 0), (0, 4), (8, 4)].into_iter().enumerate() {
                     let off = ((kk * 8 + dk) * sa + i * 16 + dm) * 4;
                     p!(w, "ld.shared.b32 %fa{}, [%r21+{off}];", i * 4 + q as u32);
                 }
@@ -463,7 +448,7 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
         }
         if !rhs_t {
             for q in 0..2u32 {
-                let row = (kk * 8 + q * k2) * sb;
+                let row = (kk * 8 + q * 4) * sb;
                 match ng {
                     4 => {
                         for h in 0..nt / 4 {
@@ -481,8 +466,13 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
                 }
             }
         } else {
-            for j in 0..nt {
-                p!(w, "ld.shared.v2.b32 {{%fb{}, %fb{}}}, [%r22+{}];", j * 2, j * 2 + 1, (j * 8 * sb + kk * 8) * 4);
+            for j in (0..nt).step_by(2) {
+                let off = (j * 8 * sb + kk * 8) * 4;
+                if j + 1 < nt {
+                    p!(w, "ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{%fb{}, %fb{}, %fb{}, %fb{}}}, [%r22+{off}];", j * 2, j * 2 + 1, j * 2 + 2, j * 2 + 3);
+                } else {
+                    p!(w, "ldmatrix.sync.aligned.m8n8.x2.shared.b16 {{%fb{}, %fb{}}}, [%r22+{off}];", j * 2, j * 2 + 1);
+                }
             }
         }
         // Bring the operands to TF32 (the tensor core drops the low 13 bits): multiplying by
@@ -703,7 +693,7 @@ mod tests {
     }
 
     #[test]
-    fn permuted_fragment_loads_are_free_of_bank_conflicts() {
+    fn fragment_loads_are_free_of_bank_conflicts() {
         for (rows, cols) in [(128, 256), (256, 128), (128, 128), (128, 64), (64, 128), (64, 64)] {
             for (lhs_t, rhs_t) in [(false, false), (true, false), (false, true), (true, true)] {
                 for ((wm, wn, bk), lanes) in [(2, 2, 16), (2, 4, 16), (4, 2, 16), (2, 2, 32), (2, 1, 16)].into_iter().flat_map(|c| [luma_core::GemmLanes::Vec4, luma_core::GemmLanes::Scalar].map(|l| (c, l))) {
@@ -711,15 +701,14 @@ mod tests {
                     let (sa, sb, nt) = (config.a_stride(), config.b_stride(), cols / wn / 8);
                     let (gid, tg) = (|lane: u32| lane / 4, |lane: u32| lane % 4);
                     let what = format!("{rows}x{cols} {lhs_t}/{rhs_t} warps {wm}x{wn} bk {bk}: strides {sa}, {sb}");
-                    // A: `v2` of `k = 2 tg, 2 tg + 1` along a row, or one word per row `2 tg` (+ 1) transposed.
-                    // The row of `k` a thread starts at: `2 tg` permuted, `tg` not.
-                    let kr = |l: u32| if config.kperm() { 2 * tg(l) } else { tg(l) };
-                    assert!(if lhs_t { conflict_free(1, |l| kr(l) * sa + gid(l)) } else { conflict_free(2, |l| gid(l) * sa + 2 * tg(l)) }, "A {what}");
-                    // B: rows `2 tg` read along `n` in groups of `n_group`, or `v2` along `k` transposed.
+                    // Along `k`: `ldmatrix`, each phase of 8 lanes 8 rows of 16 bytes (A: rows `l % 8 + 8 (l / 8 % 2)`, `k` 4 (l / 16);
+                    // B transposed: rows `l % 8 + 8 (l / 16)`, `k` 4 (l / 8 % 2)). Otherwise one row `tg` per lane quad.
+                    let a_ok = if lhs_t { conflict_free(1, |l| tg(l) * sa + gid(l)) } else { conflict_free(4, |l| (l % 8 + 8 * (l / 8 % 2)) * sa + 4 * (l / 16)) };
+                    assert!(a_ok, "A {what}");
                     let ok = match (rhs_t, config.n_group()) {
-                        (true, _) => conflict_free(2, |l| gid(l) * sb + 2 * tg(l)),
-                        (false, 0) => conflict_free(1, |l| kr(l) * sb + gid(l)),
-                        (false, g) => conflict_free(g, |l| kr(l) * sb + g * gid(l)),
+                        (true, _) => conflict_free(4, |l| (l % 8 + 8 * (l / 16)) * sb + 4 * (l / 8 % 2)),
+                        (false, 0) => conflict_free(1, |l| tg(l) * sb + gid(l)),
+                        (false, g) => conflict_free(g, |l| tg(l) * sb + g * gid(l)),
                     };
                     assert!(ok, "B {what} (group {})", config.n_group());
                     assert!(nt == 0 || config.n_group() <= 4);
