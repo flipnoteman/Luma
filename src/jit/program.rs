@@ -1834,13 +1834,17 @@ impl Graph {
     /// expression it reads. The candidates are judged from the innermost out, so that one that is
     /// not stored counts with its expression in those above it.
     /// How many elements of item `at` the program reads: the sum of the lengths of its readers in the graph if every one reads it
-    /// through a shift (a view, slice or flip reads one element per element of its own), at most its length; its length otherwise.
+    /// through a view (a slice, flip or shift reads one element per element of its own), at most its length; its length otherwise
+    /// (a reader at the element itself, or a gather).
     fn read_extent(&self, at: u32) -> usize {
         let len = self.items[at as usize].node.len();
         let mut read = 0usize;
         for item in &self.items {
             let Some(slot) = item.kids.iter().position(|&kid| kid == at) else { continue };
-            if !(item.shift && slot == 0) {
+            // A gather reads wherever its indices say, and each read computes the expression again at scattered elements: no
+            // cheaper than the whole length by this count.
+            let gathers = matches!(item.node.op().kind, OpKind::Shift(ShiftKind::Take { .. } | ShiftKind::ParamTake { .. }));
+            if !(item.shift && slot == 0) || gathers {
                 return len;
             }
             read = read.saturating_add(item.node.len());
