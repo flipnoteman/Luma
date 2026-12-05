@@ -57,6 +57,8 @@ struct Inner {
     /// Kernels of the dense linear algebra by a key that determines their source (see
     /// [`Context::keyed_kernel`]).
     keyed_kernels: Mutex<std::collections::HashMap<String, Arc<KernelCore>>>,
+    /// The half-precision matrix-unit products by their spec (see [`Context::gemm_core`]).
+    gemm_cores: Mutex<crate::gpu::hash::FxMap<luma_core::GemmSpec, Arc<KernelCore>>>,
     /// The tensor-core products with an epilogue hook, least recently used first (see `jit::structured::gemm_hook`).
     hooked_gemms: Mutex<crate::jit::structured::gemm_hook::Table>,
     /// The verdicts of the reference verification of matrix-unit variants (W3-R7 §5).
@@ -851,6 +853,7 @@ impl Context {
                 kernels: BuildCache::default(),
                 module_kernels: Mutex::default(),
                 keyed_kernels: Mutex::default(),
+                gemm_cores: Mutex::default(),
                 pool: Mutex::new(BufferPool::new(cap)),
                 batching: std::sync::atomic::AtomicU32::new(0),
                 held_back: Mutex::new(Vec::new()),
@@ -1235,15 +1238,15 @@ impl Context {
         Ok(kernel)
     }
 
-    /// The compiled kernel `make()` builds for `key` (`None`: there is none), kept by this context.
-    pub(crate) fn keyed_core(&self, key: &str, make: impl FnOnce() -> Option<KernelCore>) -> Option<Arc<KernelCore>> {
-        let key = format!("core:{key}");
-        let cached = self.inner.keyed_kernels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).cloned();
+    /// The compiled product kernel `make()` builds for `spec` (`None`: there is none), kept by this context. Keyed by the spec itself:
+    /// this is asked at every call of a product on the matrix units (a key formatted from it was about 10k instructions a call).
+    pub(crate) fn gemm_core(&self, spec: &luma_core::GemmSpec, make: impl FnOnce() -> Option<KernelCore>) -> Option<Arc<KernelCore>> {
+        let cached = self.inner.gemm_cores.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(spec).cloned();
         if cached.is_some() {
             return cached;
         }
         let core = Arc::new(make()?);
-        self.inner.keyed_kernels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, Arc::clone(&core));
+        self.inner.gemm_cores.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(*spec, Arc::clone(&core));
         Some(core)
     }
 
