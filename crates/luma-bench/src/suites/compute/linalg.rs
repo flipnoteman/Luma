@@ -239,22 +239,6 @@ pub fn run(h: &mut Harness) {
             h.case("matmul/square", &format!("{n}"), Work::Flops(2.0 * (n as f64).powi(3)), &mut || a.matmul(&b).eval().unwrap());
         }
 
-        // `f16` / `bf16` products (W3-R7): the half-precision matrix units where the numerics and the device allow, else the widening
-        // path. 1001 and the other ragged shapes have leading dimensions the units' 16-byte copies do not read: the operands are first copied
-        // into zero-padded buffers.
-        if !cpu {
-            let sizes: &[usize] = if h.quick { &[2048] } else { &[1001, 2048, 4096] };
-            for &n in sizes {
-                half_rows(h, (n, n, n));
-            }
-            if !h.quick {
-                half_rows(h, (4096, 64, 4096));
-                for dims in [(1537, 513, 255), (3001, 3001, 3001), (4097, 1001, 1025)] {
-                    half_rows(h, dims);
-                }
-            }
-        }
-
         // A tall-skinny projection: memory-bound with a small K.
         {
             let m: usize = if cpu { pick(h, 1 << 14, 1 << 16) } else { pick(h, 1 << 16, 1 << 18) };
@@ -285,6 +269,24 @@ pub fn run(h: &mut Harness) {
             let (a, b) = (upload(h, &ad, [n, n]), upload(h, &bd, [n, n]));
             verify("matmul/transposed_rhs", &host(&a.matmul(&b.transpose())), &ad, &bd, n, n, n, true, h.ctx.numerics().tf32_matmul());
             h.case("matmul/transposed_rhs", &format!("{n}"), Work::Flops(2.0 * (n as f64).powi(3)), &mut || a.matmul(&b.transpose()).eval().unwrap());
+        }
+
+        // `f16` / `bf16` products (W3-R7): the half-precision matrix units where the numerics and the device allow, else the widening
+        // path. 1001 and the other ragged shapes have leading dimensions the units' 16-byte copies do not read: the operands are first copied
+        // into zero-padded buffers. They come last: seconds of their large products ahead of `skinny` and `matvec` left the GPU in a state
+        // where the small calls that followed waited 8-17 us longer (`matvec` 2048, RTX 3080 Laptop wgpu: 0.085 ms alone or after `skinny`,
+        // 0.107 ms after these rows, kernel time unchanged), so the rows v0.5.2 also has now run after what they ran after there.
+        if !cpu {
+            let sizes: &[usize] = if h.quick { &[2048] } else { &[1001, 2048, 4096] };
+            for &n in sizes {
+                half_rows(h, (n, n, n));
+            }
+            if !h.quick {
+                half_rows(h, (4096, 64, 4096));
+                for dims in [(1537, 513, 255), (3001, 3001, 3001), (4097, 1001, 1025)] {
+                    half_rows(h, dims);
+                }
+            }
         }
     });
 }
