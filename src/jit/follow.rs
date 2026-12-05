@@ -32,7 +32,8 @@
 //! of its steps (until one replays), so a step that cannot be followed costs one recording in 65
 //! and never makes another kind of step lose its tape. A kind is not recorded again on the very
 //! next step after one failure: a step that diverged once (the first of a new case, an evaluation
-//! that came while the plan cache sat out) runs as ever once before the kind records again.
+//! that came while the plan cache sat out) runs as ever once before the kind records again, and so
+//! does the step after the first of a kind that came while the thread left all its steps alone.
 //!
 //! One thread follows per context: a write by another thread would have to flush the phantoms,
 //! which are on no list ([`Shared::shared`]).
@@ -521,7 +522,6 @@ struct State {
     /// them (a program whose steps are never the same, a new kind each time, would otherwise never back off: each kind has
     /// its own backoff).
     streak: u32,
-    // (a step kind's `cooldown` is not skipped at the end of an `eval` the way `QUIET` is: the next step is not known to be of that kind)
     phase: Phase,
 }
 
@@ -533,11 +533,8 @@ thread_local! {
     /// Whether the step is recorded or followed (the phase is `Rec` or `Fol`): all that `interrupt_thread` and `eval_begin` ask of
     /// the state at the end of the steps that are neither. A cell of its own, as the state's thread-local has a destructor to register.
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
-    /// Steps the thread still leaves alone (see `State::streak`). A cell of its own: `eval_begin` counts it down at the end of
-    /// a skipped step without borrowing the state (whose thread-local has a destructor to register).
+    /// Steps the thread still leaves alone (see `State::streak`), counted down by `State::enter`.
     static QUIET: Cell<u32> = const { Cell::new(0) };
-    /// `State::jit`, for the same reason.
-    static STATE_JIT: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Whether `create` has to ask [`begin`] about the call.
@@ -696,7 +693,6 @@ impl State {
             self.set(Phase::Idle);
             self.kinds.clear();
             self.jit = jit.id;
-            STATE_JIT.set(jit.id);
             self.stats = Some(Arc::clone(&jit.follow.stats));
         }
         if jit.follow.shared.load(Ordering::Relaxed) || rerun::active() || FUSION_LIMIT.with(Cell::get).is_some() {
@@ -727,6 +723,14 @@ impl State {
         let quiet = QUIET.get();
         if quiet > 0 {
             QUIET.set(quiet - 1);
+            // A kind first seen while the thread leaves its steps alone is left alone on its next step too: that step would be
+            // recorded as the first of its kind, and the one after it would follow. A program checks a result and then runs the
+            // same step again (`compute/comprehension/ab,cd->abcd`: a check call while quiet, then the first timed call), and the
+            // recording would be paid on the step right after the check, the one that is timed or that the program waits for.
+            let key = step_key(op, len, args, arity);
+            if !self.kinds.iter().any(|kind| kind.key == key) {
+                self.kind(key).cooldown = 1;
+            }
             self.set(Phase::Skip);
             return Entered::Done(Begun::Go(Go::Skip));
         }
@@ -1427,16 +1431,13 @@ pub(super) struct Recording {
 #[inline]
 pub(super) fn eval_begin(jit: &JitState, pending: &[Arc<Node>]) -> Eval {
     jit.follow.foreign_use();
-    // The common end of an `eval`: the step was not recorded or followed (see `ACTIVE`), and it just ends. While the thread leaves steps alone
-    // (`QUIET`), the next one is left alone right here: that is what its first call would conclude (see `State::enter`),
-    // without `begin` running for it. The state itself is not looked at: the open gate stands for its `Idle`.
+    // The common end of an `eval`: the step was not recorded or followed (see `ACTIVE`), and it just ends. The state itself is not
+    // looked at: the open gate stands for its `Idle`.
     if !ACTIVE.get() {
         if !gate() && !pending.is_empty() {
-            // A thread that went on to another context opens its gate: the steps it was leaving alone are not the ones to come.
-            match QUIET.get() {
-                quiet if quiet > 0 && STATE_JIT.get() == jit.id => QUIET.set(quiet - 1),
-                _ => GATE.set(true),
-            }
+            // The next step begins with the gate open, also while the thread leaves its steps alone (`QUIET`): `State::enter`
+            // counts it down and sees the kind of the step (a kind first seen then is not recorded on its next step either).
+            GATE.set(true);
         }
         return Eval::Normal(None);
     }
