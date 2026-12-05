@@ -28,9 +28,11 @@
 //! A thread has a *kind* ([`StepKind`]) for each first call a step was seen to begin with: the
 //! loop of a program may be several steps (an `eval` inside what the program calls a step, a
 //! `cache`, a read of an intermediate end one), and each kind has a tape of its own and a backoff
-//! of its own. A kind that is recorded or followed in vain is left alone for 0, 0, 2, 4, ... 64
+//! of its own. A kind that is recorded or followed in vain is left alone for 1, 2, 4, ... 64
 //! of its steps (until one replays), so a step that cannot be followed costs one recording in 65
-//! and never makes another kind of step lose its tape.
+//! and never makes another kind of step lose its tape. A kind is not recorded again on the very
+//! next step after one failure: a step that diverged once (the first of a new case, an evaluation
+//! that came while the plan cache sat out) runs as ever once before the kind records again.
 //!
 //! One thread follows per context: a write by another thread would have to flush the phantoms,
 //! which are on no list ([`Shared::shared`]).
@@ -87,12 +89,20 @@ pub(super) struct Shared {
     /// Set once another thread followed or wrote: phantoms are on no list, so a write of another
     /// thread would not flush them. Following stops for the context.
     shared: AtomicBool,
+    /// Set while the context profiles: a profiled call runs with the device treated as idle and the plan cache sitting out, so
+    /// its steps are neither recorded nor followed, and leave the kinds as they were.
+    paused: AtomicBool,
     stats: Arc<Stats>,
 }
 
 impl Shared {
+    /// Pauses following while the context profiles (see [`Shared::paused`]).
+    pub(crate) fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+    }
+
     pub(super) fn new() -> Shared {
-        Shared { #[cfg(test)] on: AtomicBool::new(true), owner: AtomicU64::new(0), shared: AtomicBool::new(false), stats: Arc::new(Stats::default()) }
+        Shared { #[cfg(test)] on: AtomicBool::new(true), owner: AtomicU64::new(0), shared: AtomicBool::new(false), paused: AtomicBool::new(false), stats: Arc::new(Stats::default()) }
     }
 
     #[cfg(test)]
@@ -599,7 +609,7 @@ impl State {
             kind.tape = None;
         }
         kind.fails = (kind.fails + 1).min(7);
-        kind.cooldown = if kind.fails >= 2 { (1u32 << (kind.fails - 1)).min(64) } else { 0 };
+        kind.cooldown = (1u32 << kind.fails.saturating_sub(1)).min(64);
         self.streak = (self.streak + 1).min(9);
         if self.streak >= 4 {
             QUIET.set(1 << (self.streak - 3));
@@ -710,7 +720,7 @@ impl State {
             Phase::Idle => {}
         }
         // A step begins.
-        if !jit.follow.claim() {
+        if jit.follow.paused.load(Ordering::Relaxed) || !jit.follow.claim() {
             self.set(Phase::Skip);
             return Entered::Done(Begun::Go(Go::Skip));
         }

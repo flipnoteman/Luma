@@ -4122,6 +4122,11 @@ impl JitState {
         self.follow.set(on);
     }
 
+    /// Pauses trace following while the context profiles (see `follow::Shared::paused`).
+    pub(crate) fn set_follow_paused(&self, paused: bool) {
+        self.follow.set_paused(paused);
+    }
+
     /// What trace following did so far.
     #[cfg(test)]
     pub(crate) fn follow_stats(&self) -> follow::StatsSnapshot {

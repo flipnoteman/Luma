@@ -126,10 +126,11 @@ fn a_step_recorded_up_to_a_read_is_followed_by_its_next_one() {
         out
     });
     if on_cpu() {
-        // The shorter chain of the second loop begins like the first one's tape: one divergence, then a tape of its own.
+        // The shorter chain of the second loop begins like the first one's tape: one divergence, a step left alone, then a tape
+        // of its own.
         assert_eq!(stats.recorded, 2, "{stats:?}");
         assert_eq!(stats.abandoned, 0, "{stats:?}");
-        assert!(stats.replayed >= 18, "{stats:?}");
+        assert!(stats.replayed >= 17, "{stats:?}");
         assert!(stats.diverged <= 1, "{stats:?}");
     }
 }
@@ -765,7 +766,7 @@ fn a_step_that_cannot_be_followed_is_recorded_ever_less_often() {
         out
     });
     if on_cpu() {
-        // The kind backs off (1, 1, 2, 4 ... steps skipped between attempts).
+        // The kind backs off (1, 2, 4 ... steps skipped between attempts).
         assert!(stats.recorded + stats.diverged <= 30, "{stats:?}");
     }
 }
