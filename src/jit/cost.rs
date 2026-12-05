@@ -536,18 +536,35 @@ fn measure_memory(ctx: &Context, dram_gbs: f64, launch_ns: f64) -> Result<Memory
     Ok(MemoryModel::new(l2_bytes, attribute.is_some() && l2_bytes.is_some(), l2_gbs, shared_gbs, [patterns[0], patterns[1], patterns[2]], patterns[3], patterns[4], latency_ns))
 }
 
-/// Measures the transfer lanes (W1-P2b): host-to-device and device-to-host throughput of one transfer, and the share of a copy
-/// kernel's throughput a running transfer takes (`d = (T_with - T_base) / T_transfer`: kernels beside a transfer progress at
-/// `1 - d` for the transfer's duration). `None` where the lanes are the synchronous defaults (everything but CUDA) and on the CPU.
-fn measure_transfers(ctx: &Context) -> Result<Option<luma_core::TransferModel>> {
+/// The bytes of one transfer of [`measure_transfers`].
+const TRANSFER_BYTES: u64 = 32 << 20;
+
+/// The memory [`measure_transfers`] moves: a device buffer and pinned host memory each way.
+struct TransferLanes {
+    buffer: luma_core::Buffer,
+    host_in: luma_core::hal::Stage,
+    host_out: luma_core::hal::Stage,
+}
+
+/// The memory of [`measure_transfers`], `None` where it measures nothing (the lanes are the synchronous defaults everywhere but CUDA, and
+/// on the CPU). Allocated on a thread of its own while the device warms up: pinned host memory took 14-25 ms of the calibration.
+fn transfer_lanes(ctx: &Context) -> Result<Option<TransferLanes>> {
     if ctx.is_cpu() || ctx.backend() != luma_core::BackendKind::Cuda {
         return Ok(None);
     }
-    const BYTES: u64 = 32 << 20;
-    let buffer = ctx.lane_buffer(BYTES)?;
-    let mut host_in = ctx.stage_alloc(BYTES, luma_core::hal::StageDir::ToDevice)?;
-    let mut host_out = ctx.stage_alloc(BYTES, luma_core::hal::StageDir::FromDevice)?;
+    let buffer = ctx.lane_buffer(TRANSFER_BYTES)?;
+    let mut host_in = ctx.stage_alloc(TRANSFER_BYTES, luma_core::hal::StageDir::ToDevice)?;
+    let host_out = ctx.stage_alloc(TRANSFER_BYTES, luma_core::hal::StageDir::FromDevice)?;
     host_in.as_mut_slice().fill(1);
+    Ok(Some(TransferLanes { buffer, host_in, host_out }))
+}
+
+/// Measures the transfer lanes (W1-P2b): host-to-device and device-to-host throughput of one transfer, and the share of a copy
+/// kernel's throughput a running transfer takes (`d = (T_with - T_base) / T_transfer`: kernels beside a transfer progress at
+/// `1 - d` for the transfer's duration). `None` where the lanes are the synchronous defaults (everything but CUDA) and on the CPU.
+fn measure_transfers(ctx: &Context, lanes: Option<TransferLanes>) -> Result<Option<luma_core::TransferModel>> {
+    let Some(TransferLanes { buffer, host_in, mut host_out }) = lanes else { return Ok(None) };
+    const BYTES: u64 = TRANSFER_BYTES;
     let mut best_in = f64::INFINITY;
     let mut best_out = f64::INFINITY;
     for round in 0..=5 {
@@ -607,9 +624,12 @@ pub(crate) fn calibrate(ctx: &Context) -> Result<(CostModel, Option<MemoryModel>
     let n_alu: u32 = if cpu { 1 << 16 } else { 1 << 20 }.min(cap);
     let (k_alu, k_df, k_f64) = (512u32, 64u32, 128u32);
     let alu = kernel_source("", "f32", "in0[i]", "x = x * 1.0001 + 0.5;", "x");
-    if !cpu {
-        warm_up(ctx, alu.clone(), n_alu, k_alu)?;
-    }
+    let (lanes, warm) = std::thread::scope(|scope| {
+        let lanes = scope.spawn(|| transfer_lanes(ctx));
+        let warm = if cpu { Ok(()) } else { warm_up(ctx, alu.clone(), n_alu, k_alu) };
+        (lanes.join().unwrap_or_else(|_| Err(crate::LumaError::Unsupported("the transfer calibration's allocation panicked".into()))), warm)
+    });
+    warm?;
 
     let n_copy: u32 = if cpu { 1 << 20 } else { 1 << 24 }.min(cap);
     let t_copy = time_kernel(ctx, copy(), "CostCopy", n_copy, 0, REPS)?;
@@ -639,7 +659,7 @@ pub(crate) fn calibrate(ctx: &Context) -> Result<(CostModel, Option<MemoryModel>
 
     let t_launch = time_kernel(ctx, copy(), "CostLaunch", 1, 0, LAUNCHES)?;
     let memory = match measure_memory(ctx, bandwidth_gbs, t_launch) {
-        Ok(memory) => Some(memory.with_transfer(measure_transfers(ctx).unwrap_or_else(|err| {
+        Ok(memory) => Some(memory.with_transfer(lanes.and_then(|lanes| measure_transfers(ctx, lanes)).unwrap_or_else(|err| {
             log::debug!("luma: the transfer lane calibration failed: {err}");
             None
         }))),
@@ -756,7 +776,7 @@ mod tests {
     fn only_cuda_measures_the_transfer_lanes() {
         let options = crate::ContextOptions::from_env().calibrate(false);
         let ctx = Context::with_options(options).unwrap();
-        let measured = measure_transfers(&ctx).unwrap();
+        let measured = measure_transfers(&ctx, transfer_lanes(&ctx).unwrap()).unwrap();
         let (_, memory) = calibrate(&ctx).unwrap();
         let stored = memory.and_then(|memory| memory.transfer);
         if ctx.backend() == luma_core::BackendKind::Cuda && !ctx.is_cpu() {
@@ -766,7 +786,7 @@ mod tests {
             assert!(stored.is_none(), "{:?} stores no transfer model", ctx.backend());
         }
         let cpu = Context::with_options(crate::ContextOptions::default().backend(luma_core::BackendKind::Cpu).calibrate(false)).unwrap();
-        assert!(measure_transfers(&cpu).unwrap().is_none());
+        assert!(transfer_lanes(&cpu).unwrap().is_none());
     }
 
     #[test]
