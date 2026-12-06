@@ -356,6 +356,11 @@ fn store_value(pass: &DftPass) -> String {
     s.push_str("let lrow = select(l0 + r, 0u, p.low == 1u);\n");
     s.push_str("let ii = lrow % INNER; let nat = k * p.prod + lrow / INNER;\n");
     s.push_str("let go = out_base + r * p.out_rs + k * p.out_ds;\n");
+    // With `store_limit`, the table is read under the same guard as the store: Bluestein's last
+    // pass runs over the padded length `m` but its table (the chirp) holds only the `n` kept
+    // positions, and reading `stab[nat]` past them is out of bounds on CUDA (wgpu clamps it).
+    let guard = if pass.store_limit { "if (nat < p.n_out) " } else { "" };
+    let _ = writeln!(s, "{guard}{{");
     match pass.store_table {
         Table::None => {}
         Table::Line => s.push_str("v = cmul(v, stab[nat]);\n"),
@@ -370,8 +375,7 @@ fn store_value(pass: &DftPass) -> String {
             "let u = go - ob * p.out_os; let i0 = 2u * ob * p.out_os + 2u * u - ii;\ndst[i0] = v.x; dst[i0 + INNER] = v.y;".to_string()
         }
     };
-    let guard = if pass.store_limit { "if (nat < p.n_out) " } else { "" };
-    let _ = writeln!(s, "{guard}{{ {write} }}");
+    let _ = writeln!(s, "{write}\n}}");
     s
 }
 
@@ -610,5 +614,19 @@ mod tests {
             let wgsl = source(&p);
             luma_core::kir::parse_wgsl(&wgsl, "main", None, luma_core::Features::empty(), [256; 3], 256, 64, true).unwrap_or_else(|e| panic!("{p:?}: {e}\n{wgsl}"));
         }
+    }
+
+    /// A limited store reads its table only for the positions it stores: Bluestein's last pass
+    /// runs over the padded length with a table of the unpadded one (compute-sanitizer memcheck
+    /// found the read past its end on CUDA).
+    #[test]
+    fn a_limited_store_reads_its_table_under_the_guard() {
+        for table in [Table::Line, Table::Slab] {
+            let s = store_value(&DftPass { store_table: table, store_limit: true, ..pass(&[16], 1) });
+            let (guard, read) = (s.find("if (nat < p.n_out)").expect("guard"), s.find("stab[").expect("table read"));
+            assert!(guard < read, "{s}");
+        }
+        let s = store_value(&DftPass { store_table: Table::Line, ..pass(&[16], 1) });
+        assert!(!s.contains("if (nat") && s.contains("stab[nat]"), "{s}");
     }
 }
