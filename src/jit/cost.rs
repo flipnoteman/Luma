@@ -305,36 +305,6 @@ impl Rig {
     }
 }
 
-/// The device runs the arithmetic kernel for at least [`WARM_MIN`] and until two rounds in a row
-/// agree within [`WARM_AGREE`] (at most [`WARM_MAX`]) before anything is timed: a GPU that was
-/// idle runs at a fraction of its clock and takes tens of milliseconds to ramp up (an RTX 3080
-/// Laptop idles at 210 MHz of 2100), so a measurement taken at the start of the ramp is a different
-/// number from one taken after it, and the cost model would depend on which a run caught.
-fn warm_up(ctx: &Context, source: String, n: u32, k: u32) -> Result<()> {
-    let rig = Rig::new(ctx, source, "CostWarm", n, n)?;
-    let start = Instant::now();
-    let mut last = f64::INFINITY;
-    let result = loop {
-        let ns = match rig.time_best_of(ctx, k, 0, REPS, 1) {
-            Ok(ns) => ns,
-            Err(err) => break Err(err),
-        };
-        let elapsed = start.elapsed();
-        let steady = (ns - last).abs() <= WARM_AGREE * last;
-        if elapsed >= WARM_MAX || (elapsed >= WARM_MIN && steady) {
-            break Ok(());
-        }
-        last = ns;
-    };
-    rig.release(ctx);
-    result
-}
-
-/// How long, at least and at most, the device is warmed before calibration, and how closely two
-/// rounds must agree for it to count as warm.
-const WARM_MIN: std::time::Duration = std::time::Duration::from_millis(50);
-const WARM_MAX: std::time::Duration = std::time::Duration::from_millis(150);
-const WARM_AGREE: f64 = 0.02;
 
 /// Best wall-clock nanoseconds per launch of a kernel over `n` elements with uniform `{k, 0}`
 /// (see [`Rig::time`]); the input and output are `n` elements.
@@ -547,7 +517,7 @@ struct TransferLanes {
 }
 
 /// The memory of [`measure_transfers`], `None` where it measures nothing (the lanes are the synchronous defaults everywhere but CUDA, and
-/// on the CPU). Allocated on a thread of its own while the device warms up: pinned host memory took 14-25 ms of the calibration.
+/// on the CPU). Allocated before anything is timed: the pinned allocation holds the backend's state, which a launch beside it waits for.
 fn transfer_lanes(ctx: &Context) -> Result<Option<TransferLanes>> {
     if ctx.is_cpu() || ctx.backend() != luma_core::BackendKind::Cuda {
         return Ok(None);
@@ -624,12 +594,7 @@ pub(crate) fn calibrate(ctx: &Context) -> Result<(CostModel, Option<MemoryModel>
     let n_alu: u32 = if cpu { 1 << 16 } else { 1 << 20 }.min(cap);
     let (k_alu, k_df, k_f64) = (512u32, 64u32, 128u32);
     let alu = kernel_source("", "f32", "in0[i]", "x = x * 1.0001 + 0.5;", "x");
-    let (lanes, warm) = std::thread::scope(|scope| {
-        let lanes = scope.spawn(|| transfer_lanes(ctx));
-        let warm = if cpu { Ok(()) } else { warm_up(ctx, alu.clone(), n_alu, k_alu) };
-        (lanes.join().unwrap_or_else(|_| Err(crate::LumaError::Unsupported("the transfer calibration's allocation panicked".into()))), warm)
-    });
-    warm?;
+    let lanes = transfer_lanes(ctx);
 
     let n_copy: u32 = if cpu { 1 << 20 } else { 1 << 24 }.min(cap);
     let t_copy = time_kernel(ctx, copy(), "CostCopy", n_copy, 0, REPS)?;
