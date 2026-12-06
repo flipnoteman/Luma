@@ -966,6 +966,12 @@ fn staged_time(key: &FusedKey, staging: &Staging, programs: &StagedPrograms, ele
     kernel_ns_on(cost, io_bytes, programs.main.ops * elements + staged_ops, invocations)
 }
 
+/// How many times the L2 bandwidth the caches serve the repeated input loads of a stencil at (see [`Plans::stages`]): the neighbour
+/// reads of a workgroup mostly hit its L1, which moves 128 bytes per clock and multiprocessor, about 8-12 times the measured L2
+/// bandwidth on the RTX 3080 Laptop and the RTX 3090. Charged at the L2 bandwidth itself, staging was chosen where it ran slower
+/// (`cfd/heat/2d_replay` 700x512 +30-60 %, `cfd/poisson/jacobi2d` +24-40 %, the 156x122 grids up to 2.6x).
+const L1_PER_L2: f64 = 8.0;
+
 /// How much cheaper a staged kernel must be estimated than the one it replaces to be chosen.
 const STAGE_MARGIN: f64 = 0.9;
 
@@ -983,6 +989,9 @@ struct Env<'a> {
     cost: &'a CostModel,
     tuning: &'a Tuning,
     staging_on: bool,
+    /// The device's L2 bandwidth (GB/s, from the memory model), which the repeated input loads of a stencil go through; `None`
+    /// without a measured memory model (see [`Plans::stages`]).
+    l2_gbs: Option<f64>,
 }
 
 /// The ways of running a key as one kernel and what they cost over `elements` elements.
@@ -996,8 +1005,50 @@ struct Plans {
     staged: Option<(Staging, StagedPrograms)>,
     /// One kernel staging them, with its time.
     staged_ns: Option<f64>,
+    /// Bytes the one kernel without staging loads from inputs beyond the first read of each (see [`repeated_load_bytes`]), and the
+    /// same of the staged kernel: what workgroup staging saves that `inline_ns` and `staged_ns` leave out.
+    repeated: (f64, f64),
     /// What the program that does not fit costs (see [`Plans::run_ns`]).
     unfit_ns: f64,
+}
+
+/// Bytes per element `program` loads from inputs: one load per input and context it is read at (a stencil reads an input at every
+/// neighbour it combines; the bandwidth term counts each input once, as the first of them).
+fn load_bytes(key: &FusedKey, program: &Inlined) -> f64 {
+    let mut loads: Vec<(u32, u32)> = Vec::new();
+    for flat in &program.instrs {
+        for (slot, arg) in flat.args.iter().enumerate() {
+            if let Ref::Input(k) = *arg {
+                let at = if slot == 0 && matches!(flat.op.kind, OpKind::Shift(_)) { flat.child } else { flat.at };
+                if !loads.contains(&(k, at)) {
+                    loads.push((k, at));
+                }
+            }
+        }
+    }
+    loads.iter().map(|&(k, _)| key.input_tys.get(k as usize).map_or(0.0, |ty| ty.traffic())).sum()
+}
+
+/// The input bytes, over `elements` output cells, that the one kernel `inlined` and the staged kernel of `staged` load beyond the
+/// first read of each input per cell: the neighbour reads of a stencil, which hit the caches (the staged kernel reads a sub-program's
+/// inputs once per cell of its region and the staged values from workgroup memory).
+fn repeated_load_bytes(key: &FusedKey, inlined: &Inlined, staged: &(Staging, StagedPrograms), elements: f64) -> (f64, f64) {
+    let first = |program: &Inlined| input_bytes(key, program.instrs.iter().flat_map(|flat| flat.args));
+    let direct = elements * (load_bytes(key, inlined) - first(inlined)).max(0.0);
+    let (staging, programs) = staged;
+    let workgroup = f64::from(super::stencil::WORKGROUP);
+    let groups: f64 = programs
+        .groups
+        .iter()
+        .filter_map(|group| {
+            let cells = staging.subs.get(*group.members.first()?)?.cells();
+            let computed = (f64::from(cells) / workgroup).ceil() * workgroup;
+            Some(f64::from(staging.tiles()) * computed * load_bytes(key, &group.body))
+        })
+        .sum();
+    let main = elements * load_bytes(key, &programs.main);
+    let firsts = elements * input_bytes(key, programs.bodies().flat_map(|program| program.instrs.iter().flat_map(|flat| flat.args)));
+    (direct, (main + groups - firsts).max(0.0))
 }
 
 /// What a program that does not fit one kernel costs on top of its estimate: more than any
@@ -1043,9 +1094,13 @@ impl Plans {
                 let reads = inlined.instrs.iter().flat_map(|flat| flat.args).chain(inlined.ctxs.iter().flat_map(|ctx| ctx.args));
                 let io_bytes = elements * (input_bytes(key, reads) + output_bytes(key));
                 let inline_ns = kernel_ns_on(env.cost, io_bytes, inlined.ops * elements, elements);
-                Plans { inlined: Ok(inlined), inline_ns, staged, staged_ns, unfit_ns: 0.0 }
+                let repeated = match (&staged, env.l2_gbs) {
+                    (Some(staged), Some(_)) => repeated_load_bytes(key, &inlined, staged, elements),
+                    _ => (0.0, 0.0),
+                };
+                Plans { inlined: Ok(inlined), inline_ns, staged, staged_ns, repeated, unfit_ns: 0.0 }
             }
-            Verdict::TooBig { sub, instructions } => Plans { inlined: Err((sub, instructions)), inline_ns: f64::INFINITY, staged, staged_ns, unfit_ns: UNFIT_NS + written_out_ns(key, len, env.cost) },
+            Verdict::TooBig { sub, instructions } => Plans { inlined: Err((sub, instructions)), inline_ns: f64::INFINITY, staged, staged_ns, repeated: (0.0, 0.0), unfit_ns: UNFIT_NS + written_out_ns(key, len, env.cost) },
         }
     }
 
@@ -1056,9 +1111,15 @@ impl Plans {
 
     /// Whether the program runs staged: it must be estimated [`STAGE_MARGIN`] times cheaper than
     /// one kernel without staging, unless that does not fit.
-    fn stages(&self) -> bool {
+    ///
+    /// Both times also pay for their repeated input loads at [`L1_PER_L2`] times the device's L2 bandwidth, where it was measured: the bandwidth term
+    /// sees each input once, so a direct stencil that is memory-bound in the model looked no slower than its staged kernel, though
+    /// the staged kernel saves the neighbour reads (`cfd/muscl/2d_iterate` 700x512: 14 % faster staged on the RTX 3080 Laptop, which
+    /// the model chose only where the measured f32 rate happened to make the direct kernel compute-bound).
+    fn stages(&self, l2_gbs: Option<f64>) -> bool {
+        let repeated = |bytes: f64| l2_gbs.filter(|&gbs| gbs > 0.0).map_or(0.0, |gbs| bytes / (L1_PER_L2 * gbs));
         match self.staged_ns {
-            Some(t) => t < STAGE_MARGIN * self.inline_ns,
+            Some(t) => t + repeated(self.repeated.1) < STAGE_MARGIN * (self.inline_ns + repeated(self.repeated.0)),
             None => false,
         }
     }
@@ -1067,9 +1128,11 @@ impl Plans {
     /// does not fit costs [`UNFIT_NS`] more than any that does, and among those that do not
     /// the estimate of what writing it out would cost orders them: the search then finds the
     /// sub-programs to evaluate first even where no single one makes the rest fit.
+    /// The time leaves out the repeated loads [`Plans::stages`] weighs: it orders the ways of cutting a program, which stay as they
+    /// were measured to pay.
     fn run_ns(&self) -> f64 {
         match self.staged_ns {
-            Some(t) if self.stages() => t,
+            Some(t) if self.stages(None) => t,
             _ if self.inlined.is_ok() => self.inline_ns,
             _ => self.unfit_ns,
         }
@@ -1352,8 +1415,11 @@ impl Search<'_> {
 /// [`STAGE_MARGIN`] times the time of one kernel, and evaluating sub-programs first below
 /// [`MATERIALISE_MARGIN`] times the time of the choice before it. Lowered programs over `cap`
 /// instructions are always cut, unless staging makes them fit.
-pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, tuning: &Tuning, staging_on: bool) -> (Judgement, Estimates) {
-    let env = Env { cap, cost, tuning, staging_on };
+///
+/// `l2_gbs` is the device's L2 bandwidth (GB/s, from its memory model, `None` without one): the staging choice also weighs the
+/// repeated input loads a staged kernel saves (see [`Plans::stages`]).
+pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, l2_gbs: Option<f64>, tuning: &Tuning, staging_on: bool) -> (Judgement, Estimates) {
+    let env = Env { cap, cost, tuning, staging_on, l2_gbs };
     let plans = Plans::of(key, len, env);
     let run = plans.run_ns();
     let mut search = Search { env, memo: FxMap::default() };
@@ -1372,7 +1438,7 @@ pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, tu
             (Judgement::Materialise { subs, reason }, estimates)
         }
         _ if plans.fits() => {
-            let staging = if plans.stages() { plans.staged.map(|(staging, _)| staging) } else { None };
+            let staging = if plans.stages(env.l2_gbs) { plans.staged.map(|(staging, _)| staging) } else { None };
             (Judgement::Run { staging }, estimates)
         }
         _ => (Judgement::Materialise { subs: vec![plans.inlined.err().map_or(0, |(sub, _)| sub)], reason: over_cap }, estimates),
@@ -1424,6 +1490,11 @@ pub(super) fn validate_inlined(inlined: &Inlined, inputs: usize, staged: bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`super::judge`] without a measured L2 bandwidth.
+    fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, tuning: &Tuning, staging_on: bool) -> (Judgement, Estimates) {
+        super::judge(key, len, cap, cost, None, tuning, staging_on)
+    }
     use crate::builtin::{BinOp, CmpOp, UnOp};
     use crate::jit::program::Tail;
     use crate::jit::{ElemTy, Gen};
@@ -1653,6 +1724,21 @@ mod tests {
         assert!(estimates.staged_ns.is_some() && estimates.inline_ns.is_infinite(), "{estimates:?}");
         let (judgement, _) = judge(&difference_key(), 1 << 20, 2, &slow, &Tuning::for_tests(), true);
         assert!(matches!(judgement, Judgement::Materialise { reason: SplitReason::Inlined { limit: 2, .. }, .. }), "{judgement:?}");
+    }
+
+    #[test]
+    fn the_neighbour_reads_a_staged_kernel_saves_count_where_the_l2_bandwidth_is_known() {
+        // Memory-bound in the bandwidth term (arithmetic is free): the staged kernel and the direct one look alike.
+        let fast = CostModel::TEST.with(|m| { m.f32_ops_per_ns = 1e6; });
+        let tuning = Tuning::for_tests();
+        let (without, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, None, &tuning, true);
+        assert!(matches!(without, Judgement::Run { staging: None }), "{without:?} {estimates:?}");
+        // The direct kernel reads the input at both neighbours; the staged one once per cell.
+        let (with, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, Some(1.0), &tuning, true);
+        assert!(matches!(with, Judgement::Run { staging: Some(_) }), "{with:?} {estimates:?}");
+        // A fast L2 makes the repeated loads negligible again.
+        let (fast_l2, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, Some(1e12), &tuning, true);
+        assert!(matches!(fast_l2, Judgement::Run { staging: None }), "{fast_l2:?} {estimates:?}");
     }
 
     /// `select(coordinate >= s0, e read through a clamped view of a 4-cell array, input)` over 64
