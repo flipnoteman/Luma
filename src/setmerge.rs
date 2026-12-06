@@ -230,7 +230,8 @@ fn main(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: vec3
     for (var s = 0u; s < steps; s++) {{
         let from_a = ia < la && (ib >= lb || ka[ia] <= kb[ib]);
         if (((kept_mask >> s) & 1u) != 0u) {{
-            let word = select(b[b0 + ib], a[a0 + ia], from_a);
+            var word = 0u;
+            if (from_a) {{ word = a[a0 + ia]; }} else {{ word = b[b0 + ib]; }}
             out[slot] = zero_out(word);
             slot++;
         }}
@@ -707,6 +708,20 @@ mod tests {
             }
             for fan in [2, 4, 8, 32] {
                 check(&format!("partition fan {fan}"), wide_partition_source(transform, search_rounds(3_000_000, fan), 4096, fan), 256);
+            }
+        }
+    }
+
+    /// The write pass reads only the input it takes the word from: `select` evaluates both values,
+    /// so `select(b[b0 + ib], a[a0 + ia], from_a)` read `a[na]` (or `b[nb]`) once that input was
+    /// used up, out of bounds on CUDA (wgpu clamps it).
+    #[test]
+    fn the_write_pass_reads_only_the_chosen_input() {
+        for transform in [KeyTransform::Identity, KeyTransform::Signed, KeyTransform::Float] {
+            for op in [Op::Union, Op::Intersect] {
+                let s = source(Pass::Write, op, transform);
+                assert!(!s.contains("select(b[b0 + ib], a[a0 + ia]"), "{s}");
+                assert!(s.contains("if (from_a) { word = a[a0 + ia]; } else { word = b[b0 + ib]; }"), "{s}");
             }
         }
     }
