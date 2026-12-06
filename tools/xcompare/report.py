@@ -78,7 +78,19 @@ def render(meta, rows):
     others = [r for r in runners if r != "luma"]
     L = []
     dev = meta.get("device", "unknown device")
-    L.append(f"# xcompare: luma against CuPy, JAX and Burn on {dev}")
+    # The title names the frameworks actually run (a wgpu-only report compares luma-wgpu with Burn-wgpu only).
+    names = []
+    for o in others:
+        n = "Burn" if o.startswith("burn-") else LABEL[o]
+        if n not in names:
+            names.append(n)
+    names.sort(key=lambda n: ["CuPy", "JAX", "Burn"].index(n))
+    if others == ["burn-wgpu"]:
+        names = ["Burn (wgpu)"]
+    lback = str(meta.get("runners", {}).get("luma", {}).get("versions", {}).get("backend", "")).lower()
+    who = "luma (wgpu)" if lback == "wgpu" else "luma"
+    vs = (names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]) if names else "nothing"
+    L.append(f"# xcompare: {who} against {vs} on {dev}")
     L.append("")
     L.append(f"* date: {meta.get('date', '?')}   commit: `{meta.get('commit', '?')}`   luma {meta.get('luma_version', '?')}   cases: `{meta.get('cases_file', '?')}`   rounds: {meta.get('rounds', '?')}")
     smi = (meta.get("smi_start") or [{}])[0]
