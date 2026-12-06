@@ -13,6 +13,7 @@ mod ptx;
 pub mod backend;
 pub mod codegen;
 mod gemm_copy;
+mod gemm_pick;
 mod jit;
 mod nvvm;
 mod ptxjit;

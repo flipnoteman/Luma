@@ -102,8 +102,9 @@ pub(crate) fn load_ptx(ctx: &Arc<CudaContext>, image: &[u8], entry: &str) -> Res
 /// relocatable object, whose registers and schedule are worse (8-43 % slower nearest-neighbour, convolution, spmm kernels). The link is the
 /// fallback where that compiler is not found.
 ///
-/// `whole_program` is false for the native GEMM kernels: the link gives them 89 registers where the whole-program compile gives 78-79, and
-/// they run 6-8 % faster for it on the RTX 3090 (`dense/relu` 1024^3, `fuse/shared_operand`), so they are linked (and relinked, below) as before.
+/// `whole_program` is false for the native GEMM kernels with an epilogue hook, which are linked (and relinked, below) as before; the plain
+/// ones are compiled whole-program and the link's build is timed against it on the device (see `gemm_pick`): neither is faster on every
+/// product and GPU, the registers (89 against 78-79) notwithstanding.
 pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8], whole_program: bool) -> Result<Vec<u8>, DriverError> {
     if whole_program
         && crate::ptxjit::available()
@@ -286,6 +287,37 @@ fn relink(ctx: Arc<CudaContext>, ptx: Vec<u8>, entry: String, slot: Arc<OnceLock
     }
 }
 
+/// Runs `job` when the process exits, on the thread that runs the exit handlers, before it waits for the relinks: the device has none of
+/// the program's work left then, so a job may time kernels on it (see `gemm_pick`). Jobs run one after the other; the first ones get
+/// `true`, and once they have taken [`EXIT_JOBS_BUDGET`] the rest get `false` (they should then do the least that leaves a later process
+/// compile-free). A job given once exit has begun is dropped.
+pub(crate) fn run_at_exit(job: ExitJob) {
+    let mut jobs = EXIT_JOBS.lock().unwrap_or_else(PoisonError::into_inner);
+    if CLOSED.load(Ordering::Acquire) {
+        return;
+    }
+    // Registered again by every job, as by every relink (see [`Relink::start`]): after the handlers of the driver's libraries.
+    // SAFETY: `wait_for_relinks` is a plain `extern "C"` function that does not unwind.
+    unsafe { atexit(wait_for_relinks) };
+    jobs.push(job);
+}
+
+/// The jobs of [`run_at_exit`].
+static EXIT_JOBS: Mutex<Vec<ExitJob>> = Mutex::new(Vec::new());
+/// A job of [`run_at_exit`]; its argument says whether it is within [`EXIT_JOBS_BUDGET`].
+type ExitJob = Box<dyn FnOnce(bool) + Send>;
+/// How long the jobs of [`run_at_exit`] may take in full before the rest are told to be quick (the exit of a process is the user's time:
+/// a kernel's timed choice is about 10-15 ms, and what is left over is chosen by a later process).
+const EXIT_JOBS_BUDGET: Duration = Duration::from_millis(250);
+
+fn run_exit_jobs() {
+    let jobs = std::mem::take(&mut *EXIT_JOBS.lock().unwrap_or_else(PoisonError::into_inner));
+    let started = Instant::now();
+    for job in jobs {
+        job(started.elapsed() < EXIT_JOBS_BUDGET);
+    }
+}
+
 /// The relink threads in flight. They are detached and call into the driver's JIT (`cuLink`, `cuModuleLoadDataEx`), which keeps its state in
 /// static storage that the driver's own exit handlers free: a thread still inside it when `exit` runs those handlers crashes the process
 /// (a double free or an invalid free in glibc, or a fault inside `libnvidia-ptxjitcompiler`) after the test itself has passed. So the
@@ -309,6 +341,7 @@ extern "C" fn wait_for_relinks() {
     if CLOSED.swap(true, Ordering::AcqRel) {
         return;
     }
+    run_exit_jobs();
     let deadline = Instant::now() + RELINK_EXIT_WAIT;
     let mut running = RELINKS.0.lock().unwrap_or_else(PoisonError::into_inner);
     while *running > 0 {
