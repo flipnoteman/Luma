@@ -674,6 +674,37 @@ fn an_axis_reduction_with_an_absorbed_epilogue_hits_and_matches() {
 }
 
 #[test]
+fn a_rate_of_one_half_in_the_first_step_is_the_plan_of_the_steps_after_it() {
+    // `p - g * lr` with an absorbed epilogue: `0.5` is a special value only as the exponent of `powf`, so the steps at `lr = 0.01` replay
+    // the plan the first step recorded at `lr = 0.5` (a training loop whose check step runs at a larger rate), and an exponent of `0.5`
+    // (`sqrt`) is still a plan of its own.
+    const M: usize = 64;
+    for ctx in [ctx(), lazy_ctx()] {
+        let step = move |u: &A, t: usize| {
+            let lr = if t == 0 { 0.5 } else { 0.01 };
+            let g = (u.abs() + 0.1).mean_axis(0);
+            (u - &(g * lr)).clamp(-4.0, 4.0)
+        };
+        let start = data(M * M, 99);
+        let (want, _) = run_steps(&ctx, false, 8, &start, [M, M], &step);
+        let before = ctx.jit().plan_stats();
+        let (got, _) = run_steps(&ctx, true, 8, &start, [M, M], &step);
+        assert_eq!(got, want);
+        let after = ctx.jit().plan_stats();
+        if !ctx.can_run_on_host() && !ctx.caps().contains(crate::caps::Caps::HOST_PATH) {
+            assert!(after.hits - before.hits >= 6, "{before:?} -> {after:?}");
+        }
+        let power = move |u: &A, t: usize| {
+            let e = [0.5, 0.75, 2.0, 0.75, 0.5, 1.5][t % 6];
+            ((u.abs() + 0.1).mean_axis(0).powf(e) + u * 0.5).clamp(-4.0, 4.0)
+        };
+        let (want, _) = run_steps(&ctx, false, 6, &start, [M, M], &power);
+        let (got, _) = run_steps(&ctx, true, 6, &start, [M, M], &power);
+        assert_eq!(got, want);
+    }
+}
+
+#[test]
 fn a_step_with_a_reduction_and_a_matmul_and_changing_scalars_matches_the_uncached_path() {
     let ctx = lazy_ctx();
     let w = A::from_slice_on(&ctx, &data(W * W, 51), [W, W]).unwrap();

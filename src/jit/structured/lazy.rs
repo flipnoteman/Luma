@@ -459,8 +459,8 @@ impl Structured {
                         input.ty.hash(hasher);
                         sources.push(input.src.clone());
                     }
-                    for scalar in &program.scalars {
-                        scalar_class(*scalar).hash(hasher);
+                    for (k, scalar) in program.scalars.iter().enumerate() {
+                        scalar_class(*scalar, exponent_at(&program.instrs, k)).hash(hasher);
                         sources.push(Src::Scalar(*scalar));
                     }
                 }
@@ -498,8 +498,8 @@ impl Structured {
                     }
                     // The passes of the epilogue are made when the value is forced, and the simplifier reads the values of their scalars then
                     // (`x * 1`, `x + 0`, `powf(x, 2)`, constants that fold): the values it reads are part of the key, and the others are classes.
-                    for scalar in &absorbed.program.scalars {
-                        scalar_class(*scalar).hash(hasher);
+                    for (k, scalar) in absorbed.program.scalars.iter().enumerate() {
+                        scalar_class(*scalar, exponent_at(&absorbed.program.instrs, k)).hash(hasher);
                         sources.push(Src::Scalar(*scalar));
                     }
                 }
@@ -741,14 +741,21 @@ impl Structured {
 
 /// What the simplifier (`jit::simplify`) can tell of a scalar: its bits where a rule reads its value (zeros, ones, the exponents of
 /// `powf`, values whose products, sums and reciprocals may leave the range of `f32`), `0` for every other value of `f32`.
-fn scalar_class(scalar: Scalar) -> u64 {
+/// `0.5` and `2` are read only as the exponent of `powf` (`sqrt`, a square): `exponent` says whether the scalar is one; elsewhere they
+/// are values like any other (a step `p - g * lr` recorded with `lr = 0.5` is the step a later `lr = 0.01` replays).
+fn scalar_class(scalar: Scalar, exponent: bool) -> u64 {
     if scalar.ty == ElemTy::F32 {
         let value = f32::from_bits(scalar.bits as u32).abs();
-        if value.is_finite() && (2f32.powi(-60)..=2f32.powi(60)).contains(&value) && ![0.5, 1.0, 2.0].contains(&value) {
+        if value.is_finite() && (2f32.powi(-60)..=2f32.powi(60)).contains(&value) && value != 1.0 && !(exponent && (value == 0.5 || value == 2.0)) {
             return 0;
         }
     }
     scalar.bits | 1 << 63
+}
+
+/// Whether scalar `k` of an epilogue program is the exponent of a `powf` in it.
+fn exponent_at(instrs: &[crate::jit::program::Instr], k: usize) -> bool {
+    instrs.iter().any(|instr| matches!(instr.op.kind, OpKind::Powf) && instr.args[1] == crate::jit::program::Ref::Scalar(k as u32))
 }
 
 /// The most products one launch takes (the subject and its partners).
