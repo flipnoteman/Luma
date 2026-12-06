@@ -103,8 +103,8 @@ pub(crate) fn load_ptx(ctx: &Arc<CudaContext>, image: &[u8], entry: &str) -> Res
 /// fallback where that compiler is not found.
 ///
 /// `whole_program` is false for the native GEMM kernels with an epilogue hook, which are linked (and relinked, below) as before; the plain
-/// ones are compiled whole-program and the link's build is timed against it on the device (see `gemm_pick`): neither is faster on every
-/// product and GPU, the registers (89 against 78-79) notwithstanding.
+/// ones run whole-program, and the link's build for the classes of launches where it times faster on the device (see `gemm_pick`): neither
+/// is faster on every product and GPU, the registers (89 against 78-79) notwithstanding.
 pub(crate) fn compile_cubin(ctx: &Arc<CudaContext>, ptx: &[u8], whole_program: bool) -> Result<Vec<u8>, DriverError> {
     if whole_program
         && crate::ptxjit::available()

@@ -1,14 +1,18 @@
-//! The faster of two builds of a native GEMM kernel, by timing them on this device.
+//! The faster of two builds of a native GEMM kernel for each kind of launch, by timing them on this device.
 //!
 //! The PTX of a matrix product compiles two ways: as a relocatable object linked by `cuLink`, or whole-program by the driver's own
 //! compiler (what the module load of the PTX does, and what 0.5.2 ran). Neither is faster everywhere, and the registers (more from the
-//! link) and the workgroups per SM (the same, bounded by workgroup memory) do not tell them apart: on an RTX 3090 the link's code ran
-//! `dense/relu` 32x4096x4096 13 % faster and `matmul_nt` 1024^3 3 % faster, while on an RTX 3080 Laptop the whole-program code ran
-//! `dense/relu` 1024^3 7 % and 256x512x8192 6 % faster, and `square` 128 3 % faster on both. Which one wins depends on the launch too
-//! (problems shaped otherwise than the program's own, timed on the 3090, favoured the other build). So the launches of a kernel built
-//! in this process note their shapes ([`ShapeLog`]), and when the process exits both builds are timed on those shapes, on buffers of
-//! their own (no call waits, and none of the program's work shares the device then: see `jit::run_at_exit`); the disk cache keeps the
-//! faster build, which a later process loads without compiling.
+//! link) and the workgroups per SM (the same, bounded by workgroup memory) do not tell them apart: on an RTX 3090 the link's code of
+//! one 64x64 kernel ran `dense/relu` 32x4096x4096 13 % faster and 256x1024x1024 2 % slower; on an RTX 3080 Laptop the whole-program
+//! code ran `dense/relu` 1024^3 7 % faster; `square` 128 ran 3 % faster whole-program on both. So the winner depends on the kernel, the
+//! device and the launch.
+//!
+//! A kernel runs its whole-program build, except for the classes of launches ([`class`]: how many waves of workgroups the grid fills,
+//! and the length of `K`) that its [`Table`] says the link's build runs faster. The launches of a class the table does not know yet note
+//! their shapes ([`ShapeLog`]); when the process exits, both builds are timed on one shape of each such class, on buffers of their own (no
+//! call waits, and none of the program's work shares the device then: see `jit::run_at_exit`), and the table the disk cache keeps
+//! grows by those classes. Both cubins are made during the run by `jit::run_later`'s worker, so a later process loads them and compiles
+//! nothing, and picks its build per launch by one read of the table.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -44,15 +48,86 @@ impl GemmBench {
     }
 }
 
-/// One launch of a product kernel: its grid, its invocations and the words of its uniform (see `gemm_copy::UNIFORM_BYTES`).
+/// The class of a launch of `blocks` workgroups over `k`, for a kernel of which `per_wave` workgroups are resident on the device at once:
+/// 4 buckets of waves (under half a wave, under one, under two, more) times 4 of `K` (under 256, under 1024, under 4096, more). Integer
+/// arithmetic only: every launch of a kernel with a table asks it.
+#[inline(always)]
+pub(crate) fn class(blocks: u32, per_wave: u32, k: u32) -> u32 {
+    let half_waves = u64::from(blocks) * 2 / u64::from(per_wave.max(1));
+    let waves = match half_waves {
+        0 => 0,
+        1 => 1,
+        2 | 3 => 2,
+        _ => 3,
+    };
+    let k = match k {
+        0..256 => 0,
+        256..1024 => 1,
+        1024..4096 => 2,
+        _ => 3,
+    };
+    waves * 4 + k
+}
+
+/// Which classes of launches were timed, and in which of those the link's build was faster (bit `class`). Kept in the disk cache as four
+/// little-endian bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Table {
+    pub(crate) timed: u16,
+    pub(crate) linked: u16,
+}
+
+impl Table {
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Option<Table> {
+        let &[a, b, c, d] = bytes else { return None };
+        let table = Table { timed: u16::from_le_bytes([a, b]), linked: u16::from_le_bytes([c, d]) };
+        // A class can only be linked where it was timed.
+        (table.linked & !table.timed == 0).then_some(table)
+    }
+
+    pub(crate) fn to_bytes(self) -> [u8; 4] {
+        let [a, b] = self.timed.to_le_bytes();
+        let [c, d] = self.linked.to_le_bytes();
+        [a, b, c, d]
+    }
+}
+
+/// What a launch of a kernel with a table needs: the link's build where some class takes it, the table, the resident workgroups of a wave,
+/// and the shapes of the launches of classes not timed yet.
+#[derive(Debug)]
+pub(crate) struct Pick {
+    pub(crate) linked: Option<LoadedFunction>,
+    pub(crate) table: Table,
+    pub(crate) per_wave: u32,
+    pub(crate) log: ShapeLog,
+}
+
+impl Pick {
+    /// The function of the launch on `grid` with the uniform `bytes` (`k` its third word): the link's build where the table says so,
+    /// else `None` (the whole-program build). A launch of a class not timed yet notes its shape. No lock, no allocation.
+    #[inline]
+    pub(crate) fn function(&self, grid: [u32; 3], size: [u32; 3], bytes: &[u8]) -> Option<&LoadedFunction> {
+        let k = bytes.get(8..12).map_or(0, |w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
+        let class = class(grid[0].saturating_mul(grid[1]).saturating_mul(grid[2]), self.per_wave, k);
+        let bit = 1u16 << class;
+        if self.table.timed & bit == 0 {
+            self.log.note(class, grid, size, bytes);
+            return None;
+        }
+        if self.table.linked & bit != 0 { self.linked.as_ref() } else { None }
+    }
+}
+
+/// One launch of a product kernel: its class, its grid, its invocations and the words of its uniform (see `gemm_copy::UNIFORM_BYTES`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Shape {
+    class: u32,
     grid: [u32; 3],
     size: [u32; 3],
     uniform: [u32; 12],
 }
 
-/// The first launches of a kernel that is to be timed: the distinct shapes among the first [`NOTED_LAUNCHES`].
+/// The first launches of the classes a kernel's table does not know: one shape per class, of the first [`NOTED_LAUNCHES`] such launches.
 #[derive(Debug, Default)]
 pub(crate) struct ShapeLog {
     noted: AtomicU32,
@@ -60,32 +135,30 @@ pub(crate) struct ShapeLog {
 }
 
 /// Launches of a kernel whose shapes are noted (after them a launch costs one load).
-const NOTED_LAUNCHES: u32 = 8;
-/// Distinct shapes kept, and timed.
-const MAX_SHAPES: usize = 3;
+const NOTED_LAUNCHES: u32 = 16;
+/// Classes timed per kernel and process (the rest are timed by a later one).
+const MAX_CLASSES: usize = 4;
 
 impl ShapeLog {
-    /// Notes a launch on `grid` with `size` invocations and the uniform `bytes`.
     #[inline]
-    pub(crate) fn note(&self, grid: [u32; 3], size: [u32; 3], bytes: &[u8]) {
+    fn note(&self, class: u32, grid: [u32; 3], size: [u32; 3], bytes: &[u8]) {
         if self.noted.load(Ordering::Relaxed) >= NOTED_LAUNCHES {
             return;
         }
-        self.note_slow(grid, size, bytes);
+        self.note_slow(class, grid, size, bytes);
     }
 
     #[cold]
     #[inline(never)]
-    fn note_slow(&self, grid: [u32; 3], size: [u32; 3], bytes: &[u8]) {
+    fn note_slow(&self, class: u32, grid: [u32; 3], size: [u32; 3], bytes: &[u8]) {
         self.noted.fetch_add(1, Ordering::Relaxed);
         let mut uniform = [0u32; 12];
         for (word, chunk) in uniform.iter_mut().zip(bytes.as_chunks::<4>().0) {
             *word = u32::from_le_bytes(*chunk);
         }
-        let shape = Shape { grid, size, uniform };
         let mut shapes = self.shapes.lock().unwrap_or_else(PoisonError::into_inner);
-        if shapes.len() < MAX_SHAPES && !shapes.contains(&shape) {
-            shapes.push(shape);
+        if shapes.len() < MAX_CLASSES && !shapes.iter().any(|shape| shape.class == class) {
+            shapes.push(Shape { class, grid, size, uniform });
         }
     }
 
@@ -104,63 +177,71 @@ const WARM: u32 = 2;
 /// Rounds of the comparison, alternating which build goes first, and launches per timed sample.
 const ROUNDS: u32 = 5;
 const PER_SAMPLE: u32 = 3;
-/// How much faster the link's build must be to be kept over the whole-program one.
+/// How much faster the link's build must be to be taken in a class.
 const LINK_MARGIN: f64 = 0.99;
 
-/// Whether the link's build (`linked`) is faster than the whole-program one (`whole`) on the launches `log` noted, and the ratio of their
-/// times (the geometric mean over the shapes); `None` where nothing was noted or the builds could not be timed.
-pub(crate) fn linked_is_faster(ctx: &Arc<CudaContext>, bench: &GemmBench, log: &ShapeLog, linked: &LoadedFunction, whole: &LoadedFunction) -> Option<(bool, f64)> {
+/// `table` with the classes `log` noted timed: the link's build (`linked`) against the whole-program one (`whole`) on the shape noted of
+/// each, and the times' ratios (link over whole-program) by class. A class whose timing fails stays untimed.
+pub(crate) fn time_classes(ctx: &Arc<CudaContext>, bench: &GemmBench, log: &ShapeLog, linked: &LoadedFunction, whole: &LoadedFunction, mut table: Table) -> (Table, Vec<(u32, f64)>) {
+    let mut ratios = Vec::new();
     let shapes = log.shapes();
-    if shapes.is_empty() {
-        return None;
+    if shapes.is_empty() || ctx.bind_to_thread().is_err() {
+        return (table, ratios);
     }
-    ctx.bind_to_thread().ok()?;
     for function in [linked, whole] {
-        if bench.shared_bytes > 48 * 1024 {
-            function.set_attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, bench.shared_bytes as i32).ok()?;
+        if bench.shared_bytes > 48 * 1024 && function.set_attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, bench.shared_bytes as i32).is_err() {
+            return (table, ratios);
         }
     }
-    let stream = ctx.new_stream().ok()?;
-    let mut log_ratio = 0.0f64;
+    let Ok(stream) = ctx.new_stream() else { return (table, ratios) };
     for shape in &shapes {
-        let problem = Problem::new(bench, shape).ok()?;
-        let time = |function: &LoadedFunction| -> Result<f32, DriverError> {
-            let start = ctx.new_event(Some(sys::CUevent_flags::CU_EVENT_DEFAULT))?;
-            let end = ctx.new_event(Some(sys::CUevent_flags::CU_EVENT_DEFAULT))?;
-            start.record(&stream)?;
-            for _ in 0..PER_SAMPLE {
-                problem.launch(bench, function, stream.cu_stream())?;
-            }
-            end.record(&stream)?;
-            end.synchronize()?;
-            start.elapsed_ms(&end)
-        };
-        for _ in 0..WARM {
-            problem.launch(bench, linked, stream.cu_stream()).ok()?;
-            problem.launch(bench, whole, stream.cu_stream()).ok()?;
+        let Some(ratio) = time_shape(ctx, &stream, bench, shape, linked, whole) else { continue };
+        let bit = 1u16 << shape.class;
+        table.timed |= bit;
+        if ratio < LINK_MARGIN {
+            table.linked |= bit;
+        } else {
+            table.linked &= !bit;
         }
-        let (mut a, mut b) = (Vec::new(), Vec::new());
-        for round in 0..ROUNDS {
-            if round % 2 == 0 {
-                a.push(time(linked).ok()?);
-                b.push(time(whole).ok()?);
-            } else {
-                b.push(time(whole).ok()?);
-                a.push(time(linked).ok()?);
-            }
-        }
-        let median = |samples: &mut Vec<f32>| {
-            samples.sort_by(f32::total_cmp);
-            f64::from(samples[samples.len() / 2])
-        };
-        let (a, b) = (median(&mut a), median(&mut b));
-        if !(a > 0.0 && b > 0.0) {
-            return None;
-        }
-        log_ratio += (a / b).ln();
+        ratios.push((shape.class, ratio));
     }
-    let ratio = (log_ratio / shapes.len() as f64).exp();
-    Some((ratio < LINK_MARGIN, ratio))
+    (table, ratios)
+}
+
+/// The ratio of the times of `linked` and `whole` on `shape` (medians of [`ROUNDS`] samples).
+fn time_shape(ctx: &Arc<CudaContext>, stream: &Arc<cudarc::driver::CudaStream>, bench: &GemmBench, shape: &Shape, linked: &LoadedFunction, whole: &LoadedFunction) -> Option<f64> {
+    let problem = Problem::new(bench, shape).ok()?;
+    let time = |function: &LoadedFunction| -> Result<f32, DriverError> {
+        let start = ctx.new_event(Some(sys::CUevent_flags::CU_EVENT_DEFAULT))?;
+        let end = ctx.new_event(Some(sys::CUevent_flags::CU_EVENT_DEFAULT))?;
+        start.record(stream)?;
+        for _ in 0..PER_SAMPLE {
+            problem.launch(bench, function, stream.cu_stream())?;
+        }
+        end.record(stream)?;
+        end.synchronize()?;
+        start.elapsed_ms(&end)
+    };
+    for _ in 0..WARM {
+        problem.launch(bench, linked, stream.cu_stream()).ok()?;
+        problem.launch(bench, whole, stream.cu_stream()).ok()?;
+    }
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    for round in 0..ROUNDS {
+        if round % 2 == 0 {
+            a.push(time(linked).ok()?);
+            b.push(time(whole).ok()?);
+        } else {
+            b.push(time(whole).ok()?);
+            a.push(time(linked).ok()?);
+        }
+    }
+    let median = |samples: &mut Vec<f32>| {
+        samples.sort_by(f32::total_cmp);
+        f64::from(samples[samples.len() / 2])
+    };
+    let (a, b) = (median(&mut a), median(&mut b));
+    (a > 0.0 && b > 0.0).then(|| a / b)
 }
 
 /// The device buffers of one timed shape; freed when dropped.
