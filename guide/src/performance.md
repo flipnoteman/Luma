@@ -228,12 +228,12 @@ Never fused, because they need whole-array structure: `scan`, stacked block-trid
   values are wired. Scalar values are uniforms, so `&x * 2.0` and `&x * 3.0` share one pipeline,
   and an expression with the same shape built again costs the host only the flattening. Identical
   operations on the same operands are one node (hash-consing).
-- **Compiled pipelines** are cached on disk (CUDA PTX, the native CPU backend's compiled machine code, and wgpu's Vulkan `PipelineCache`) per adapter and
+- **Compiled pipelines** are cached on disk (CUDA cubins, the native CPU backend's compiled machine code, and wgpu's Vulkan `PipelineCache`) per adapter and
   driver; the native Metal backend keeps none between processes. Repeated runs skip the multi-second compile of large (`Df32`) kernels. The measured cost model is kept next to it.
   `LUMA_CACHE=off` disables both; `LUMA_CACHE_DIR` moves them. A damaged file is ignored. The CPU blobs and the
-  CUDA PTX are also keyed by a hash of the sources that generate them (the code generators, the CPU
+  CUDA cubins are also keyed by a hash of the sources that generate them (the code generators, the CPU
   math-table ABI, the packet math routines, the planners), so a build whose code generation differs from the
-  one that wrote a cached kernel never loads it; the first run after an upgrade compiles again. The cache
+  one that wrote a cached kernel never loads it; the first run after an upgrade compiles again (they live in a directory per backend and code revision, `cpu-k<rev>/` and `cuda-k<rev>/`, swept after 30 days unused). The cache
   files of the wgpu backend have format number 2, so files written by earlier versions are read as absent
   and rewritten once.
 - **Loops**: an `iterate_all` called again from the same place with the same step graph reuses the

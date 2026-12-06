@@ -159,9 +159,9 @@ uses `f32` products only.
 ## Performance
 
 **The first run is slow, later ones are fast.** Large kernels (especially `Df32`) take seconds
-to compile on some drivers. Luma keeps the driver's compiled pipelines (wgpu), the CUDA PTX, the CPU backend's machine code and the measured cost
+to compile on some drivers. Luma keeps the driver's compiled pipelines (wgpu), the CUDA cubins, the CPU backend's machine code and the measured cost
 model in `$XDG_CACHE_HOME/luma` (`~/.cache/luma`), so the second process skips that. Set
-`LUMA_CACHE=off` to turn it off or `LUMA_CACHE_DIR` to move it. The compiled CPU code and the CUDA PTX are
+`LUMA_CACHE=off` to turn it off or `LUMA_CACHE_DIR` to move it. The compiled CPU code and the CUDA cubins are
 keyed by a hash of the sources that generate them, so the first run after an upgrade (or after any change
 to the code generators) compiles everything again and then caches it; a stale kernel of an older build is
 never loaded. The wgpu pipeline cache files have a format number (2 since 0.5.2): files of an older format
