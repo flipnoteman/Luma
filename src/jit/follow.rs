@@ -229,7 +229,7 @@ fn fill(node: &Node) {
     let _guard = IDS_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if node.special.load(Ordering::Acquire) & SPECIAL_LAZY != 0 {
         // SAFETY: the flag is set and the lock held: nobody reads the cell, nobody else writes it.
-        unsafe { *node.ids.0.get() = ids };
+        unsafe { node.write_ids(ids) };
         node.special.fetch_and(!SPECIAL_LAZY, Ordering::Release);
     }
 }
@@ -656,7 +656,7 @@ pub(super) enum Go {
 
 /// Whether the usable node `node` is one a hash-consing lookup would hand out.
 fn consable(node: &Node) -> bool {
-    node.is_pending() && node.handles.load(Ordering::Relaxed) == 0 && !node.fused.load(Ordering::Relaxed) && node.looped.get().is_none()
+    node.is_pending() && node.handles.load(Ordering::Relaxed) == 0 && !node.fused.load(Ordering::Relaxed) && node.looped().is_none()
 }
 
 /// Called by `create` for every call while the thread is not skipping (see [`gate`]).
@@ -1242,7 +1242,7 @@ impl Rec {
         for i in 0..arity {
             out[i] = match &args[i] {
                 Src::Node(node) => {
-                    if node.looped.get().is_some() || node.deferred.get().is_some() {
+                    if node.looped().is_some() || node.deferred().is_some() {
                         self.poison("a loop leaf or a deferred value as an operand");
                         return None;
                     }

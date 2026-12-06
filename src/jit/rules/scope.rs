@@ -406,7 +406,7 @@ fn walk(root: &Arc<Node>, counted: &mut HashSet<*const Node>, elementwise: &mut 
         if node.result.get().is_some() {
             continue;
         }
-        if node.looped.get().is_some() {
+        if node.looped().is_some() {
             return Err(NoScope::Unavailable);
         }
         if !local.insert(Arc::as_ptr(&node)) {
@@ -433,7 +433,7 @@ fn walk(root: &Arc<Node>, counted: &mut HashSet<*const Node>, elementwise: &mut 
                     }
                 }
             }
-            None if node.deferred.get().is_some() => leaves.push(node),
+            None if node.deferred().is_some() => leaves.push(node),
             None => return Err(NoScope::Unavailable),
         }
     }

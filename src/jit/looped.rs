@@ -80,10 +80,10 @@ impl LoopPlan {
     fn following(prev: Option<&[Arc<Node>]>, states: &[StateRef], body: Fused, len: usize, shape: Shape) -> Option<Arc<LoopPlan>> {
         let count = states.len();
         if let Some(prev) = prev
-            && let Some((plan, _)) = prev.first()?.looped.get()
+            && let Some((plan, _)) = prev.first()?.looped()
             && plan.steps < u32::MAX
             && prev.iter().enumerate().all(|(j, node)| {
-                matches!(node.looped.get(), Some((other, at)) if Arc::ptr_eq(other, plan) && *at == j as u32)
+                matches!(node.looped(), Some((other, at)) if Arc::ptr_eq(other, plan) && *at == j as u32)
             })
             && plan.result.get().is_none()
             && let Some(parts) = lock(&plan.parts).as_ref()
@@ -212,7 +212,7 @@ impl Node {
     fn redirect(self: &Arc<Self>, plan: &Arc<LoopPlan>, j: u32) {
         {
             let mut args = lock(&self.args);
-            if args.is_none() || self.looped.set((Arc::clone(plan), j)).is_err() {
+            if args.is_none() || self.side().looped.set((Arc::clone(plan), j)).is_err() {
                 return;
             }
             self.special.fetch_or(super::SPECIAL_LOOPED, std::sync::atomic::Ordering::Release);
@@ -225,13 +225,13 @@ impl Node {
 impl Drop for Node {
     #[inline]
     fn drop(&mut self) {
-        if let Some((plan, j)) = self.looped.get() {
+        if let Some((plan, j)) = self.looped() {
             plan.release(*j);
         }
         if self.result.get().is_none() {
             self.settled();
         }
-        super::bits::recycle(std::mem::take(&mut self.ids.0.get_mut().ids));
+        super::bits::recycle(std::mem::take(&mut self.ids.0.get_mut().0));
     }
 }
 

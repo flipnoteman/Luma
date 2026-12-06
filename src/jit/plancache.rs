@@ -436,7 +436,7 @@ impl Walk {
     /// not one a replay can run (see [`Walk::visit`]).
     fn run(&mut self, jit: &JitState, ctx: &Context, roots: &[Arc<Node>]) -> Option<[u64; 2]> {
         // Loops' and reductions' nodes hold no operands to walk (the commonest reason to give up).
-        if roots.iter().any(|root| root.looped.get().is_some() || root.deferred.get().is_some()) {
+        if roots.iter().any(|root| root.looped().is_some() || root.deferred().is_some()) {
             return None;
         }
         self.clear();
@@ -481,7 +481,7 @@ impl Walk {
         // the node outlives this function (a `Vec` that reallocates moves the `Arc`s, not the
         // nodes they point to).
         let node: &Node = unsafe { &*Arc::as_ptr(&self.nodes[at as usize]) };
-        if node.thread != current_thread() || node.looped.get().is_some() {
+        if node.thread != current_thread() || node.looped().is_some() {
             return None;
         }
         let flags = u64::from(node.requested.load(Ordering::Relaxed))
@@ -490,12 +490,12 @@ impl Walk {
             | u64::from(node.shifted_reads.load(Ordering::Relaxed) == 0) << 3;
         // The end of a chain over a product that a consumer should not fuse is the value of the product with the chain at its stores, before
         // its operands are walked (a replay forces that value, as it forces the values of products it holds).
-        if node.epilogue.get().is_some()
+        if node.epilogue().is_some()
             && let Some(arc) = self.nodes.get(at as usize)
         {
             super::structured::lazy::convert_if_wanted(arc);
         }
-        if let Some(value) = node.deferred.get() {
+        if let Some(value) = node.deferred() {
             return self.visit_structured(node, value, flags);
         }
         let guard = lock(&node.args);

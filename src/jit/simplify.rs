@@ -92,7 +92,7 @@ fn inner(src: &Src, wanted: fn(Op) -> bool) -> Option<(Op, Args)> {
 }
 
 fn is_looped(node: &Node) -> bool {
-    node.looped.get().is_some()
+    node.looped().is_some()
 }
 
 fn args_of(a: Src, b: Src, c: Src) -> Args {

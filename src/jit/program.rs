@@ -621,10 +621,10 @@ fn leaf_reads_probes(leaf: &Arc<Node>, probes: &[u64]) -> bool {
                 }
             }
             None => {
-                if node.looped.get().is_some() {
+                if node.looped().is_some() {
                     return true;
                 }
-                if let Some(value) = node.deferred.get() {
+                if let Some(value) = node.deferred() {
                     // What its recording reads; where that is not known (it is being recorded) the leaf counts as reading them.
                     let Some(sources) = value.sources() else { return true };
                     for source in sources {

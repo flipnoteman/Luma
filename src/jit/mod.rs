@@ -970,10 +970,6 @@ static NEXT_JIT_ID: AtomicU64 = AtomicU64::new(0);
 pub(crate) struct Node {
     /// Set once the node was evaluated: its buffer, or why that failed.
     result: OnceLock<NodeResult>,
-    /// Set when the node was found to be a state of a repeating step (see [`looped`]): its value
-    /// is output `j` of the plan, which runs all the steps at once, and the node released its
-    /// own operands.
-    looped: OnceLock<(Arc<LoopPlan>, u32)>,
     /// Unique per node.
     id: u64,
     /// Number of elements of the result (and of every array operand).
@@ -984,6 +980,9 @@ pub(crate) struct Node {
     /// What the node knows of the nodes and buffers below it, see [`Ids`]. A node made by trace
     /// following (see [`follow`]) has none until something asks for it ([`SPECIAL_LAZY`]).
     ids: IdsCell,
+    /// `Ids::words` of `ids`, with `Ids::sparse` in its top bit: outside the cell so that it packs with the other small fields (the
+    /// cell would round it up to a word of its own). Written and read under the rules of [`IdsCell`].
+    ids_words: IdsWords,
     /// Number of nodes this one is an operand of (a pre-filter for sharing checks).
     consumers: AtomicU32,
     /// How many array handles ([`Held`]) are on this node. A held node is never handed out again
@@ -1015,9 +1014,8 @@ pub(crate) struct Node {
     /// Pending nodes that read this node's result; handed to its storage when it is evaluated.
     readers: Readers,
     ctx: Context,
-    /// Set when the node stands for a structured value that is recorded when the node is evaluated (see
-    /// [`deferred_value`]).
-    deferred: OnceLock<Arc<structured::Structured>>,
+    /// What few nodes have (see [`NodeSide`]): allocated by the first that is set.
+    side: OnceLock<Box<NodeSide>>,
     /// What failures of this node are reported as.
     name: &'static str,
     location: &'static Location<'static>,
@@ -1028,6 +1026,19 @@ pub(crate) struct Node {
     thread: std::thread::ThreadId,
     /// The trace the node was created in and its number there (0: none; see [`rerun`]).
     trace: u64,
+}
+
+/// The parts of a [`Node`] that few nodes have, in a box of their own so that the others stay small: every new node takes memory
+/// that is often cold (a graph built and dropped makes thousands), so every byte of it costs on a first call.
+#[derive(Default)]
+struct NodeSide {
+    /// Set when the node was found to be a state of a repeating step (see [`looped`]): its value
+    /// is output `j` of the plan, which runs all the steps at once, and the node released its
+    /// own operands.
+    looped: OnceLock<(Arc<LoopPlan>, u32)>,
+    /// Set when the node stands for a structured value that is recorded when the node is evaluated (see
+    /// [`deferred_value`]).
+    deferred: OnceLock<Arc<structured::Structured>>,
     /// Set on the last node of an elementwise chain over a lazy product that a strategy may apply in its kernel: what the
     /// chain is made of, so that evaluating the node alone can run the product with it (see [`structured::lazy::Sidecar`]).
     epilogue: OnceLock<Arc<structured::lazy::Sidecar>>,
@@ -1053,19 +1064,38 @@ impl From<Measure> for Ids {
     }
 }
 
-/// The [`Ids`] of a node: written once more by [`follow`] for a node that was made without them,
-/// before [`SPECIAL_LAZY`] is cleared (with release ordering) under the lock of that module. The
-/// accessors of [`Node`] never read it while the flag is set.
-struct IdsCell(std::cell::UnsafeCell<Ids>);
+/// The [`Ids`] of a node (its words and base; the word count is [`IdsWords`]): written once more by [`follow`] for a node that was
+/// made without them, before [`SPECIAL_LAZY`] is cleared (with release ordering) under the lock of that module. The accessors of
+/// [`Node`] never read it while the flag is set.
+struct IdsCell(std::cell::UnsafeCell<(Box<[u64]>, u64)>);
 
-// SAFETY: see above: the cell is written only while `SPECIAL_LAZY` is set, by whoever holds the
+/// [`Ids::words`] and [`Ids::sparse`] (the top bit) of a node, under the rules of [`IdsCell`].
+struct IdsWords(std::cell::UnsafeCell<u32>);
+
+// SAFETY: see above: the cells are written only while `SPECIAL_LAZY` is set, by whoever holds the
 // lock of `follow`, and read only after the flag was seen cleared.
 unsafe impl Sync for IdsCell {}
+unsafe impl Sync for IdsWords {}
 
-impl IdsCell {
-    fn new(ids: Ids) -> IdsCell {
-        IdsCell(std::cell::UnsafeCell::new(ids))
+/// `IdsWords`: the sparse flag.
+const IDS_SPARSE: u32 = 1 << 31;
+
+impl Ids {
+    /// The two cells of a node that hold these ids.
+    fn into_cells(self) -> (IdsCell, IdsWords) {
+        debug_assert!(self.words < IDS_SPARSE, "a node's ids span 2^31 words");
+        let words = self.words | if self.sparse { IDS_SPARSE } else { 0 };
+        (IdsCell(std::cell::UnsafeCell::new((self.ids, self.base))), IdsWords(std::cell::UnsafeCell::new(words)))
     }
+}
+
+/// What [`Node::ids`] reads: the fields of [`Ids`], borrowed.
+#[derive(Clone, Copy)]
+struct IdsRef<'a> {
+    ids: &'a [u64],
+    base: u64,
+    words: u32,
+    sparse: bool,
 }
 
 /// `Node::special`: the node is a state of a repeating step (`looped` is set).
@@ -1196,13 +1226,13 @@ impl Node {
 
     /// Distinct nodes in the expression below this one.
     fn below_len(&self) -> usize {
-        if self.looped.get().is_some() { 0 } else { self.below_len }
+        if self.looped().is_some() { 0 } else { self.below_len }
     }
 
     /// What the node knows of what is below it, made first if the node was made without it (see
     /// [`follow`]).
     #[inline]
-    fn ids(&self) -> &Ids {
+    fn ids(&self) -> IdsRef<'_> {
         if self.special.load(Ordering::Acquire) & SPECIAL_LAZY != 0 {
             follow::make_ids(self);
         }
@@ -1211,10 +1241,24 @@ impl Node {
 
     /// [`Node::ids`] for a caller that found the flag cleared (or made them) a moment ago.
     #[inline(always)]
-    fn ids_made(&self) -> &Ids {
+    fn ids_made(&self) -> IdsRef<'_> {
         debug_assert!(self.special.load(Ordering::Relaxed) & SPECIAL_LAZY == 0, "the ids of a node were read before they were made");
-        // SAFETY: the cell is written only while `SPECIAL_LAZY` is set (see `IdsCell`).
-        unsafe { &*self.ids.0.get() }
+        // SAFETY: the cells are written only while `SPECIAL_LAZY` is set (see `IdsCell`).
+        let ((ids, base), words) = unsafe { (&*self.ids.0.get(), *self.ids_words.0.get()) };
+        IdsRef { ids, base: *base, words: words & !IDS_SPARSE, sparse: words & IDS_SPARSE != 0 }
+    }
+
+    /// Replaces the ids of a node made without them (see [`follow::make_ids`]).
+    ///
+    /// # Safety
+    /// `SPECIAL_LAZY` is set and the caller holds the lock of `follow`: nobody reads the cells, nobody else writes them.
+    unsafe fn write_ids(&self, ids: Ids) {
+        let (cell, words) = ids.into_cells();
+        // SAFETY: the caller's.
+        unsafe {
+            *self.ids.0.get() = cell.0.into_inner();
+            *self.ids_words.0.get() = words.0.into_inner();
+        }
     }
 
     /// The part of `ids` that holds the nodes below this one.
@@ -1351,7 +1395,7 @@ impl Node {
     #[cold]
     #[inline(never)]
     fn inputs_special(&self) -> &[u64] {
-        match self.looped.get() {
+        match self.looped() {
             Some((plan, _)) => &plan.input_ids,
             None => {
                 let ids = self.ids();
@@ -1363,20 +1407,20 @@ impl Node {
     /// Levels of shifted lazy expressions in the expression (see [`recompute_shifted`]). The plan
     /// of a loop leaf evaluates its inputs, so it has none.
     fn shift_depth(&self) -> u8 {
-        if self.looped.get().is_some() { 0 } else { self.shift_depth }
+        if self.looped().is_some() { 0 } else { self.shift_depth }
     }
 
     /// The operations of the expression in f32-operation units, an upper bound (see
     /// [`cost::op_weight`]) that counts a node an expression reads twice twice, up to
     /// [`MAX_AVERAGE_WEIGHT`] per distinct node. A loop leaf has none: its plan evaluates its inputs.
     pub(crate) fn weight(&self) -> f64 {
-        if self.looped.get().is_some() { 0.0 } else { self.weight }
+        if self.looped().is_some() { 0.0 } else { self.weight }
     }
 
     /// Levels of the expression below this node. The plan of a loop leaf evaluates its inputs,
     /// so it has none.
     fn depth(&self) -> u16 {
-        if self.looped.get().is_some() { 0 } else { self.depth }
+        if self.looped().is_some() { 0 } else { self.depth }
     }
 
     pub(crate) fn is_pending(&self) -> bool {
@@ -1401,22 +1445,39 @@ impl Node {
 
     /// The chain this node ends over a lazy product, if it is one (see [`structured::lazy::Sidecar`]).
     pub(crate) fn epilogue(&self) -> Option<&Arc<structured::lazy::Sidecar>> {
-        self.epilogue.get()
+        self.side.get()?.epilogue.get()
+    }
+
+    /// The structured value this node stands for, if it does (see [`deferred_value`]).
+    #[inline]
+    pub(crate) fn deferred(&self) -> Option<&Arc<structured::Structured>> {
+        self.side.get()?.deferred.get()
+    }
+
+    /// The plan and output this node is a state of, if it is one (see [`looped`]).
+    #[inline]
+    fn looped(&self) -> Option<&(Arc<LoopPlan>, u32)> {
+        self.side.get()?.looped.get()
+    }
+
+    /// The side parts of the node, made if it has none yet.
+    fn side(&self) -> &NodeSide {
+        self.side.get_or_init(Box::default)
     }
 
     /// Sets the chain this node ends (once: a node found again by hash-consing keeps the one it has); whether it was set.
     pub(crate) fn set_epilogue(&self, sidecar: Arc<structured::lazy::Sidecar>) -> bool {
-        self.epilogue.set(sidecar).is_ok()
+        self.side().epilogue.set(sidecar).is_ok()
     }
 
     /// Makes this pending node the leaf that stands for `value`, recorded when it is evaluated: the operands are released. `false`
     /// if the node was evaluated, is being evaluated or already stands for a value.
     pub(crate) fn stand_for(&self, value: Arc<structured::Structured>) -> bool {
         let mut args = lock(&self.args);
-        if args.is_none() || self.result.get().is_some() || self.deferred.get().is_some() || self.looped.get().is_some() {
+        if args.is_none() || self.result.get().is_some() || self.deferred().is_some() || self.looped().is_some() {
             return false;
         }
-        if self.deferred.set(value).is_err() {
+        if self.side().deferred.set(value).is_err() {
             return false;
         }
         let released = args.take();
@@ -1475,7 +1536,7 @@ impl Node {
                 stack::convert_concat(self);
             }
             // The end of a chain over a product that nothing else reads runs as the product with the chain at its stores.
-            if self.epilogue.get().is_some() {
+            if self.epilogue().is_some() {
                 structured::lazy::convert(self);
             }
             // A step that follows a tape ends here if this is all it computes (see [`follow`]).
@@ -1507,7 +1568,7 @@ impl Node {
 
     /// The structured value this node stands for the value of, if it is such a node.
     pub(crate) fn deferred_value(&self) -> Option<&Arc<structured::Structured>> {
-        self.deferred.get()
+        self.deferred()
     }
 
     /// Registers `reader`, a pending node that reads this node's value later, so that whoever is about to write the buffer this node
@@ -1518,7 +1579,7 @@ impl Node {
 
     /// Whether the node is a state of a repeating step (see [`looped`]).
     pub(crate) fn is_looped(&self) -> bool {
-        self.looped.get().is_some()
+        self.looped().is_some()
     }
 
     /// [`Node::finish_shared`] for a buffer computed on the host: the node's buffer, which is
@@ -1533,7 +1594,7 @@ impl Node {
         let args = lock(&self.args).take();
         let outcome = match args {
             Some(args) => evaluate(self, args).map(Arc::new),
-            None => match (self.looped.get(), self.deferred.get()) {
+            None => match (self.looped(), self.deferred()) {
                 (Some((plan, j)), _) => plan.output(&self.ctx, *j, self.name, self.location),
                 (None, Some(value)) => value.record_once(&self.ctx).clone().map_err(Failure::Inherited),
                 (None, None) => Err(Failure::New(LumaError::Gpu("lazy node evaluated recursively".into()))),
@@ -1567,8 +1628,8 @@ impl Node {
         if !self.is_pending()
             || !matches!(self.op.kind, OpKind::Unary(UnOp::Id))
             || self.handles.load(Ordering::Relaxed) > 0
-            || self.looped.get().is_some()
-            || self.deferred.get().is_some()
+            || self.looped().is_some()
+            || self.deferred().is_some()
         {
             return false;
         }
@@ -1660,7 +1721,7 @@ impl Node {
     /// Whether the node is pending and yields the elements of `storage` unchanged (a copy of it).
     pub(crate) fn is_copy_of(&self, storage: &Arc<Storage>) -> bool {
         self.is_pending()
-            && self.looped.get().is_none()
+            && self.looped().is_none()
             && self.len == storage.len()
             && matches!(self.op.kind, OpKind::Unary(UnOp::Id))
             && matches!(self.operands(), Some([Src::Buffer(source), ..]) if Arc::ptr_eq(&source, storage))
@@ -2234,7 +2295,7 @@ fn count_pending(args: &[Src]) -> Vec<u64> {
             continue;
         }
         ids.push(node.id);
-        if node.looped.get().is_some() {
+        if node.looped().is_some() {
             continue;
         }
         if let Some(operands) = node.operands() {
@@ -2255,7 +2316,7 @@ fn pending_depth(args: &[Src]) -> Option<u16> {
         if memo.contains_key(&node.id) {
             continue;
         }
-        let operands = if node.evaluated().is_some() || node.looped.get().is_some() { None } else { node.operands() };
+        let operands = if node.evaluated().is_some() || node.looped().is_some() { None } else { node.operands() };
         let Some(operands) = operands else {
             memo.insert(node.id, node.depth());
             continue;
@@ -2581,7 +2642,9 @@ fn new_node(
         std::ptr::addr_of_mut!((*ptr).location).write(location);
         std::ptr::addr_of_mut!((*ptr).id).write(NEXT_NODE_ID.fetch_add(1, Ordering::Relaxed));
         std::ptr::addr_of_mut!((*ptr).below_len).write(below_len);
-        std::ptr::addr_of_mut!((*ptr).ids).write(IdsCell::new(ids));
+        let (ids, ids_words) = ids.into_cells();
+        std::ptr::addr_of_mut!((*ptr).ids).write(ids);
+        std::ptr::addr_of_mut!((*ptr).ids_words).write(ids_words);
         std::ptr::addr_of_mut!((*ptr).special).write(AtomicU8::new(special));
         std::ptr::addr_of_mut!((*ptr).consumers).write(AtomicU32::new(0));
         std::ptr::addr_of_mut!((*ptr).fused).write(AtomicBool::new(false));
@@ -2592,10 +2655,8 @@ fn new_node(
         std::ptr::addr_of_mut!((*ptr).readers).write(Readers::default());
         std::ptr::addr_of_mut!((*ptr).requested).write(AtomicBool::new(false));
         std::ptr::addr_of_mut!((*ptr).leaf_free).write(AtomicBool::new(false));
-        std::ptr::addr_of_mut!((*ptr).looped).write(OnceLock::new());
-        std::ptr::addr_of_mut!((*ptr).deferred).write(OnceLock::new());
+        std::ptr::addr_of_mut!((*ptr).side).write(OnceLock::new());
         std::ptr::addr_of_mut!((*ptr).handles).write(AtomicU32::new(0));
-        std::ptr::addr_of_mut!((*ptr).epilogue).write(OnceLock::new());
         Arc::from_raw(ptr)
     }
 }
@@ -2788,6 +2849,8 @@ fn settle(
 pub(crate) fn deferred_value(ctx: &Context, len: usize, ty: ElemTy, value: Arc<structured::Structured>, name: &'static str, location: &'static Location<'static>) -> Arc<Node> {
     follow::interrupt(ctx.jit());
     let measured = measure(&[]);
+    let below_len = measured.below;
+    let (ids, ids_words) = Ids::from(measured).into_cells();
     let node = Arc::new(Node {
         trace: 0,
         thread: current_thread(),
@@ -2799,8 +2862,9 @@ pub(crate) fn deferred_value(ctx: &Context, len: usize, ty: ElemTy, value: Arc<s
         name,
         location,
         id: NEXT_NODE_ID.fetch_add(1, Ordering::Relaxed),
-        below_len: measured.below,
-        ids: IdsCell::new(Ids::from(measured)),
+        below_len,
+        ids,
+        ids_words,
         special: AtomicU8::new(0),
         consumers: AtomicU32::new(0),
         fused: AtomicBool::new(false),
@@ -2811,12 +2875,10 @@ pub(crate) fn deferred_value(ctx: &Context, len: usize, ty: ElemTy, value: Arc<s
         readers: Readers::default(),
         requested: AtomicBool::new(false),
         leaf_free: AtomicBool::new(false),
-        looped: OnceLock::new(),
-        deferred: OnceLock::new(),
+        side: OnceLock::new(),
         handles: AtomicU32::new(0),
-        epilogue: OnceLock::new(),
     });
-    let _ = node.deferred.set(value);
+    let _ = node.side().deferred.set(value);
     ctx.jit().with_live(|live| live.add_weak(Arc::downgrade(&node)));
     ctx.jit().pending_nodes.fetch_add(1, Ordering::Relaxed);
     ctx.jit().deferred_seen.store(true, Ordering::Relaxed);
@@ -3258,7 +3320,7 @@ pub(crate) fn worth_storing_at(node: &Node, weight: f64) -> bool {
 /// it reads it only through shifts of a smaller extent, a face or a slice): computing it once more costs that many elements, storing
 /// it costs its whole length.
 pub(crate) fn worth_storing_over(node: &Node, weight: f64, read: usize) -> bool {
-    if node.looped.get().is_some() {
+    if node.looped().is_some() {
         return true;
     }
     // The code of an expression this big is not worth writing into a second kernel whatever the
@@ -3801,7 +3863,7 @@ impl JitState {
                 // The table holds hashes only: a collision must not share a different value.
                 Some(theirs) => node.op == *op && node.len == len && cons_same(op, theirs, args),
                 // A loop leaf has handed its operands to the plan.
-                None => node.looped.get().is_some() && node.op == *op && node.len == len,
+                None => node.looped().is_some() && node.op == *op && node.len == len,
             };
         usable.then_some(node)
     }
@@ -4276,7 +4338,7 @@ impl JitState {
                 stack::convert_concat(&node);
             }
             if node.is_pending() {
-                if node.epilogue.get().is_some() {
+                if node.epilogue().is_some() {
                     structured::lazy::convert(&node);
                 }
                 pending.push(node);
@@ -5081,3 +5143,4 @@ fn fast_key_hash(key: &program::FusedKey) -> u64 {
     key.vec.hash(&mut hasher);
     hasher.finish()
 }
+

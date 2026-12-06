@@ -74,7 +74,7 @@ pub(crate) fn unresolved_leaves(root: &Arc<Node>) -> Option<Vec<Arc<Node>>> {
                 }
                 visited.push(node);
             }
-            None if node.deferred.get().is_some() => leaves.push(node),
+            None if node.deferred().is_some() => leaves.push(node),
             None => return None,
         }
     }
@@ -303,7 +303,7 @@ impl AxisRead {
                 Some(Ok(storage)) => Some(storage),
                 Some(Err(_)) => return,
                 None => {
-                    if *budget == 0 || node.deferred.get().is_some() {
+                    if *budget == 0 || node.deferred().is_some() {
                         return;
                     }
                     *budget -= 1;

@@ -412,7 +412,7 @@ pub(crate) fn evaluate_group(nodes: &[Arc<Node>]) {
         return;
     }
     // A loop leaf has no operands to fuse: running its plan is its evaluation.
-    for node in nodes.iter().filter(|node| node.is_pending() && (node.looped.get().is_some() || node.deferred.get().is_some())) {
+    for node in nodes.iter().filter(|node| node.is_pending() && (node.looped().is_some() || node.deferred().is_some())) {
         let _ = node.force();
     }
     let roots: Vec<(Arc<Node>, Args)> = nodes
