@@ -272,7 +272,7 @@ fn time_shape(ctx: &Arc<CudaContext>, stream: &Arc<cudarc::driver::CudaStream>, 
         f64::from(samples[samples.len() / 2])
     };
     let (a, b) = (median(&mut a), median(&mut b));
-    (a > 0.0 && b > 0.0).then(|| a / b)
+    (a > 0.0 && b > 0.0).then_some(a / b)
 }
 
 /// The device buffers of one timed shape; freed when dropped.
