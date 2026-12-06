@@ -421,8 +421,8 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec
             for (var sm = 0; sm < 2; sm++) {{
                 for (var k = 0u; k < {ORI_BINS}u; k++) {{ tmp[k] = hst[k]; }}
                 for (var k = 0u; k < {ORI_BINS}u; k++) {{
-                    let prev = select(tmp[k - 1u], tmp[{ORI_BINS}u - 1u], k == 0u);
-                    let next = select(tmp[k + 1u], tmp[0], k + 1u == {ORI_BINS}u);
+                    let prev = tmp[select(k - 1u, {ORI_BINS}u - 1u, k == 0u)];
+                    let next = tmp[(k + 1u) % {ORI_BINS}u];
                     hst[k] = 0.25 * prev + 0.5 * tmp[k] + 0.25 * next;
                 }}
             }}
@@ -1092,5 +1092,16 @@ mod tests {
             let (guard, read) = (s.find("if (t < p.len)").expect("guard"), s.find("taps[t]").expect("read"));
             assert!(guard < read, "{s}");
         }
+    }
+
+    /// The orientation histogram's circular smoothing indexes its neighbours in range: the old
+    /// `select(tmp[k - 1u], ..., k == 0u)` / `select(tmp[k + 1u], ..., k + 1u == ORI_BINS)` evaluated
+    /// both reads, so bin 0 read `tmp[0xffffffff]` and the last bin `tmp[ORI_BINS]`.
+    #[test]
+    fn the_orientation_smoothing_wraps_its_index_not_its_read() {
+        let s = orient_source();
+        assert!(!s.contains("tmp[k - 1u]") && !s.contains("tmp[k + 1u]"), "{s}");
+        assert!(s.contains(&format!("tmp[select(k - 1u, {ORI_BINS}u - 1u, k == 0u)]")), "{s}");
+        assert!(s.contains(&format!("tmp[(k + 1u) % {ORI_BINS}u]")), "{s}");
     }
 }
