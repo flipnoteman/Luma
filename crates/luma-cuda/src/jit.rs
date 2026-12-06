@@ -299,20 +299,30 @@ pub(crate) fn run_at_exit(job: ExitJob) {
     // Registered again by every job, as by every relink (see [`Relink::start`]): after the handlers of the driver's libraries.
     // SAFETY: `wait_for_relinks` is a plain `extern "C"` function that does not unwind.
     unsafe { atexit(wait_for_relinks) };
+    EXIT_JOBS_SINCE.get_or_init(Instant::now);
     jobs.push(job);
+}
+
+/// Whether the process is exiting (the jobs of [`run_later`] then run in the exit's drain).
+pub(crate) fn exiting() -> bool {
+    Relink::closed()
 }
 
 /// The jobs of [`run_at_exit`].
 static EXIT_JOBS: Mutex<Vec<ExitJob>> = Mutex::new(Vec::new());
 /// A job of [`run_at_exit`]; its argument is the deadline of the exit's jobs.
 type ExitJob = Box<dyn FnOnce(Instant) + Send>;
-/// How long the jobs of [`run_at_exit`] may take in full (the exit of a process is the user's time; what is left over is done by a later
-/// process).
-const EXIT_JOBS_BUDGET: Duration = Duration::from_millis(250);
+/// How long the jobs of [`run_at_exit`] may take in full: a 500th of how long the process has had them (since the first was given), between
+/// these bounds. The exit of a process is the user's time: a short one (a CLI, a test, one benchmark) exits about as it did without them,
+/// and what is left over is done by a later process.
+const EXIT_JOBS_BUDGET: (Duration, Duration) = (Duration::from_millis(12), Duration::from_millis(250));
+/// When the first job of [`run_at_exit`] was given.
+static EXIT_JOBS_SINCE: OnceLock<Instant> = OnceLock::new();
 
 fn run_exit_jobs() {
     let jobs = std::mem::take(&mut *EXIT_JOBS.lock().unwrap_or_else(PoisonError::into_inner));
-    let deadline = Instant::now() + EXIT_JOBS_BUDGET;
+    let age = EXIT_JOBS_SINCE.get().map_or(Duration::ZERO, Instant::elapsed);
+    let deadline = Instant::now() + (age / 500).clamp(EXIT_JOBS_BUDGET.0, EXIT_JOBS_BUDGET.1);
     for job in jobs {
         job(deadline);
     }

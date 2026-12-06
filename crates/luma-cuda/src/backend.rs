@@ -507,7 +507,7 @@ fn upgrade_kept(ctx: &Arc<CudaContext>, disk: &Arc<DiskCache>, func: &crate::jit
 
 /// The exit's timing of the plain GEMM kernel of `stem` (see `CudaShared::cached_gemm`): the classes of launches `pick` noted that its
 /// table does not know are timed on both builds, up to the exit's `deadline`, and the table the disk cache keeps grows by them.
-/// The cubins come from the cache (made during the run); where one is missing the classes are left to a later process. The table is
+/// The cubins come from the cache, made during the run (or an earlier one); where one is missing the classes are left to a later process. The table is
 /// written after the cubins it names (each write is atomic), so an exit cut short leaves classes to time, never a wrong choice.
 fn refine_gemm(ctx: &Arc<CudaContext>, disk: &DiskCache, stem: &str, bench: &crate::gemm_pick::GemmBench, pick: &crate::gemm_pick::Pick, deadline: Instant) {
     if Instant::now() >= deadline || pick.log.is_empty() {
@@ -1046,11 +1046,13 @@ impl CudaShared {
         Ok((func, Phases { nvvm: Some(nvvm), load: started.elapsed(), ptx_bytes }))
     }
 
-    /// The function `main` of the plain native GEMM kernel of `stem` (its PTX `source`), as [`CudaShared::cached_function`] makes it but
-    /// compiled whole-program (the module load's own code, which 0.5.2 ran), with what picks the link's build for the classes of launches
-    /// where it times faster on this device (see `gemm_pick`): the table of the classes timed so far, the link's build where it takes some,
-    /// and the shapes of the launches of classes not timed yet, which the exit times. Both cubins are made by `jit::run_later`'s worker
-    /// during the run. Where nothing is kept, or the whole-program compiler is missing, as `cached_function`.
+    /// The function `main` of the plain native GEMM kernel of `stem` (its PTX `source`), as [`CudaShared::cached_function`] makes it, and what
+    /// picks its build per launch (see `gemm_pick`). A kernel whose whole-program cubin is in the cache runs it (the module load's own code,
+    /// which 0.5.2 ran), and the link's build for the classes of launches its table gives to it; the launches of classes the table does not
+    /// know yet note their shapes for the exit to time. Without the whole-program cubin it runs as integ did: the link's cubin where there is
+    /// one, else the build of this call. `jit::run_later`'s worker makes both cubins while the builds are quiet; at exit it makes only the
+    /// link's, and only for a kernel that has neither, so a short process exits as it did before and a later one compiles nothing. Where
+    /// nothing is kept, or the whole-program compiler is missing, as `cached_function`.
     fn cached_gemm(&self, stem: &str, bench: Option<crate::gemm_pick::GemmBench>, source: String, threads: u32, shared_bytes: u32) -> Result<(crate::jit::LoadedFunction, Option<Arc<crate::gemm_pick::Pick>>), BackendError> {
         let Some(bench) = bench.filter(|_| self.disk.dir().is_some() && crate::ptxjit::available()) else {
             return self.cached_function(stem, "main", || Ok((source, Duration::ZERO))).map(|(func, _)| (func, None));
@@ -1059,56 +1061,57 @@ impl CudaShared {
         let (link_stem, table_stem) = (format!("cubin-l{hex}"), format!("gpick-{hex}"));
         let mut image = source.into_bytes();
         image.push(0);
-        let mut stored = false;
-        let func = match self.disk.load_blob(stem, CUBIN_MAGIC).map(|cubin| crate::jit::load(&self.ctx, &cubin, "main")) {
-            Some(Ok(func)) => {
-                stored = true;
+        let cached = |stem: &str| self.disk.load_blob(stem, CUBIN_MAGIC).and_then(|cubin| crate::jit::load(&self.ctx, &cubin, "main").ok());
+        let (func, whole) = if let Some(func) = cached(stem) {
+            (func, true)
+        } else if let Some(func) = cached(&link_stem) {
+            (func, false)
+        } else {
+            let _building = Building::enter();
+            // As `cached_function`: a lone build loads the PTX, builds at once link a cubin here (and keep it, as integ did).
+            let func = if BUILDING.load(Ordering::Relaxed) <= 1 {
+                crate::jit::load_ptx(&self.ctx, &image, "main").map_err(gpu)?
+            } else {
+                let cubin = crate::jit::compile_cubin(&self.ctx, &image, false).map_err(gpu)?;
+                let func = crate::jit::load(&self.ctx, &cubin, "main").map_err(gpu)?;
+                self.disk.store_blob(&link_stem, CUBIN_MAGIC, &cubin);
                 func
-            }
-            stale => {
-                if stale.is_some() {
-                    self.disk.remove_blob(stem);
-                }
-                let _building = Building::enter();
-                // As `cached_function`: a lone build loads the PTX (the same code as the whole-program cubin), whose cubin the worker makes;
-                // builds at once make the cubin here.
-                if BUILDING.load(Ordering::Relaxed) <= 1 {
-                    crate::jit::load_ptx(&self.ctx, &image, "main").map_err(gpu)?
-                } else {
-                    let cubin = crate::jit::compile_cubin(&self.ctx, &image, true).map_err(gpu)?;
-                    let func = crate::jit::load(&self.ctx, &cubin, "main").map_err(gpu)?;
-                    self.disk.store_blob(stem, CUBIN_MAGIC, &cubin);
-                    func
-                }
-            }
+            };
+            (func, false)
         };
-        let mut table = self.disk.load_blob(&table_stem, PTX_MAGIC).and_then(|bytes| crate::gemm_pick::Table::from_bytes(&bytes)).unwrap_or_default();
+        let mut table = if whole { self.disk.load_blob(&table_stem, PTX_MAGIC).and_then(|bytes| crate::gemm_pick::Table::from_bytes(&bytes)).unwrap_or_default() } else { crate::gemm_pick::Table::default() };
         // The link's build where some class takes it (stored before the table; a class whose cubin is gone runs whole-program).
-        let linked = if table.linked != 0 { self.disk.load_blob(&link_stem, CUBIN_MAGIC).and_then(|cubin| crate::jit::load(&self.ctx, &cubin, "main").ok()) } else { None };
+        let linked = if table.linked != 0 { cached(&link_stem) } else { None };
         if linked.is_none() {
             table.linked = 0;
         }
         // One worker job and one exit job per kernel and process (a kernel can be built more than once, by callers that do not share it).
         static PICKED: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
-        let pending = table.timed != u16::MAX && lock(&PICKED).get_or_insert_default().insert(stem.to_owned());
+        let pending = !(whole && table.timed == u16::MAX) && lock(&PICKED).get_or_insert_default().insert(stem.to_owned());
         if pending {
-            // The cubins, made while the builds are quiet (and at exit, what is left): the whole-program one by the process that builds the
-            // kernel, the link's by a later one (which loads the first: the first exit of a program compiles what 0.5.2's did), and the exit
-            // of that process or a later one times them.
-            let jobs: &[(&str, bool)] = if stored { &[(link_stem.as_str(), false)] } else { &[(stem, true)] };
-            for &(stem, whole) in jobs {
-                let (ctx, disk, stem, image) = (Arc::clone(&self.ctx), Arc::clone(&self.disk), stem.to_owned(), image.clone());
-                crate::jit::run_later(
-                    builds_idle,
-                    Box::new(move || {
-                        if disk.load_blob(&stem, CUBIN_MAGIC).is_none()
+            let (ctx, disk, whole_stem, link_stem, image) = (Arc::clone(&self.ctx), Arc::clone(&self.disk), stem.to_owned(), link_stem.clone(), image.clone());
+            crate::jit::run_later(
+                builds_idle,
+                Box::new(move || {
+                    let missing = |stem: &str| disk.load_blob(stem, CUBIN_MAGIC).is_none();
+                    // At exit only what keeps a later process compile-free, at integ's cost: the link's cubin of a kernel that has neither.
+                    let builds: &[(&str, bool)] = if crate::jit::exiting() {
+                        if missing(&whole_stem) && missing(&link_stem) { &[(link_stem.as_str(), false)] } else { &[] }
+                    } else {
+                        &[(whole_stem.as_str(), true), (link_stem.as_str(), false)]
+                    };
+                    for &(stem, whole) in builds {
+                        if missing(stem)
                             && let Ok(cubin) = crate::jit::compile_cubin(&ctx, &image, whole)
                         {
-                            disk.store_blob(&stem, CUBIN_MAGIC, &cubin);
+                            disk.store_blob(stem, CUBIN_MAGIC, &cubin);
                         }
-                    }),
-                );
-            }
+                    }
+                }),
+            );
+        }
+        if !whole {
+            return Ok((func, None));
         }
         let per_wave = func.occupancy(threads, shared_bytes as usize).unwrap_or(1).max(1) * self.info.compute_units.unwrap_or(1).max(1);
         let pick = Arc::new(crate::gemm_pick::Pick { linked, table, per_wave, log: crate::gemm_pick::ShapeLog::default() });

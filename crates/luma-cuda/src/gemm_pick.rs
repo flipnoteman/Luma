@@ -180,8 +180,10 @@ const ROUNDS: u32 = 5;
 const PER_SAMPLE: u32 = 3;
 /// Milliseconds of timing a class takes at most (fewer samples of longer launches), and the longest launch timed at all (a class of
 /// longer ones keeps the whole-program build: three rounds of them would take most of the exit's budget).
-const CLASS_MS: f32 = 12.0;
+const CLASS_MS: f32 = 6.0;
 const LONGEST_MS: f32 = 2.0;
+/// Bytes of operands made per second for a timing (generated on the host and copied), for the estimate of what a class costs.
+const FILL_BYTES_PER_S: f64 = 2e9;
 /// The most multiply-adds (twice) of a product timed at exit: about 1 ms on an RTX 3090 and 2.5 ms on an RTX 3080 Laptop.
 const LONGEST_FLOP: f64 = 4e10;
 /// How much faster the link's build must be to be taken in a class.
@@ -202,11 +204,21 @@ pub(crate) fn time_classes(ctx: &Arc<CudaContext>, bench: &GemmBench, log: &Shap
     }
     let Ok(stream) = ctx.new_stream() else { return (table, ratios) };
     for shape in &shapes {
-        if Instant::now() >= deadline {
-            break;
+        let [m, n, k, ..] = shape.uniform.map(u64::from);
+        let bit = 1u16 << shape.class;
+        // A product too big to time at exit keeps the whole-program build, untimed.
+        if 2.0 * (m * n * k) as f64 > LONGEST_FLOP {
+            table.timed |= bit;
+            table.linked &= !bit;
+            continue;
+        }
+        // What timing the class costs at most: its buffers (filled from the host) and its launches.
+        let bytes = (m * k + k * n) * u64::from(bench.elem) + u64::from(shape.grid[2].max(1)) * m * n * u64::from(bench.out);
+        let cost = std::time::Duration::from_secs_f64(bytes as f64 / FILL_BYTES_PER_S + f64::from(CLASS_MS + 2.0 * LONGEST_MS) / 1e3);
+        if Instant::now() + cost > deadline {
+            continue;
         }
         let Some(ratio) = time_shape(ctx, &stream, bench, shape, linked, whole) else { continue };
-        let bit = 1u16 << shape.class;
         table.timed |= bit;
         if ratio < LINK_MARGIN {
             table.linked |= bit;
@@ -221,11 +233,6 @@ pub(crate) fn time_classes(ctx: &Arc<CudaContext>, bench: &GemmBench, log: &Shap
 /// The ratio of the times of `linked` and `whole` on `shape` (medians of up to [`ROUNDS`] samples of [`PER_SAMPLE`] launches, fewer where
 /// launches are long, within [`CLASS_MS`]); 1 (no difference: the whole-program build stays) for launches too long to time at exit.
 fn time_shape(ctx: &Arc<CudaContext>, stream: &Arc<cudarc::driver::CudaStream>, bench: &GemmBench, shape: &Shape, linked: &LoadedFunction, whole: &LoadedFunction) -> Option<f64> {
-    // A product too big to time at exit is known to be one before its buffers are made.
-    let [m, n, k, ..] = shape.uniform.map(f64::from);
-    if 2.0 * m * n * k > LONGEST_FLOP {
-        return Some(1.0);
-    }
     let problem = Problem::new(bench, shape).ok()?;
     let time = |function: &LoadedFunction, launches: u32| -> Result<f32, DriverError> {
         let start = ctx.new_event(Some(sys::CUevent_flags::CU_EVENT_DEFAULT))?;
