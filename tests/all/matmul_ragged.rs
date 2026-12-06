@@ -122,13 +122,43 @@ fn ragged_and_padded_are_bit_identical() {
     // The same for TF32.
     let ragged = Context::with_options(ContextOptions::from_env().strategy("contraction:gemm-tf32-ragged")).unwrap();
     let padded = Context::with_options(ContextOptions::from_env().strategy("contraction:gemm-tf32-padded")).unwrap();
-    for shape in ODD {
-        let (_, _, lhs, rhs) = operands(&ragged, shape, [false; 2], 6);
-        let (_, _, plhs, prhs) = operands(&padded, shape, [false; 2], 6);
-        let a = matmul_tf32(&lhs, &rhs).to_vec().unwrap();
-        let b = matmul_tf32(&plhs, &prhs).to_vec().unwrap();
-        assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()), "{shape:?}: tf32 ragged and padded differ");
+    // Every layout: the ragged TF32 kernels stage each row from the aligned address below it, shifted per row.
+    for shape in ODD.into_iter().chain([(1003, 67, 1001), (65, 131, 4097)]) {
+        for transposed in [[false; 2], [true, false], [false, true], [true; 2]] {
+            let (_, _, lhs, rhs) = operands(&ragged, shape, transposed, 6);
+            let (_, _, plhs, prhs) = operands(&padded, shape, transposed, 6);
+            let a = matmul_tf32(&lhs, &rhs).to_vec().unwrap();
+            let b = matmul_tf32(&plhs, &prhs).to_vec().unwrap();
+            assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()), "{shape:?} {transposed:?}: tf32 ragged and padded differ");
+        }
     }
+}
+
+/// Windows of a stored matrix at odd offsets and with an odd leading dimension (the first element of a row anywhere in a 16-byte word),
+/// on the ragged TF32 kernels: the same bits as the padded ones, and within TF32 rounding of the host product.
+#[test]
+fn ragged_tf32_windows_at_odd_offsets_match_the_padded_kernels() {
+    let probe = exact();
+    if !cuda_kernels(&probe) {
+        return;
+    }
+    let ragged = Context::with_options(ContextOptions::from_env().strategy("contraction:gemm-tf32-ragged")).unwrap();
+    let padded = Context::with_options(ContextOptions::from_env().strategy("contraction:gemm-tf32-padded")).unwrap();
+    let (m, n, k) = (131usize, 97usize, 1003usize);
+    // Stored `[K + 3, M + 2]` and `[N + 5, K + 1]`; the windows start at (1, 1) and (3, 0): odd leading dimensions and offsets.
+    let (ka, ma, nb, kb) = (k + 3, m + 2, n + 5, k + 1);
+    let a_all = values(ka * ma, 31, -1.0, 1.0);
+    let b_all = values(nb * kb, 32, -1.0, 1.0);
+    let product = |ctx: &Context| {
+        let a = Array::from_slice_on(ctx, &a_all, [ka, ma]).unwrap().slice(1, 1..1 + m).slice(0, 1..1 + k);
+        let b = Array::from_slice_on(ctx, &b_all, [nb, kb]).unwrap().slice(1, 0..k).slice(0, 3..3 + n);
+        matmul_tf32(&a, &b).to_vec().unwrap()
+    };
+    let (r, p) = (product(&ragged), product(&padded));
+    assert!(r.iter().zip(&p).all(|(x, y)| x.to_bits() == y.to_bits()), "windows: tf32 ragged and padded differ");
+    let a: Vec<f32> = (0..m).flat_map(|row| (0..k).map(move |c| (row, c))).map(|(row, c)| a_all[(1 + c) + ka * (1 + row)]).collect();
+    let b: Vec<f32> = (0..k).flat_map(|row| (0..n).map(move |c| (row, c))).map(|(row, c)| b_all[(3 + c) + nb * row]).collect();
+    within(&r, &host(&a, &b, k, m, n), 2e-3, "windows tf32");
 }
 
 #[test]
