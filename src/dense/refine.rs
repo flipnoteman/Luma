@@ -381,7 +381,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec
     var c: array<f32, {KC}>;
     for (var q = 0u; q < {KC}u; q = q + 1u) {{
         let col = col0 + q;
-        s[q] = select(0.0, b[luma_view_idx3(bv, col, i, m)], (t == 0u) && (col < p.k));
+        s[q] = select(0.0, b[luma_view_idx3(bv, min(col, p.k - 1u), i, m)], (t == 0u) && (col < p.k));
         c[q] = 0.0;
     }}
     for (var j = t; j < p.n; j = j + {THREADS}u) {{
@@ -517,6 +517,22 @@ mod tests {
                     assert!(worst_plain > 0.1 * worst_r, "fma={fma} sym={sym} k={k}: the f32 residual ({worst_plain:e}) is not lost in rounding ({worst_r:e}): the case is too easy");
                     assert!(worst_kernel < 0.01 * worst_plain, "fma={fma} sym={sym} k={k}: kernel {worst_kernel:e}, plain {worst_plain:e}");
                 }
+            }
+        }
+    }
+
+    /// The residual reads `b` only at columns there are: `select` evaluates both values, so
+    /// `select(0.0, b[..col..], (t == 0u) && (col < p.k))` read past the end of `b` on CUDA for the
+    /// last row of the last matrix whenever `k` is not a multiple of the column group (wgpu clamps it).
+    /// The column is clamped rather than the read put under an `if`: the `if` cost 7 % of
+    /// `solve_refined` 4096 on wgpu (RTX 3080 Laptop).
+    #[test]
+    fn the_residual_clamps_its_column_of_b() {
+        for sym in [false, true] {
+            for fma in [false, true] {
+                let s = residual_source(sym, fma);
+                assert!(!s.contains("b[luma_view_idx3(bv, col, i, m)]"), "{s}");
+                assert!(s.contains("b[luma_view_idx3(bv, min(col, p.k - 1u), i, m)]"), "{s}");
             }
         }
     }
