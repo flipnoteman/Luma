@@ -47,7 +47,8 @@ Provenance: *(pending: luma commit, ArrayFire 3.10.1, driver and CUDA versions, 
 The full tables, with every row, the results check and the kernel count of luma's call, are in
 `tools/afcompare/results/v0.6.0/` (steady state, cold start, and the `signal`, `compact` and `mlp-step` groups);
 the 0.5.2 tables are in `tools/afcompare/results/v0.5.2/`. `afcompare` needs ArrayFire's CUDA backend, so these
-tables are CUDA only; numbers for the Apple M1 come from `luma-bench` (last section).
+tables are CUDA only. The Metal backend (Apple M1) was not part of the 0.6.0 measurements; its gates follow in a
+later release.
 
 ## luma, CuPy, JAX and Burn
 
@@ -75,7 +76,6 @@ device; `tools/benchcmp.py` compares them (a row is slower only when both its me
 | --- | --- | --- | ---: | ---: | ---: |
 | RTX 3090 | cuda, wgpu | *(pending)* | | | |
 | RTX 3080 Laptop | cuda, wgpu | *(pending)* | | | |
-| Apple M1 | metal, wgpu, cpu | *(pending: needs the M1)* | | | |
 
 Every row more than 2 % slower than in 0.5.2 has a line in the [changelog](https://github.com/flipnoteman/Luma/blob/main/CHANGELOG.md)
 saying why.

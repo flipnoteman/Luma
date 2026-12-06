@@ -11,7 +11,7 @@ documentation = "https://docs.rs/luma"
 keywords = ["gpu", "cuda", "metal", "array", "compute"]
 categories = ["science", "mathematics", "concurrency"]
 rust-version.workspace = true
-exclude = [".github/", "Temp.md", "guide/", "benchmarks/", "tools/"]
+exclude = [".github/", "Temp.md", "guide/", "benchmarks/", "tools/", "release-notes/", "RELEASE-CHECKLIST.md"]
 
 [workspace]
 members = [
