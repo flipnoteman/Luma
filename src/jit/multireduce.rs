@@ -360,6 +360,8 @@ pub(crate) struct LoopTune {
     /// The route the iteration that ends at the next call runs, and how many merged axis kernels had run when it began.
     plain: bool,
     merged_before: u32,
+    /// How many kernels the context had built when that iteration began (see [`JitState::loop_tune`]).
+    built_before: u64,
     merged: Vec<f64>,
     alone: Vec<f64>,
     want_plain: bool,
@@ -381,7 +383,7 @@ enum Tuned {
 
 impl LoopTune {
     fn new() -> Self {
-        LoopTune { last: None, plain: false, merged_before: 0, merged: Vec::new(), alone: Vec::new(), want_plain: false, wins: 0, round: 0, state: Tuned::Exploring, iterations: 0, read: None }
+        LoopTune { last: None, plain: false, merged_before: 0, built_before: 0, merged: Vec::new(), alone: Vec::new(), want_plain: false, wins: 0, round: 0, state: Tuned::Exploring, iterations: 0, read: None }
     }
 }
 
@@ -474,6 +476,7 @@ impl JitState {
         let site = sites.iter().fold(site, |key, &(made, _)| key.rotate_left(5) ^ made);
         let now = std::time::Instant::now();
         let ran = self.axis_merged.load(Ordering::Relaxed);
+        let built = self.stats.built.load(Ordering::Relaxed);
         let mut loops = lock(&self.loop_tunes);
         if loops.len() >= 256 {
             loops.clear();
@@ -490,7 +493,10 @@ impl JitState {
         tune.iterations = tune.iterations.saturating_add(1);
         if let Some(last) = tune.last.replace(now) {
             let gap = now - last;
-            if gap < TUNE_PAUSE && tune.state == Tuned::Exploring {
+            // An iteration in which a kernel was built (compiled, or loaded from the disk cache: the first iterations of a route whose
+            // kernels this process has not run yet, which in a process whose first calls loaded the other route's kernels is the plain
+            // one) measures the build, not the route.
+            if gap < TUNE_PAUSE && tune.state == Tuned::Exploring && built == tune.built_before {
                 if tune.plain {
                     tune.alone.push(gap.as_secs_f64());
                 } else if ran != tune.merged_before {
@@ -552,6 +558,7 @@ impl JitState {
         }
         tune.plain = plain;
         tune.merged_before = ran;
+        tune.built_before = built;
         self.axis_loop.store(site, Ordering::Relaxed);
     }
 }
