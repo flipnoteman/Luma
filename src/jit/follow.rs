@@ -454,8 +454,14 @@ struct Fol {
     leaves: Vec<Weak<Storage>>,
     classes: Vec<(ElemTy, u64)>,
     class_set: Option<FxMap<(ElemTy, u64), ()>>,
-    /// The node of each entry (dangling for a call that made none).
+    /// The node of each entry (dangling for a call that made none, or whose node is gone: see [`Fol::push_node`]).
     nodes: Vec<Weak<Node>>,
+    /// The entries of `nodes` below `swept` whose node was alive at the last [`Fol::sweep_nodes`].
+    survivors: Vec<u32>,
+    /// The entries of `nodes` the last sweep looked at.
+    swept: usize,
+    /// The length of `nodes` at which the dead ones are let go next.
+    sweep_at: usize,
     /// The outputs of the launches replayed so far.
     outs: Vec<Vec<Arc<Storage>>>,
     write_epoch: u64,
@@ -503,6 +509,9 @@ struct StepKind {
 /// Kinds of steps a thread keeps (the one longest unused goes first). A kind without a tape is
 /// a few words: what it remembers is that it did not work.
 const MAX_KINDS: usize = 64;
+
+/// Fewest entries a followed step notes between two sweeps of its dead nodes (see [`Fol::sweep_nodes`]).
+const FOL_SWEEP_MIN: usize = 256;
 
 /// Most calls a recording makes room for before they are made.
 const RESERVE_CALLS: usize = 2048;
@@ -761,6 +770,9 @@ impl State {
                 classes: Vec::with_capacity(tape.classes.len()),
                 class_set: None,
                 nodes: Vec::with_capacity(tape.entries.len()),
+                survivors: Vec::new(),
+                swept: 0,
+                sweep_at: FOL_SWEEP_MIN,
                 outs: Vec::with_capacity(tape.plan.steps.len()),
                 write_epoch: jit.write_epoch.load(Ordering::Relaxed),
                 fast: ctx.rules_flagged(),
@@ -937,7 +949,7 @@ impl State {
                 let found = fol.nodes.get(j as usize).and_then(Weak::upgrade).filter(|node| consable(node));
                 match found {
                     Some(node) => {
-                        fol.nodes.push(Weak::new());
+                        fol.push_node(Weak::new());
                         fol.pos += 1;
                         Entered::Done(Begun::Done(node))
                     }
@@ -984,7 +996,7 @@ impl State {
                         Registered::None => {}
                     }
                 }
-                fol.nodes.push(weak);
+                fol.push_node(weak);
                 fol.pos += 1;
                 if let Some(cut) = &e.cut {
                     // The references the nodes of the step hold are the recorded ones, or the
@@ -1117,6 +1129,39 @@ impl Fol {
     }
 
     /// Registers the phantoms that are not yet, in the order they were made.
+    /// Notes the node of the next entry. A `Weak` keeps the memory of its node allocated, so a followed step that makes and drops many
+    /// nodes (the graph of steps built and dropped without an evaluation, `*_build_step`) put every new node in fresh memory, faulted in
+    /// page by page, until the step ended (the recorder of a step lets go of its dead nodes the same way, `Recorder::sweep_nodes`). The
+    /// dead ones are let go of in sweeps whose cost per entry is constant: an entry of a gone node reads as one of a call that made none
+    /// (`upgrade` and `strong_count` say the same), and an entry is read only through those.
+    #[inline]
+    fn push_node(&mut self, weak: Weak<Node>) {
+        self.nodes.push(weak);
+        if self.nodes.len() >= self.sweep_at {
+            self.sweep_nodes();
+        }
+    }
+
+    /// Lets go of the nodes of the entries noted so far that are gone: looks at the survivors of the last sweep and the entries noted since,
+    /// and runs again after as many more entries as survived (at least [`FOL_SWEEP_MIN`]).
+    fn sweep_nodes(&mut self) {
+        let Self { nodes, survivors, swept, .. } = self;
+        let len = nodes.len();
+        let mut alive = |at: &u32| {
+            let node = &mut nodes[*at as usize];
+            if node.strong_count() == 0 {
+                *node = Weak::new();
+                false
+            } else {
+                true
+            }
+        };
+        survivors.retain(&mut alive);
+        survivors.extend((*swept as u32..len as u32).filter(|at| alive(at)));
+        *swept = len;
+        self.sweep_at = len + survivors.len().max(FOL_SWEEP_MIN);
+    }
+
     fn register_all(&mut self) {
         for weak in &self.nodes[self.registered..] {
             if let Some(node) = weak.upgrade() {
