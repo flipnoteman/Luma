@@ -217,6 +217,23 @@ pub(crate) fn evaluate(node: &Arc<Node>, args: Args) -> Result<Storage, Failure>
     outputs.pop().ok_or_else(|| Failure::New(LumaError::Gpu("fused kernel without output".into())))
 }
 
+/// Whether evaluating `node` would be cut into several kernels on register pressure: more values live at once than the tuning allows
+/// ([`live_split`], the test [`flatten_bounded`] applies), on a program that is flattened and dropped; nothing is evaluated. (A program
+/// that reads more buffers than a kernel binds is not cut but has its operands evaluated first, one at a time.)
+pub(crate) fn would_cut(node: &Arc<Node>) -> bool {
+    let Some(args) = node.operands() else { return false };
+    let ctx = node.context();
+    let jit = ctx.jit();
+    let (max_inputs, max_live) = (jit.max_inputs(), jit.max_live(ctx.tuning()));
+    // A program has at most one instruction per node of the expression and one live value per buffer it reads: one within the limit
+    // is never cut, and is not flattened to find out.
+    if node.size() + node.input_count() <= max_live {
+        return false;
+    }
+    let Ok(fused) = flatten(&[(Arc::clone(node), args)], Tail::Store) else { return false };
+    live_split(&fused, max_inputs, max_live).is_some()
+}
+
 /// Rounds of splitting one program on register pressure (see [`live_split`]) before it runs as is.
 const LIVE_ROUNDS: usize = 4;
 

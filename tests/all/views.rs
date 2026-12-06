@@ -344,6 +344,52 @@ fn concat_slice_joins_parts_along_an_axis() {
     assert_eq!(got, [21.0, 41.0, 9.0, 11.0, 13.0]);
 }
 
+/// Many parts (past the lazy join, written once each): every axis, equal and unequal extents (a common divisor, none), parts that
+/// are expressions and views, against the host join.
+#[test]
+fn concat_slice_of_many_parts_matches_the_host_join() {
+    let ctx = Context::new().unwrap();
+    let base = [5usize, 4, 3, 2];
+    for axis in 0..4 {
+        for extents in [vec![2usize; 12], (0..10).map(|i| 2 * (1 + i % 3)).collect(), (0..9).map(|i| 1 + i % 4).collect(), vec![3, 3, 3, 3, 3, 3, 3, 3, 3, 6]] {
+            let mut host = Vec::new();
+            let parts: Vec<Array<f32>> = extents
+                .iter()
+                .enumerate()
+                .map(|(j, &e)| {
+                    let mut dims = base;
+                    dims[axis] = e;
+                    let data = values(dims.iter().product(), 40 + j as u64, -1.0, 1.0);
+                    host.push((dims, data.clone()));
+                    let array = Array::from_slice_on(&ctx, &data, dims).unwrap();
+                    // Every third part an expression, every other one through a view.
+                    match j % 3 {
+                        0 => &array * 2.0 - &array,
+                        1 => array.flip(axis).flip(axis),
+                        _ => array,
+                    }
+                })
+                .collect();
+            let mut out = base;
+            out[axis] = extents.iter().sum();
+            let got = concat_slice(axis, &parts);
+            assert_eq!(got.shape().dims(), out, "axis {axis} {extents:?}");
+            let got = got.to_vec().unwrap();
+            let mut want = vec![0.0f32; out.iter().product()];
+            let mut offset = 0;
+            for (dims, data) in &host {
+                for (i, &v) in data.iter().enumerate() {
+                    let mut c = [i % dims[0], i / dims[0] % dims[1], i / (dims[0] * dims[1]) % dims[2], i / (dims[0] * dims[1] * dims[2])];
+                    c[axis] += offset;
+                    want[c[0] + out[0] * (c[1] + out[1] * (c[2] + out[2] * c[3]))] = v;
+                }
+                offset += dims[axis];
+            }
+            assert_eq!(got, want, "axis {axis} {extents:?}");
+        }
+    }
+}
+
 #[test]
 fn concat_slice_of_no_arrays_and_mismatched_parts_fail() {
     let ctx = Context::new().unwrap();

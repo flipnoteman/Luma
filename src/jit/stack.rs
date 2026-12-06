@@ -9,7 +9,7 @@
 use std::ops::Range;
 use std::panic::Location;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::array::{Failure, Storage};
 use crate::builtin::UnOp;
@@ -137,4 +137,213 @@ fn run_group(
         lock(&store.args).take();
     }
     result
+}
+
+/// What a lazy join (`crate::concat`) needs to be written part by part instead: if the join is evaluated on its own (forced, or
+/// requested as an operand) where that costs less than its lazy expression, the parts are cut along `axis` into pieces of `common`
+/// elements of the axis and stacked in blocks of `block` elements (see `view::concat_written`); a join that a consumer fuses never
+/// is. The parts are found in the join's own expression when it is converted (the selects of clamped views that `concat` made), so
+/// that what it reads then (an operand a write replaced by a snapshot, say) is what is written; any other expression stays lazy.
+#[derive(Debug)]
+pub(crate) struct ConcatPlan {
+    root: Weak<Node>,
+    /// The extents of each part.
+    parts: Vec<[u32; 4]>,
+    axis: usize,
+    common: u32,
+    block: usize,
+    ty: ElemTy,
+    /// What a lazy evaluation adds to writing the result once, per element, and what one launch costs, in nanoseconds.
+    lazy_ns: f64,
+    launch_ns: f64,
+    location: &'static Location<'static>,
+}
+
+/// Calls of `concat` between two that a call site whose joins are evaluated on their own makes lazily again, to see whether its joins
+/// still are (a power of two).
+const CONCAT_PROBE_EVERY: u32 = 64;
+
+/// Slots of [`ConcatSites`] (a power of two).
+const CONCAT_SITES: usize = 256;
+
+/// Per call site of `concat`, whether the last lazy join made there was evaluated on its own (written part by part when forced, see
+/// [`convert_concat`]) rather than fused into a reader: such a site writes its joins at once, without making the lazy join first,
+/// and makes one lazy again every [`CONCAT_PROBE_EVERY`] calls. One word per slot, `tag:16 | writes:1 | one_kernel:1 | calls:14`, read and written
+/// without a lock: a race costs a wrong guess (a lazy join written at its force, or a join written that a reader would have fused),
+/// never a wrong result. The word also notes that the site's lazy joins are one kernel, so they are not flattened each call to check.
+#[derive(Debug)]
+pub(crate) struct ConcatSites {
+    slots: [std::sync::atomic::AtomicU32; CONCAT_SITES],
+}
+
+impl Default for ConcatSites {
+    fn default() -> Self {
+        ConcatSites { slots: std::array::from_fn(|_| std::sync::atomic::AtomicU32::new(0)) }
+    }
+}
+
+impl ConcatSites {
+    const WRITES: u32 = 0x8000;
+    const ONE_KERNEL: u32 = 0x4000;
+    const CALLS: u32 = 0x3fff;
+
+    fn key(location: &'static Location<'static>) -> (usize, u32) {
+        let at = (std::ptr::from_ref(location) as usize as u64) >> 3;
+        (((at.wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 56) as usize % CONCAT_SITES, ((at & 0xffff) as u32) | 1)
+    }
+
+    /// Whether the site at `location` has `flag` set: counts the call, and answers no to every [`CONCAT_PROBE_EVERY`]th (a call that
+    /// checks again).
+    fn has(&self, location: &'static Location<'static>, flag: u32) -> bool {
+        use std::sync::atomic::Ordering;
+        let (slot, tag) = Self::key(location);
+        let word = self.slots[slot].load(Ordering::Relaxed);
+        if word >> 16 != tag || word & flag == 0 {
+            return false;
+        }
+        let calls = ((word & Self::CALLS) + 1) & Self::CALLS;
+        self.slots[slot].store(word & !Self::CALLS | calls, Ordering::Relaxed);
+        !calls.is_multiple_of(CONCAT_PROBE_EVERY)
+    }
+
+    /// Whether the call at `location` writes its join at once: the last join made there was written (evaluated on its own, or one the
+    /// evaluation would cut), and this is not a call that checks again.
+    pub(crate) fn writes(&self, location: &'static Location<'static>) -> bool {
+        self.has(location, Self::WRITES)
+    }
+
+    /// Whether the joins made at `location` are known to be one kernel (see `launch::would_cut`), so that a lazy one is not flattened
+    /// to find out, but on a call that checks again.
+    fn one_kernel(&self, location: &'static Location<'static>) -> bool {
+        self.has(location, Self::ONE_KERNEL)
+    }
+
+    /// Notes what the join made at `location` was: written (`writes`), or lazy and one kernel (`one_kernel`).
+    fn note(&self, location: &'static Location<'static>, writes: bool, one_kernel: bool) {
+        use std::sync::atomic::Ordering;
+        let (slot, tag) = Self::key(location);
+        let calls = match self.slots[slot].load(Ordering::Relaxed) {
+            word if word >> 16 == tag => word & Self::CALLS,
+            _ => 0,
+        };
+        let flags = if writes { Self::WRITES } else { 0 } | if one_kernel { Self::ONE_KERNEL } else { 0 };
+        self.slots[slot].store(tag << 16 | flags | calls, Ordering::Relaxed);
+    }
+}
+
+/// Notes that the lazy join `root` of parts of the extents `parts` along `axis` is written part by part if it is evaluated on its
+/// own and that pays (see [`ConcatPlan`]): `lazy_ns` is what its lazy expression adds per element to the write of the result. A join
+/// that would not be one kernel is written now.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn defer_concat(ctx: &Context, root: &Arc<Node>, parts: Vec<[u32; 4]>, axis: usize, common: u32, block: usize, ty: ElemTy, lazy_ns: f64, location: &'static Location<'static>) {
+    let launch_ns = ctx.cost_model().launch_us * 1e3;
+    let plan = ConcatPlan { root: Arc::downgrade(root), parts, axis, common, block, ty, lazy_ns, launch_ns, location };
+    // A join that would not be one kernel (more buffers than a kernel binds, or more values live than the tuning allows: the tests
+    // evaluation cuts by) is a pass over the result per piece wherever it is read: it is written part by part now, and its call site
+    // writes its joins at once from now on.
+    let sites = &ctx.jit().concat_sites;
+    let recording = ctx.recording_here();
+    // The chain alone (a view, a comparison and a select per part, and a value per part's buffer) within the limit: what would cut the
+    // program is in the parts, which the evaluation cuts as it always did.
+    let small = 4 * plan.parts.len() <= ctx.jit().max_live(ctx.tuning());
+    let one_kernel = recording || small || sites.one_kernel(location) || !super::launch::would_cut(root);
+    if !one_kernel && let Ok(true) = written(ctx, root, &plan, true) {
+        sites.note(location, true, false);
+        return;
+    }
+    let mut concats = lock(&ctx.jit().concats);
+    concats.retain(|plan| plan.root.upgrade().is_some_and(|node| node.is_pending()));
+    concats.push(plan);
+    drop(concats);
+    sites.note(location, false, one_kernel && !recording);
+    root.mark_concat();
+}
+
+/// Writes the lazy join `node` part by part if it has a plan (see [`defer_concat`]), its expression is still the one `concat` made,
+/// the stack kernels take it and that costs less than the lazy expression; otherwise it stays the lazy expression it is.
+pub(crate) fn convert_concat(node: &Arc<Node>) {
+    let ctx = node.context();
+    let plan = {
+        let mut concats = lock(&ctx.jit().concats);
+        let Some(at) = concats.iter().position(|plan| std::ptr::eq(plan.root.as_ptr(), Arc::as_ptr(node))) else { return };
+        concats.swap_remove(at)
+    };
+    if !node.is_pending() || ctx.recording_here() {
+        return;
+    }
+    if let Ok(true) = written(ctx, node, &plan, false) {
+        ctx.jit().concat_sites.note(plan.location, true, false);
+    }
+}
+
+/// The sources of the parts of the join `node` (the operands of the clamped views its selects take), if its expression is still the
+/// chain `concat` made for `plan`.
+fn part_sources(node: &Arc<Node>, plan: &ConcatPlan) -> Option<Vec<Src>> {
+    let mut srcs = Vec::with_capacity(plan.parts.len());
+    let mut at = Arc::clone(node);
+    let mut offset = 0u32;
+    for (j, dims) in plan.parts.iter().enumerate() {
+        let last = j + 1 == plan.parts.len();
+        let view = if last {
+            Arc::clone(&at)
+        } else {
+            if !matches!(at.op().kind, OpKind::Select) {
+                return None;
+            }
+            let [_, Src::Node(view), Src::Node(rest)] = at.operands()? else { return None };
+            at = rest;
+            view
+        };
+        let OpKind::Shift(super::ShiftKind::View { map, edge: super::Edge::Clamp }) = view.op().kind else { return None };
+        if map.src != *dims || map.axes[plan.axis].start != -(offset as i32) || !view.is_pending() {
+            return None;
+        }
+        let [src, ..] = view.operands()?;
+        if !matches!(src, Src::Node(_) | Src::Buffer(_)) {
+            return None;
+        }
+        srcs.push(src);
+        offset += dims[plan.axis];
+    }
+    Some(srcs)
+}
+
+/// The pieces of the parts of `plan` (their sources, or views of them) stacked into a buffer that becomes `node`'s value, where the
+/// stack kernels it takes cost less than the lazy expression's extra work.
+fn written(ctx: &Context, node: &Arc<Node>, plan: &ConcatPlan, always: bool) -> Result<bool, Failure> {
+    let Some(sources) = part_sources(node, plan) else { return Ok(false) };
+    let pieces: usize = plan.parts.iter().map(|dims| (dims[plan.axis] / plan.common) as usize).sum();
+    // A piece of a part that is an expression is a view of it, which evaluates it first: a launch of its own, and an expression the
+    // join would have computed inside its kernel.
+    let sliced = plan.parts.iter().zip(&sources).filter(|(dims, src)| dims[plan.axis] != plan.common && matches!(src, Src::Node(n) if n.is_pending())).count();
+    let group = (ctx.jit().max_live(ctx.tuning()) / 4).max(1);
+    // A join evaluated on its own is written where its parts are stored arrays (a join of expressions or views stays the one kernel
+    // the evaluation makes of it, with the parts' expressions in it), the pieces fit one stack kernel, and that saves more than a
+    // launch's worth of work (the two kernels are of different shapes: a saving within a launch is not one).
+    let expressions = sources.iter().any(|src| matches!(src, Src::Node(n) if n.is_pending()));
+    if !always && (expressions || sliced > 0 || pieces > group || plan.launch_ns >= plan.lazy_ns * node.len() as f64) {
+        return Ok(false);
+    }
+    let mut srcs = Vec::with_capacity(pieces);
+    for (src, dims) in sources.into_iter().zip(&plan.parts) {
+        let extent = dims[plan.axis];
+        if extent == plan.common {
+            srcs.push(src);
+            continue;
+        }
+        let mut out = *dims;
+        out[plan.axis] = plan.common;
+        let len = out.iter().map(|&d| d as usize).product();
+        for c in 0..extent / plan.common {
+            let mut map = super::ViewMap::identity(*dims);
+            map.out = out;
+            map.axes[plan.axis].start = (c * plan.common) as i32;
+            let op = Op::new(OpKind::Shift(super::ShiftKind::View { map, edge: super::Edge::None }), plan.ty);
+            srcs.push(Src::Node(super::create(ctx, len, op, [src.clone(), Src::unused(), Src::unused()], "concat", plan.location)?));
+        }
+    }
+    let len = node.len() / srcs.len();
+    let Some(storage) = run(ctx, &srcs, plan.ty, len, plan.block, "concat", plan.location)? else { return Ok(false) };
+    node.finish_shared(storage);
+    Ok(true)
 }

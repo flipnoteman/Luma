@@ -1078,6 +1078,9 @@ const SPECIAL_UNREGISTERED: u8 = 4;
 /// `Node::special`: the node is on the readers of the buffers it reads (so that a write flushes
 /// it) though it is not registered otherwise (see [`follow`]).
 const SPECIAL_GUARDED: u8 = 8;
+/// `Node::special`: the node is the end of a lazy [`crate::concat`] that is written part by part if it is evaluated on its own
+/// (its plan is in [`JitState::concats`], see [`stack::defer_concat`]).
+const SPECIAL_CONCAT: u8 = 16;
 
 thread_local! {
     static THREAD: std::thread::ThreadId = std::thread::current().id();
@@ -1380,6 +1383,16 @@ impl Node {
         self.result.get().is_none()
     }
 
+    /// Marks the node as the end of a lazy join with a plan in [`JitState::concats`].
+    pub(crate) fn mark_concat(&self) {
+        self.special.fetch_or(SPECIAL_CONCAT, Ordering::Relaxed);
+    }
+
+    /// The number of distinct buffers the expression reads.
+    pub(crate) fn input_count(&self) -> usize {
+        self.inputs().len()
+    }
+
     /// Marks a pending node whose value a kernel read from its source buffer (an epilogue input of an axis reduction): a sweep of
     /// the live nodes leaves it alone instead of launching a copy nobody reads.
     pub(crate) fn mark_read_in_place(&self) {
@@ -1457,6 +1470,10 @@ impl Node {
     /// the buffer it writes. Does not wait for the GPU.
     pub(crate) fn force(self: &Arc<Self>) -> &NodeResult {
         if self.result.get().is_none() {
+            // A lazy join evaluated on its own is written part by part.
+            if self.special.load(Ordering::Relaxed) & SPECIAL_CONCAT != 0 {
+                stack::convert_concat(self);
+            }
             // The end of a chain over a product that nothing else reads runs as the product with the chain at its stores.
             if self.epilogue.get().is_some() {
                 structured::lazy::convert(self);
@@ -3314,6 +3331,10 @@ pub(crate) struct JitState {
     /// Kernels being built on the compile pool for a call that runs another route meanwhile (see [`JitState::kernel_ahead`]), by
     /// the fast hash of their key.
     ahead: Mutex<FxMap<u64, Ahead>>,
+    /// The plans of the lazy joins that are written part by part when evaluated on their own (see [`stack::defer_concat`]).
+    pub(crate) concats: Mutex<Vec<stack::ConcatPlan>>,
+    /// Per call site of `concat`, whether its joins are evaluated on their own (see [`stack::ConcatSites`]).
+    pub(crate) concat_sites: stack::ConcatSites,
     /// Kernels of store programs with transposed operands (see [`transpose::plan_fused`]).
     fused: transpose::FusedCache,
     /// Time-blocked stencil kernels (see [`stencil`]) by their source.
@@ -3520,6 +3541,8 @@ impl JitState {
             kernels: BuildCache::default(),
             fast_kernels: Mutex::new(FxMap::default()),
             ahead: Mutex::new(FxMap::default()),
+            concats: Mutex::new(Vec::new()),
+            concat_sites: stack::ConcatSites::default(),
             fused: transpose::FusedCache::default(),
             stencils: BuildCache::default(),
             scans: BuildCache::default(),
@@ -4249,6 +4272,9 @@ impl JitState {
                 return true;
             }
             node.requested.store(false, Ordering::Relaxed);
+            if node.is_pending() && node.special.load(Ordering::Relaxed) & SPECIAL_CONCAT != 0 {
+                stack::convert_concat(&node);
+            }
             if node.is_pending() {
                 if node.epilogue.get().is_some() {
                     structured::lazy::convert(&node);

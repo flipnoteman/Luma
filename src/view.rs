@@ -1002,7 +1002,9 @@ pub(crate) fn finish(result: Outcome<()>, op: &'static str, location: &'static L
 /// context and every extent but the one along `axis`; otherwise the result is poisoned
 /// ([`LumaError::ShapeMismatch`], [`LumaError::ContextMismatch`], [`LumaError::InvalidShape`]
 /// for `axis >= 4`). Lazy: every part is read through a view and the pieces are selected by the
-/// coordinate along `axis`, so the result fuses into the expression using it. The parts may be
+/// coordinate along `axis`, so the result fuses into the expression using it; evaluated on its own, a big one is written part by
+/// part as [`stack`] writes its parts. A join too big for one kernel, and the joins of a call site whose joins are evaluated on their
+/// own, are written at once (the result is then an evaluated array). The parts may be
 /// lazy expressions too (ghost cells computed from the state, say): they are not evaluated
 /// first but computed inside the kernel that reads the join, which evaluates only the part the
 /// coordinate selects at every cell. Only an expression too large to unfold
@@ -1045,6 +1047,15 @@ fn run_concat<T: ScalarType>(
     let shape = Shape::new(dims);
     shape.validate()?;
     let out = dims32(shape)?;
+    let pieces = concat_pieces(axis, parts, shape);
+    // A call site whose joins are evaluated on their own writes them at once (see `jit::stack::ConcatSites`).
+    let lazy = parts.len() == 1 || pieces.is_none() || !ctx.jit().concat_sites.writes(location);
+    if !lazy
+        && let Some(common) = pieces
+        && let Some(storage) = concat_written(axis, parts, shape, common, location)?
+    {
+        return Ok(Array::from_storage(ctx, shape, storage));
+    }
 
     let mut views = Vec::with_capacity(parts.len());
     let mut offsets = Vec::with_capacity(parts.len());
@@ -1057,7 +1068,74 @@ fn run_concat<T: ScalarType>(
         offsets.push(offset);
         offset += part.shape().dims()[axis];
     }
-    select_parts(shape, axis, &views, &offsets, location)
+    let join = select_parts(shape, axis, &views, &offsets, location)?;
+    // Evaluated on its own (not fused into a reader), the lazy join is written part by part.
+    if parts.len() > 1
+        && let Some(common) = pieces
+        && let Some(root) = join.pending()
+    {
+        let extents = parts.iter().map(|part| dims32(part.shape())).collect::<Result<Vec<_>>>()?;
+        let block = dims[..axis].iter().product::<usize>() * common;
+        jit::stack::defer_concat(ctx, root, extents, axis, common as u32, block, ElemTy::of::<T>()?, lazy_join_ns(ctx, axis, parts.len(), shape, ElemTy::of::<T>()?), location);
+    }
+    Ok(join)
+}
+
+/// Most pieces of a common extent [`concat_written`] cuts the parts into, per part.
+const CONCAT_PIECES_PER_PART: usize = 4;
+
+/// What a lazy [`concat`] of `parts` into `shape` adds per element to a pass over its result, in nanoseconds: the operations of each
+/// part's view, the comparison and the select, and the clamped read from L2 where the elements below `axis` stream. A lazy join
+/// evaluated on its own is written part by part where that saves more than a launch ([`jit::stack::defer_concat`]).
+fn lazy_join_ns(ctx: &Context, axis: usize, parts: usize, shape: Shape, ty: ElemTy) -> f64 {
+    let cost = ctx.cost_model();
+    let l2_gbs = ctx.memory_model().map_or(cost.bandwidth_gbs, |memory| memory.l2_gbs.max(cost.bandwidth_gbs));
+    let view = Op::new(OpKind::Shift(ShiftKind::View { map: ViewMap::identity([1; 4]), edge: Edge::Clamp }), ty);
+    let ops = [view, Op::new(OpKind::Compare(CmpOp::Lt), ElemTy::U32), Op::new(OpKind::Select, ty)].iter().map(|op| jit::cost::op_weight(op, &cost)).sum::<f64>();
+    let streamed = if shape.dims()[..axis].iter().product::<usize>() > 1 { ty.stride() as f64 / l2_gbs } else { 0.0 };
+    parts as f64 * (ops / cost.f32_ops_per_ns + streamed)
+}
+
+/// The extent along `axis` that [`concat_written`] cuts the parts into: the largest that divides all of theirs, where that keeps
+/// the pieces at most [`CONCAT_PIECES_PER_PART`] per part. `None` for an empty result or too many pieces.
+fn concat_pieces<T: ScalarType>(axis: usize, parts: &[&Array<T>], shape: Shape) -> Option<usize> {
+    let common = parts.iter().fold(0usize, |g, part| {
+        let (mut a, mut b) = (g, part.shape().dims()[axis]);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    });
+    (common != 0 && !shape.is_empty() && shape.dims()[axis] / common <= CONCAT_PIECES_PER_PART * parts.len()).then_some(common)
+}
+
+/// The join of `parts` (checked: one context, the extents of `shape` but along `axis`) written into a new buffer of `shape` by the
+/// kernels of [`stack`], each element computed and written once: the parts are cut along `axis` into pieces of `common` elements
+/// ([`concat_pieces`]), and the pieces are stacked in blocks of the elements below `axis` times that extent, which is their
+/// concatenation. `None` where `stack` leaves the parts to a lazy join.
+fn concat_written<T: ScalarType>(
+    axis: usize,
+    parts: &[&Array<T>],
+    shape: Shape,
+    common: usize,
+    location: &'static Location<'static>,
+) -> Outcome<Option<Arc<crate::array::Storage>>> {
+    let ctx = parts[0].context();
+    let dims = shape.dims();
+    let extents: Vec<usize> = parts.iter().map(|part| part.shape().dims()[axis]).collect();
+    let pieces = dims[axis] / common;
+    let mut srcs = Vec::with_capacity(pieces);
+    for (part, &extent) in parts.iter().zip(&extents) {
+        if extent == common {
+            srcs.push(part.src()?);
+        } else {
+            for c in 0..extent / common {
+                srcs.push(part.slice(axis, c * common..(c + 1) * common).src()?);
+            }
+        }
+    }
+    let block = dims[..axis].iter().product::<usize>() * common;
+    jit::stack::run(ctx, &srcs, ElemTy::of::<T>()?, shape.len() / pieces, block, "concat", location)
 }
 
 /// The array of `shape` whose element is that of `views[j]`, `j` being the last part that starts
