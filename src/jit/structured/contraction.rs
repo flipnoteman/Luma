@@ -273,7 +273,10 @@ fn plan_of(view: &ContractionView<'_>, ctx: &Context, params: &ContractionParams
         Some(lanes) => plan.map(|plan| with_lanes(plan, lanes)),
         None => plan,
     });
-    let tensor = |lanes: Option<GemmLanes>| finish(gemm_plan(m, n, k, ctx.tuning(), GEMM_HALF_TILES_PER_SM, ctx.hal().gemm_tiles(GemmUnit::Tf32), transposed, GemmUnit::Tf32, groups, bytes), lanes);
+    let tensor = |lanes: Option<GemmLanes>| {
+        let tiles = tf32_tiles(m, n, k, 1, ctx.tuning(), ctx.hal().gemm_tiles(GemmUnit::Tf32));
+        finish(gemm_plan(m, n, k, ctx.tuning(), GEMM_HALF_TILES_PER_SM, tiles, transposed, GemmUnit::Tf32, groups, bytes), lanes)
+    };
     let f32_tiles = |lanes: Option<GemmLanes>| finish(gemm_plan(m, n, k, ctx.tuning(), GEMM_HALF_TILES_PER_SM, ctx.hal().gemm_tiles(GemmUnit::Fma), transposed, GemmUnit::Fma, groups, bytes), lanes);
     match params.by {
         StrategyId::GEMM_TF32 => tensor(None),
@@ -1724,6 +1727,7 @@ fn batched_tile(g: &BatchGeometry, tuning: &Tuning, tiles: &[(u32, u32)], unit: 
     let units = tuning.compute_units;
     let count = |&(rows, cols): &(u32, u32)| g.m.div_ceil(rows).saturating_mul(g.n.div_ceil(cols)).saturating_mul(g.batch);
     if unit != GemmUnit::Fma {
+        let tiles = if unit == GemmUnit::Tf32 { tf32_tiles(g.m, g.n, g.k, g.batch, tuning, tiles) } else { tiles };
         let wanted = units.max(1).saturating_mul(GEMM_HALF_TILES_PER_SM).div_ceil(2);
         return tiles.iter().find(|tile| count(tile) >= wanted).or(tiles.last()).copied();
     }
@@ -1733,7 +1737,7 @@ fn batched_tile(g: &BatchGeometry, tuning: &Tuning, tiles: &[(u32, u32)], unit: 
         .fold(None::<((u32, u32), f64)>, |best, tile| {
             let tile_count = count(&tile);
             let useful = f64::from(g.m) * f64::from(g.n) * f64::from(g.batch) / (f64::from(tile_count) * f64::from(tile.0 * tile.1));
-            let rate = f32_tile_rate(tile, tile_count, units, useful);
+            let rate = f32_tile_rate(tile, tile_count, units, useful) * f32_tile_fill(tile, g.k);
             if best.is_none_or(|(_, top)| rate > top * 1.0001) { Some((tile, rate)) } else { best }
         })
         .map(|(tile, _)| tile)
@@ -2167,6 +2171,40 @@ fn f32_tile_rate(tile: (u32, u32), workgroups: u32, units: u32, useful: f64) -> 
     rate * useful * (f64::from(workgroups) * warps / (f64::from(units.max(1)) * 8.0)).min(1.0)
 }
 
+/// Longest K over which a TF32 product takes the smallest tile unless the largest one fills [`TF32_SHORT_WAVES`] rounds of the device. Over
+/// a short K a workgroup's time is mostly its pipeline's fill and its stores, and the 64 x 64 tile (four stages of 16, more workgroups a
+/// multiprocessor) hides them better than four warps of 64 x 64 or the 88 KB stages of 128 x 64: an attention `Q K^T` of 2048 x 64 x 2048
+/// runs in 31.7 us against 39.6 on 128 x 128 on an RTX 3090 (60.4 against 66.3 on an RTX 3080 Laptop), 16384 x 32 x 1024 in 85 against
+/// 91 (193 against 203). Over many rounds the big tile is ahead again (8192 x 64 x 8192: 458 against 482 us on the 3090), and over a K of
+/// 128 the laptop already runs it faster (2048 x 128 x 2048: 127 against 134 us).
+const TF32_SHORT_K: u32 = 64;
+/// Rounds of the largest TF32 tile (two workgroups a multiprocessor) from which a short-K product keeps it (see [`TF32_SHORT_K`]).
+const TF32_SHORT_WAVES: u32 = 8;
+
+/// The TF32 tiles (largest first) a `batch` of `m x k` by `k x n` products picks from: all of them, except over a K of at most
+/// [`TF32_SHORT_K`] where the largest fills fewer than [`TF32_SHORT_WAVES`] rounds of the device, which takes the smallest.
+fn tf32_tiles<'t>(m: u32, n: u32, k: u32, batch: u32, tuning: &Tuning, tiles: &'t [(u32, u32)]) -> &'t [(u32, u32)] {
+    let (Some(&(rows, cols)), Some(last)) = (tiles.first(), tiles.len().checked_sub(1)) else { return tiles };
+    let count = m.div_ceil(rows).saturating_mul(n.div_ceil(cols)).saturating_mul(batch);
+    let rounds = tuning.compute_units.max(1).saturating_mul(2).saturating_mul(TF32_SHORT_WAVES);
+    if k <= TF32_SHORT_K && count < rounds { &tiles[last..] } else { tiles }
+}
+
+/// The factor of the predicted rate of `tile` over a K of `k` with which a plan compares it (see [`f32_tile_rate`]). The eight-warp
+/// 128 x 256 tile: its four stages of 8 fill 24 of K before the first multiply-add (the four-warp tiles' three stages, and their several
+/// workgroups a multiprocessor, hide theirs), so a short K loses to the four-warp tiles (4096 x 32 x 4096 in 107.5 us against 95.2 on
+/// 64 x 128 on an RTX 3090, 225 against 211 on an RTX 3080 Laptop); and it must be clearly ahead, by [`F32_WIDE_MARGIN`]: where its last
+/// round is a few multiprocessors short it only ties (4096^3 on the 3090: 6.10 against 6.03 ms in the median of `afcompare`, 6.09 against
+/// 6.15 in the best GPU time), while its own compile is the slower first call (87 against 71 ms on an empty cache).
+fn f32_tile_fill(tile: (u32, u32), k: u32) -> f64 {
+    const FILL_K: f64 = 24.0;
+    if tile.0 * tile.1 >= 32768 { f64::from(k) / (f64::from(k) + FILL_K) / F32_WIDE_MARGIN } else { 1.0 }
+}
+
+/// How far the eight-warp `f32` tile's predicted rate must be ahead of the four-warp tiles' (see [`f32_tile_fill`]): 4096^3 runs on it on an
+/// RTX 3080 Laptop (13.4 against 15.2 ms; rounds of 512 tiles 97 % full), 8192^3 on an RTX 3090 (45.4 against 47.7 ms), 4096^3 on the 3090 not.
+const F32_WIDE_MARGIN: f64 = 1.05;
+
 /// The plan of an `m x k` by `k x n` product on the backend's own kernels (tensor cores, or with
 /// `exact` the ordinary cores) with one of `tiles` (largest first). Tensor-core tiles: the largest
 /// that gives `half_per_sm` half tiles per multiprocessor, else the smallest; few tiles over a
@@ -2194,7 +2232,7 @@ pub(crate) fn gemm_plan(m: u32, n: u32, k: u32, tuning: &Tuning, half_per_sm: u3
                     return best;
                 }
                 let useful = f64::from(m) * f64::from(n) / (f64::from(tile_count) * f64::from(tile.0 * tile.1));
-                let rate = f32_tile_rate(tile, tile_count.saturating_mul(slices), units, useful);
+                let rate = f32_tile_rate(tile, tile_count.saturating_mul(slices), units, useful) * f32_tile_fill(tile, k);
                 if best.is_none_or(|(_, top)| rate > top * 1.0001) { Some((tile, rate)) } else { best }
             })
             .map(|(tile, _)| tile)
@@ -2553,12 +2591,45 @@ mod tests {
         // The eight-warp 128 x 256 tile where its rounds of one workgroup per multiprocessor are nearly full, the others elsewhere.
         const WITH_WIDE: [(u32, u32); 7] = [(128, 256), (64, 128), (128, 64), (64, 64), (64, 32), (32, 64), (32, 32)];
         let wide = |m, n, k, units: u32| gemm_plan(m, n, k, &Tuning { compute_units: units, ..Tuning::for_tests() }, GEMM_HALF_TILES_PER_SM, &WITH_WIDE, [false; 2], GemmUnit::Fma, 65535, u64::MAX).unwrap().tile;
-        assert_eq!(wide(4096, 4096, 4096, 82), tile(128, 256));
+        assert_eq!(wide(4096, 4096, 4096, 82), tile(64, 128));
         assert_eq!(wide(4096, 4096, 4096, 48), tile(128, 256));
         assert_eq!(wide(8192, 8192, 8192, 82), tile(128, 256));
         assert_eq!(wide(2048, 2048, 2048, 82), tile(64, 128));
         assert_eq!(wide(1024, 1024, 1024, 48), tile(64, 128));
         assert_eq!(wide(256, 1024, 1024, 82), tile(32, 32));
+        // Over a short K the four-warp tiles: the skinny products and an attention `Q K^T`, on both devices; the laptop takes the eight-warp tile
+        // from a K of 512.
+        for units in [82, 48] {
+            assert_eq!(wide(4096, 4096, 32, units), tile(64, 128));
+            assert_eq!(wide(16384, 1024, 32, units), tile(64, 128));
+            assert_eq!(wide(2048, 2048, 64, units), tile(64, 128));
+            assert_eq!(wide(4096, 4096, 128, units), tile(64, 128));
+        }
+        assert_eq!(wide(4096, 4096, 256, 48), tile(64, 128));
+        assert_eq!(wide(4096, 4096, 512, 48), tile(128, 256));
+        assert_eq!(wide(4096, 4096, 512, 82), tile(64, 128));
+        assert_eq!(wide(8192, 8192, 64, 82), tile(64, 128));
+    }
+
+    #[test]
+    fn a_short_k_tf32_product_takes_the_smallest_tile_unless_the_largest_fills_many_rounds() {
+        const TILES: [(u32, u32); 4] = [(128, 128), (128, 64), (64, 128), (64, 64)];
+        let tile = |m, n, k, units: u32| {
+            let tuning = Tuning { compute_units: units, ..Tuning::for_tests() };
+            gemm_plan(m, n, k, &tuning, GEMM_HALF_TILES_PER_SM, tf32_tiles(m, n, k, 1, &tuning, &TILES), [false; 2], GemmUnit::Tf32, 65535, u64::MAX).unwrap().tile.edges()
+        };
+        for units in [82, 48] {
+            assert_eq!(tile(2048, 2048, 64, units), (64, 64));
+            assert_eq!(tile(1024, 2048, 64, units), (64, 64));
+            assert_eq!(tile(8192, 8192, 64, units), (128, 128));
+            assert_eq!(tile(2048, 2048, 128, units), (128, 128));
+            assert_eq!(tile(4096, 4096, 4096, units), (128, 128));
+        }
+        // 1024 tiles of 128 x 128 are 6 rounds of the 3090, 11 of the laptop.
+        assert_eq!(tile(4096, 4096, 32, 82), (64, 64));
+        assert_eq!(tile(4096, 4096, 32, 48), (128, 128));
+        // A batch counts its products' tiles together.
+        assert_eq!(tf32_tiles(2048, 2048, 64, 16, &Tuning { compute_units: 82, ..Tuning::for_tests() }, &TILES), &TILES[..]);
     }
 
     // -- the table --
