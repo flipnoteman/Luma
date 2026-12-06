@@ -646,7 +646,7 @@ fn main(@builtin(local_invocation_index) tid: u32, @builtin(workgroup_id) wg: ve
     let tile = wg.x + wg.y * nw.x;
     if (tile >= p.tiles) { return; }
     let word = tile * 256u + tid;
-    part[tid] = select(0u, countOneBits(bits[word]), word < p.nwords);
+    part[tid] = select(0u, countOneBits(bits[min(word, p.nwords - 1u)]), word < p.nwords);
     workgroupBarrier();
     var width = 128u;
     loop {
@@ -708,7 +708,7 @@ fn main(@builtin(local_invocation_index) tid: u32, @builtin(workgroup_id) wg: ve
     let tile = wg.x + wg.y * nw.x;
     if (tile >= p.tiles) { return; }
     let word = tile * 256u + tid;
-    let w = select(0u, bits[word], word < p.nwords);
+    let w = select(0u, bits[min(word, p.nwords - 1u)], word < p.nwords);
     words[tid] = w;
     let own = countOneBits(w);
     scan[tid] = own;
