@@ -87,7 +87,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
     let r = i32(p.radius);
     let h = i32(p.h);
     let w = i32(p.w);
-    if (t < 32u) { tp[t] = select(0.0, taps[t], t < p.len); }
+    if (t < 32u) { var tap = 0.0; if (t < p.len) { tap = taps[t]; } tp[t] = tap; }
     let span = 32u + 2u * p.radius;
     for (var idx = t; idx < 512u; idx += 256u) {
         let lr = idx % 64u;
@@ -119,7 +119,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
     let r = i32(p.radius);
     let h = i32(p.h);
     let w = i32(p.w);
-    if (t < 32u) { tp[t] = select(0.0, taps[t], t < p.len); }
+    if (t < 32u) { var tap = 0.0; if (t < p.len) { tap = taps[t]; } tp[t] = tap; }
     let total = 32u * (8u + 2u * p.radius);
     for (var idx = t; idx < total; idx += 256u) {
         let lr = idx % 32u;
@@ -1074,5 +1074,23 @@ impl Array<f32> {
     pub fn gloh(&self, n_layers: u32, contrast_thr: f32, edge_thr: f32, init_sigma: f32, double_input: bool, intensity_scale: f32, feature_ratio: f32) -> crate::error::Result<Option<(Keypoints, Array<f32>)>> {
         opaque!(self.context(), VISION_GLOH, "gloh", std::panic::Location::caller());
         run(self, true, n_layers, contrast_thr, edge_thr, init_sigma, double_input, intensity_scale, feature_ratio).map_err(Failure::into_error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The blur reads only the `len` taps there are: `select` evaluates both values, so a
+    /// `select(0.0, taps[t], t < p.len)` read past the end of a short tap array on CUDA
+    /// (compute-sanitizer memcheck, tests/all boundary_decisions_c::opaque_ops_are_all_declared).
+    #[test]
+    fn the_blur_reads_its_taps_under_the_length_guard() {
+        for axis in [0, 1] {
+            let s = blur_source(axis);
+            assert!(!s.contains("select(0.0, taps["), "{s}");
+            let (guard, read) = (s.find("if (t < p.len)").expect("guard"), s.find("taps[t]").expect("read"));
+            assert!(guard < read, "{s}");
+        }
     }
 }
