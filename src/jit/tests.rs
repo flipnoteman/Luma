@@ -498,7 +498,22 @@ fn a_merged_axis_group_at_a_new_size_runs_at_once_in_the_kernel_another_size_bui
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let Some(merged) = merged else { panic!("the merged kernels were never used ({first} launches)") };
+    let Some(mut merged) = merged else { panic!("the merged kernels were never used ({first} launches)") };
+    // The group's kernels are built one after another (with a warm disk cache, quickly): the first call that runs fewer launches may
+    // still run some members alone. The count is the one the calls settle at.
+    let mut settled = 0;
+    for _ in 0..2000 {
+        let (launches, _) = run([270, 480]);
+        if launches < merged {
+            (merged, settled) = (launches, 0);
+        } else {
+            settled += 1;
+            if settled == 20 {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let dims = [540usize, 960];
     let (launches, got) = run(dims);
     // At most the launches of the merged route at the first size: the members alone would launch more. Fewer is possible with a
