@@ -17,6 +17,7 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use cudarc::driver::{result, sys, CudaContext, DriverError};
 use luma_core::{GemmOut, GemmSpec, GemmUnit};
@@ -177,12 +178,18 @@ const WARM: u32 = 2;
 /// Rounds of the comparison, alternating which build goes first, and launches per timed sample.
 const ROUNDS: u32 = 5;
 const PER_SAMPLE: u32 = 3;
+/// Milliseconds of timing a class takes at most (fewer samples of longer launches), and the longest launch timed at all (a class of
+/// longer ones keeps the whole-program build: three rounds of them would take most of the exit's budget).
+const CLASS_MS: f32 = 12.0;
+const LONGEST_MS: f32 = 2.0;
+/// The most multiply-adds (twice) of a product timed at exit: about 1 ms on an RTX 3090 and 2.5 ms on an RTX 3080 Laptop.
+const LONGEST_FLOP: f64 = 4e10;
 /// How much faster the link's build must be to be taken in a class.
 const LINK_MARGIN: f64 = 0.99;
 
 /// `table` with the classes `log` noted timed: the link's build (`linked`) against the whole-program one (`whole`) on the shape noted of
 /// each, and the times' ratios (link over whole-program) by class. A class whose timing fails stays untimed.
-pub(crate) fn time_classes(ctx: &Arc<CudaContext>, bench: &GemmBench, log: &ShapeLog, linked: &LoadedFunction, whole: &LoadedFunction, mut table: Table) -> (Table, Vec<(u32, f64)>) {
+pub(crate) fn time_classes(ctx: &Arc<CudaContext>, bench: &GemmBench, log: &ShapeLog, linked: &LoadedFunction, whole: &LoadedFunction, mut table: Table, deadline: Instant) -> (Table, Vec<(u32, f64)>) {
     let mut ratios = Vec::new();
     let shapes = log.shapes();
     if shapes.is_empty() || ctx.bind_to_thread().is_err() {
@@ -195,6 +202,9 @@ pub(crate) fn time_classes(ctx: &Arc<CudaContext>, bench: &GemmBench, log: &Shap
     }
     let Ok(stream) = ctx.new_stream() else { return (table, ratios) };
     for shape in &shapes {
+        if Instant::now() >= deadline {
+            break;
+        }
         let Some(ratio) = time_shape(ctx, &stream, bench, shape, linked, whole) else { continue };
         let bit = 1u16 << shape.class;
         table.timed |= bit;
@@ -208,26 +218,40 @@ pub(crate) fn time_classes(ctx: &Arc<CudaContext>, bench: &GemmBench, log: &Shap
     (table, ratios)
 }
 
-/// The ratio of the times of `linked` and `whole` on `shape` (medians of [`ROUNDS`] samples).
+/// The ratio of the times of `linked` and `whole` on `shape` (medians of up to [`ROUNDS`] samples of [`PER_SAMPLE`] launches, fewer where
+/// launches are long, within [`CLASS_MS`]); 1 (no difference: the whole-program build stays) for launches too long to time at exit.
 fn time_shape(ctx: &Arc<CudaContext>, stream: &Arc<cudarc::driver::CudaStream>, bench: &GemmBench, shape: &Shape, linked: &LoadedFunction, whole: &LoadedFunction) -> Option<f64> {
+    // A product too big to time at exit is known to be one before its buffers are made.
+    let [m, n, k, ..] = shape.uniform.map(f64::from);
+    if 2.0 * m * n * k > LONGEST_FLOP {
+        return Some(1.0);
+    }
     let problem = Problem::new(bench, shape).ok()?;
-    let time = |function: &LoadedFunction| -> Result<f32, DriverError> {
+    let time = |function: &LoadedFunction, launches: u32| -> Result<f32, DriverError> {
         let start = ctx.new_event(Some(sys::CUevent_flags::CU_EVENT_DEFAULT))?;
         let end = ctx.new_event(Some(sys::CUevent_flags::CU_EVENT_DEFAULT))?;
         start.record(stream)?;
-        for _ in 0..PER_SAMPLE {
+        for _ in 0..launches {
             problem.launch(bench, function, stream.cu_stream())?;
         }
         end.record(stream)?;
         end.synchronize()?;
         start.elapsed_ms(&end)
     };
-    for _ in 0..WARM {
+    // The first launch of each build warms it and says how long a launch is.
+    let first = time(whole, 1).ok()?.max(time(linked, 1).ok()?);
+    if first > LONGEST_MS {
+        return Some(1.0);
+    }
+    for _ in 1..WARM {
         problem.launch(bench, linked, stream.cu_stream()).ok()?;
         problem.launch(bench, whole, stream.cu_stream()).ok()?;
     }
+    let per_sample = if first * (2 * ROUNDS * PER_SAMPLE) as f32 <= CLASS_MS { PER_SAMPLE } else { 1 };
+    let rounds = ((CLASS_MS / (first * 2.0 * per_sample as f32)) as u32).clamp(3, ROUNDS);
+    let time = |function: &LoadedFunction| time(function, per_sample);
     let (mut a, mut b) = (Vec::new(), Vec::new());
-    for round in 0..ROUNDS {
+    for round in 0..rounds {
         if round % 2 == 0 {
             a.push(time(linked).ok()?);
             b.push(time(whole).ok()?);
@@ -271,14 +295,16 @@ impl Problem {
             unsafe {
                 let ptr = result::malloc_sync(bytes)?;
                 let written = if filled {
-                    let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ bytes as u64;
-                    let words: Vec<u32> = (0..bytes / 4)
+                    // A pattern of 4096 words, repeated (made once per buffer: the timing must not cost the exit more than it measures).
+                    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+                    let pattern: Vec<u32> = (0..4096)
                         .map(|_| {
                             state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
                             let x = (state >> 40) as f32 / (1u64 << 23) as f32 - 1.0;
                             if bench.elem == 2 { u32::from(half_bits(x)) | u32::from(half_bits(-x)) << 16 } else { x.to_bits() }
                         })
                         .collect();
+                    let words: Vec<u32> = pattern.iter().copied().cycle().take(bytes / 4).collect();
                     result::memcpy_htod_sync(ptr, &words)
                 } else {
                     result::memset_d8_sync(ptr, 0, bytes)

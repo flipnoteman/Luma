@@ -288,9 +288,9 @@ fn relink(ctx: Arc<CudaContext>, ptx: Vec<u8>, entry: String, slot: Arc<OnceLock
 }
 
 /// Runs `job` when the process exits, on the thread that runs the exit handlers, before it waits for the relinks: the device has none of
-/// the program's work left then, so a job may time kernels on it (see `gemm_pick`). Jobs run one after the other; the first ones get
-/// `true`, and once they have taken [`EXIT_JOBS_BUDGET`] the rest get `false` (they should then do the least that leaves a later process
-/// compile-free). A job given once exit has begun is dropped.
+/// the program's work left then, so a job may time kernels on it (see `gemm_pick`). Jobs run one after the other and are given the
+/// instant by which all of them are to be done ([`EXIT_JOBS_BUDGET`] after the first starts): a job checks it before each step and leaves
+/// what it cannot finish to a later process. A job given once exit has begun is dropped.
 pub(crate) fn run_at_exit(job: ExitJob) {
     let mut jobs = EXIT_JOBS.lock().unwrap_or_else(PoisonError::into_inner);
     if CLOSED.load(Ordering::Acquire) {
@@ -304,17 +304,17 @@ pub(crate) fn run_at_exit(job: ExitJob) {
 
 /// The jobs of [`run_at_exit`].
 static EXIT_JOBS: Mutex<Vec<ExitJob>> = Mutex::new(Vec::new());
-/// A job of [`run_at_exit`]; its argument says whether it is within [`EXIT_JOBS_BUDGET`].
-type ExitJob = Box<dyn FnOnce(bool) + Send>;
-/// How long the jobs of [`run_at_exit`] may take in full before the rest are told to be quick (the exit of a process is the user's time:
-/// a kernel's timed choice is about 10-15 ms, and what is left over is chosen by a later process).
+/// A job of [`run_at_exit`]; its argument is the deadline of the exit's jobs.
+type ExitJob = Box<dyn FnOnce(Instant) + Send>;
+/// How long the jobs of [`run_at_exit`] may take in full (the exit of a process is the user's time; what is left over is done by a later
+/// process).
 const EXIT_JOBS_BUDGET: Duration = Duration::from_millis(250);
 
 fn run_exit_jobs() {
     let jobs = std::mem::take(&mut *EXIT_JOBS.lock().unwrap_or_else(PoisonError::into_inner));
-    let started = Instant::now();
+    let deadline = Instant::now() + EXIT_JOBS_BUDGET;
     for job in jobs {
-        job(started.elapsed() < EXIT_JOBS_BUDGET);
+        job(deadline);
     }
 }
 
