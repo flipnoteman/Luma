@@ -4585,6 +4585,17 @@ impl JitState {
         lock(&self.fast_kernels).get(&fast_hash).is_some_and(|list| list.iter().any(|entry| entry.matches(key) && entry.core.raw.is_ready()))
     }
 
+    /// Whether a kernel that runs `key` is built and ready to launch: [`JitState::kernel_built`], or a kernel that only differs from the
+    /// one `key` asks for in what parameterizing moves to the uniform (see [`JitState::kernel_gated`]). Nothing is built or started.
+    pub(crate) fn kernel_known(&self, ctx: &Context, key: &program::FusedKey, scalars: &[u32]) -> bool {
+        if self.kernel_built(key) {
+            return true;
+        }
+        let (mut built_key, mut built_scalars) = (key.clone(), scalars.to_vec());
+        self.parameterize_any(ctx, &mut built_key, &mut built_scalars);
+        self.kernels.get(&built_key).is_some_and(|core| core.raw.is_ready() && !core.raw.failed())
+    }
+
     /// Whether the job of `hash` is done: starts it with `spawn` on the first ask.
     fn ahead_done(&self, hash: u64, spawn: impl FnOnce() -> luma_core::PoolJob) -> bool {
         let mut ahead = lock(&self.ahead);
