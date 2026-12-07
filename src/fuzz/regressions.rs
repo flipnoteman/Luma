@@ -1344,3 +1344,19 @@ fn assign_const_into_slice_of_reduction_with_earlier_view() {
         });
     }
 }
+
+/// Release-gate finding (cuda, shard 5/6, seed 20261206): a loop whose body assigns a constant
+/// to a node that is an alias of the loop state (`iterate_until_all`), reported two kernel
+/// arguments sharing one writable buffer.
+#[test]
+fn loop_assign_to_state_alias_does_not_share_a_writable_buffer() {
+    check(Program {
+        config: Config { max_nodes: 1024, chunk_bytes: Some(4096), staging: false, file_leaves: true, cost: Test, ..Config::default_engine() },
+        math: false,
+        stmts: vec![
+            Input { dims: [12, 1, 1, 1], ty: Bool, seed: 0 },
+            Input { dims: [300, 1, 1, 1], ty: F32, seed: 0 },
+            Loop { kind: IterateUntilAll, steps: 1, states: vec![1], body: vec![Full { dims: [12, 1, 1, 1], ty: Df32, value: -2.0 }, Range { dims: [300, 1, 1, 1], axis: 0, ty: F32 }, Unary { src: 0, op: Not }, Assign { target: 5, path: vec![], rhs: Const(0.0) }], next: vec![4] },
+        ],
+    });
+}
