@@ -400,6 +400,7 @@ impl JitState {
     /// reduction is plain if the sequence so far is one a plain loop made, while that loop is still calling `eval_all`.
     pub(crate) fn note_axis_site(&self, place: &'static std::panic::Location<'static>, geom: crate::reduce::AxisGeom, operand: Option<&Src>) -> bool {
         let site = (std::ptr::from_ref(place) as usize as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ u64::from(geom.n).rotate_left(32) ^ u64::from(geom.lines);
+        self.axis_seen.store(true, Ordering::Relaxed);
         let prefix = {
             // A program that never calls `eval_all` makes reductions no loop ends: the list is a window, not a log.
             let mut made = lock(&self.axis_iteration);
@@ -466,6 +467,12 @@ impl JitState {
             (place.file(), place.line(), place.column()).hash(&mut hasher);
             hasher.finish()
         };
+        // No axis reduction has been made on this context: no iteration has anything to measure or to settle (the tunes of a loop are
+        // keyed by the reductions it made), and the next reduction starts from this site as it would after the bookkeeping below.
+        if !self.axis_seen.load(Ordering::Relaxed) {
+            self.axis_loop.store(site, Ordering::Relaxed);
+            return;
+        }
         let sites = std::mem::take(&mut *lock(&self.axis_iteration));
         let read = {
             let mut first = lock(&self.axis_first_read);

@@ -3441,6 +3441,8 @@ pub(crate) struct JitState {
     /// The sites of the axis reductions made since the last `eval_all` (see [`JitState::loop_tune`]).
     axis_iteration: Mutex<Vec<(u64, u64)>>,
     axis_loop: AtomicU64,
+    /// Whether an axis reduction was ever noted on this context (see [`JitState::loop_tune`]).
+    axis_seen: AtomicBool,
     /// What was measured of each loop, by the place it calls `eval_all` at and the axis reductions it makes.
     loop_tunes: Mutex<FxMap<u64, multireduce::LoopTune>>,
     /// What the rewrite engine decided when the context opened, and the programs its normaliser remembers (see [`rules`]).
@@ -3628,6 +3630,7 @@ impl JitState {
             axis_merged: AtomicU32::new(0),
             axis_iteration: Mutex::new(Vec::new()),
             axis_loop: AtomicU64::new(0),
+            axis_seen: AtomicBool::new(false),
             loop_tunes: Mutex::new(FxMap::default()),
             selections: Mutex::new(FxMap::default()),
             einsum_paths: Mutex::new(FxMap::default()),

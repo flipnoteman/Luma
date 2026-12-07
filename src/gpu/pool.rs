@@ -64,7 +64,7 @@ impl BufferPool {
         self.pooled_bytes += class;
         let list = self.free.entry((class, buffer.usage())).or_default();
         // A loop returns the low ids it took: the insertion point is near the end (an insertion moves the shorter side).
-        let at = list.partition_point(|(_, idle)| idle.id() > id);
+        let at = if list.back().is_none_or(|(_, idle)| idle.id() > id) { list.len() } else { list.partition_point(|(_, idle)| idle.id() > id) };
         list.insert(at, (self.clock, buffer));
         let mut released = Vec::new();
         while self.pooled_bytes > self.cap {
