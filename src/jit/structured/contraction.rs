@@ -793,7 +793,9 @@ fn warm_cut(subject: &Subject<'_>, params: &Params, ctx: &Context) -> Result<War
     let Some((view, params)) = lowering(subject, params) else { return Ok(Warm { kernels: Vec::new() }) };
     let layouts = read_layouts(view, params.by);
     let Some(plan) = plan_or_decline(view, ctx, &params, layouts.map(|layout| layout.transposed))? else { return Ok(Warm { kernels: Vec::new() }) };
-    let core = ctx.builtin(Builtin::Matmul { tile: plan.tile, aligned: plan.aligned, split: plan.split }, "f32")?;
+    // The kernel of a product with a triangular operand is its own (`GemmSpec::tri`): warm that one.
+    let tri = if matches!(plan.tile, MatmulTile::Gemm { .. } | MatmulTile::GemmRagged { .. }) && (view.lhs.has_props() || view.rhs.has_props()) { triangle_word(ctx, view, layouts) } else { 0 };
+    let core = ctx.builtin(Builtin::matmul(plan.tile, plan.aligned, plan.split, tri != 0), "f32")?;
     Ok(Warm { kernels: vec![core] })
 }
 
