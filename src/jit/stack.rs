@@ -231,6 +231,9 @@ impl ConcatSites {
     }
 }
 
+/// Fewest plans in [`JitState::concats`] before the dead ones are dropped.
+pub(crate) const CONCATS_PRUNE_MIN: usize = 32;
+
 /// Notes that the lazy join `root` of parts of the extents `parts` along `axis` is written part by part if it is evaluated on its
 /// own and that pays (see [`ConcatPlan`]): `lazy_ns` is what its lazy expression adds per element to the write of the result. A join
 /// that would not be one kernel is written now.
@@ -252,7 +255,13 @@ pub(crate) fn defer_concat(ctx: &Context, root: &Arc<Node>, parts: Vec<[u32; 4]>
         return;
     }
     let mut concats = lock(&ctx.jit().concats);
-    concats.retain(|plan| plan.root.upgrade().is_some_and(|node| node.is_pending()));
+    // Dropping the plans of joins that are no longer pending scans them all: only once the list has doubled since the last scan (a
+    // stale plan is harmless: `convert_concat` finds its join by address, and it holds no more than the join's allocation).
+    let jit = ctx.jit();
+    if concats.len() >= jit.concats_prune_at.load(Ordering::Relaxed) {
+        concats.retain(|plan| plan.root.upgrade().is_some_and(|node| node.is_pending()));
+        jit.concats_prune_at.store((2 * concats.len()).max(CONCATS_PRUNE_MIN), Ordering::Relaxed);
+    }
     concats.push(plan);
     drop(concats);
     sites.note(location, false, one_kernel && !recording);

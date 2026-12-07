@@ -3395,6 +3395,8 @@ pub(crate) struct JitState {
     ahead: Mutex<FxMap<u64, Ahead>>,
     /// The plans of the lazy joins that are written part by part when evaluated on their own (see [`stack::defer_concat`]).
     pub(crate) concats: Mutex<Vec<stack::ConcatPlan>>,
+    /// Plans in [`JitState::concats`] at which the dead ones are dropped next (so the scan is amortised: [`stack::defer_concat`]).
+    pub(crate) concats_prune_at: AtomicUsize,
     /// Per call site of `concat`, whether its joins are evaluated on their own (see [`stack::ConcatSites`]).
     pub(crate) concat_sites: stack::ConcatSites,
     /// Kernels of store programs with transposed operands (see [`transpose::plan_fused`]).
@@ -3604,6 +3606,7 @@ impl JitState {
             fast_kernels: Mutex::new(FxMap::default()),
             ahead: Mutex::new(FxMap::default()),
             concats: Mutex::new(Vec::new()),
+            concats_prune_at: AtomicUsize::new(stack::CONCATS_PRUNE_MIN),
             concat_sites: stack::ConcatSites::default(),
             fused: transpose::FusedCache::default(),
             stencils: BuildCache::default(),
