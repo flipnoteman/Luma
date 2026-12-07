@@ -1727,6 +1727,7 @@ fn flatten_once(
             let node = &graph.items[at as usize].node;
             node.requested.load(Ordering::Relaxed) && node.is_pending()
         };
+        let extents = std::cell::OnceCell::new();
         let read_outside: Vec<u32> = passes
             .members
             .iter()
@@ -1734,7 +1735,8 @@ fn flatten_once(
             .copied()
             .filter(|&at| {
                 let node = &graph.items[at as usize].node;
-                !alone && !is_root(at) && super::worth_storing_over(node, node.weight(), graph.read_extent(at)) && node.has_consumer_outside(inside)
+                let extent = || extents.get_or_init(|| graph.read_extents())[at as usize];
+                !alone && !is_root(at) && super::worth_storing_over(node, node.weight(), extent()) && node.has_consumer_outside(inside)
             })
             .collect();
         let shared: Vec<Arc<Node>> = graph
@@ -1833,23 +1835,36 @@ impl Graph {
     /// that scales them would all be stored too, each product weighing as much as the whole
     /// expression it reads. The candidates are judged from the innermost out, so that one that is
     /// not stored counts with its expression in those above it.
-    /// How many elements of item `at` the program reads: the sum of the lengths of its readers in the graph if every one reads it
+    /// How many elements of each item the program reads: the sum of the lengths of its readers in the graph if every one reads it
     /// through a view (a slice, flip or shift reads one element per element of its own), at most its length; its length otherwise
-    /// (a reader at the element itself, or a gather).
-    fn read_extent(&self, at: u32) -> usize {
-        let len = self.items[at as usize].node.len();
-        let mut read = 0usize;
+    /// (a reader at the element itself, or a gather). One pass over the graph for every item: a walk of the whole graph per item
+    /// asked made the flatten of a large graph quadratic (cuda sparse/cg/fixed_csr 128: +3.4 % of the host's cycles).
+    fn read_extents(&self) -> Vec<usize> {
+        let n = self.items.len();
+        let mut read = vec![0usize; n];
+        let mut whole = vec![false; n];
         for item in &self.items {
-            let Some(slot) = item.kids.iter().position(|&kid| kid == at) else { continue };
             // A gather reads wherever its indices say, and each read computes the expression again at scattered elements: no
             // cheaper than the whole length by this count.
             let gathers = matches!(item.node.op().kind, OpKind::Shift(ShiftKind::Take { .. } | ShiftKind::ParamTake { .. }));
-            if !(item.shift && slot == 0) || gathers {
-                return len;
+            for (slot, &kid) in item.kids.iter().enumerate() {
+                // A reader counts once, at the first slot that reads the item.
+                if kid == NONE || item.kids[..slot].contains(&kid) {
+                    continue;
+                }
+                if !(item.shift && slot == 0) || gathers {
+                    whole[kid as usize] = true;
+                } else {
+                    read[kid as usize] = read[kid as usize].saturating_add(item.node.len());
+                }
             }
-            read = read.saturating_add(item.node.len());
         }
-        if read == 0 { len } else { read.min(len) }
+        (0..n)
+            .map(|at| {
+                let len = self.items[at].node.len();
+                if whole[at] || read[at] == 0 { len } else { read[at].min(len) }
+            })
+            .collect()
     }
 
     fn to_store(&self, candidates: &[u32]) -> Vec<u32> {
@@ -1864,6 +1879,7 @@ impl Graph {
         let mut order: Vec<u32> = (0..self.items.len() as u32).collect();
         order.sort_by_key(|&at| self.items[at as usize].node.size());
         let cost = self.items[candidates[0] as usize].node.context().cost_model();
+        let extents = self.read_extents();
         let mut weight = vec![0.0f64; self.items.len()];
         let mut stored = Vec::new();
         for &at in &order {
@@ -1871,7 +1887,7 @@ impl Graph {
             let operands: f64 = item.kids.iter().filter(|&&kid| kid != NONE).map(|&kid| weight[kid as usize]).sum();
             let own = (cost::op_weight(item.node.op(), &cost) + operands).min(item.node.weight());
             weight[at as usize] = own;
-            if is_candidate[at as usize] && super::worth_storing_over(&item.node, own, self.read_extent(at)) {
+            if is_candidate[at as usize] && super::worth_storing_over(&item.node, own, extents[at as usize]) {
                 stored.push(at);
                 weight[at as usize] = STORED_READ_WEIGHT;
             }
