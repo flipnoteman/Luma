@@ -491,7 +491,10 @@ impl Structured {
         // Members that read one operand with no epilogue have the plain group to fall back on: one kernel of all their ops, which a
         // call that evaluated them in one (a check) has built, where the members' own kernels may be none.
         let plain = epi.is_none() && operands.iter().all(|operand| Arc::ptr_eq(operand, operands[0]));
-        let launched = crate::scan::reduce_axis_planned(emit, &plan, geom, &ops, &outs, epi)?;
+        // Without a plain group to fall back on, the call would run the members' own kernels meanwhile, which a process that has not run the
+        // group before has not built either: it builds the merged kernel itself (one build, as the members' routes are several; the first
+        // call of `imageops/moments` built both, the merged on the pool beside the members' here, 2.4 ms against 1.7 with one).
+        let launched = crate::scan::reduce_axis_planned(emit, &plan, geom, &ops, &outs, epi, !plain)?;
         if !launched {
             // The merged kernel is being built (W4): the group runs in the plain kernel of its ops, as a call that did not leave the group pending does.
             let ran = plain && crate::scan::reduce_axis_node_many(emit, operands[0], geom, &ops, &outs)?;

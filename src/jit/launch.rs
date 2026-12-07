@@ -3079,14 +3079,17 @@ impl AxisPlan {
     /// The kernel that runs the first pass `pass` over the planned program, if it is built: `None` if not (nothing is taken from the
     /// plan then). It is built on the compile pool (see [`crate::jit::JitState::kernel_ahead`]) and the caller takes another route
     /// until a call finds it built.
-    pub(crate) fn prepare(&self, ctx: &crate::context::Context, pass: crate::scan::AxisPass) -> Result<Option<PreparedAxis>, Failure> {
+    ///
+    /// `inline`: the kernel is built by this call where it is not built, and there is no other route (the route the call would take
+    /// meanwhile runs kernels that a process that has not run the group has not built either, so the pool's build would be one more).
+    pub(crate) fn prepare(&self, ctx: &crate::context::Context, pass: crate::scan::AxisPass, inline: bool) -> Result<Option<PreparedAxis>, Failure> {
         let Some(fused) = self.fused.borrow_mut().take() else {
             return Err(Failure::New(LumaError::Gpu("an axis reduction was planned once and launched twice".into())));
         };
         let Fused { mut key, inputs, mut scalars, fused_nodes, instr_nodes, sub_roots } = fused;
         key.outputs.clone_from(&self.outputs);
         key.tail = Tail::AxisReduce(pass);
-        let Some(core) = ctx.jit().kernel_ahead(ctx, &mut key, &mut scalars)? else { return Ok(None) };
+        let core = if inline { ctx.jit().kernel(ctx, &mut key, &mut scalars)? } else { let Some(core) = ctx.jit().kernel_ahead(ctx, &mut key, &mut scalars)? else { return Ok(None) }; core };
         for node in &fused_nodes {
             node.fused.store(true, Ordering::Relaxed);
         }

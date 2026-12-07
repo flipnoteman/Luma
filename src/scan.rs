@@ -969,6 +969,8 @@ pub(crate) struct Lines<'a> {
     build_only: bool,
     /// A planned reduction was not launched: a kernel of its passes is not built yet (see [`jit::AxisPlan::prepare`]).
     deferred: bool,
+    /// The kernels of a planned reduction are built by the call, not on the compile pool ([`reduce_axis_planned`]).
+    inline: bool,
 }
 
 /// The epilogues of the ops of an axis reduction (W3-U4 D1) as the last pass launches them: the structure the kernel is made for,
@@ -1107,10 +1109,13 @@ pub(crate) fn reduce_axis_node_many(emit: &mut Emit<'_>, node: &Arc<Node>, geom:
 /// operand (see [`jit::AxisPlan::roots`]) into `outs[j]`, every op combining the cells of its lines in the order a reduction
 /// of that operand alone does, so the values are the same bits. One kernel computes the operands together (once what they share).
 /// `false`, having launched nothing, if that kernel is not built yet (it is being built, see [`jit::axis_reduce_planned`]).
-pub(crate) fn reduce_axis_planned(emit: &mut Emit<'_>, plan: &jit::AxisPlan, geom: crate::reduce::AxisGeom, ops: &[ReduceOp], outs: &[Bound<'_>], epi: Option<AxisEpilogue>) -> Outcome<bool> {
+///
+/// `inline`: the kernels are built by the call where they are not built, not on the compile pool (see [`jit::AxisPlan::prepare`]).
+pub(crate) fn reduce_axis_planned(emit: &mut Emit<'_>, plan: &jit::AxisPlan, geom: crate::reduce::AxisGeom, ops: &[ReduceOp], outs: &[Bound<'_>], epi: Option<AxisEpilogue>, inline: bool) -> Outcome<bool> {
     let operator = no_operator();
     let mut run = Lines::new(emit.ctx(), &operator, "f32");
     run.emit = emit.clone();
+    run.inline = inline;
     run.epi = epi;
     let list = ReduceList::merged(ops, plan.roots(), &vec![crate::jit::structured::epilogue::EpiId::default(); ops.len()]);
     let result = run.reduce(Input::Plan(plan), Cells { n: geom.n, stride: geom.stride, lines: geom.lines }, list, false, outs);
@@ -1153,7 +1158,7 @@ pub(crate) fn add_operator(ctx: &Context) -> Outcome<&'static Operator> {
 
 impl<'a> Lines<'a> {
     fn new(ctx: &'a Context, op: &'a Operator, ty: &'static str) -> Self {
-        Lines { ctx, op, scratch: Scratch::new(ctx), cores: Vec::new(), reduce_cores: Vec::new(), ty, shared: false, emit: Emit::now(ctx), epi: None, later: Vec::new(), build_only: false, deferred: false }
+        Lines { ctx, op, scratch: Scratch::new(ctx), cores: Vec::new(), reduce_cores: Vec::new(), ty, shared: false, emit: Emit::now(ctx), epi: None, later: Vec::new(), build_only: false, deferred: false, inline: false }
     }
 
     /// The scan kernels of `op`, which must be [`add_operator`].
@@ -1316,7 +1321,7 @@ impl<'a> Lines<'a> {
             Input::Plan(plan) => {
                 // Every kernel of the reduction is built first (on the compile pool, W4): a first call that built them here was
                 // 1.4 to 2.9 ms where 0.5.2 ran the reductions one by one in 0.27 ms. Nothing is launched until all are.
-                let Some(prepared) = plan.prepare(self.ctx, pass)? else {
+                let Some(prepared) = plan.prepare(self.ctx, pass, self.inline)? else {
                     // The kernels of the later passes are asked for now, beside the first pass's: a call that finds the first pass built
                     // then finds the rest built too (the later kernels were asked for only by that call, which then ran the members
                     // alone once more: describe_4ops first call 0.9 -> 1.5 ms on cuda, 0.33 -> 1.1 ms on wgpu).
@@ -1554,6 +1559,10 @@ impl<'a> Lines<'a> {
     /// [`Lines::reduce_core`] for a call that has another route while the kernel is not built (see [`jit::JitState::reduce_kernel_ahead`]).
     fn reduce_core_ahead(&mut self, pass: AxisPass) -> Result<bool> {
         if self.reduce_cores.iter().any(|(p, _)| *p == pass) {
+            return Ok(true);
+        }
+        if self.inline {
+            self.reduce_core(pass)?;
             return Ok(true);
         }
         let workgroup = self.ctx.tuning().elementwise_workgroup;

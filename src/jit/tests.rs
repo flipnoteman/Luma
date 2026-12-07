@@ -492,7 +492,8 @@ fn a_merged_axis_group_at_a_new_size_runs_at_once_in_the_kernel_another_size_bui
     let mut merged = None;
     for _ in 0..2000 {
         let (launches, _) = run([270, 480]);
-        if launches < first {
+        // (A group with no plain route builds its merged kernel in the first call, which then already runs the merged route.)
+        if launches <= first {
             merged = Some(launches);
             break;
         }
