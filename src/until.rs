@@ -751,6 +751,10 @@ fn run<S: Fields>(init: S, until: &Until<'_, S>, step: &impl Fn(&S, &Array<f32>)
     let mut trace = None;
     let constants = gate_logic(0, &conds, false).1;
     let mut gate_buffers = if single { fold_buffers(&ctx, until, constants.len()) } else { None };
+    // The recorded commands name the step index's buffer (a folded gate writes it): held from before the trace until the loop has
+    // pinned it itself, or a paging eviction in between (`Stepper::new` pins the initial state) gives the buffer back to the pool,
+    // where a placeholder of the stepper can take it and a swap of the stepper then renames it.
+    let mut step_hold = if single { Some(stepv.storage()?.pin_quiet(0)?) } else { None };
     let (next, records) = if single {
         let (started, probes) = Trace::start(&arrays)?;
         trace = Some(started);
@@ -791,10 +795,12 @@ fn run<S: Fields>(init: S, until: &Until<'_, S>, step: &impl Fn(&S, &Array<f32>)
         let gate = gate_kernel(&ctx, &conds, rec_storages.len(), &records)?;
         let spec = Spec { conditions: conds.len(), capacity: until.max_steps, fused: records.fused(), fold: records.fold(), constants };
         let mut gate_loop = GateLoop::new(&ctx, stepper, gate, stepv, rec_storages, spec, gate_buffers.take())?;
+        drop(step_hold);
         return gate_loop.run(&shapes, names, until.max_steps, until.check_every, false);
     }
 
     // The host loop.
+    drop(step_hold.take());
     let mut histories: Vec<Vec<f32>> = vec![Vec::new(); until.records.len()];
     let mut state = init;
     let first_records = match records {
