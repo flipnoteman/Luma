@@ -4471,25 +4471,11 @@ impl JitState {
     /// bindings the device allows. Computing them together evaluates what they share once.
     pub(crate) fn evaluate_alongside(&self, seed: Arc<Node>) {
         let me = current_thread();
-        let max_inputs = self.max_inputs();
-        let mut recounted = false;
-        let mut packed = false;
-        let mut inputs = self.inputs_within(&seed, &[], false, max_inputs);
-        let mut below = IdSet::of(&seed, true);
         let len = seed.len;
-        let plain_seed = seed.shift_depth() == 0;
-        let mut group = vec![seed];
-        let flying = FLATTENING.with_borrow(Clone::clone);
         // A node that reads a node this thread is computing right now cannot be computed before
         // that one is: it would wait for it forever.
         let computing = COMPUTING.with_borrow(Clone::clone);
-        let held_in_below = |node: &Node| {
-            plain_seed
-                && node.shift_depth() == 0
-                && node.handles.load(Ordering::Relaxed) > 0
-                && node.shifted_reads.load(Ordering::Relaxed) == 0
-                && !node.is_pending_view()
-        };
+        let flying = FLATTENING.with_borrow(Clone::clone);
         let mut candidates = Vec::new();
         self.with_live(|live| live.for_each_newest(|weak| {
             let Some(node) = weak.upgrade() else { return };
@@ -4499,13 +4485,33 @@ impl JitState {
                 || node.fused.load(Ordering::Relaxed)
                 || flying.contains(&Arc::as_ptr(&node))
                 || computing.iter().any(|&id| node.below_contains(id))
-                || group.iter().any(|m| m.id == node.id)
-                || (below.contains(node.id) && !held_in_below(&node))
+                || node.id == seed.id
             {
                 return;
             }
             candidates.push(node);
         }));
+        // With no pending array of its length beside it, the seed is evaluated on its own, and what is below it is never asked
+        // (a followed step's nodes have no ids until something reads them: see `follow`).
+        if candidates.is_empty() {
+            let _ = seed.force();
+            return;
+        }
+        let max_inputs = self.max_inputs();
+        let mut recounted = false;
+        let mut packed = false;
+        let mut inputs = self.inputs_within(&seed, &[], false, max_inputs);
+        let mut below = IdSet::of(&seed, true);
+        let plain_seed = seed.shift_depth() == 0;
+        let mut group = vec![seed];
+        let held_in_below = |node: &Node| {
+            plain_seed
+                && node.shift_depth() == 0
+                && node.handles.load(Ordering::Relaxed) > 0
+                && node.shifted_reads.load(Ordering::Relaxed) == 0
+                && !node.is_pending_view()
+        };
+        candidates.retain(|node| !(below.contains(node.id) && !held_in_below(node)));
         let mut tmp = Vec::new();
         for (idx, node) in candidates.iter().enumerate() {
             if group.iter().any(|m| m.id == node.id) || (below.contains(node.id) && !held_in_below(node)) {

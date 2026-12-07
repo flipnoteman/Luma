@@ -195,7 +195,7 @@ pub(super) fn make_ids(root: &Node) {
     }
     // Post-order over the operands that still need theirs (the expression is a DAG).
     let mut order: Vec<Arc<Node>> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::gpu::hash::FxSet::default();
     let mut stack: Vec<(Arc<Node>, bool)> = operands(root).into_iter().filter(|operand| lazy(operand)).map(|operand| (operand, false)).collect();
     while let Some((node, expanded)) = stack.pop() {
         if expanded {
@@ -552,9 +552,17 @@ pub(super) fn gate() -> bool {
     GATE.with(Cell::get)
 }
 
-/// What kind of step begins with this call: the operation, the length and what the operands are.
-fn step_key(op: &Op, len: usize, args: &Args, arity: usize) -> u64 {
-    let mut key = op.fingerprint ^ (len as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+/// Most arrays pending at the start of a step that tell kinds of steps apart (see [`step_key`]).
+const PENDING_KINDS: i64 = 7;
+
+/// What kind of step begins with this call: the operation, the length, what the operands are and how many arrays are pending
+/// (`pending`): a tape is only followed from the pending count it was recorded at (the plan cache's choice depends on it), so
+/// the same calls started with another count are another kind, each with a tape that follows, instead of one kind whose tape
+/// never fits the step after (`cfd/mg/vcycle2d`: the first sweep of a cycle starts with the cycle's lazy start vector pending,
+/// the others with nothing). Counts past `PENDING_KINDS` share a kind, so a program that drains a pile of lazy arrays makes a
+/// bounded number of tapes and backs off as ever.
+fn step_key(op: &Op, len: usize, args: &Args, arity: usize, pending: i64) -> u64 {
+    let mut key = op.fingerprint ^ (len as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (pending.clamp(0, PENDING_KINDS) as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
     for arg in args.iter().take(arity) {
         key = key.rotate_left(5)
             ^ match arg {
@@ -736,7 +744,7 @@ impl State {
             // recorded as the first of its kind, and the one after it would follow. A program checks a result and then runs the
             // same step again (`compute/comprehension/ab,cd->abcd`: a check call while quiet, then the first timed call), and the
             // recording would be paid on the step right after the check, the one that is timed or that the program waits for.
-            let key = step_key(op, len, args, arity);
+            let key = step_key(op, len, args, arity, jit.pending_nodes.load(Ordering::Relaxed));
             if !self.kinds.iter().any(|kind| kind.key == key) {
                 self.kind(key).cooldown = 1;
             }
@@ -752,7 +760,8 @@ impl State {
             self.set(Phase::Skip);
             return Entered::Done(Begun::Go(Go::Skip));
         }
-        let key = step_key(op, len, args, arity);
+        let pending = jit.pending_nodes.load(Ordering::Relaxed);
+        let key = step_key(op, len, args, arity, pending);
         let kind = self.kind(key);
         if kind.cooldown > 0 {
             kind.cooldown -= 1;
@@ -760,7 +769,6 @@ impl State {
             return Entered::Done(Begun::Go(Go::Skip));
         }
         let stamp = plancache::stamp(jit, ctx);
-        let pending = jit.pending_nodes.load(Ordering::Relaxed);
         if let Some(tape) = kind.tape.as_ref().filter(|tape| tape.jit == jit.id && tape.stamp == stamp && tape.pending_start == pending) {
             let tape = Rc::clone(tape);
             let fol = Fol {
