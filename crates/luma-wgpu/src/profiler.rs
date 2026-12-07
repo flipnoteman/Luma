@@ -115,6 +115,7 @@ const TIMER_SLOTS: usize = 32;
 /// Where a timed launch is on its way from the batch to the caller.
 #[derive(Debug)]
 enum TimerState {
+    /// Holds no launch.
     Free,
     /// Recorded into the pending batch, which is not submitted yet.
     Recording(u64),
@@ -129,12 +130,16 @@ enum TimerState {
 struct TimerSlot {
     /// Two timestamps: the beginning and the end of the launch's pass.
     set: wgpu::QuerySet,
-    resolved: wgpu::Buffer,
     staging: wgpu::Buffer,
     state: TimerState,
 }
 
 /// A ring of query slots, one per launch in flight; a launch armed while all are taken is not timed.
+///
+/// A slot keeps its query set and readback buffer, but the buffer the timestamps are resolved into lives only from the resolve to
+/// the copy that reads it: a `QUERY_RESOLVE` buffer kept alive slowed the device's later work (wgpu on the RTX 3080 Laptop and
+/// 3090: an atomic scatter's kernel 0.264 -> 0.313 ms for the rest of the process once a launch had been timed, and a later case's
+/// first call +1 ms; keeping only the sets and readback buffers alive left it at 0.264 ms).
 #[derive(Debug, Default)]
 pub(crate) struct LaunchTimers {
     slots: Vec<TimerSlot>,
@@ -147,19 +152,13 @@ impl LaunchTimers {
             Some(index) => index,
             None if self.slots.len() < TIMER_SLOTS => {
                 let set = device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("luma launch timing"), ty: wgpu::QueryType::Timestamp, count: 2 });
-                let resolved = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("luma launch timing resolved"),
-                    size: 2 * TIMESTAMP_BYTES,
-                    usage: BufferUsages::QUERY_RESOLVE | BufferUsages::COPY_SRC,
-                    mapped_at_creation: false,
-                });
                 let staging = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("luma launch timing readback"),
                     size: 2 * TIMESTAMP_BYTES,
                     usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
-                self.slots.push(TimerSlot { set, resolved, staging, state: TimerState::Free });
+                self.slots.push(TimerSlot { set, staging, state: TimerState::Free });
                 self.slots.len() - 1
             }
             None => return None,
@@ -204,10 +203,18 @@ impl LaunchTimers {
                     continue;
                 }
                 let tag = *tag;
+                // Dropped right after the copy is recorded: wgpu frees it once the submission that reads it has run.
+                let resolved = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("luma launch timing resolved"),
+                    size: 2 * TIMESTAMP_BYTES,
+                    usage: BufferUsages::QUERY_RESOLVE | BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                });
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("luma launch timing") });
-                encoder.resolve_query_set(&slot.set, 0..2, &slot.resolved, 0);
-                encoder.copy_buffer_to_buffer(&slot.resolved, 0, &slot.staging, 0, 2 * TIMESTAMP_BYTES);
+                encoder.resolve_query_set(&slot.set, 0..2, &resolved, 0);
+                encoder.copy_buffer_to_buffer(&resolved, 0, &slot.staging, 0, 2 * TIMESTAMP_BYTES);
                 queue.submit(Some(encoder.finish()));
+                drop(resolved);
                 let (sender, receiver) = mpsc::channel();
                 slot.staging.slice(..).map_async(wgpu::MapMode::Read, move |result| {
                     let _ = sender.send(result);
