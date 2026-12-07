@@ -972,6 +972,12 @@ fn staged_time(key: &FusedKey, staging: &Staging, programs: &StagedPrograms, ele
 /// (`cfd/heat/2d_replay` 700x512 +30-60 %, `cfd/poisson/jacobi2d` +24-40 %, the 156x122 grids up to 2.6x).
 const L1_PER_L2: f64 = 8.0;
 
+/// Workgroups per multiprocessor a staged launch needs for the repeated loads it saves to count in the staging choice: with fewer, a
+/// multiprocessor runs about one workgroup at a time, whose barrier after the tile loads waits for the loads' latency with nothing
+/// else to run, and the direct kernel's neighbour reads (L1 hits behind a load already in flight) cost no more than the first ones.
+/// RTX 3090, `cfd/muscl/2d_iterate` 156x122 (80 tiles on 82 multiprocessors): staged 132 us against 110 us direct.
+const MIN_WAVES: u32 = 2;
+
 /// How much cheaper a staged kernel must be estimated than the one it replaces to be chosen.
 const STAGE_MARGIN: f64 = 0.9;
 
@@ -992,6 +998,10 @@ struct Env<'a> {
     /// The device's L2 bandwidth (GB/s, from the memory model), which the repeated input loads of a stencil go through; `None`
     /// without a measured memory model (see [`Plans::stages`]).
     l2_gbs: Option<f64>,
+    /// The device's multiprocessors (workgroup slots are not known): below [`MIN_WAVES`] workgroups per multiprocessor the staged kernel's
+    /// tile loads are not hidden by other workgroups' work and the repeated loads of the direct kernel are not what limits it (see
+    /// [`Plans::of`]).
+    compute_units: Option<u32>,
 }
 
 /// The ways of running a key as one kernel and what they cost over `elements` elements.
@@ -1095,7 +1105,7 @@ impl Plans {
                 let io_bytes = elements * (input_bytes(key, reads) + output_bytes(key));
                 let inline_ns = kernel_ns_on(env.cost, io_bytes, inlined.ops * elements, elements);
                 let repeated = match (&staged, env.l2_gbs) {
-                    (Some(staged), Some(_)) => repeated_load_bytes(key, &inlined, staged, elements),
+                    (Some(staged), Some(_)) if env.compute_units.is_none_or(|units| staged.0.tiles() >= MIN_WAVES * units) => repeated_load_bytes(key, &inlined, staged, elements),
                     _ => (0.0, 0.0),
                 };
                 Plans { inlined: Ok(inlined), inline_ns, staged, staged_ns, repeated, unfit_ns: 0.0 }
@@ -1418,8 +1428,8 @@ impl Search<'_> {
 ///
 /// `l2_gbs` is the device's L2 bandwidth (GB/s, from its memory model, `None` without one): the staging choice also weighs the
 /// repeated input loads a staged kernel saves (see [`Plans::stages`]).
-pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, l2_gbs: Option<f64>, tuning: &Tuning, staging_on: bool) -> (Judgement, Estimates) {
-    let env = Env { cap, cost, tuning, staging_on, l2_gbs };
+pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, l2_gbs: Option<f64>, compute_units: Option<u32>, tuning: &Tuning, staging_on: bool) -> (Judgement, Estimates) {
+    let env = Env { cap, cost, tuning, staging_on, l2_gbs, compute_units };
     let plans = Plans::of(key, len, env);
     let run = plans.run_ns();
     let mut search = Search { env, memo: FxMap::default() };
@@ -1493,7 +1503,7 @@ mod tests {
 
     /// [`super::judge`] without a measured L2 bandwidth.
     fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, tuning: &Tuning, staging_on: bool) -> (Judgement, Estimates) {
-        super::judge(key, len, cap, cost, None, tuning, staging_on)
+        super::judge(key, len, cap, cost, None, None, tuning, staging_on)
     }
     use crate::builtin::{BinOp, CmpOp, UnOp};
     use crate::jit::program::Tail;
@@ -1731,10 +1741,10 @@ mod tests {
         // Memory-bound in the bandwidth term (arithmetic is free): the staged kernel and the direct one look alike.
         let fast = CostModel::TEST.with(|m| { m.f32_ops_per_ns = 1e6; });
         let tuning = Tuning::for_tests();
-        let (without, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, None, &tuning, true);
+        let (without, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, None, None, &tuning, true);
         assert!(matches!(without, Judgement::Run { staging: None }), "{without:?} {estimates:?}");
         // The direct kernel reads the input at both neighbours; the staged one once per cell.
-        let (with, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, Some(1.0), &tuning, true);
+        let (with, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, Some(1.0), None, &tuning, true);
         assert!(matches!(with, Judgement::Run { staging: Some(_) }), "{with:?} {estimates:?}");
         // A fast L2 makes the repeated loads negligible again.
         let (fast_l2, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, Some(1e12), &tuning, true);
