@@ -103,6 +103,13 @@ pub(crate) fn op_weight(op: &Op, cost: &CostModel) -> f64 {
     }
 }
 
+/// What the lazy route of a product with an absorbed epilogue costs the host beyond the launch of the kernel it saves, nanoseconds: the
+/// deferred value, `absorb` for each step, the conversion of the chain and the plain recording while the epilogue kernel is not ready
+/// (about 20k instructions in the first calls, measured by callgrind). `dense/relu` 32x256x256 on an RTX 3090 (a saved kernel of about
+/// 4 us) ran 1 us slower lazy than with two launches; the products that gain (16384x64x64: 0.033 -> 0.020 ms, logreg 5.0 -> 2.6 ms)
+/// save kernels of 9 us and more.
+pub(crate) const LAZY_ROUTE_EXTRA_NS: f64 = 1000.0;
+
 /// Estimated nanoseconds of one kernel moving `bytes` and doing `ops` f32-operation units of work.
 pub(crate) fn kernel_ns(cost: &CostModel, bytes: f64, ops: f64) -> f64 {
     cost.launch_us * 1e3 + (bytes / cost.bandwidth_gbs).max(ops / cost.f32_ops_per_ns)

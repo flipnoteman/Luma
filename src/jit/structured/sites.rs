@@ -239,6 +239,11 @@ impl Sites {
         (if lazy { Laziness::Lazy } else { Laziness::Eager }, SiteSlot(key.slot))
     }
 
+    /// Whether the site of `slot` has partnered products (they share a launch).
+    pub(crate) fn partnered(&self, slot: SiteSlot) -> bool {
+        self.slots.get(usize::from(slot.0)).is_some_and(|cell| State(cell.load(Ordering::Relaxed)).byte(State::PARTNERED) > 0)
+    }
+
     /// Whether this is the first time the site of `slot` asks for the kernel of its epilogue (a site without a slot always asks).
     pub(crate) fn first_epilogue_ask(&self, slot: SiteSlot) -> bool {
         let Some(word) = self.asked.get(usize::from(slot.0) / 64) else { return true };

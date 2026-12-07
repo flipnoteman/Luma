@@ -29,7 +29,7 @@ use crate::array::{Array, Failure, Storage};
 use crate::builtin::{BinOp, UnOp};
 use crate::gpu_type::{GpuType, ScalarType};
 use crate::jit::program::Ref;
-use crate::jit::{self, OpKind, Scalar};
+use crate::jit::{self, cost, OpKind, Scalar};
 use crate::ops::Rhs;
 use crate::profile::{Decision, DecisionSite};
 use crate::bmm;
@@ -270,10 +270,34 @@ fn launch_product(lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, s
         let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
         match view.check() {
             Err(failure) => return Array::resolve(ctx, shape, Err(failure), "matmul", location),
-            Ok(geom) => return lazy_product(ctx, &view, geom, slot, shape),
+            Ok(geom) if !lazy_costs_more_than_it_saves(ctx, lhs, rhs, geom, slot) => return lazy_product(ctx, &view, geom, slot, shape),
+            Ok(_) => {}
         }
     }
     Array::resolve(ctx, shape, contraction::run(lhs, rhs, attrs, location), "matmul", location)
+}
+
+/// Whether a lazy product of `geom` at the site `slot` costs the host more than the launch it can save. Keeping a product lazy so that a
+/// chain after it runs in its kernel saves that chain's kernel: its launch and its time, which is the time of reading and writing the
+/// output once (`cost::kernel_ns`). The lazy route (a deferred value, the absorbed steps, the conversion of the chain) costs the host
+/// about a launch and [`cost::LAZY_ROUTE_EXTRA_NS`] more, so where the saved kernel is shorter than that the product launches at the
+/// call (`dense/relu` 32x256x256 on an RTX 3090: 0.014 ms eager, 0.015 lazy, a product of 8192 outputs) when its operands are evaluated
+/// arrays (otherwise the product's kernel also saves their evaluation). Only where a launch reaches the
+/// device when it is recorded (`launches_on_record`, not the CPU, whose product runs the chain in its tiles) and for a site that is lazy by
+/// its own decision (numerics that want every product unforced have no slot) and has not partnered products (they share a launch).
+fn lazy_costs_more_than_it_saves(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, geom: Geometry, slot: SiteSlot) -> bool {
+    if slot == SiteSlot::NONE || ctx.is_cpu() || !ctx.hal().launches_on_record() || ctx.jit().sites.partnered(slot) {
+        return false;
+    }
+    // An operand that is an expression or a lazy product is read by the product's kernel instead of being evaluated first, whatever the
+    // size of the output (`classic/logreg`: the product of the gradient reads the residual of N rows and makes 32 outputs).
+    if [lhs, rhs].iter().any(|operand| operand.pending().is_some() || operand.structured().is_some()) {
+        return false;
+    }
+    let cost = ctx.cost_model();
+    let outputs = f64::from(geom.m) * f64::from(geom.n);
+    let saved_ns = cost::kernel_ns(&cost, 8.0 * outputs, 3.0 * outputs);
+    saved_ns < cost.launch_us * 1e3 + cost::LAZY_ROUTE_EXTRA_NS
 }
 
 fn lazy_product(ctx: &Context, view: &ContractionView<'_>, geom: Geometry, slot: SiteSlot, shape: Shape) -> Array<f32> {
