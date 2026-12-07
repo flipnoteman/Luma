@@ -701,7 +701,13 @@ pub(crate) fn qr_cached(a: &Array<f32>, loc: &'static Location<'static>) -> Opti
 pub(crate) fn cholesky_cached(a: &Array<f32>, loc: &'static Location<'static>) -> Option<Array<f32>> {
     let plans = served(a, None)?;
     let ctx = a.context();
-    let key = plans.key(ctx, FactorKind::Cholesky, Dims::square(a).ok()?, 0);
+    let d = Dims::square(a).ok()?;
+    // A matrix of one workgroup's leaf is one launch (`CHOL_SMALL`): its replay saves nothing over the call, and the key, the table
+    // and the replay cost more host time than the call's own selection (+22 us on 256 x 64x64 against 0.5.2, 3080 Laptop).
+    if d.rows <= super::chol::leaf(ctx) {
+        return None;
+    }
+    let key = plans.key(ctx, FactorKind::Cholesky, d, 0);
     match plans.call(ctx, key, &[a], &|ins| vec![Out::F32(super::chol::lower(&ins[0], loc))])?.into_iter().next()? {
         Out::F32(l) => Some(l),
         Out::U32(_) => None,
