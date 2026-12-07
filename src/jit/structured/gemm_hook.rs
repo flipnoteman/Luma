@@ -62,10 +62,10 @@ impl Table {
 }
 
 /// The tensor-core spec of a tile, `None` for a tile that is not a TF32 product of the backend.
-fn spec_of(tile: MatmulTile) -> Option<GemmSpec> {
+fn spec_of(tile: MatmulTile, tri: bool) -> Option<GemmSpec> {
     match tile {
-        MatmulTile::Gemm { rows, cols, lhs_t, rhs_t, exact: false } => Some(GemmSpec::new(rows, cols, lhs_t, rhs_t, GemmUnit::Tf32)),
-        MatmulTile::GemmRagged { rows, cols, lhs_t, rhs_t, exact: false, lanes } => Some(GemmSpec::new(rows, cols, lhs_t, rhs_t, GemmUnit::Tf32).with_lanes(lanes)),
+        MatmulTile::Gemm { rows, cols, lhs_t, rhs_t, exact: false } => Some(GemmSpec::new(rows, cols, lhs_t, rhs_t, GemmUnit::Tf32).with_tri(tri)),
+        MatmulTile::GemmRagged { rows, cols, lhs_t, rhs_t, exact: false, lanes } => Some(GemmSpec::new(rows, cols, lhs_t, rhs_t, GemmUnit::Tf32).with_lanes(lanes).with_tri(tri)),
         _ => None,
     }
 }
@@ -75,9 +75,9 @@ fn spec_of(tile: MatmulTile) -> Option<GemmSpec> {
 /// compile on it, the program is not one a hook computes). The caller checks `raw.is_ready()` before it launches: a kernel still
 /// compiling is not waited for.
 pub(crate) fn kernel(ctx: &Context, plain: Builtin, program: &EpiProgram) -> Result<Option<Arc<KernelCore>>> {
-    let Builtin::Matmul { tile, .. } = plain else { return Ok(None) };
+    let (Builtin::Matmul { tile, .. } | Builtin::MatmulTri { tile, .. }) = plain else { return Ok(None) };
     let native = matches!(tile, MatmulTile::Native { .. });
-    let spec = spec_of(tile);
+    let spec = spec_of(tile, matches!(plain, Builtin::MatmulTri { .. }));
     if (spec.is_none() && !native) || (spec.is_some() && !ctx.hal().gemm_hooks()) || !epi_hook::hookable(program) {
         return Ok(None);
     }

@@ -224,9 +224,9 @@ pub(crate) fn declare_chunks(text: &mut String, x: &str, n: u32) {
     text.push_str(&format!("    .reg .b64 %g{x}<{n}>;\n    .reg .b32 %d{x}<{n}>;\n    .reg .b32 %k{x}<{n}>;\n    .reg .b32 %z{x}<{n}>;\n    .reg .pred %v{x}<{n}>;\n"));
 }
 
-/// Loads the uniform: `%r0..%r3` `m, n, k, kc`, `%r50..%r53` `lda, ldb, a_off, b_off`, `%r54` `tri`; the offsets are added to the pointers `%rd1` and
+/// Loads the uniform: `%r0..%r3` `m, n, k, kc`, `%r50..%r53` `lda, ldb, a_off, b_off`, and with `tri` `%r54` `tri`; the offsets are added to the pointers `%rd1` and
 /// `%rd2` (clobbers `%rd3`).
-pub(crate) fn load_uniform(w: &mut Ptx) {
+pub(crate) fn load_uniform(w: &mut Ptx, tri: bool) {
     p!(w, "ld.param.u32 %r0, [pu];");
     p!(w, "ld.param.u32 %r1, [pu+4];");
     p!(w, "ld.param.u32 %r2, [pu+8];");
@@ -235,7 +235,9 @@ pub(crate) fn load_uniform(w: &mut Ptx) {
     p!(w, "ld.param.u32 %r51, [pu+20];");
     p!(w, "ld.param.u32 %r52, [pu+24];");
     p!(w, "ld.param.u32 %r53, [pu+28];");
-    p!(w, "ld.param.u32 %r54, [pu+32];");
+    if tri {
+        p!(w, "ld.param.u32 %r54, [pu+32];");
+    }
     p!(w, "ld.param.u64 %rd0, [pc];");
     p!(w, "ld.param.u64 %rd1, [pa];");
     p!(w, "ld.param.u64 %rd2, [pb];");
@@ -272,6 +274,16 @@ pub(crate) fn batch_offsets(w: &mut Ptx) {
     p!(w, "mul.wide.u32 %rd3, %r57, %r56;");
     p!(w, "shl.b64 %rd3, %rd3, 2;");
     p!(w, "add.u64 %rd2, %rd2, %rd3;");
+}
+
+/// [`k_range`] for a kernel of a product with a triangular operand (`tri`, which loaded `%r54`); else only the length of the slice, `%r14`
+/// from `%r13` and `%r26`: the prologue of a plain product has no code for `TriangularK`.
+pub(crate) fn k_len(w: &mut Ptx, bm: u32, bn: u32, tri: bool) {
+    if tri {
+        k_range(w, bm, bn);
+    } else {
+        p!(w, "sub.u32 %r14, %r26, %r13;");
+    }
 }
 
 /// The range of K a workgroup covers: with `%r13` the first `k` of its slice and `%r26` one past its last on entry, `%r13` and

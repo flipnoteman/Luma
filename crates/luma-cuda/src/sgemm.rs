@@ -45,6 +45,8 @@ pub(crate) struct Config {
     pub half: bool,
     /// A batch of products in the third grid dimension (`GemmSpec::batched`).
     pub batched: bool,
+    /// A product with a triangular operand (`GemmSpec::tri`): the kernel reads the word `tri` and cuts the range of K by it.
+    pub tri: bool,
 }
 
 /// The tiles of the kernels the planner picks from, largest first: `(rows, cols)`. A 128 x 128 tile
@@ -72,7 +74,7 @@ impl Config {
         // of `B` or a 64-thread workgroup's registers make the deeper stage lose.
         let bk = if (spec.rows, spec.cols) == (32, 32) || ((spec.rows, spec.cols) == (64, 128) && !spec.rhs_transposed) { 16 } else { 8 };
         let stages = if (spec.rows, spec.cols) == (128, 256) { 4 } else { 3 };
-        Config { bm: spec.rows, bn: spec.cols, tm, tn, wm, wn, stages, bk, lhs_t: spec.lhs_transposed, rhs_t: spec.rhs_transposed, group: 8, mode: Mode::of(spec.lanes), half: spec.half, batched: spec.batched }
+        Config { bm: spec.rows, bn: spec.cols, tm, tn, wm, wn, stages, bk, lhs_t: spec.lhs_transposed, rhs_t: spec.rhs_transposed, group: 8, mode: Mode::of(spec.lanes), half: spec.half, batched: spec.batched, tri: spec.tri }
     }
 
     pub(crate) fn threads(&self) -> u32 {
@@ -184,7 +186,7 @@ fn setup(w: &mut Ptx, o: &Operand, threads: u32, bk: u32, mode: Mode) {
 
 /// The PTX of the kernel `main` for `config`.
 pub(crate) fn ptx(config: &Config) -> String {
-    let Config { bm, bn, tm, tn, wm: _, wn, stages, bk, lhs_t, rhs_t, group, mode, half, batched } = *config;
+    let Config { bm, bn, tm, tn, wm: _, wn, stages, bk, lhs_t, rhs_t, group, mode, half, batched, tri } = *config;
     assert!(bk == 8 || bk == 16);
     assert!(config.wm * 8 * tm == bm && config.wn * 4 * tn == bn, "the warps cover the tile: {config:?}");
     assert!(!half || bm == bn, "a half-work product has square tiles");
@@ -245,7 +247,7 @@ pub(crate) fn ptx(config: &Config) -> String {
     // base, r22 B fragment base, r23 A thread offset, r24 B thread offset, r38 k left of the
     // staged tile, r39 stage the staged tile goes to, r50 lda, r51 ldb, r52 a_off, r53 b_off.
     w.text.push('\n');
-    gemm_copy::load_uniform(&mut w);
+    gemm_copy::load_uniform(&mut w, tri);
     if batched {
         gemm_copy::batch_offsets(&mut w);
     }
@@ -303,7 +305,7 @@ pub(crate) fn ptx(config: &Config) -> String {
     p!(w, "mul.lo.u32 %r11, %r25, {bm};");
     p!(w, "mul.lo.u32 %r12, %r26, {bn};");
     gemm_copy::k_slice(&mut w, batched);
-    gemm_copy::k_range(&mut w, bm, bn);
+    gemm_copy::k_len(&mut w, bm, bn, tri);
     p!(w, "add.u32 %r15, %r14, {};", bk - 1);
     p!(w, "shr.u32 %r15, %r15, {};", bk.trailing_zeros());
     p!(w, "mov.u32 %r20, smem;");
@@ -653,6 +655,9 @@ mod tests {
                         assert_eq!(half.matches("fma.rn.f32").count() as u32, config.tm * config.tn * config.bk + 1, "{rows}x{cols}");
                     }
                     assert!(text.contains(".entry main(") && text.trim_end().ends_with('}'));
+                    // `TriangularK`: only the kernel of a product with a triangular operand reads the word.
+                    let tri = ptx(&Config::of(&GemmSpec::new(rows, cols, lhs_transposed, rhs_transposed, GemmUnit::Fma).with_lanes(lanes).with_tri(true)));
+                    assert!(tri.contains("%r54") && !text.contains("%r54"), "{rows}x{cols}");
                     // A batch: the same loop, the pointers moved to the layer's matrices, the whole of K per layer.
                     let batched = ptx(&Config::of(&GemmSpec::new(rows, cols, lhs_transposed, rhs_transposed, GemmUnit::Fma).with_lanes(lanes).with_batched()));
                     assert!(batched.contains("[pu+36]") && batched.contains("mov.u32 %r13, 0;") && !batched.contains("mul.lo.u32 %r13, %r25, %r3;"));

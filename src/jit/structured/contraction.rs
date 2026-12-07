@@ -1499,7 +1499,7 @@ fn launch_hooked(ctx: &Context, sides: &[MatmulSide; 2], plan: &Plan, geom: Geom
     if plan.slices != 1 {
         return Ok(None);
     }
-    let plain = Builtin::Matmul { tile: plan.tile, aligned: plan.aligned, split: plan.split };
+    let plain = Builtin::matmul(plan.tile, plan.aligned, plan.split, tri != 0);
     let Some(core) = gemm_hook::kernel(ctx, plain, program)? else { return Ok(None) };
     // Still compiling, or it did not (the table keeps the failure: the plain product and the pass stay): not waited for.
     if !core.raw.is_ready() {
@@ -1616,7 +1616,7 @@ fn launch(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Geometr
         Some(buffer) => (buffer, u64::from(plan.slices) * out_bytes),
         None => (out_pin.buffer(), out_bytes),
     };
-    let kernel = jit::MatmulKernel { tile: plan.tile, aligned: plan.aligned, split: plan.split, tri: layouts.is_none() && tri != 0, form: epilogue.filter(|_| plan.slices == 1).map_or(0, |applied| applied.form) };
+    let kernel = jit::MatmulKernel { tile: plan.tile, aligned: plan.aligned, split: plan.split, tri: tri != 0, form: epilogue.filter(|_| plan.slices == 1).map_or(0, |applied| applied.form) };
     let mut uniform = [m32, n32, k32, plan.kc, 0, 0, 0, 0, 0];
     let words = match words {
         Some(extra) => {

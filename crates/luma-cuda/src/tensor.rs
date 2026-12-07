@@ -41,6 +41,8 @@ pub(crate) struct Config {
     pub half: bool,
     /// A batch of products in the third grid dimension (`GemmSpec::batched`).
     pub batched: bool,
+    /// A product with a triangular operand (`GemmSpec::tri`): the kernel reads the word `tri` and cuts the range of K by it.
+    pub tri: bool,
 }
 
 impl Config {
@@ -58,7 +60,7 @@ impl Config {
             8192.. => (3, 32),
             _ => (4, 16),
         };
-        Config { bm: spec.rows, bn: spec.cols, wm, wn, stages, bk, lhs_t: spec.lhs_transposed, rhs_t: spec.rhs_transposed, group: 8, mode: Mode::of(spec.lanes), half: spec.half, batched: spec.batched }
+        Config { bm: spec.rows, bn: spec.cols, wm, wn, stages, bk, lhs_t: spec.lhs_transposed, rhs_t: spec.rhs_transposed, group: 8, mode: Mode::of(spec.lanes), half: spec.half, batched: spec.batched, tri: spec.tri }
     }
 
     pub(crate) fn threads(&self) -> u32 {
@@ -124,7 +126,7 @@ pub(crate) fn ptx(config: &Config) -> String {
 /// product. The hook is called on every accumulator, first, with `row` and `col` clamped into the matrix, and the stores follow
 /// (guarded as before): a load of the hook never waits for a store. `Err` if the hook's text is not one the expander takes.
 pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String, String> {
-    let Config { bm, bn, wm, wn, stages, bk, lhs_t, rhs_t, group, mode, half, batched } = *config;
+    let Config { bm, bn, wm, wn, stages, bk, lhs_t, rhs_t, group, mode, half, batched, tri } = *config;
     let ng = config.n_group();
     assert!(!half || bm == bn, "a half-work product has square tiles");
     assert!(!half || hook.is_none(), "a half-work product takes no hook");
@@ -179,7 +181,7 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
     // r20 smem base, r21 pa (frag base), r22 pb, r23 a thread off, r24 b thread off
     // r50 lda, r51 ldb (elements), r52 a_off, r53 b_off
     w.text.push('\n');
-    gemm_copy::load_uniform(&mut w);
+    gemm_copy::load_uniform(&mut w, tri);
     if batched {
         gemm_copy::batch_offsets(&mut w);
     }
@@ -240,7 +242,7 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
     p!(w, "mul.lo.u32 %r11, %r25, {bm};");
     p!(w, "mul.lo.u32 %r12, %r26, {bn};");
     gemm_copy::k_slice(&mut w, batched);
-    gemm_copy::k_range(&mut w, bm, bn);
+    gemm_copy::k_len(&mut w, bm, bn, tri);
     p!(w, "add.u32 %r15, %r14, {};", bk - 1);
     p!(w, "shr.u32 %r15, %r15, {};", bk.trailing_zeros());
     p!(w, "mov.u32 %r20, smem;");
@@ -663,6 +665,8 @@ mod tests {
                     let config = Config::of(&GemmSpec::new(rows, cols, lhs_transposed, rhs_transposed, GemmUnit::Tf32).with_lanes(lanes));
                     let text = ptx(&config);
                     assert!(text.contains(".entry main(") && text.trim_end().ends_with('}'));
+                    let tri = ptx(&Config::of(&GemmSpec::new(rows, cols, lhs_transposed, rhs_transposed, GemmUnit::Tf32).with_lanes(lanes).with_tri(true)));
+                    assert!(tri.contains("%r54") && !text.contains("%r54"), "{rows}x{cols}");
                     let batched = ptx(&Config::of(&GemmSpec::new(rows, cols, lhs_transposed, rhs_transposed, GemmUnit::Tf32).with_lanes(lanes).with_batched()));
                     assert!(batched.contains("[pu+36]") && batched.contains("mov.u32 %r13, 0;") && !text.contains("[pu+36]"));
                     assert_eq!(batched.matches("mma.sync").count(), text.matches("mma.sync").count(), "{rows}x{cols}");

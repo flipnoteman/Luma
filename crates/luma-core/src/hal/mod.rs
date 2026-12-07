@@ -1539,6 +1539,9 @@ pub struct GemmSpec {
     /// strides `sa` and `sb` (elements, 0 for an operand every product shares) are words 9 and 10 of the uniform; `kc` is not
     /// read. Not with `half` or a `hook`.
     pub batched: bool,
+    /// A product with a triangular operand (`TriangularK`): the kernel reads the word `tri` of the uniform (word 8) and cuts the range of K by it. Without
+    /// it the kernel has no code for the word, which stays 0: a plain product keeps the prologue it had before the field.
+    pub tri: bool,
 }
 
 /// The identity of an epilogue hook of a [`GemmSpec`]: a hash of the structure of the program it was made from, so that a kernel is
@@ -1604,7 +1607,7 @@ pub enum GemmLanes {
     Scalar,
 }
 
-/// The derived format, with `batched` only when it is set: the keys made from the format of a spec (kernels, stored verdicts, see
+/// The derived format, with `batched` and `tri` only when set: the keys made from the format of a spec (kernels, stored verdicts, see
 /// [`verify::variant_key`]) stay those of the specs before the field.
 impl fmt::Debug for GemmSpec {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1621,6 +1624,9 @@ impl fmt::Debug for GemmSpec {
         if self.batched {
             s.field("batched", &self.batched);
         }
+        if self.tri {
+            s.field("tri", &self.tri);
+        }
         s.finish()
     }
 }
@@ -1629,7 +1635,7 @@ impl GemmSpec {
     /// A product on tiles of `rows` x `cols`, `lhs_transposed` / `rhs_transposed` if the operand's buffer holds the matrix
     /// transposed, on `unit`, on [`GemmLanes::Vec4`]. Build a spec with this, not with a struct literal: the struct grows fields.
     pub const fn new(rows: u32, cols: u32, lhs_transposed: bool, rhs_transposed: bool, unit: GemmUnit) -> Self {
-        GemmSpec { rows, cols, lhs_transposed, rhs_transposed, unit, out: GemmOut::F32, lanes: GemmLanes::Vec4, half: false, hook: None, batched: false }
+        GemmSpec { rows, cols, lhs_transposed, rhs_transposed, unit, out: GemmOut::F32, lanes: GemmLanes::Vec4, half: false, hook: None, batched: false, tri: false }
     }
 
     /// The same product copying its operands with `lanes`.
@@ -1655,6 +1661,11 @@ impl GemmSpec {
     /// The same product as a batch of products (see [`GemmSpec::batched`]).
     pub const fn with_batched(self) -> Self {
         GemmSpec { batched: true, ..self }
+    }
+
+    /// The same product with a triangular operand if `tri` (see [`GemmSpec::tri`]).
+    pub const fn with_tri(self, tri: bool) -> Self {
+        GemmSpec { tri, ..self }
     }
 }
 
