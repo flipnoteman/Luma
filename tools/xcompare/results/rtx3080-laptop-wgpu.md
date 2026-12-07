@@ -1,6 +1,6 @@
 # xcompare: luma (wgpu) against Burn (wgpu) on NVIDIA GeForce RTX 3080 Laptop GPU
 
-* date: 2026-12-06 11:47:01 CST   commit: `daffd744` (not rerun at `8e0d57d2`: the later commits add memory-safety guards and the GEMM short-K tile fix)   luma 0.6.0   cases: `cases.toml`   rounds: 3
+* date: 2026-12-06 11:47:01 CST   commit: `daffd744` (not rerun at `f952ac53`: the later commits add memory-safety guards and the GEMM tile-plan fixes)   luma 0.6.0   cases: `cases.toml`   rounds: 3
 * GPU: NVIDIA GeForce RTX 3080 Laptop GPU, driver 615.78.08; CUDA ?; at start: SM clock 1785 MHz (max 2100 MHz), memory clock 5501 MHz, load 1 %, 53 C, memory used 994 MiB
 * luma: backend Wgpu, cpu False, luma 0.6.0
 * Burn (wgpu): backend wgpu, burn 0.22.1, cubecl 0.11.4

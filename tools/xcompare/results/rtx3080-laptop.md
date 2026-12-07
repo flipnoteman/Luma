@@ -1,8 +1,8 @@
 # xcompare: luma against CuPy, JAX and Burn on NVIDIA GeForce RTX 3080 Laptop GPU
 
-* date: 2026-12-03 21:49:02 CST   commit: `4768922e`   luma 0.5.2   cases: `cases.toml`   rounds: 3
-* GPU: NVIDIA GeForce RTX 3080 Laptop GPU, driver 615.78.08; CUDA ?; at start: SM clock 1455 MHz (max 2100 MHz), memory clock 6001 MHz, load 0 %, 52 C, memory used 994 MiB
-* luma: backend Cuda, cpu False, luma 0.5.2
+* date: 2026-12-06 15:47:00 CST   commit: `f952ac53` (matmul_*, bmm, mlp_step, einsum_attn rows) / `daffd744` (other rows; the later commits only add memory-safety guards and the GEMM tile-plan fixes)   luma 0.6.0   cases: `cases.toml`   rounds: 3
+* GPU: NVIDIA GeForce RTX 3080 Laptop GPU, driver 615.78.08; CUDA ?; at start: SM clock 1785 MHz (max 2100 MHz), memory clock 6001 MHz, load 0 %, 53 C, memory used 994 MiB
+* luma: backend Cuda, cpu False, luma 0.6.0
 * Burn (CUDA): backend cuda, burn 0.22.1, cubecl 0.11.4
 * Burn (wgpu): backend wgpu, burn 0.22.1, cubecl 0.11.4
 * CuPy: cupy 14.2.0, numpy 2.5.5, cuda_runtime 13020, cuda_driver 13040
@@ -12,43 +12,43 @@ Times are the median over the rounds of each round's median, in ms, results left
 
 | case | precision | luma | Burn (CUDA) | Burn (wgpu) | CuPy | JAX | Burn (CUDA) / luma | Burn (wgpu) / luma | CuPy / luma | JAX / luma |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `saxpy_4m` | exact | 0.1482 | 0.1720 | 0.2150 | 0.2499 | 0.1878 | 1.16 | 1.45 | 1.69 | 1.27 |
-| `saxpy_64m` | exact | 2.275 | 2.336 | 2.608 | 3.768 | 2.651 | 1.03 | 1.15 | 1.66 | 1.17 |
-| `ewchain_4m` | exact | 0.1522 | 0.1919 | 0.2391 | 1.841 | 0.1887 | 1.26 | 1.57 | 12.10 | 1.24 |
-| `ewchain_64m` | exact | 2.277 | 2.315 | 2.670 | 28.36 | 2.634 | 1.02 | 1.17 | 12.46 | 1.16 |
-| `sum_4096` | exact | 0.1904 | 0.2158 | 0.2863 | 0.1932 | 0.2257 | 1.13 | 1.50 | 1.01 | 1.19 |
-| `softmax_4096` | exact | 0.7520 | 1.216 | 1.488 | 1.506 | 0.4922 | 1.62 | 1.98 | 2.00 | 0.65 |
-| `layernorm_4096` | exact | 0.7570 | 1.034 | 1.337 | 1.518 | 0.4932 | 1.37 | 1.77 | 2.00 | 0.65 |
-| `matmul_1024` | exact | 0.3009 | FAILED agreement | 0.5485 | 0.2928 | 0.3446 | - | 1.82 | 0.97 | 1.15 |
-| `matmul_1024` | tf32 | 0.1989 | 0.2237 | 0.5344 | 0.1857 | 0.2027 | 1.12 | 2.69 | 0.93 | 1.02 |
-| `matmul_4096` | exact | 15.19 | FAILED agreement | 23.08 | 16.87 | 13.14 | - | 1.52 | 1.11 | 0.86 |
-| `matmul_4096` | tf32 | 9.231 | 14.07 | 22.99 | 7.987 | 8.720 | 1.52 | 2.49 | 0.87 | 0.94 |
-| `matmul_1001` | exact | 0.3175 | FAILED agreement | 0.7127 | 0.2816 | 0.3158 | - | 2.24 | 0.89 | 0.99 |
-| `matmul_1001` | tf32 | 0.2699 | 0.5806 | 0.6782 | 0.2030 | 0.2207 | 2.15 | 2.51 | 0.75 | 0.82 |
-| `bmm_4096x32` | exact | 0.1473 | FAILED agreement | 0.5300 | 0.6048 | 0.1836 | - | 3.60 | 4.10 | 1.25 |
-| `bmm_4096x32` | tf32 | 0.1475 | 0.1783 | 0.5468 | 0.6152 | 0.1883 | 1.21 | 3.71 | 4.17 | 1.28 |
-| `mlp_step` | exact | 0.2633 | FAILED agreement | 1.597 | 0.5899 | 0.2445 | - | 6.07 | 2.24 | 0.93 |
-| `mlp_step` | tf32 | 0.2058 | 0.5224 | 1.488 | 0.5796 | 0.1902 | 2.54 | 7.23 | 2.82 | 0.92 |
-| `einsum_attn` | exact | 22.16 | FAILED agreement | 0.7754 | 0.4272 | 0.4341 | - | 0.03 | 0.02 | 0.02 |
-| `einsum_attn` | tf32 | 22.15 | 0.4084 | 0.7794 | 0.4346 | 0.2978 | 0.02 | 0.04 | 0.02 | 0.01 |
-| `sort_10m` | exact | 1.272 | 627.2 | 656.0 | 1.345 | 2.564 | 493.16 | 515.81 | 1.06 | 2.02 |
-| `cumsum_10m` | exact | 0.3552 | 49700.6 | 46675.5 | 0.4648 | 0.4935 | 139933.08 | 131415.88 | 1.31 | 1.39 |
-| `fft_4m` | exact | 0.5332 | skipped | skipped | 0.5954 | 0.6761 | - | - | 1.12 | 1.27 |
-| `fft2_4096` | exact | 2.862 | skipped | skipped | 2.617 | 2.965 | - | - | 0.91 | 1.04 |
-| `conv2d_5x5_4096` | exact | 0.4318 | 2.753 | 3.854 | 1.290 | 1.653 | 6.38 | 8.92 | 2.99 | 3.83 |
-| `heat_2048` | exact | 38.10 | 1511.1 | 1516.6 | 1306.2 | 195.9 | 39.66 | 39.80 | 34.28 | 5.14 |
-| `cholesky_solve_2048` | exact | 2.149 | skipped | skipped | 3.586 | 2.184 | - | - | 1.67 | 1.02 |
+| `saxpy_4m` | exact | 0.1483 | 0.1749 | 0.2163 | 0.2492 | 0.1858 | 1.18 | 1.46 | 1.68 | 1.25 |
+| `saxpy_64m` | exact | 2.275 | 2.273 | 2.579 | 3.768 | 2.831 | 1.00 | 1.13 | 1.66 | 1.24 |
+| `ewchain_4m` | exact | 0.1521 | 0.1979 | 0.2355 | 1.842 | 0.1917 | 1.30 | 1.55 | 12.11 | 1.26 |
+| `ewchain_64m` | exact | 2.276 | 2.392 | 2.610 | 28.36 | 2.612 | 1.05 | 1.15 | 12.46 | 1.15 |
+| `sum_4096` | exact | 0.1902 | 0.2171 | 0.3594 | 0.1926 | 0.2329 | 1.14 | 1.89 | 1.01 | 1.22 |
+| `softmax_4096` | exact | 0.7510 | 1.199 | 1.473 | 1.505 | 0.4976 | 1.60 | 1.96 | 2.00 | 0.66 |
+| `layernorm_4096` | exact | 0.7563 | 1.017 | 1.328 | 1.516 | 0.4841 | 1.34 | 1.76 | 2.00 | 0.64 |
+| `matmul_1024` | exact | 0.2841 | FAILED agreement | 0.8624 | 0.2966 | 0.4941 | - | 3.04 | 1.04 | 1.74 |
+| `matmul_1024` | tf32 | 0.1816 | 0.3686 | 0.9086 | 0.1794 | 0.1945 | 2.03 | 5.00 | 0.99 | 1.07 |
+| `matmul_4096` | exact | 13.79 | FAILED agreement | 23.51 | 16.89 | 11.92 | - | 1.70 | 1.22 | 0.86 |
+| `matmul_4096` | tf32 | 8.380 | 12.19 | 23.45 | 7.752 | 8.166 | 1.45 | 2.80 | 0.93 | 0.97 |
+| `matmul_1001` | exact | 0.2953 | FAILED agreement | 0.5596 | 0.2837 | 0.5691 | - | 1.89 | 0.96 | 1.93 |
+| `matmul_1001` | tf32 | 0.2297 | 0.5898 | 0.5736 | 0.1983 | 0.2250 | 2.57 | 2.50 | 0.86 | 0.98 |
+| `bmm_4096x32` | exact | 0.1485 | FAILED agreement | 0.5412 | 0.5989 | 0.1883 | - | 3.64 | 4.03 | 1.27 |
+| `bmm_4096x32` | tf32 | 0.1483 | 0.1826 | 0.5399 | 0.5926 | 0.1870 | 1.23 | 3.64 | 4.00 | 1.26 |
+| `mlp_step` | exact | 0.2545 | FAILED agreement | 1.857 | 0.5647 | 0.5016 | - | 7.29 | 2.22 | 1.97 |
+| `mlp_step` | tf32 | 0.2031 | 0.6845 | 1.734 | 0.5601 | 0.4696 | 3.37 | 8.54 | 2.76 | 2.31 |
+| `einsum_attn` | exact | 0.3688 | FAILED agreement | 1.045 | 0.4220 | 0.4420 | - | 2.83 | 1.14 | 1.20 |
+| `einsum_attn` | tf32 | 0.2501 | 0.4089 | 1.065 | 0.4217 | 0.2983 | 1.63 | 4.26 | 1.69 | 1.19 |
+| `sort_10m` | exact | 1.227 | 569.4 | 585.8 | 1.347 | 2.594 | 463.90 | 477.27 | 1.10 | 2.11 |
+| `cumsum_10m` | exact | 0.3549 | 49799.1 | 46808.4 | 0.4642 | 0.5041 | 140312.67 | 131886.31 | 1.31 | 1.42 |
+| `fft_4m` | exact | 0.5345 | skipped | skipped | 0.5943 | 0.6922 | - | - | 1.11 | 1.29 |
+| `fft2_4096` | exact | 2.116 | skipped | skipped | 2.616 | 3.085 | - | - | 1.24 | 1.46 |
+| `conv2d_5x5_4096` | exact | 0.4284 | 2.743 | 3.797 | 1.305 | 1.679 | 6.40 | 8.86 | 3.05 | 3.92 |
+| `heat_2048` | exact | 37.28 | 1510.0 | 1515.2 | 1305.7 | 196.0 | 40.50 | 40.64 | 35.02 | 5.26 |
+| `cholesky_solve_2048` | exact | 2.116 | skipped | skipped | 3.581 | 2.180 | - | - | 1.69 | 1.03 |
 
 ## Summary (framework / luma)
 
 | framework | rows compared | geomean | luma wins (>1.03) | ties | luma losses (<0.97) |
 |---|---:|---:|---:|---:|---:|
-| Burn (CUDA) | 17 | 3.95 | 14 | 2 | 1 |
-| Burn (wgpu) | 23 | 3.85 | 21 | 0 | 2 |
-| CuPy | 26 | 1.42 | 17 | 2 | 7 |
-| JAX | 26 | 0.86 | 14 | 3 | 9 |
+| Burn (CUDA) | 17 | 5.46 | 16 | 1 | 0 |
+| Burn (wgpu) | 23 | 6.17 | 23 | 0 | 0 |
+| CuPy | 26 | 2.04 | 21 | 2 | 3 |
+| JAX | 26 | 1.38 | 21 | 2 | 3 |
 
-Losses of luma: JAX `einsum_attn` (tf32) 0.01; Burn (CUDA) `einsum_attn` (tf32) 0.02; CuPy `einsum_attn` (exact) 0.02; JAX `einsum_attn` (exact) 0.02; CuPy `einsum_attn` (tf32) 0.02; Burn (wgpu) `einsum_attn` (exact) 0.03; Burn (wgpu) `einsum_attn` (tf32) 0.04; JAX `layernorm_4096` (exact) 0.65; JAX `softmax_4096` (exact) 0.65; CuPy `matmul_1001` (tf32) 0.75; JAX `matmul_1001` (tf32) 0.82; JAX `matmul_4096` (exact) 0.86; CuPy `matmul_4096` (tf32) 0.87; CuPy `matmul_1001` (exact) 0.89; CuPy `fft2_4096` (exact) 0.91; JAX `mlp_step` (tf32) 0.92; JAX `mlp_step` (exact) 0.93; CuPy `matmul_1024` (tf32) 0.93; JAX `matmul_4096` (tf32) 0.94
+Losses of luma: JAX `layernorm_4096` (exact) 0.64; JAX `softmax_4096` (exact) 0.66; CuPy `matmul_1001` (tf32) 0.86; JAX `matmul_4096` (exact) 0.86; CuPy `matmul_4096` (tf32) 0.93; CuPy `matmul_1001` (exact) 0.96
 
 ## First call (compile and warm-up included), ms
 
@@ -56,32 +56,32 @@ The first call of the case in a fresh process; for JAX it contains the `jit` com
 
 | case | precision | luma | Burn (CUDA) | Burn (wgpu) | CuPy | JAX |
 |---|---|---:|---:|---:|---:|---:|
-| `saxpy_4m` | exact | 0.8070 | 20.57 | 13.01 | 17.55 | 25.76 |
-| `saxpy_64m` | exact | 2.968 | 47.33 | 117.0 | 3.965 | 23.08 |
-| `ewchain_4m` | exact | 0.7480 | 45.01 | 10.98 | 2.902 | 58.78 |
-| `ewchain_64m` | exact | 2.670 | 46.66 | 106.7 | 28.56 | 61.16 |
-| `sum_4096` | exact | 1.126 | 1912.2 | 2031.8 | 12.14 | 76.41 |
-| `softmax_4096` | exact | 2.390 | 63.30 | 22.91 | 2.138 | 96.57 |
-| `layernorm_4096` | exact | 2.191 | 580.6 | 626.8 | 1.978 | 66.52 |
-| `matmul_1024` | exact | 1.083 | - | 1235.9 | 29.19 | 3737.9 |
-| `matmul_1024` | tf32 | 1.181 | 3553.9 | 2646.7 | 27.66 | 947.6 |
-| `matmul_4096` | exact | 10.90 | - | 3721.9 | 12.00 | 5675.4 |
-| `matmul_4096` | tf32 | 8.292 | 2547.9 | 4311.1 | 6.976 | 2164.6 |
-| `matmul_1001` | exact | 2.546 | - | 2263.4 | 0.3841 | 3870.1 |
-| `matmul_1001` | tf32 | 1.989 | 121.9 | 2236.3 | 0.3505 | 838.1 |
-| `bmm_4096x32` | exact | 1.459 | - | 1697.0 | 1.024 | 266.3 |
-| `bmm_4096x32` | tf32 | 1.614 | 1271.4 | 1645.4 | 1.859 | 159.6 |
-| `mlp_step` | exact | 16.81 | - | 11926.8 | 8.925 | 14527.2 |
-| `mlp_step` | tf32 | 19.34 | 17963.2 | 11251.3 | 32.38 | 4788.8 |
-| `einsum_attn` | exact | 25.77 | - | 1632.2 | 0.9569 | 1263.2 |
-| `einsum_attn` | tf32 | 25.87 | 603.8 | 2193.3 | 0.9754 | 552.0 |
-| `sort_10m` | exact | 50.91 | 643.1 | 626.4 | 34.59 | 43.07 |
-| `cumsum_10m` | exact | 2.244 | 49538.2 | 46897.9 | 13.86 | 62.92 |
-| `fft_4m` | exact | 25.53 | - | - | 21.26 | 28.81 |
-| `fft2_4096` | exact | 28.32 | - | - | 3.153 | 22.63 |
-| `conv2d_5x5_4096` | exact | 2.189 | 1780.3 | 2888.1 | 2.724 | 1638.1 |
-| `heat_2048` | exact | 41.84 | 1665.1 | 1708.0 | 1307.7 | 249.4 |
-| `cholesky_solve_2048` | exact | 25.53 | - | - | 60.85 | 119.3 |
+| `saxpy_4m` | exact | 0.8198 | 20.89 | 12.98 | 16.72 | 25.72 |
+| `saxpy_64m` | exact | 2.732 | 47.06 | 119.7 | 3.964 | 22.87 |
+| `ewchain_4m` | exact | 0.7563 | 47.47 | 11.12 | 2.850 | 58.46 |
+| `ewchain_64m` | exact | 2.737 | 47.33 | 106.8 | 28.55 | 60.94 |
+| `sum_4096` | exact | 1.190 | 1901.5 | 2147.7 | 11.43 | 74.93 |
+| `softmax_4096` | exact | 2.467 | 62.33 | 21.91 | 2.154 | 94.11 |
+| `layernorm_4096` | exact | 2.264 | 580.2 | 623.0 | 1.995 | 65.62 |
+| `matmul_1024` | exact | 1.371 | - | 2548.3 | 29.75 | 3693.5 |
+| `matmul_1024` | tf32 | 1.217 | 3476.8 | 3136.4 | 27.78 | 960.2 |
+| `matmul_4096` | exact | 10.97 | - | 4330.3 | 11.73 | 5531.8 |
+| `matmul_4096` | tf32 | 7.864 | 2631.2 | 4334.5 | 6.949 | 2160.7 |
+| `matmul_1001` | exact | 1.501 | - | 1740.5 | 0.3790 | 3576.1 |
+| `matmul_1001` | tf32 | 1.828 | 122.8 | 1758.0 | 0.3447 | 832.5 |
+| `bmm_4096x32` | exact | 1.489 | - | 1595.2 | 1.059 | 261.5 |
+| `bmm_4096x32` | tf32 | 1.603 | 1289.8 | 1682.8 | 1.903 | 158.3 |
+| `mlp_step` | exact | 16.21 | - | 11175.1 | 38.49 | 13702.9 |
+| `mlp_step` | tf32 | 16.74 | 18037.3 | 11355.2 | 32.14 | 4615.2 |
+| `einsum_attn` | exact | 0.5742 | - | 2271.5 | 1.013 | 1271.6 |
+| `einsum_attn` | tf32 | 0.4938 | 601.8 | 2287.9 | 0.9885 | 537.0 |
+| `sort_10m` | exact | 47.76 | 570.1 | 575.2 | 31.05 | 42.76 |
+| `cumsum_10m` | exact | 2.596 | 49664.7 | 46791.7 | 29.64 | 64.67 |
+| `fft_4m` | exact | 25.77 | - | - | 21.44 | 27.48 |
+| `fft2_4096` | exact | 25.52 | - | - | 3.195 | 22.99 |
+| `conv2d_5x5_4096` | exact | 2.238 | 1727.0 | 2793.6 | 2.664 | 1639.2 |
+| `heat_2048` | exact | 42.50 | 1663.7 | 1697.1 | 1307.2 | 246.8 |
+| `cholesky_solve_2048` | exact | 24.29 | - | - | 58.65 | 126.0 |
 
 ## Not compared
 
