@@ -579,6 +579,15 @@ impl ContextOptions {
         self
     }
 
+    /// Whether these options open the native CPU backend: named (`LUMA_BACKEND=cpu`, a CPU persona) or implied (`LUMA_DEVICE=cpu`
+    /// with the backend left to `Auto`). Known before anything opens, unlike an `Auto` that falls back to the CPU for lack of a GPU.
+    pub(crate) fn opens_cpu(&self) -> bool {
+        match self.persona {
+            Some(persona) => persona.backend() == BackendKind::Cpu,
+            None => self.backend == BackendKind::Cpu || (self.backend == BackendKind::Auto && self.device == DeviceKind::Cpu),
+        }
+    }
+
     /// Sets [`ContextOptions::synchronous_builds`].
     #[doc(hidden)]
     pub fn synchronous_builds(mut self, on: bool) -> Self {
@@ -878,7 +887,7 @@ impl Context {
     fn open(options: ContextOptions, tune: impl FnOnce(&mut Tuning), removed: Caps) -> Result<Context> {
         // A CPU context takes no GPU device, so there is nothing to release for it: committing the schedules this thread has open would
         // only cut them in two (the host executor opens one beside a GPU context in the middle of a chain).
-        if options.persona.map_or(options.backend, luma_core::hal::Persona::backend) == BackendKind::Cpu {
+        if options.opens_cpu() {
             crate::file::settle_writes();
         } else {
             release_finished();
