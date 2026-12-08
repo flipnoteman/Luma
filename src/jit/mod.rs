@@ -159,6 +159,7 @@ pub(crate) mod calls;
 mod codegen;
 mod coarsen;
 pub(crate) mod comprehension;
+mod calibrate;
 pub(crate) mod cost;
 mod inline;
 mod epi_hook;
