@@ -177,6 +177,7 @@ mod main_exit {
 }
 
 /// How many [`InlineJobs`] are alive.
+// global: the compile pool is the process's, so is the choice to run its jobs inline.
 static INLINE: AtomicUsize = AtomicUsize::new(0);
 
 /// While one lives, every job submitted runs on the calling thread, so that whether a kernel is built is never a matter of timing (a

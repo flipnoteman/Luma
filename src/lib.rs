@@ -178,6 +178,8 @@ mod fields;
 mod fields_macro;
 #[cfg(test)]
 mod fuzz;
+#[cfg(test)]
+mod testkit;
 mod fft;
 mod factorize;
 mod file;

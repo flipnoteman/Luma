@@ -750,13 +750,13 @@ mod counters {
     /// Counts what a first process does with a structure, so no kernel of it may be on disk (see `run_with_own_cache`).
     #[test]
     fn kernels_built_once_then_found_in_memory_and_the_generator_runs_once() {
-        crate::context::run_with_own_cache("context::tests::counters::kernels_built_once_child");
+        crate::testkit::run_with_own_cache("context::tests::counters::kernels_built_once_child");
     }
 
     #[test]
     #[ignore = "run by kernels_built_once_then_found_in_memory_and_the_generator_runs_once in a child process with a cache of its own"]
     fn kernels_built_once_child() {
-        if crate::context::own_cache().is_none() {
+        if crate::testkit::own_cache().is_none() {
             println!("SKIPPED: only the test that starts this one gives it a cache of its own");
             return;
         }
@@ -795,18 +795,8 @@ mod persona {
 
     type A = Array<f32>;
 
-    std::thread_local! {
-        /// Held by the thread of a test with a persona context until the thread ends (after its contexts).
-        static POOL_TIMING: std::cell::RefCell<Option<std::sync::MutexGuard<'static, ()>>> = const { std::cell::RefCell::new(None) };
-    }
-
     fn on(persona: Persona) -> Context {
-        POOL_TIMING.with(|held| {
-            let mut held = held.borrow_mut();
-            if held.is_none() {
-                *held = Some(crate::context::POOL_TIMING.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-            }
-        });
+        crate::testkit::hold_pool_timing();
         let ctx = Context::with_options(ContextOptions::from_env().persona(persona).synchronous_builds(true)).unwrap();
         ctx.set_counting(true);
         ctx

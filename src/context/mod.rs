@@ -28,6 +28,7 @@ mod record;
 mod transfer;
 #[cfg(test)]
 mod tests;
+mod opens;
 
 pub(crate) use record::{RecordedLaunch, ArgRef, Recording};
 pub(crate) use luma_core::RawArg;
@@ -50,8 +51,7 @@ struct Inner {
     chirps: Mutex<std::collections::HashMap<(u32, bool), Arc<crate::spectral::ChirpTables>>>,
     /// Lazy-evaluation state: fused kernels and the pending expressions.
     jit: JitState,
-    /// Present for a context opened with [`ContextOptions::synchronous_builds`]: the compile pool's jobs run on the calling thread while
-    /// the context lives.
+    /// Kept by a context opened with [`ContextOptions::synchronous_builds`]: the compile pool runs its jobs inline while the context lives.
     _inline_jobs: Option<luma_core::hal::InlineJobs>,
     /// Custom kernels, built on first use of their (source, entry, workgroup).
     kernels: BuildCache<KernelKey, Arc<KernelCore>>,
@@ -190,40 +190,6 @@ struct Inner {
 #[derive(Clone, Debug)]
 pub struct Context {
     inner: Arc<Inner>,
-}
-
-/// Tests: a context opened with `synchronous_builds` runs the compile pool's jobs on the calling thread as long as it lives, which
-/// a test that holds a pool job back (a kernel that compiles until the test lets it) cannot have: the contexts of the first kind and
-/// the tests of the second never run at once.
-#[cfg(test)]
-pub(crate) static POOL_TIMING: Mutex<()> = Mutex::new(());
-
-/// Tests: runs the ignored test `test` (a path `--exact` takes) in a process of its own whose kernel cache is an empty directory of its own.
-/// The cache of a process is the directory its backend found when it opened (a CUDA backend is opened once per process, and the tests of
-/// a binary run as threads of one), so a test that needs no kernel on disk, or counts what a first process does, is a child's body: see
-/// [`own_cache`].
-#[cfg(test)]
-pub(crate) fn run_with_own_cache(test: &str) {
-    let dir = std::env::temp_dir().join(format!("luma-own-cache-{}-{}", std::process::id(), test.rsplit("::").next().unwrap_or(test)));
-    let _ = std::fs::remove_dir_all(&dir);
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([test, "--exact", "--ignored", "--nocapture", "--test-threads=1"])
-        .env("LUMA_OWN_CACHE", "1")
-        .env("LUMA_CACHE_DIR", &dir)
-        .env_remove("LUMA_CACHE")
-        .output()
-        .unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-}
-
-/// Tests: the empty cache directory [`run_with_own_cache`] gave this process, `None` when the test was started by hand.
-#[cfg(test)]
-pub(crate) fn own_cache() -> Option<std::path::PathBuf> {
-    std::env::var_os("LUMA_OWN_CACHE")?;
-    let dir = std::path::PathBuf::from(std::env::var_os("LUMA_CACHE_DIR").expect("the parent names the cache"));
-    assert!(!dir.exists(), "the cache starts empty");
-    Some(dir)
 }
 
 /// What a thread does before it opens a context: lets go of the contexts it has finished with, so that their devices are back before it asks
@@ -616,15 +582,6 @@ impl ContextOptions {
         self
     }
 
-    /// Whether these options open the native CPU backend: named (`LUMA_BACKEND=cpu`, a CPU persona) or implied (`LUMA_DEVICE=cpu`
-    /// with the backend left to `Auto`). Known before anything opens, unlike an `Auto` that falls back to the CPU for lack of a GPU.
-    pub(crate) fn opens_cpu(&self) -> bool {
-        match self.persona {
-            Some(persona) => persona.backend() == BackendKind::Cpu,
-            None => self.backend == BackendKind::Cpu || (self.backend == BackendKind::Auto && self.device == DeviceKind::Cpu),
-        }
-    }
-
     /// Sets [`ContextOptions::synchronous_builds`].
     #[doc(hidden)]
     pub fn synchronous_builds(mut self, on: bool) -> Self {
@@ -924,11 +881,7 @@ impl Context {
     fn open(options: ContextOptions, tune: impl FnOnce(&mut Tuning), removed: Caps) -> Result<Context> {
         // A CPU context takes no GPU device, so there is nothing to release for it: committing the schedules this thread has open would
         // only cut them in two (the host executor opens one beside a GPU context in the middle of a chain).
-        if options.opens_cpu() {
-            crate::file::settle_writes();
-        } else {
-            release_finished();
-        }
+        if options.opens_cpu() { crate::file::settle_writes() } else { release_finished() }
         let backend: Box<dyn Backend> = match options.persona {
             Some(persona) => Box::new(luma_core::hal::NullBackend::new(persona.spec())),
             None => open_backend(options.backend, options.device)?,

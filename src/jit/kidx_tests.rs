@@ -100,15 +100,24 @@ fn the_stem_of_a_marker_is_a_function_of_the_key_alone() {
     assert_ne!(ctx.jit().index_stem(&ctx, &("fused", &tiled)).unwrap().1, first, "every field of the key is part of it");
 }
 
+/// The kernel cache is the process's (see `testkit::run_with_own_cache`): the body runs in a child with a cache of its own.
 #[test]
 fn a_second_process_loads_a_kernel_it_does_not_generate_and_a_stale_marker_falls_back_to_generating_it() {
     if ctx().hal().kernel_index().is_none() {
         println!("SKIPPED: the backend keeps no kernel binaries by name");
         return;
     }
-    let dir = scratch("stale");
-    // SAFETY: the contexts of this test are opened one after the other, and no other test of this binary needs a cache of its own.
-    unsafe { std::env::set_var("LUMA_CACHE_DIR", &dir) };
+    crate::testkit::run_with_own_cache("jit::kidx_tests::a_second_process_child");
+}
+
+/// The body of `a_second_process_loads_a_kernel_it_does_not_generate_and_a_stale_marker_falls_back_to_generating_it`.
+#[test]
+#[ignore = "run by a_second_process_loads_a_kernel_it_does_not_generate in a child process with a cache of its own"]
+fn a_second_process_child() {
+    let Some(dir) = crate::testkit::own_cache() else {
+        println!("SKIPPED: only the test that starts this one gives it a cache of its own");
+        return;
+    };
     let open = || {
         let ctx = Context::with_options(ContextOptions::from_env().calibrate(false)).unwrap();
         ctx.set_cost_model(CostModel::TEST);
@@ -147,7 +156,8 @@ fn a_second_process_loads_a_kernel_it_does_not_generate_and_a_stale_marker_falls
     };
 
     let first = open();
-    assert!(first.hal().kernel_index().is_some_and(|disk| disk.dir().is_some()), "the test's cache is on");
+    // The backend keeps its kernels in a directory of its own below the cache's.
+    assert!(first.hal().kernel_index().and_then(|disk| disk.dir()).is_some_and(|kernels| kernels.starts_with(&dir)), "the test's cache is on");
     let (core, key, generated, loaded, lowered) = run(&first);
     assert_eq!((generated, loaded), (1, 0), "the first process generates the kernel (the library kernel is built from its key: no codegen run counted)");
     assert_eq!(lowered, 2 + LIBRARY, "and lowers every kernel it acquires");
@@ -254,5 +264,4 @@ fn a_second_process_loads_a_kernel_it_does_not_generate_and_a_stale_marker_falls
     let eighth = open();
     assert_eq!(run(&eighth).4, 0, "and the first setting still does");
     drop(eighth);
-    let _ = std::fs::remove_dir_all(&dir);
 }
