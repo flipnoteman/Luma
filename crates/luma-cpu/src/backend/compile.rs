@@ -27,8 +27,8 @@ use super::{CpuKernel, raw};
 pub(super) fn code_revision() -> u64 {
     static REVISION: OnceLock<u64> = OnceLock::new();
     *REVISION.get_or_init(|| {
-        let sources = [
-            include_str!("../codegen.rs"),
+        let mut sources = crate::codegen::SOURCES.to_vec();
+        sources.extend([
             include_str!("../abi.rs"),
             include_str!("../vecmath.rs"),
             include_str!("../fission.rs"),
@@ -41,7 +41,7 @@ pub(super) fn code_revision() -> u64 {
             include_str!("compile.rs"),
             include_str!("launch.rs"),
             include_str!("device.rs"),
-        ];
+        ]);
         cache::source_revision(&sources)
     })
 }
