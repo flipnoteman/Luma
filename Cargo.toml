@@ -103,3 +103,11 @@ harness = false
 [[bench]]
 name = "imaging"
 harness = false
+
+# Tests build with optimisation: the CPU backend compiles every kernel with Cranelift and the dependencies (Cranelift above all) are
+# 5-10x slower unoptimised, which made the default run take 10+ minutes. Debug assertions and overflow checks stay on.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

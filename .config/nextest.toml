@@ -32,3 +32,12 @@ setup = 'cuda-connections'
 [[profile.default.overrides]]
 filter = 'binary_id(luma::flush)'
 threads-required = 'num-test-threads'
+
+# The CPU backend (`LUMA_DEVICE=cpu`, no device to open): its tests are host work and kernel compiles, so they scale with the cores
+# and the 8 threads of the default profile leave most of them idle. `cargo nextest run -P cpu`.
+[profile.cpu]
+test-threads = "num-cpus"
+
+[[profile.cpu.overrides]]
+filter = 'binary_id(luma::flush)'
+threads-required = 'num-test-threads'
