@@ -992,8 +992,15 @@ pub(crate) fn register_exit_measurement(ctx: &Context) {
     }
     let weak = ctx.downgrade();
     ctx.run_at_exit(Box::new(move |deadline| {
-        if let Some(ctx) = weak.upgrade() {
-            measure_at_exit(&ctx, deadline);
+        // The exit handlers run on the main thread after its thread-locals were destroyed, and luma's launch path uses them: the
+        // measurement runs on a thread of its own, which the handler waits for (a panic there is the measurement's, not an abort).
+        let measure = move || {
+            if let Some(ctx) = weak.upgrade() {
+                measure_at_exit(&ctx, deadline);
+            }
+        };
+        if let Ok(thread) = std::thread::Builder::new().name("luma-exit-measure".into()).spawn(measure) {
+            let _ = thread.join();
         }
     }));
 }
