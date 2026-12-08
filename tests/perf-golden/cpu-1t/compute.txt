@@ -363,7 +363,7 @@ compute/fractal/mandelbrot|1024x1024 x 256 iterations|w|=
 compute/fractal/mandelbrot|1024x1024 x 256 iterations|s|=
 compute/fractal/mandelbrot_df32||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen select coarsen 1 @physics.rs
 compute/fractal/mandelbrot_df32||dw|Coarsen select coarsen 1 @physics.rs ; PlanReplay cast replay @physics.rs
-compute/fractal/mandelbrot_df32|256x256 x 48 iterations|c|ld=3 lg=23 fl=1 sy=1 al=3
+compute/fractal/mandelbrot_df32|256x256 x 48 iterations|c|ld=49 fl=1 sy=1 al=3
 compute/fractal/mandelbrot_df32|256x256 x 48 iterations|w|=
 compute/fractal/mandelbrot_df32|256x256 x 48 iterations|s|=
 compute/fractal/mandelbrot_unrolled||dc|Coarsen elementwise coarsen 1 @launch.rs ; Cut(Shared { weight: 1961 }) le shared weight 1961 @physics.rs ; Cut(Shared { weight: 1992 }) select shared weight 1992 @physics.rs ; Cut(Shared { weight: 2000 }) mul shared weight 2000 @physics.rs ; Cut(Shared { weight: 2000 }) select shared weight 2000 @physics.rs ; Cut(Shared { weight: 2008 }) mul shared weight 2008 @physics.rs ; Cut(Shared { weight: 2049 }) le shared weight 2049 @physics.rs

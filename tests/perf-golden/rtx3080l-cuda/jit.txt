@@ -249,11 +249,11 @@ jit/loop/iterate_stencil|n=4096 x1000|c|ld=2 lg=499 fl=2 sy=2
 jit/loop/iterate_stencil|n=4096 x1000|w|=
 jit/loop/iterate_stencil|n=4096 x1000|s|=
 jit/loop/iterate_stencil_big||dc|Coarsen elementwise coarsen 2 @launch.rs x2
-jit/loop/iterate_stencil_big|n=4194304 x100|c|ld=40 fl=2 sy=2 al=1
-jit/loop/iterate_stencil_big|n=4194304 x100|w|ld=40 fl=2 sy=2
+jit/loop/iterate_stencil_big|n=4194304 x100|c|ld=16 lg=2 fl=2 sy=2 al=1
+jit/loop/iterate_stencil_big|n=4194304 x100|w|ld=16 lg=2 fl=2 sy=2
 jit/loop/iterate_stencil_big|n=4194304 x100|s|=
-jit/loop/until_stencil|n=4096 x1000|c|li=233 lg=48 fl=2 sy=2 rb=11 rbb=4360 al=113
-jit/loop/until_stencil|n=4096 x1000|w|li=233 lg=48 fl=2 sy=2 rb=11 rbb=4360
+jit/loop/until_stencil|n=4096 x1000|c|li=25 lg=61 fl=2 sy=2 rb=11 rbb=4360 al=113
+jit/loop/until_stencil|n=4096 x1000|w|li=25 lg=61 fl=2 sy=2 rb=11 rbb=4360
 jit/loop/until_stencil|n=4096 x1000|s|=
 jit/matmul_build||dc|MatmulPlan matmul gemm 64x64 split=1 @matmul_build.rs x10000
 jit/matmul_build|32x32 x10000|c|ld=10000 fl=1 sy=1 al=9997
@@ -309,7 +309,7 @@ jit/reduce_force|n=256 x1000|c|ld=760 fl=2 sy=2 al=639
 jit/reduce_force|n=256 x1000|w|ld=760 fl=2 sy=2
 jit/reduce_force|n=256 x1000|s|=
 jit/threads/alone||dc|Inline add inline @threads.rs ; Staging add direct @threads.rs
-jit/threads/alone|1 thr 64x64 x64|c|li=65 fl=1 sy=1 rb=7 rbb=16800 al=1
+jit/threads/alone|1 thr 64x64 x64|c|li=33 lg=2 fl=1 sy=1 rb=7 rbb=16800 al=1
 jit/threads/alone|1 thr 64x64 x64|w|=
 jit/threads/alone|1 thr 64x64 x64|s|=
 jit/threads/private4|4 thr 64x64 x64|c|fl=1 sy=1
@@ -346,16 +346,16 @@ jit/trace/step30_x1|30k 64x64 x1|c|ld=30 fl=2 sy=2
 jit/trace/step30_x1|30k 64x64 x1|w|=
 jit/trace/step30_x1|30k 64x64 x1|s|=
 jit/trace/until30_big||dc|Coarsen elementwise coarsen 1 @launch.rs x30 ; ReducePlan max single-pass groups=128 @trace.rs
-jit/trace/until30_big|30k 512x512 x20|c|ld=20 li=620 fl=2 sy=2 rb=3 rbb=152
+jit/trace/until30_big|30k 512x512 x20|c|ld=16 li=496 lg=2 fl=2 sy=2 rb=3 rbb=152
 jit/trace/until30_big|30k 512x512 x20|w|=
 jit/trace/until30_big|30k 512x512 x20|s|=
 jit/trace/until30_rec1||dc|Coarsen elementwise coarsen 1 @launch.rs x30 ; ReducePlan max single-pass groups=2 @trace.rs
-jit/trace/until30_rec1|30k 64x64 x200|c|ld=112 li=3472 lg=44 fl=2 sy=2 rb=5 rbb=944
+jit/trace/until30_rec1|30k 64x64 x200|c|ld=16 li=496 lg=92 fl=2 sy=2 rb=5 rbb=944
 jit/trace/until30_rec1|30k 64x64 x200|w|=
 jit/trace/until30_rec1|30k 64x64 x200|s|=
 jit/trace/until30_rec2||dc|Coarsen elementwise coarsen 1 @launch.rs x30 ; ReducePlan max single-pass groups=2 @trace.rs ; ReducePlan reduce single-pass groups=2 @trace.rs
-jit/trace/until30_rec2|30k 64x64 x200|c|ld=112 li=3584 lg=44 fl=2 sy=2 rb=5 rbb=1744 al=87
-jit/trace/until30_rec2|30k 64x64 x200|w|ld=112 li=3584 lg=44 fl=2 sy=2 rb=5 rbb=1744
+jit/trace/until30_rec2|30k 64x64 x200|c|ld=16 li=512 lg=92 fl=2 sy=2 rb=5 rbb=1744 al=87
+jit/trace/until30_rec2|30k 64x64 x200|w|ld=16 li=512 lg=92 fl=2 sy=2 rb=5 rbb=1744
 jit/trace/until30_rec2|30k 64x64 x200|s|=
 jit/trace/wide16_replay||dc|Coarsen elementwise coarsen 1 @launch.rs x16
 jit/trace/wide16_replay|16k 64x64 x200|c|ld=32 lg=99 fl=2 sy=2

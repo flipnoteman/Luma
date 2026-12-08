@@ -6,33 +6,33 @@ sparse/bfs/dense_sync||x|the number of fresh nodes is read back per level and en
 sparse/bfs/frontier||x|the edge count and the next frontier are read back per level and set the shapes of the next level
 sparse/cc/grid_jump||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen take coarsen 1 @graph.rs ; ReducePlan sum two-pass groups=64 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
 sparse/cc/grid_jump||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen take coarsen 1 @graph.rs ; PlanReplay range replay @graph.rs ; ReducePlan sum two-pass groups=64 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
-sparse/cc/grid_jump|65536 nodes 130560 edges 1 comps x8192|c|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=146
-sparse/cc/grid_jump|65536 nodes 130560 edges 1 comps x8192|w|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=1
+sparse/cc/grid_jump|65536 nodes 130560 edges 1 comps x8192|c|ld=33 li=224 lg=1020 fl=1 sy=1 rb=68 rbb=35180 al=146
+sparse/cc/grid_jump|65536 nodes 130560 edges 1 comps x8192|w|ld=33 li=224 lg=1020 fl=1 sy=1 rb=68 rbb=35180 al=1
 sparse/cc/grid_jump|65536 nodes 130560 edges 1 comps x8192|s|=
 sparse/cc/grid_plain||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; ReducePlan sum two-pass groups=64 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
 sparse/cc/grid_plain||dw|Coarsen elementwise coarsen 1 @launch.rs x3 ; PlanReplay range replay @graph.rs ; ReducePlan sum two-pass groups=64 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
-sparse/cc/grid_plain|65536 nodes 130560 edges 1 comps x8192|c|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=145
-sparse/cc/grid_plain|65536 nodes 130560 edges 1 comps x8192|w|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=1
+sparse/cc/grid_plain|65536 nodes 130560 edges 1 comps x8192|c|ld=33 li=224 lg=1020 fl=1 sy=1 rb=68 rbb=35180 al=145
+sparse/cc/grid_plain|65536 nodes 130560 edges 1 comps x8192|w|ld=33 li=224 lg=1020 fl=1 sy=1 rb=68 rbb=35180 al=1
 sparse/cc/grid_plain|65536 nodes 130560 edges 1 comps x8192|s|=
 sparse/cc/powerlaw_jump||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen take coarsen 1 @graph.rs ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
 sparse/cc/powerlaw_jump||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen take coarsen 1 @graph.rs ; PlanReplay range replay @graph.rs ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
-sparse/cc/powerlaw_jump|262144 nodes 2097152 edges 1 comps x8192|c|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=146
-sparse/cc/powerlaw_jump|262144 nodes 2097152 edges 1 comps x8192|w|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=1
+sparse/cc/powerlaw_jump|262144 nodes 2097152 edges 1 comps x8192|c|ld=33 li=224 lg=1020 fl=1 sy=1 rb=68 rbb=35180 al=146
+sparse/cc/powerlaw_jump|262144 nodes 2097152 edges 1 comps x8192|w|ld=33 li=224 lg=1020 fl=1 sy=1 rb=68 rbb=35180 al=1
 sparse/cc/powerlaw_jump|262144 nodes 2097152 edges 1 comps x8192|s|=
 sparse/cc/powerlaw_plain||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
 sparse/cc/powerlaw_plain||dw|Coarsen elementwise coarsen 1 @launch.rs x3 ; PlanReplay range replay @graph.rs ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
-sparse/cc/powerlaw_plain|262144 nodes 2097152 edges 1 comps x8192|c|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=145
-sparse/cc/powerlaw_plain|262144 nodes 2097152 edges 1 comps x8192|w|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=1
+sparse/cc/powerlaw_plain|262144 nodes 2097152 edges 1 comps x8192|c|ld=33 li=224 lg=1020 fl=1 sy=1 rb=68 rbb=35180 al=145
+sparse/cc/powerlaw_plain|262144 nodes 2097152 edges 1 comps x8192|w|ld=33 li=224 lg=1020 fl=1 sy=1 rb=68 rbb=35180 al=1
 sparse/cc/powerlaw_plain|262144 nodes 2097152 edges 1 comps x8192|s|=
 sparse/cc/sparse_jump||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen take coarsen 1 @graph.rs ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
 sparse/cc/sparse_jump||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen take coarsen 1 @graph.rs ; PlanReplay range replay @graph.rs ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
-sparse/cc/sparse_jump|262144 nodes 314572 edges 26949 comps x8192|c|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=146
-sparse/cc/sparse_jump|262144 nodes 314572 edges 26949 comps x8192|w|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=1
+sparse/cc/sparse_jump|262144 nodes 314572 edges 26949 comps x8192|c|ld=33 li=224 lg=1020 fl=1 sy=1 rb=68 rbb=35180 al=146
+sparse/cc/sparse_jump|262144 nodes 314572 edges 26949 comps x8192|w|ld=33 li=224 lg=1020 fl=1 sy=1 rb=68 rbb=35180 al=1
 sparse/cc/sparse_jump|262144 nodes 314572 edges 26949 comps x8192|s|=
 sparse/cc/sparse_plain||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
 sparse/cc/sparse_plain||dw|Coarsen elementwise coarsen 1 @launch.rs x3 ; PlanReplay range replay @graph.rs ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
-sparse/cc/sparse_plain|262144 nodes 314572 edges 26949 comps x8192|c|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=145
-sparse/cc/sparse_plain|262144 nodes 314572 edges 26949 comps x8192|w|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=1
+sparse/cc/sparse_plain|262144 nodes 314572 edges 26949 comps x8192|c|ld=33 li=224 lg=1020 fl=1 sy=1 rb=68 rbb=35180 al=145
+sparse/cc/sparse_plain|262144 nodes 314572 edges 26949 comps x8192|w|ld=33 li=224 lg=1020 fl=1 sy=1 rb=68 rbb=35180 al=1
 sparse/cc/sparse_plain|262144 nodes 314572 edges 26949 comps x8192|s|=
 sparse/degree/count||dc|ScatterPlan bincount atomic_global @graph.rs x2
 sparse/degree/count|262144 users 65536 items 2097152 edges|c|ld=2 fl=1 sy=1 al=2
@@ -207,10 +207,10 @@ sparse/spmv/uniform_segments|262144 rows 4195152 nnz|c|ld=2 fl=1 sy=1 al=2
 sparse/spmv/uniform_segments|262144 rows 4195152 nnz|w|ld=2 fl=1 sy=1
 sparse/spmv/uniform_segments|262144 rows 4195152 nnz|s|=
 sparse/sssp/grid_bellman_ford||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; ReducePlan sum two-pass groups=64 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs
-sparse/sssp/grid_bellman_ford|65536 nodes 261120 edges x8192|c|ld=128 li=768 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=144
-sparse/sssp/grid_bellman_ford|65536 nodes 261120 edges x8192|w|ld=128 li=768 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=1
+sparse/sssp/grid_bellman_ford|65536 nodes 261120 edges x8192|c|ld=32 li=192 lg=1020 fl=1 sy=1 rb=68 rbb=35180 al=144
+sparse/sssp/grid_bellman_ford|65536 nodes 261120 edges x8192|w|ld=32 li=192 lg=1020 fl=1 sy=1 rb=68 rbb=35180 al=1
 sparse/sssp/grid_bellman_ford|65536 nodes 261120 edges x8192|s|=
 sparse/sssp/powerlaw_bellman_ford||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs
-sparse/sssp/powerlaw_bellman_ford|262144 nodes 2097152 edges x8192|c|ld=128 li=768 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=144
-sparse/sssp/powerlaw_bellman_ford|262144 nodes 2097152 edges x8192|w|ld=128 li=768 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=1
+sparse/sssp/powerlaw_bellman_ford|262144 nodes 2097152 edges x8192|c|ld=32 li=192 lg=1020 fl=1 sy=1 rb=68 rbb=35180 al=144
+sparse/sssp/powerlaw_bellman_ford|262144 nodes 2097152 edges x8192|w|ld=32 li=192 lg=1020 fl=1 sy=1 rb=68 rbb=35180 al=1
 sparse/sssp/powerlaw_bellman_ford|262144 nodes 2097152 edges x8192|s|=
