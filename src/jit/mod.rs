@@ -2923,6 +2923,8 @@ struct JudgementEntry {
     modelled: bool,
     /// `JitState::k3_counted` when the judgement was made: one that lacked a count is made again once another kernel has been counted.
     counted: u64,
+    /// The kernels whose per-invocation work the model lacked at that judgement.
+    awaiting: Vec<program::FusedKey>,
 }
 
 /// Hash of what makes two lazy operations the same value: the operation, the length and the
@@ -3825,17 +3827,29 @@ impl JitState {
         };
         let mut cached = true;
         let counted = self.k3_counted.load(Ordering::Acquire);
-        let invocation_ops = |kernel: &program::FusedKey| self.invocation_ops(ctx, kernel);
+        // The kernels the model lacked the per-invocation work of, which the judgement waits for (see `JudgementEntry::awaiting`).
+        let missed = std::cell::RefCell::new(Vec::new());
+        let invocation_ops = |kernel: &program::FusedKey| {
+            let found = self.invocation_ops(ctx, kernel);
+            if found.is_none() {
+                missed.borrow_mut().push(kernel.clone());
+            }
+            found
+        };
         let device = || inline::StageDevice { l2_gbs: ctx.memory_model().map(|memory| memory.l2_gbs), compute_units: ctx.units(), params: Some(ctx.params()), invocation_ops: Some(&invocation_ops) };
         let staging_on = ctx.tuning().staging && self.staging_enabled();
         let (judgement, estimates) = match entries.iter().position(same) {
             Some(at) if entries[at].modelled || entries[at].counted == counted => (Arc::clone(&entries[at].judgement), entries[at].estimates),
+            // Kernels have been counted since the model lacked the per-invocation work of some: it looks again once all it lacked is known.
+            Some(at) if !entries[at].awaiting.iter().all(|kernel| self.invocation_ops(ctx, kernel).is_some()) => {
+                entries[at].counted = counted;
+                (Arc::clone(&entries[at].judgement), entries[at].estimates)
+            }
             Some(at) => {
-                // A kernel has been counted since the model last lacked the per-invocation work of one: it looks again.
                 let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), device(), ctx.tuning(), staging_on);
                 let judgement = Arc::new(judgement);
                 let entry = &mut entries[at];
-                (entry.judgement, entry.estimates, entry.modelled, entry.counted) = (Arc::clone(&judgement), estimates, estimates.modelled, counted);
+                (entry.judgement, entry.estimates, entry.modelled, entry.counted, entry.awaiting) = (Arc::clone(&judgement), estimates, estimates.modelled, counted, missed.take());
                 (judgement, estimates)
             }
             None => {
@@ -3854,6 +3868,7 @@ impl JitState {
                     estimates,
                     modelled: estimates.modelled,
                     counted,
+                    awaiting: missed.take(),
                 });
                 (judgement, estimates)
             }
