@@ -162,7 +162,9 @@ pub(crate) mod comprehension;
 mod calibrate; pub(crate) mod cost;
 mod kidx;
 mod inline;
+mod invops;
 mod epi_hook;
+mod k3;
 mod kirgen;
 mod launch;
 pub(crate) mod lineage;
@@ -192,6 +194,7 @@ pub(crate) mod speculate;
 pub(crate) mod stack;
 mod staging;
 mod stencil;
+pub(crate) mod w5trace;
 mod until;
 pub(crate) mod transpose;
 #[cfg(test)]
@@ -3409,6 +3412,8 @@ pub(crate) struct JitState {
     /// Pre-parameterized keys mapped straight to their compiled kernel and appended uniform words,
     /// so repeating a step skips lowering and rewriting `key` on every launch.
     fast_kernels: Mutex<FxMap<u64, Vec<FastKernel>>>,
+    /// What the coarsening decision's model knows of each plain store program (see [`k3::ProgramWork`]).
+    k3_work: Mutex<FxMap<program::FusedKey, Option<Arc<k3::ProgramWork>>>>,
     /// Kernels being built on the compile pool for a call that runs another route meanwhile (see [`JitState::kernel_ahead`]), by
     /// the fast hash of their key.
     ahead: Mutex<FxMap<u64, Ahead>>,
@@ -3639,6 +3644,7 @@ impl JitState {
         JitState {
             kernels: BuildCache::default(),
             fast_kernels: Mutex::new(FxMap::default()),
+            k3_work: Mutex::new(FxMap::default()),
             ahead: Mutex::new(FxMap::default()),
             synchronous_builds: std::sync::atomic::AtomicBool::new(false),
             timers_pinned: std::sync::atomic::AtomicBool::new(false),
@@ -3805,7 +3811,7 @@ impl JitState {
             Some(entry) => (Arc::clone(&entry.judgement), entry.estimates),
             None => {
                 cached = false;
-                let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), inline::StageDevice { l2_gbs: ctx.memory_model().map(|memory| memory.l2_gbs), compute_units: ctx.units() }, ctx.tuning(), ctx.tuning().staging && self.staging_enabled());
+                let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), inline::StageDevice { l2_gbs: ctx.memory_model().map(|memory| memory.l2_gbs), compute_units: ctx.units(), params: Some(ctx.params()) }, ctx.tuning(), ctx.tuning().staging && self.staging_enabled());
                 let judgement = Arc::new(judgement);
                 entries.push(JudgementEntry {
                     cap,
@@ -4979,6 +4985,7 @@ impl JitState {
         let started = log::log_enabled!(log::Level::Debug).then(std::time::Instant::now);
         let (core, size) = match built {
             codegen::Built::Module(module) => {
+                w5trace::built(&label, &module, cost.f64_factor.unwrap_or(32.0));
                 let statements = format!("{} statements of Kernel IR", module.entry_body.len());
                 (kernel::build_module(ctx, module, Some(&label), luma_core::KernelTrust::Trusted)?, statements)
             }

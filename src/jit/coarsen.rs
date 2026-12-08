@@ -15,7 +15,8 @@ use crate::builtin::UnOp;
 use crate::context::Context;
 use crate::tuning::{Coarsen, VectorMode};
 
-use super::cost::{op_weight, CostModel};
+use super::cost::{op_weight, BatchState, CostModel};
+use super::k3;
 use super::program::{FusedKey, Tail};
 use super::{Edge, ElemTy, OpKind, ShiftKind};
 
@@ -53,10 +54,9 @@ pub(super) fn vectorizable(key: &FusedKey) -> bool {
 /// load and store 16 bytes (the elements of an invocation are then `coarsen` groups of 4 adjacent ones, see `kirgen::Build::vector`).
 /// `single_buffers`: every array of the launch is one buffer binding from its start.
 pub(super) fn plan(ctx: &Context, key: &FusedKey, single_buffers: bool, len: usize) -> (u8, u8) {
-    let coarsen = plan_scalar(ctx, key, len);
     match vector_plan(ctx, key, single_buffers, len) {
         Some(coarsen) => (coarsen, 4),
-        None => (coarsen, 1),
+        None => (plan_scalar(ctx, key, len), 1),
     }
 }
 
@@ -114,9 +114,26 @@ fn plan_scalar(ctx: &Context, key: &FusedKey, len: usize) -> u8 {
             if waves < MIN_WAVES || !coarsenable(key) {
                 return 1;
             }
-            pick(&Features::of(key, &ctx.cost_model()), waves, tuning.max_live)
+            let features = Features::of(key, &ctx.cost_model());
+            let incumbent = pick(&features, waves, tuning.max_live);
+            decide_coarsen(ctx, key, len, incumbent, features.live)
         }
     }
+}
+
+/// The elements per invocation of a launch whose incumbent rule ([`pick`]) says `incumbent`: the cost model (COST-MODEL §3.1 revision 3)
+/// overrides it only where it estimates another count at `1 - M_COARSEN` times the incumbent's or less (see [`k3`]). The counts are the
+/// ones [`pick`] may take: 1, 2, 4, 8 with the copies' live values within `Tuning::max_live`. A program the model cannot describe (see
+/// `JitState::program_work`) keeps the incumbent.
+fn decide_coarsen(ctx: &Context, key: &FusedKey, len: usize, incumbent: u8, live: usize) -> u8 {
+    let tuning = ctx.tuning();
+    let Some(work) = ctx.jit().program_work(ctx, key) else {
+        return incumbent;
+    };
+    let kernel = |count: u8| work.work(len, u32::from(count), tuning.elementwise_workgroup).kernel(work.ops_inv);
+    let held = kernel(incumbent);
+    let alternatives = [1u8, 2, 4, 8].into_iter().filter(|&count| count != incumbent && (count == 1 || usize::from(count) * live.max(1) <= tuning.max_live)).map(|count| (count, kernel(count)));
+    k3::challenge(&ctx.params(), BatchState::new(0.0), k3::M_COARSEN, (incumbent, &held), alternatives)
 }
 
 /// Fewest waves of invocations a launch has before it is coarsened at all: with less, the invocations
@@ -438,6 +455,56 @@ mod tests {
         }
         z.eval().unwrap();
         assert_eq!(ctx.jit().stats().coarsened, before);
+    }
+
+    /// A device of the RTX 3090's numbers (COST-MODEL §1, REPLAY.md §2.1 `3090 cuda`), 82 units of 1536 resident threads, auto coarsening.
+    fn model_context() -> Context {
+        let cost = CostModel::new(1.59, 787.5, 27_736.0, 30.0, Some(53.0));
+        let mut params = luma_core::DeviceParams::from_cost(&cost);
+        params.units = Some(82);
+        params.l2_bytes = Some(6 << 20);
+        params.gather_factor = Some(12.0);
+        Context::with_tuning(ContextOptions::from_env().calibrate(false).device_params(params), |tuning| {
+            tuning.coarsen = Coarsen::Auto;
+            tuning.vector = VectorMode::Off;
+            tuning.compute_units = 82;
+            tuning.resident_threads_per_unit = 1536;
+        })
+        .unwrap()
+    }
+
+    /// The label of the coarsening the launches of `program` ran with.
+    fn coarsening_of(ctx: &Context, program: impl FnOnce()) -> Vec<String> {
+        ctx.jit().start_decisions();
+        program();
+        ctx.jit().stop_decisions().into_iter().filter(|d| d.chosen.starts_with("coarsen")).map(|d| d.chosen.into_owned()).collect()
+    }
+
+    #[test]
+    fn the_model_moves_a_chain_of_double_floats_off_the_incumbents_one_element_only_where_it_wins_by_the_margin() {
+        let ctx = model_context();
+        let double_chain = |n: usize| {
+            let xs: Vec<f64> = values(n, 20, 0.5, 1.5).into_iter().map(f64::from).collect();
+            let x = Array::<f64>::from_slice_on(&ctx, &xs, n).unwrap();
+            let mut z = x;
+            for i in 0..16 {
+                z = if i % 2 == 0 { &z * 0.999 } else { &z + 0.01 };
+            }
+            z.eval().unwrap();
+        };
+        // 2^20 elements are 8.3 waves of the 3090: under the incumbent's 16, so it runs one element per invocation, 3-4 times slower
+        // than eight (REPLAY.md §3.5).
+        assert_eq!(coarsening_of(&ctx, || double_chain(1 << 20)), ["coarsen 8"]);
+        // Under the incumbent's own gate of 4 waves nothing is coarsened, and from 16 waves the incumbent already takes 8.
+        assert_eq!(coarsening_of(&ctx, || double_chain(1 << 18)), ["coarsen 1"]);
+        assert_eq!(coarsening_of(&ctx, || double_chain(1 << 22)), ["coarsen 8"]);
+        // A light f32 kernel keeps the incumbent's two: the model's estimate of the alternatives is inside the margin.
+        let light = coarsening_of(&ctx, || {
+            let n = 1 << 20;
+            let y = Array::from_slice_on(&ctx, &values(n, 21, 0.0, 1.0), n).unwrap();
+            (&y * 2.0 + 1.0).eval().unwrap();
+        });
+        assert_eq!(light, ["coarsen 2"]);
     }
 
     #[test]

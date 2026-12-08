@@ -1867,6 +1867,7 @@ fn run_store_planned(ctx: &crate::context::Context, len: usize, fused: Fused) ->
     (key.coarsen, key.vec) = super::coarsen::plan(ctx, &key, single, len);
     note_coarsen(ctx, &key, origin);
     let core = staged_or_direct(ctx, &mut key, &mut scalars, shifted.is_none(), single, len)?;
+    super::w5trace::launch(ctx, &key, len, &core);
 
     let taken_over = reused.is_some();
     let outputs = match reused {
@@ -1941,6 +1942,7 @@ pub(crate) fn evaluate_into(node: &Arc<Node>, target: &Arc<Storage>) -> Result<(
     (key.coarsen, key.vec) = super::coarsen::plan(ctx, &key, single, node.len());
     note_coarsen(ctx, &key, origin);
     let core = staged_or_direct(ctx, &mut key, &mut scalars, shifted.is_none(), single, node.len())?;
+    super::w5trace::launch(ctx, &key, node.len(), &core);
     if split::deferred(ctx, &key, &[&**target], &inputs) {
         let step = split::Recorded { core, key, outputs: &[&**target], inputs: &inputs, scalars, shifted, name: origin.0, location: origin.1 };
         split::record_store(ctx, step)?;

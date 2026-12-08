@@ -711,6 +711,20 @@ pub(crate) fn build(key: &FusedKey, tuning: &Tuning, segment_len: u32, lowered: 
     }
 }
 
+/// The operations of one invocation of the store kernel of `key` that do not depend on the element it computes (COST-MODEL §3.1
+/// revision 3, `ops_inv`), counted in `f32` units from the Kernel IR [`build`] makes (see `jit::invops`), with `f64` operations weighted
+/// by `f64_factor`. Builds the module and drops it: the count of a kernel that is not launched yet. `None` where the kernel is not a
+/// Kernel IR module (a composite tail), is segmented, or does not build.
+pub(super) fn invocation_ops_of(key: &FusedKey, tuning: &Tuning, lowered: Option<&Lowered>, f64_factor: f64) -> Option<f64> {
+    if !key.spans.is_empty() {
+        return None;
+    }
+    match build(key, tuning, u32::MAX, lowered).ok()? {
+        Built::Module(module) => Some(super::invops::invocation_ops(&module, f64_factor).0),
+        Built::Wgsl(_) => None,
+    }
+}
+
 /// The WGSL source of the kernel of a composite tail (see [`build`]).
 fn source(key: &FusedKey, tuning: &Tuning, segment_len: u32, lowered: Option<&Lowered>) -> String {
     let mut src = kernel_source(key, tuning, segment_len, lowered);
