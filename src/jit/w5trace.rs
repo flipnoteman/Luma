@@ -10,12 +10,14 @@ use std::sync::{LazyLock, Mutex};
 
 /// Whether `LUMA_W5_TRACE` is on.
 pub(crate) fn enabled() -> bool {
+    // global: a diagnostic switch read once per process (LUMA_W5_TRACE); it has no context to live on where profiles are printed.
     static ON: LazyLock<bool> = LazyLock::new(|| std::env::var("LUMA_W5_TRACE").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true")));
     *ON
 }
 
 /// Prints `line` to stderr unless this process printed it before.
 pub(crate) fn emit(line: String) {
+    // global: the lines printed so far in this process (a diagnostic; printing has no context to keep them on).
     static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
     if SEEN.lock().unwrap_or_else(|e| e.into_inner()).insert(line.clone()) {
         eprintln!("W5T {line}");
