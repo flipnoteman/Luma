@@ -162,8 +162,8 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
     }
     // Accumulators, fragments, per-thread copy state.
     w.text.push_str(&format!("    .reg .f32 %c<{}>;\n", mt * nt * 4));
-    w.text.push_str(&format!("    .reg .b32 %fa<{}>;\n", mt * 4));
-    w.text.push_str(&format!("    .reg .b32 %fb<{}>;\n", nt * 2));
+    w.text.push_str(&format!("    .reg .b32 %fa<{}>;\n", mt * 4 * 2));
+    w.text.push_str(&format!("    .reg .b32 %fb<{}>;\n", nt * 2 * 2));
     gemm_copy::declare_chunks(&mut w.text, "a", a_per);
     gemm_copy::declare_chunks(&mut w.text, "b", b_per);
     let scalar = mode == Mode::Scalar;
@@ -421,30 +421,24 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
     }
     p!(w, "mov.u32 %r17, 0;");
     p!(w, "mov.u32 %r16, 0;");
-    p!(w, "setp.ge.u32 %p3, %r16, %r15;");
-    p!(w, "@%p3 bra DONE;");
-    w.text.push_str("LOOP:\n");
-    p!(w, "cp.async.wait_group {};", stages - 2);
-    p!(w, "bar.sync 0;");
-    issue(&mut w);
-    p!(w, "cp.async.commit_group;");
-    // Compute on the stage at %r17.
-    p!(w, "add.u32 %r21, %r20, %r17;");
-    p!(w, "add.u32 %r21, %r21, %r23;");
-    p!(w, "add.u32 %r22, %r20, %r17;");
-    p!(w, "add.u32 %r22, %r22, %r24;");
-    for kk in 0..bk / 8 {
+    // The fragments of a `k` step are loaded (and brought to TF32) one step ahead of the multiplications that use them, into the register
+    // set `step % 2`; the last step of a stage waits for the next stage, crosses the barrier, and loads the first step of that stage while
+    // its own multiplications run.
+    let a_regs = mt * 4;
+    let b_regs = nt * 2;
+    let load_frags = |w: &mut Ptx, kk: u32, set: u32| {
         // Where `B` is read along `n`, the columns of a warp's tile are permuted (fragment `j`'s column `gid` is column `gid * group + j`,
         // see `Config::n_group`), so a thread's `B` elements of one `k` are adjacent (`v4`) and its outputs of a row are runs of 4 columns
         // (`Config::col_off`). Each `mma` sums the same `k` in the same slots whatever the layout, so the bits do not depend on it.
+        let (fa, fb) = (set * a_regs, set * b_regs);
         for i in 0..mt {
             if !lhs_t {
                 let off = (i * 16 * sa + kk * 8) * 4;
-                p!(w, "ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{%fa{}, %fa{}, %fa{}, %fa{}}}, [%r21+{off}];", i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 3);
+                p!(w, "ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{%fa{}, %fa{}, %fa{}, %fa{}}}, [%r21+{off}];", fa + i * 4, fa + i * 4 + 1, fa + i * 4 + 2, fa + i * 4 + 3);
             } else {
                 for (q, (dm, dk)) in [(0u32, 0u32), (8, 0), (0, 4), (8, 4)].into_iter().enumerate() {
                     let off = ((kk * 8 + dk) * sa + i * 16 + dm) * 4;
-                    p!(w, "ld.shared.b32 %fa{}, [%r21+{off}];", i * 4 + q as u32);
+                    p!(w, "ld.shared.b32 %fa{}, [%r21+{off}];", fa + i * 4 + q as u32);
                 }
             }
         }
@@ -454,15 +448,15 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
                 match ng {
                     4 => {
                         for h in 0..nt / 4 {
-                            let r = |e: u32| (h * 4 + e) * 2 + q;
+                            let r = |e: u32| fb + (h * 4 + e) * 2 + q;
                             p!(w, "ld.shared.v4.b32 {{%fb{}, %fb{}, %fb{}, %fb{}}}, [%r22+{}];", r(0), r(1), r(2), r(3), (row + h * 32) * 4);
                         }
                     }
-                    2 => p!(w, "ld.shared.v2.b32 {{%fb{}, %fb{}}}, [%r22+{}];", q, 2 + q, row * 4),
-                    1 => p!(w, "ld.shared.b32 %fb{q}, [%r22+{}];", row * 4),
+                    2 => p!(w, "ld.shared.v2.b32 {{%fb{}, %fb{}}}, [%r22+{}];", fb + q, fb + 2 + q, row * 4),
+                    1 => p!(w, "ld.shared.b32 %fb{}, [%r22+{}];", fb + q, row * 4),
                     _ => {
                         for j in 0..nt {
-                            p!(w, "ld.shared.b32 %fb{}, [%r22+{}];", j * 2 + q, (row + j * 8) * 4);
+                            p!(w, "ld.shared.b32 %fb{}, [%r22+{}];", fb + j * 2 + q, (row + j * 8) * 4);
                         }
                     }
                 }
@@ -471,9 +465,9 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
             for j in (0..nt).step_by(2) {
                 let off = (j * 8 * sb + kk * 8) * 4;
                 if j + 1 < nt {
-                    p!(w, "ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{%fb{}, %fb{}, %fb{}, %fb{}}}, [%r22+{off}];", j * 2, j * 2 + 1, j * 2 + 2, j * 2 + 3);
+                    p!(w, "ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{%fb{}, %fb{}, %fb{}, %fb{}}}, [%r22+{off}];", fb + j * 2, fb + j * 2 + 1, fb + j * 2 + 2, fb + j * 2 + 3);
                 } else {
-                    p!(w, "ldmatrix.sync.aligned.m8n8.x2.shared.b16 {{%fb{}, %fb{}}}, [%r22+{off}];", j * 2, j * 2 + 1);
+                    p!(w, "ldmatrix.sync.aligned.m8n8.x2.shared.b16 {{%fb{}, %fb{}}}, [%r22+{off}];", fb + j * 2, fb + j * 2 + 1);
                 }
             }
         }
@@ -485,26 +479,74 @@ pub(crate) fn ptx_hooked(config: &Config, hook: Option<&Hook>) -> Result<String,
         // 5 % of the product, and converting in shared memory exposes the latency of the copy.
         // Infinities and NaNs stay what they are; a magnitude within 3.4e-4 of the largest `f32`
         // overflows to an infinity.
-        for reg in (0..mt * 4).map(|i| format!("%fa{i}")).chain((0..nt * 2).map(|j| format!("%fb{j}"))) {
+        for reg in (0..a_regs).map(|i| format!("%fa{}", fa + i)).chain((0..b_regs).map(|j| format!("%fb{}", fb + j))) {
             p!(w, "mov.b32 %f0, {reg};");
             p!(w, "mul.f32 %f1, %f0, 0f3F800B33;");
             p!(w, "mov.b32 {reg}, %f1;");
         }
+    };
+    // The fragment bases of the stage at %r17.
+    let bases = |w: &mut Ptx| {
+        p!(w, "add.u32 %r21, %r20, %r17;");
+        p!(w, "add.u32 %r21, %r21, %r23;");
+        p!(w, "add.u32 %r22, %r20, %r17;");
+        p!(w, "add.u32 %r22, %r22, %r24;");
+    };
+    // With three stages or more the barrier is crossed inside the last step of a stage, which leaves a stage's whole compute for the copy of
+    // the stage after next; with two it stays at the top, where the copy of the next stage has the compute of the stage to arrive.
+    let cross = stages >= 3;
+    if cross {
+        p!(w, "cp.async.wait_group {};", stages - 2);
+        p!(w, "bar.sync 0;");
+    }
+    p!(w, "setp.ge.u32 %p3, %r16, %r15;");
+    p!(w, "@%p3 bra DONE;");
+    if cross {
+        bases(&mut w);
+        load_frags(&mut w, 0, 0);
+    }
+    w.text.push_str("LOOP:\n");
+    if !cross {
+        p!(w, "cp.async.wait_group {};", stages - 2);
+        p!(w, "bar.sync 0;");
+    }
+    issue(&mut w);
+    p!(w, "cp.async.commit_group;");
+    if !cross {
+        bases(&mut w);
+        load_frags(&mut w, 0, 0);
+    }
+    let steps = bk / 8;
+    for kk in 0..steps {
+        if kk + 1 < steps {
+            load_frags(&mut w, kk + 1, (kk + 1) % 2);
+        } else if cross {
+            // The stage read next has arrived, and every warp has loaded its last fragments of this one (which the next `issue` fills).
+            p!(w, "cp.async.wait_group {};", stages - 2);
+            p!(w, "bar.sync 0;");
+            p!(w, "add.u32 %r17, %r17, {stage_bytes};");
+            p!(w, "setp.ge.u32 %p2, %r17, {};", stages * stage_bytes);
+            p!(w, "@%p2 mov.u32 %r17, 0;");
+            bases(&mut w);
+            load_frags(&mut w, 0, steps % 2);
+        }
+        let (fa, fb) = ((kk % 2) * a_regs, (kk % 2) * b_regs);
         for i in 0..mt {
             for j in 0..nt {
                 let c = (i * nt + j) * 4;
                 p!(
                     w,
                     "mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {{%c{}, %c{}, %c{}, %c{}}}, {{%fa{}, %fa{}, %fa{}, %fa{}}}, {{%fb{}, %fb{}}}, {{%c{}, %c{}, %c{}, %c{}}};",
-                    c, c + 1, c + 2, c + 3, i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 3, j * 2, j * 2 + 1, c, c + 1, c + 2, c + 3
+                    c, c + 1, c + 2, c + 3, fa + i * 4, fa + i * 4 + 1, fa + i * 4 + 2, fa + i * 4 + 3, fb + j * 2, fb + j * 2 + 1, c, c + 1, c + 2, c + 3
                 );
             }
         }
     }
-    // Next stage to read.
-    p!(w, "add.u32 %r17, %r17, {stage_bytes};");
-    p!(w, "setp.ge.u32 %p2, %r17, {};", stages * stage_bytes);
-    p!(w, "@%p2 mov.u32 %r17, 0;");
+    if !cross {
+        p!(w, "add.u32 %r17, %r17, {stage_bytes};");
+        p!(w, "setp.ge.u32 %p2, %r17, {};", stages * stage_bytes);
+        p!(w, "@%p2 mov.u32 %r17, 0;");
+    }
     p!(w, "add.u32 %r16, %r16, 1;");
     p!(w, "setp.lt.u32 %p3, %r16, %r15;");
     p!(w, "@%p3 bra LOOP;");
