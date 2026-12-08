@@ -747,8 +747,19 @@ mod counters {
         ctx.recycle(again);
     }
 
+    /// Counts what a first process does with a structure, so no kernel of it may be on disk (see `run_with_own_cache`).
     #[test]
     fn kernels_built_once_then_found_in_memory_and_the_generator_runs_once() {
+        crate::context::run_with_own_cache("context::tests::counters::kernels_built_once_child");
+    }
+
+    #[test]
+    #[ignore = "run by kernels_built_once_then_found_in_memory_and_the_generator_runs_once in a child process with a cache of its own"]
+    fn kernels_built_once_child() {
+        if crate::context::own_cache().is_none() {
+            println!("SKIPPED: only the test that starts this one gives it a cache of its own");
+            return;
+        }
         let ctx = counted();
         // A structure of its own, run with other scalars.
         let go = |s: f32| {

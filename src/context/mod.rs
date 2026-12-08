@@ -198,6 +198,34 @@ pub struct Context {
 #[cfg(test)]
 pub(crate) static POOL_TIMING: Mutex<()> = Mutex::new(());
 
+/// Tests: runs the ignored test `test` (a path `--exact` takes) in a process of its own whose kernel cache is an empty directory of its own.
+/// The cache of a process is the directory its backend found when it opened (a CUDA backend is opened once per process, and the tests of
+/// a binary run as threads of one), so a test that needs no kernel on disk, or counts what a first process does, is a child's body: see
+/// [`own_cache`].
+#[cfg(test)]
+pub(crate) fn run_with_own_cache(test: &str) {
+    let dir = std::env::temp_dir().join(format!("luma-own-cache-{}-{}", std::process::id(), test.rsplit("::").next().unwrap_or(test)));
+    let _ = std::fs::remove_dir_all(&dir);
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--ignored", "--nocapture", "--test-threads=1"])
+        .env("LUMA_OWN_CACHE", "1")
+        .env("LUMA_CACHE_DIR", &dir)
+        .env_remove("LUMA_CACHE")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+}
+
+/// Tests: the empty cache directory [`run_with_own_cache`] gave this process, `None` when the test was started by hand.
+#[cfg(test)]
+pub(crate) fn own_cache() -> Option<std::path::PathBuf> {
+    std::env::var_os("LUMA_OWN_CACHE")?;
+    let dir = std::path::PathBuf::from(std::env::var_os("LUMA_CACHE_DIR").expect("the parent names the cache"));
+    assert!(!dir.exists(), "the cache starts empty");
+    Some(dir)
+}
+
 /// What a thread does before it opens a context: lets go of the contexts it has finished with, so that their devices are back before it asks
 /// for another (see `split::commit_all_here` and `file::settle_writes`).
 pub(crate) fn release_finished() {
