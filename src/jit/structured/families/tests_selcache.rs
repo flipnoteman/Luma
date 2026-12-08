@@ -367,3 +367,18 @@ fn each_attribute_field_changes_the_packed_key() {
     differs("compact.words", a, BoundaryAttrs::Compact(CompactAttrs { padded: false, words: true }));
     differs("merge.total", BoundaryAttrs::Merge(MergeAttrs { total: 1 }), BoundaryAttrs::Merge(MergeAttrs { total: 2 }));
 }
+
+#[test]
+fn selection_cache_hits_are_counted() {
+    use crate::Counter;
+    let ctx = cpu("");
+    if !caching(&ctx) {
+        return;
+    }
+    let pick = |ctx: &Context| first_candidate_in(refined_stage(), ctx, &boundary_of(FactorKind::SolveRefined, "solve_refined", here(), Dims { rows: 100, cols: 100, batch: 1 }, 1));
+    pick(&ctx);
+    ctx.set_counting(true);
+    pick(&ctx);
+    pick(&ctx);
+    assert_eq!(ctx.counts().get(Counter::SelcacheHit), 2);
+}

@@ -821,3 +821,43 @@ fn graphs_built_and_dropped_unevaluated_end_the_recording() {
         assert!(stats.replayed >= 2, "{stats:?}");
     }
 }
+
+mod counters {
+    use super::*;
+    use crate::Counter;
+
+    #[test]
+    fn follow_records_and_replays_are_counted() {
+        if !on_cpu() {
+            return;
+        }
+        let ctx = ctx(true);
+        ctx.set_counting(true);
+        let x = A::from_slice_on(&ctx, &data(1), N).unwrap();
+        for salt in 0..14 {
+            let y = chain(&x, 20, salt);
+            y.eval().unwrap();
+        }
+        let (counts, stats) = (ctx.counts(), ctx.jit().follow_stats());
+        assert!(stats.recorded >= 1 && stats.replayed >= 8, "{stats:?}");
+        assert_eq!(counts.get(Counter::FollowRecord), stats.recorded);
+        assert_eq!(counts.get(Counter::FollowReplay), stats.replayed);
+    }
+
+    #[test]
+    fn a_step_that_stops_being_the_same_backs_off() {
+        if !on_cpu() {
+            return;
+        }
+        let ctx = ctx(true);
+        ctx.set_counting(true);
+        let x = A::from_slice_on(&ctx, &data(1), N).unwrap();
+        for salt in 0..12 {
+            // Every step has a length of its own: each recording is abandoned or diverges.
+            chain(&x, 5 + salt, salt).eval().unwrap();
+        }
+        let stats = ctx.jit().follow_stats();
+        assert!(stats.diverged + stats.abandoned >= 1, "{stats:?}");
+        assert_eq!(ctx.counts().get(Counter::FollowBackoff), stats.diverged + stats.abandoned);
+    }
+}

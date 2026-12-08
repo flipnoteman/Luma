@@ -713,6 +713,7 @@ impl Explorer {
         let mut state = lock(&self.state);
         state.tracks.entry(track).or_insert(Track { tier, call: call_hash(ctx, subject), revision: self.rev(rival.0.family()), verified: false, decided: false, confirms: 0, retries: 0 });
         state.pending.push(Trial { key: track, cmp: bound, pairs: vec![(out_rival, out_other)], name: rival_entry.name });
+        ctx.jit().counters.bump(crate::counters::Counter::ExploreTrial);
         self.pending.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -1212,6 +1213,7 @@ impl Explorer {
         let mut state = lock(&self.state);
         state.tracks.entry(track).or_insert(Track { tier, call: call_hash(ctx, &subject), revision: self.rev(boundary.family), verified: false, decided: false, confirms: 0, retries: 0 });
         state.pending.push(Trial { key: track, cmp: bound, pairs: rivals.into_iter().zip(trusted).collect(), name });
+        ctx.jit().counters.bump(crate::counters::Counter::ExploreTrial);
         self.pending.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -1645,6 +1647,17 @@ mod tests {
             .unwrap();
         assert!(results.iter().all(|out| *out == expect));
         assert_eq!(report.failures, 0, "{report}");
+    }
+
+    #[test]
+    fn explore_trials_are_counted() {
+        let ctx = cpu(Explore::new(0, false));
+        ctx.jit().explorer.offline.store(true, Ordering::Relaxed);
+        ctx.set_counting(true);
+        measured(&ctx, StrategyId(FamilyTag::Reduce, 0), 50_000.0);
+        let (_, report) = ctx.tune(|| (0..3).map(|_| run(&ctx, &RIGHT).len()).sum::<usize>()).unwrap();
+        assert!(report.tried >= 1, "{report}");
+        assert!(ctx.counts().get(crate::Counter::ExploreTrial) >= report.tried as u64);
     }
 
     #[test]

@@ -328,8 +328,10 @@ fn compile_native(
     if let Some(bytes) = disk.load_blob(&stem, cache::CPU_MAGIC)
         && let Ok(blob) = ExecBlob::new(&bytes)
     {
+        disk.note_kernel_loaded();
         return Ok(CompiledCpuKernel { exec: Arc::new(blob), plan, cost: CostHint::default() });
     }
+    disk.note_kernel_compiled();
     let (compiled, bytes) =
         crate::codegen::compile(&optimized, used, trust.zero_workgroup_memory()).map_err(|e| match e {
             BackendError::ShaderCompile(m) => {

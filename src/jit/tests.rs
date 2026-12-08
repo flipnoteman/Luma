@@ -5270,6 +5270,21 @@ fn recording_a_chain_of_intermediates_creates_few_buffers() {
     }
 }
 
+/// The steps a stepper replays as graphs are counted as graph launches.
+#[test]
+fn graph_launches_are_counted() {
+    let ctx = ctx();
+    if !matches!(ctx.backend(), luma_core::BackendKind::Cpu) {
+        return;
+    }
+    ctx.set_counting(true);
+    let x = f32s(&ctx, &values(1000, 35, 0.0, 1.0));
+    let (stepper, _) = trace_staged(&x, 4, false);
+    // A graph is captured when it pays: at once for many replays.
+    stepper.run_steps(2 + 2 * crate::jit::replay::PAYING_REPLAYS).unwrap();
+    assert!(ctx.counts().get(crate::Counter::LaunchGraph) >= 1);
+}
+
 /// A stepper keeps the state it ping-pongs between and its plan's intermediates resident, not
 /// the probes the step was traced on: once the probe arrays are dropped, their memory is gone.
 #[test]

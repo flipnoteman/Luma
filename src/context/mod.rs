@@ -16,6 +16,7 @@ use crate::gpu::pager::{Accounted, Pager};
 use crate::gpu::built::BuildCache;
 use crate::gpu::hash::FxMap;
 use crate::gpu::lock;
+use crate::counters::{Counter, Counts};
 use crate::gpu::pool::BufferPool;
 use luma_core::hal::size_class;
 use crate::kernel::{self, KernelBuilder, KernelCore, KernelKey};
@@ -986,6 +987,7 @@ impl Context {
     /// Submits everything recorded so far and waits until the GPU has executed it. Reports the
     /// first error the GPU raised while running luma's commands.
     pub fn sync(&self) -> Result<()> {
+        self.count(Counter::Sync);
         self.abort_recording_for("sync")?;
         self.flush()?;
         let waited = self.hal().sync(self.inner.waits.budget())?;
@@ -1022,6 +1024,31 @@ impl Context {
 
     pub(crate) fn jit(&self) -> &JitState {
         &self.inner.jit
+    }
+
+    /// Counts one `counter` while counting is on (one relaxed load and a branch while it is off).
+    #[inline(always)]
+    pub(crate) fn count(&self, counter: Counter) {
+        self.inner.jit.counters.bump(counter);
+    }
+
+    /// Switches the counting of events on or off (see [`crate::counters`]). Off by default; it changes nothing the context does.
+    #[doc(hidden)]
+    pub fn set_counting(&self, on: bool) {
+        self.inner.jit.counters.set_counting(on);
+        self.hal().disk_cache().set_counting(on);
+    }
+
+    /// Whether events are being counted.
+    #[doc(hidden)]
+    pub fn counting(&self) -> bool {
+        self.inner.jit.counters.counting()
+    }
+
+    /// The events counted so far.
+    #[doc(hidden)]
+    pub fn counts(&self) -> Counts {
+        self.inner.jit.counters.snapshot().with_disk(self.hal().disk_cache().counts())
     }
 
     /// Switches the plan cache of eager evaluation on or off (it is on unless
@@ -1087,6 +1114,7 @@ impl Context {
     /// # Ok::<(), luma::LumaError>(())
     /// ```
     pub fn flush(&self) -> Result<()> {
+        self.count(Counter::Flush);
         self.jit().evaluate_requested();
         self.jit().evaluate_live();
         self.commit_schedules()?;
@@ -1340,8 +1368,14 @@ impl Context {
 
         let pooled = lock(&self.inner.pool).take(class, usage);
         let buffer = match pooled {
-            Some(buffer) => buffer,
-            None => self.new_buffer(class, usage, false)?,
+            Some(buffer) => {
+                self.count(Counter::PoolHit);
+                buffer
+            }
+            None => {
+                self.count(Counter::PoolMiss);
+                self.new_buffer(class, usage, false)?
+            }
         };
         self.note_fresh(&buffer);
         Ok(buffer)
@@ -1377,6 +1411,7 @@ impl Context {
     /// A new buffer; when the device is out of memory, gives back every idle buffer and the bind
     /// groups pinning them, then tries once more.
     fn new_buffer(&self, size: u64, usage: BufferUsage, mapped: bool) -> Result<Buffer> {
+        self.count(Counter::Alloc);
         #[cfg(test)]
         self.inner.created_bytes.fetch_add(size, std::sync::atomic::Ordering::Relaxed);
         self.relieving(size, || Ok(self.hal().create_buffer(size, usage, mapped)))

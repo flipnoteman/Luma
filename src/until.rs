@@ -1961,6 +1961,15 @@ mod tests {
     }
 
     #[test]
+    fn indirect_launches_are_counted() {
+        let ctx = cpu_ctx(true);
+        ctx.set_counting(true);
+        let data = spike(16384);
+        run_heat(&ctx, &data, norm_until(40).stop_when(|h| h.step().ge(30.0)).check_every(4), false, false);
+        assert!(ctx.counts().get(crate::Counter::LaunchIndirect) >= 1);
+    }
+
+    #[test]
     fn the_state_a_loop_returns_is_that_of_the_step_it_stopped_at_not_of_the_speculated_one() {
         let ctx = cpu_ctx(true);
         let data = spike(16384);

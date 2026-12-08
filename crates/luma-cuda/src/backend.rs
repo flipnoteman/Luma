@@ -993,7 +993,10 @@ impl CudaShared {
         if let Some(cubin) = self.kernels.load_blob(stem, CUBIN_MAGIC) {
             let started = Instant::now();
             match crate::jit::load(&self.ctx, &cubin, entry) {
-                Ok(func) => return Ok((func, Phases { nvvm: None, load: started.elapsed(), ptx_bytes: 0 })),
+                Ok(func) => {
+                    self.kernels.note_kernel_loaded();
+                    return Ok((func, Phases { nvvm: None, load: started.elapsed(), ptx_bytes: 0 }));
+                }
                 // A stale cache entry: rebuild it.
                 Err(_) => self.kernels.remove_blob(stem),
             }
@@ -1004,10 +1007,12 @@ impl CudaShared {
             image.push(0);
             let started = Instant::now();
             if let Ok(func) = crate::jit::load_ptx(&self.ctx, &image, entry) {
+                self.kernels.note_kernel_loaded();
                 return Ok((func, Phases { nvvm: None, load: started.elapsed(), ptx_bytes: 0 }));
             }
         }
         let _building = Building::enter();
+        self.kernels.note_kernel_compiled();
         let (text, nvvm) = ptx()?;
         let started = Instant::now();
         let mut image = text.into_bytes();
@@ -1061,13 +1066,20 @@ impl CudaShared {
         let (link_stem, table_stem) = (format!("cubin-l{hex}"), format!("gpick-{hex}"));
         let mut image = source.into_bytes();
         image.push(0);
-        let cached = |stem: &str| self.disk.load_blob(stem, CUBIN_MAGIC).and_then(|cubin| crate::jit::load(&self.ctx, &cubin, "main").ok());
+        let cached = |stem: &str| {
+            let func = self.disk.load_blob(stem, CUBIN_MAGIC).and_then(|cubin| crate::jit::load(&self.ctx, &cubin, "main").ok());
+            if func.is_some() {
+                self.disk.note_kernel_loaded();
+            }
+            func
+        };
         let (func, whole) = if let Some(func) = cached(stem) {
             (func, true)
         } else if let Some(func) = cached(&link_stem) {
             (func, false)
         } else {
             let _building = Building::enter();
+            self.disk.note_kernel_compiled();
             // As `cached_function`: a lone build loads the PTX, builds at once link a cubin here (and keep it, as integ did).
             let func = if BUILDING.load(Ordering::Relaxed) <= 1 {
                 crate::jit::load_ptx(&self.ctx, &image, "main").map_err(gpu)?

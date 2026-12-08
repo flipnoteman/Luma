@@ -163,6 +163,8 @@ mod builtin;
 mod caps;
 mod bykey;
 mod context;
+#[doc(hidden)]
+pub mod counters;
 mod conv;
 mod cyclic;
 mod dense;
@@ -236,6 +238,7 @@ mod vision;
 
 pub use accum::{AccumCore, AccumInput, Accumulator, AccumulatorBuilder, CoMoments, CoMomentsBuilder, Covariance, Fold, Histogram, Histogram2d, NanPolicy, TopK, Wide};
 pub use array::Array;
+pub use counters::{Counter, Counts};
 pub use context::{default_context, flush, Context, ContextOptions, DeviceSummary};
 pub use explain::{Bound, CutExplain, ChoiceExplain, Explain, KernelExplain, Rejected, ResidencyExplain, Suggestion, SuggestionKind};
 pub use gpu::pager::{MemoryStats, PagingStats};

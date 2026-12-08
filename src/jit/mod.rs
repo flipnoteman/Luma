@@ -209,6 +209,7 @@ use crate::array::{Failure, Storage};
 use crate::builtin::{BinOp, Class, CmpOp, Part, UnOp};
 use crate::context::Context;
 use crate::error::{LumaError, Result};
+use crate::counters::Counter;
 use crate::gpu::built::BuildCache;
 use crate::gpu::hash::{FxHasher, FxMap};
 use crate::gpu::lock;
@@ -3514,6 +3515,8 @@ pub(crate) struct JitState {
     /// `launch::steps_per_launch`). Only tests set it.
     loop_work: AtomicU64,
     stats: Stats,
+    /// Event counters (off by default, see [`crate::counters`]).
+    pub(crate) counters: Arc<crate::counters::Counters>,
     /// Tells this state from the ones of other contexts (the `eval` history of a thread is kept by the thread, see [`looped`]).
     id: u64,
     /// Only held here: the per-thread lists of this context ([`Slots`]) see by it when the
@@ -3674,6 +3677,7 @@ impl JitState {
             last_inlined_len: AtomicUsize::new(0),
             loop_work: AtomicU64::new(0),
             stats: Stats::default(),
+            counters: Default::default(),
             id: NEXT_JIT_ID.fetch_add(1, Ordering::Relaxed),
             alive: Arc::new(()),
             speculation: Mutex::new(speculate::Tracker::new(
@@ -4721,6 +4725,7 @@ impl JitState {
                 self.last_branches.store(branches, Ordering::Relaxed);
             }
             self.stats.hits.fetch_add(1, Ordering::Relaxed);
+            self.counters.bump(Counter::KernelMemoryHit);
             return Ok(Some(Arc::clone(&hit.core)));
         }
         // A key asked for the first time may differ from a built kernel's only in what parameterizing moves to the uniform (the
@@ -4770,6 +4775,7 @@ impl JitState {
         };
         if !built {
             self.stats.hits.fetch_add(1, Ordering::Relaxed);
+            self.counters.bump(Counter::KernelMemoryHit);
         }
         let extra_words: Box<[u32]> = scalars[base_words..].into();
         let params_marker = key.params.as_ref().map(|p| {
@@ -4912,6 +4918,7 @@ impl JitState {
             };
             self.last_branches.store(branches, Ordering::Relaxed);
         }
+        self.counters.bump(Counter::CodegenRun);
         let built = codegen::build(key, ctx.tuning(), segment_len, lowered.as_ref())?;
         let label = key.label();
         let started = log::log_enabled!(log::Level::Debug).then(std::time::Instant::now);
@@ -4930,6 +4937,7 @@ impl JitState {
             log::debug!("luma: compiled {label} ({size}) in {:.1} ms", started.elapsed().as_secs_f64() * 1e3);
         }
         self.stats.built.fetch_add(1, Ordering::Relaxed);
+        self.counters.bump(Counter::KernelBuilt);
         Ok(core)
     }
 
@@ -4958,6 +4966,7 @@ impl JitState {
         })?;
         if built {
             self.stats.built.fetch_add(1, Ordering::Relaxed);
+            self.counters.bump(Counter::KernelBuilt);
         }
         Ok(core)
     }
@@ -5055,6 +5064,7 @@ impl JitState {
         })?;
         if built {
             self.stats.built.fetch_add(1, Ordering::Relaxed);
+            self.counters.bump(Counter::KernelBuilt);
         }
         Ok(core)
     }

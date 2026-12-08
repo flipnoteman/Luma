@@ -1973,6 +1973,7 @@ fn evaluate_planned(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Ve
             }
             if replayed.is_ok() {
                 jit.plan_stats.hits.fetch_add(1, Ordering::Relaxed);
+                jit.counters.bump(crate::counters::Counter::PlanHit);
                 if trace() {
                     eprintln!("luma plan cache: hit");
                 }
@@ -2013,6 +2014,7 @@ fn evaluate_planned(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Ve
                             eprintln!("luma plan cache: recorded a plan of {} launches over {} nodes", plan.steps.len(), plan.nodes);
                         }
                         jit.plan_stats.recorded.fetch_add(1, Ordering::Relaxed);
+                        jit.counters.bump(crate::counters::Counter::PlanRecord);
                         lock(&jit.plans).insert(key, Some(Arc::new(plan)));
                     }
                     Err(why) => {
@@ -2062,6 +2064,7 @@ fn trace() -> bool {
 /// Notes an evaluation that found no plan, and makes the cache sit out the next ones after a run
 /// of misses.
 fn note_miss(jit: &JitState) {
+    jit.counters.bump(crate::counters::Counter::PlanMiss);
     let mut table = lock(&jit.plans);
     table.misses = table.misses.saturating_add(1);
     if table.misses >= MISSES_BEFORE_SKIPPING {

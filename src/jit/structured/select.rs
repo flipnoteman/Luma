@@ -15,6 +15,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
+use crate::counters::Counter;
 use super::strategy::{extra, table, BitClass, Boundary, FamilyTag, FitsInputs, NumClass, Output, Params, PassMode, ReduceParams, Residencies, ResClass, Strategy, StrategyId, Subject, FAMILY_COUNT, MAX_PER_FAMILY};
 use super::telemetry::{CellKey, ShapeClass};
 use crate::array::Failure;
@@ -411,6 +412,7 @@ pub(crate) fn first_fit_boundary(ctx: &Context, boundary: &Boundary<'_>, entries
         let words = Words::new(entries, boundary.dims, boundary.key);
         if let Some(found) = probe(state.generation.load(Ordering::Acquire), &words) {
             boundary.from_cache.set(true);
+            ctx.jit().counters.bump(Counter::SelcacheHit);
             #[cfg(test)]
             LAST_HIT.with(|hit| hit.set(true));
             if cfg!(debug_assertions) && sampled() {
@@ -447,6 +449,7 @@ fn first_fit_slow(ctx: &Context, subject: &Subject<'_>, entries: &'static [Strat
         && let Some(found) = probe(generation, &words)
     {
         verify(ctx, subject, entries, found);
+        ctx.jit().counters.bump(Counter::SelcacheHit);
         #[cfg(test)]
         LAST_HIT.with(|hit| hit.set(true));
         if let Subject::Boundary(boundary) = subject {

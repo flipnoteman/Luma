@@ -3,6 +3,7 @@
 
 use luma_core::{Buffer, Dispatch, ExecGraph};
 
+use crate::counters::Counter;
 use crate::error::{LumaError, Result};
 use crate::kernel::KernelCore;
 
@@ -214,6 +215,7 @@ impl Context {
         if self.jit().recording_decisions() {
             self.jit().note_launch(self, kernel, size, args);
         }
+        self.count(Counter::LaunchDirect);
         if let Some(tag) = tag {
             self.hal().time_next_launch(tag);
         }
@@ -245,6 +247,7 @@ impl Context {
         if self.jit().recording_decisions() {
             self.jit().note_launch(self, kernel, size, raw);
         }
+        self.count(Counter::LaunchIndirect);
         let dispatch = Dispatch::Indirect { buffer: args, offset, max_workgroups };
         let pending = self.hal().record_launch(kernel, dispatch, size, raw)?;
         if pending >= BATCH_LIMIT {
@@ -263,6 +266,7 @@ impl Context {
     /// Records a replay of a captured `graph` counting as `dispatches` dispatches.
     pub(crate) fn launch_graph(&self, graph: &dyn ExecGraph, dispatches: u32) -> Result<()> {
         self.abort_recording_for("graph launch")?;
+        self.count(Counter::LaunchGraph);
         let pending = self.hal().record_graph(graph, dispatches)?;
         if pending >= BATCH_LIMIT {
             self.flush_batch()?;

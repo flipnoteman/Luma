@@ -8,6 +8,7 @@ use luma_core::hal::{advise_huge_pages, HostBytes};
 use luma_core::{BackendError, Buffer};
 
 use crate::array::Storage;
+use crate::counters::Counter;
 use crate::error::{LumaError, Result};
 use luma_core::hal::size_class;
 
@@ -265,6 +266,8 @@ impl Context {
     /// transfer of the next.
     pub(crate) fn read_into(&self, buffer: &Buffer, dst: &mut [std::mem::MaybeUninit<u8>]) -> Result<()> {
         self.abort_recording_for("readback")?;
+        self.count(Counter::Readback);
+        self.inner.jit.counters.add(Counter::ReadbackBytes, dst.len() as u64);
         self.notify_released();
         let waited = self.hal().read_into(buffer, dst, false, self.inner.waits.budget())?;
         self.inner.waits.record(waited);
@@ -276,6 +279,8 @@ impl Context {
     /// For readbacks made while the device is full.
     pub(crate) fn read_spill(&self, buffer: &Buffer, bytes: u64) -> Result<HostBytes> {
         self.abort_recording_for("readback")?;
+        self.count(Counter::Readback);
+        self.inner.jit.counters.add(Counter::ReadbackBytes, bytes);
         let len = usize::try_from(bytes).map_err(|_| LumaError::InvalidShape(format!("{bytes} bytes do not fit in host memory")))?;
         // Staged through pinned memory (CUDA): faulting the copy's destination in huge pages stalls in direct compaction (jit/split/chain8_2x_off).
         HostBytes::filled_by_pages::<LumaError>(len, !self.hal().pinned_staging(), |dst| {
@@ -347,6 +352,7 @@ impl Context {
     /// [`luma_core::hal::Backend::transfer_out`].
     pub(crate) fn transfer_out(&self, src: &Buffer, stage: &mut luma_core::hal::Stage, bytes: u64, after: &[luma_core::hal::Ticket]) -> Result<luma_core::hal::Ticket> {
         self.abort_recording_for("transfer")?;
+        self.count(Counter::TransferOut);
         Ok(self.hal().transfer_out(src, 0, stage, bytes, after)?)
     }
 

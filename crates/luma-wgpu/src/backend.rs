@@ -1563,6 +1563,7 @@ impl WgpuBackend {
             })
         });
         store.built();
+        self.disk.note_kernel_compiled();
         let textured = infos.iter().any(|b| matches!(b.kind, BindingKind::Texture2d | BindingKind::Sampler));
         Ok(RawKernel::new(WgpuKernel { pipeline, args_layout, textured }))
     }

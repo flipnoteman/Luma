@@ -339,6 +339,40 @@ pub struct DiskCache {
     pipelines_hash: Mutex<u64>,
     /// The memory model of the device, shared by the contexts that open it.
     memory: OnceLock<Option<MemoryModel>>,
+    /// Counts of this device's disk traffic, shared with the caches `kernels` derives.
+    counts: Arc<DiskCounts>,
+}
+
+/// What a device's disk cache counted while counting was on (see [`DiskCache::set_counting`]).
+#[derive(Debug, Default)]
+pub struct DiskCounts {
+    counting: std::sync::atomic::AtomicBool,
+    blob_hits: AtomicU64,
+    blob_misses: AtomicU64,
+    kernels_loaded: AtomicU64,
+    kernels_compiled: AtomicU64,
+}
+
+/// A snapshot of [`DiskCounts`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiskCountsSnapshot {
+    /// Blobs asked for that were stored and valid.
+    pub blob_hits: u64,
+    /// Blobs asked for that were absent or invalid.
+    pub blob_misses: u64,
+    /// Kernels a backend made from stored binaries.
+    pub kernels_loaded: u64,
+    /// Kernels a backend compiled from source.
+    pub kernels_compiled: u64,
+}
+
+impl DiskCounts {
+    #[inline(always)]
+    fn bump(&self, counter: &AtomicU64) {
+        if self.counting.load(Ordering::Relaxed) {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 impl std::fmt::Debug for DiskCache {
@@ -350,7 +384,7 @@ impl std::fmt::Debug for DiskCache {
 impl DiskCache {
     /// Opens the cache of the device named by `key` in `dir` (`None`: caching is off).
     pub fn open(dir: Option<PathBuf>, key: String) -> Arc<DiskCache> {
-        Arc::new(DiskCache { dir, key, pipelines_hash: Mutex::new(0), memory: OnceLock::new() })
+        Arc::new(DiskCache { dir, key, pipelines_hash: Mutex::new(0), memory: OnceLock::new(), counts: Arc::default() })
     }
 
     /// The directory, `None` when caching is off.
@@ -365,7 +399,37 @@ impl DiskCache {
 
     /// The payload stored as `{stem}.bin` if valid and of this `magic`.
     pub fn load_blob(&self, stem: &str, magic: [u8; 8]) -> Option<Vec<u8>> {
-        read_blob(&self.dir.as_ref()?.join(format!("{stem}.bin")), magic)
+        let blob = self.dir.as_ref().and_then(|dir| read_blob(&dir.join(format!("{stem}.bin")), magic));
+        self.counts.bump(if blob.is_some() { &self.counts.blob_hits } else { &self.counts.blob_misses });
+        blob
+    }
+
+    /// Switches the counting of blob loads and kernel builds on or off (it changes nothing else).
+    pub fn set_counting(&self, on: bool) {
+        self.counts.counting.store(on, Ordering::Relaxed);
+    }
+
+    /// Notes a kernel a backend made from stored binaries.
+    #[inline]
+    pub fn note_kernel_loaded(&self) {
+        self.counts.bump(&self.counts.kernels_loaded);
+    }
+
+    /// Notes a kernel a backend compiled from source.
+    #[inline]
+    pub fn note_kernel_compiled(&self) {
+        self.counts.bump(&self.counts.kernels_compiled);
+    }
+
+    /// What was counted so far.
+    pub fn counts(&self) -> DiskCountsSnapshot {
+        let c = &self.counts;
+        DiskCountsSnapshot {
+            blob_hits: c.blob_hits.load(Ordering::Relaxed),
+            blob_misses: c.blob_misses.load(Ordering::Relaxed),
+            kernels_loaded: c.kernels_loaded.load(Ordering::Relaxed),
+            kernels_compiled: c.kernels_compiled.load(Ordering::Relaxed),
+        }
     }
 
     /// Atomically stores `payload` as `{stem}.bin`; whether it was written.
@@ -399,7 +463,7 @@ impl DiskCache {
                 let _ = std::thread::Builder::new().name("luma-cache-sweep".into()).spawn(move || sweep_kernels(&base, &family, &namespace, KERNEL_DIR_MAX_AGE));
             }
         }
-        Arc::new(DiskCache { dir, key: self.key.clone(), pipelines_hash: Mutex::new(0), memory: OnceLock::new() })
+        Arc::new(DiskCache { dir, key: self.key.clone(), pipelines_hash: Mutex::new(0), memory: OnceLock::new(), counts: Arc::clone(&self.counts) })
     }
 
     /// Deletes `{stem}.bin`.
@@ -591,6 +655,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("luma-cache-unit-{name}-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn blob_loads_and_kernel_builds_are_counted_only_while_counting() {
+        let base = std::env::temp_dir().join(format!("luma-disk-counts-{}", std::process::id()));
+        let disk = DiskCache::open(Some(base.clone()), "k".into());
+        let kernels = disk.kernels("t", 1);
+        assert!(disk.store_blob("a", PTX_MAGIC, b"x"));
+        assert!(disk.load_blob("a", PTX_MAGIC).is_some());
+        disk.note_kernel_compiled();
+        assert_eq!(disk.counts(), DiskCountsSnapshot::default(), "off by default");
+        disk.set_counting(true);
+        assert!(disk.load_blob("a", PTX_MAGIC).is_some());
+        assert!(kernels.load_blob("missing", PTX_MAGIC).is_none());
+        kernels.note_kernel_loaded();
+        disk.note_kernel_compiled();
+        assert_eq!(disk.counts(), DiskCountsSnapshot { blob_hits: 1, blob_misses: 1, kernels_loaded: 1, kernels_compiled: 1 });
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

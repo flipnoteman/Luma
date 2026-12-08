@@ -45,6 +45,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use crate::array::Storage;
 use crate::context::Context;
+use crate::counters::{Counter, Counters};
 use crate::gpu::hash::FxMap;
 use crate::gpu::lock;
 use crate::gpu_type::ElemLayout;
@@ -525,6 +526,8 @@ struct State {
     jit: u64,
     /// The counters of that context.
     stats: Option<Arc<Stats>>,
+    /// The event counters of that context.
+    counters: Option<Arc<Counters>>,
     kinds: Vec<StepKind>,
     clock: u64,
     /// Steps of any kind recorded or followed in vain in a row; `QUIET` counts the steps still to leave alone because of
@@ -535,7 +538,7 @@ struct State {
 }
 
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { jit: 0, stats: None, kinds: Vec::new(), clock: 0, streak: 0, phase: Phase::Idle }) };
+    static STATE: RefCell<State> = const { RefCell::new(State { jit: 0, stats: None, counters: None, kinds: Vec::new(), clock: 0, streak: 0, phase: Phase::Idle }) };
     /// Whether the calls of this thread need to be looked at: false while the step is neither
     /// recorded nor followed, which is all a call costs then.
     static GATE: Cell<bool> = const { Cell::new(true) };
@@ -618,6 +621,9 @@ impl State {
     /// alone for a while if this keeps happening (a step that cannot be followed then costs a
     /// recording one time in 65). A tape that did not hold goes unless `keep_tape`.
     fn failed(&mut self, key: u64, keep_tape: bool) {
+        if let Some(counters) = &self.counters {
+            counters.bump(Counter::FollowBackoff);
+        }
         let kind = self.kind(key);
         if !keep_tape {
             kind.tape = None;
@@ -711,6 +717,7 @@ impl State {
             self.kinds.clear();
             self.jit = jit.id;
             self.stats = Some(Arc::clone(&jit.follow.stats));
+            self.counters = Some(Arc::clone(&jit.counters));
         }
         if jit.follow.shared.load(Ordering::Relaxed) || rerun::active() || FUSION_LIMIT.with(Cell::get).is_some() {
             self.stop();
@@ -1581,8 +1588,10 @@ fn eval_begin_slow(jit: &JitState, pending: &[Arc<Node>]) -> Eval {
     match replayed {
         Ok(()) => {
             jit.plan_stats.hits.fetch_add(1, Ordering::Relaxed);
+            jit.counters.bump(Counter::PlanHit);
             plancache::note_replayed(jit);
             jit.follow.stats.replayed.fetch_add(1, Ordering::Relaxed);
+            jit.counters.bump(Counter::FollowReplay);
             Eval::Replayed
         }
         Err(()) => Eval::Failed,
@@ -1689,6 +1698,7 @@ pub(super) fn eval_end(jit: &JitState, recording: Option<Box<Recording>>) {
         });
         state.keep(rec.kind, tape);
         jit.follow.stats.recorded.fetch_add(1, Ordering::Relaxed);
+        jit.counters.bump(Counter::FollowRecord);
     });
 }
 

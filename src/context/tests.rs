@@ -651,3 +651,128 @@ fn without_tf32_the_default_matmul_is_exact_and_matmul_tf32_falls_back() {
     assert_eq!(run(&forced, None), exact);
     assert_eq!(run(&forced, Some(true)), exact);
 }
+
+mod counters {
+    use super::*;
+    use crate::Counter;
+
+    type A = Array<f32>;
+
+    fn counted() -> Context {
+        let ctx = ctx();
+        ctx.set_counting(true);
+        ctx
+    }
+
+    fn run(ctx: &Context, scale: f32) -> Vec<f32> {
+        let x = A::from_slice_on(ctx, &(0..256).map(|i| i as f32).collect::<Vec<_>>(), 256).unwrap();
+        ((&x * scale).tanh() + 0.5f32).to_vec().unwrap()
+    }
+
+    #[test]
+    fn nothing_is_counted_by_default() {
+        let ctx = ctx();
+        assert!(!ctx.counting());
+        run(&ctx, 0.01);
+        ctx.sync().unwrap();
+        let counts = ctx.counts();
+        for counter in [Counter::LaunchDirect, Counter::Flush, Counter::Sync, Counter::Readback, Counter::Alloc, Counter::KernelBuilt, Counter::CodegenRun] {
+            assert_eq!(counts.get(counter), 0, "{counter:?}");
+        }
+    }
+
+    #[test]
+    fn launches_are_counted() {
+        let ctx = counted();
+        run(&ctx, 0.02);
+        assert!(ctx.counts().get(Counter::LaunchDirect) >= 1);
+    }
+
+    #[test]
+    fn flushes_are_counted() {
+        let ctx = counted();
+        ctx.flush().unwrap();
+        ctx.flush().unwrap();
+        assert_eq!(ctx.counts().get(Counter::Flush), 2);
+    }
+
+    #[test]
+    fn syncs_are_counted() {
+        let ctx = counted();
+        ctx.sync().unwrap();
+        assert_eq!(ctx.counts().get(Counter::Sync), 1);
+        assert_eq!(ctx.counts().get(Counter::Flush), 1, "a sync flushes first");
+    }
+
+    #[test]
+    fn readbacks_and_their_bytes_are_counted() {
+        let ctx = counted();
+        let buffer = ctx.lane_buffer(1024).unwrap();
+        assert_eq!(ctx.read::<f32>(&buffer, 1024).unwrap().len(), 256);
+        let counts = ctx.counts();
+        assert_eq!(counts.get(Counter::Readback), 1);
+        assert_eq!(counts.get(Counter::ReadbackBytes), 1024);
+        ctx.read_spill(&buffer, 512).unwrap();
+        assert_eq!((ctx.counts().get(Counter::Readback), ctx.counts().get(Counter::ReadbackBytes)), (2, 1536));
+    }
+
+    #[test]
+    fn transfers_out_are_counted() {
+        let ctx = counted();
+        let buffer = ctx.lane_buffer(4096).unwrap();
+        let mut stage = ctx.stage_alloc(4096, luma_core::hal::StageDir::FromDevice).unwrap();
+        let ticket = ctx.transfer_out(&buffer, &mut stage, 4096, &[]).unwrap();
+        ctx.ticket_wait(&ticket).unwrap();
+        assert_eq!(ctx.counts().get(Counter::TransferOut), 1);
+    }
+
+    #[test]
+    fn buffers_made_are_counted_as_allocs() {
+        let ctx = counted();
+        let before = ctx.counts().get(Counter::Alloc);
+        let buffer = ctx.alloc_buffer(1 << 20, BufferUsage::STORAGE).unwrap();
+        assert_eq!(ctx.counts().get(Counter::Alloc), before + 1);
+        ctx.recycle(buffer);
+    }
+
+    #[test]
+    fn a_request_the_pool_cannot_answer_is_a_miss_and_a_returned_buffer_a_hit() {
+        let ctx = counted();
+        let usage = BufferUsage::STORAGE | BufferUsage::COPY_SRC;
+        let buffer = ctx.alloc_buffer(3 << 20, usage).unwrap();
+        assert_eq!((ctx.counts().get(Counter::PoolMiss), ctx.counts().get(Counter::PoolHit)), (1, 0));
+        ctx.recycle(buffer);
+        let again = ctx.alloc_buffer(3 << 20, usage).unwrap();
+        assert_eq!((ctx.counts().get(Counter::PoolMiss), ctx.counts().get(Counter::PoolHit)), (1, 1));
+        ctx.recycle(again);
+    }
+
+    #[test]
+    fn kernels_built_once_then_found_in_memory_and_the_generator_runs_once() {
+        let ctx = counted();
+        // A structure of its own, run with other scalars.
+        let go = |s: f32| {
+            let x = A::from_slice_on(&ctx, &(0..64).map(|i| i as f32).collect::<Vec<_>>(), 64).unwrap();
+            ((&x * s).exp() - (&x + s).sqrt()).to_vec().unwrap()
+        };
+        go(0.3);
+        let first = ctx.counts();
+        assert!(first.get(Counter::KernelBuilt) >= 1 && first.get(Counter::CodegenRun) >= 1, "{first:?}");
+        go(0.7);
+        let second = ctx.counts();
+        assert_eq!(second.get(Counter::KernelBuilt), first.get(Counter::KernelBuilt), "the kernel was reused");
+        assert_eq!(second.get(Counter::CodegenRun), first.get(Counter::CodegenRun));
+        assert!(second.get(Counter::KernelMemoryHit) > first.get(Counter::KernelMemoryHit));
+    }
+
+    #[test]
+    fn a_backend_kernel_is_loaded_or_compiled_and_blobs_are_looked_up() {
+        let ctx = counted();
+        run(&ctx, 0.123);
+        let counts = ctx.counts();
+        assert!(counts.get(Counter::KernelDiskLoaded) + counts.get(Counter::KernelCompiled) >= 1, "{counts:?}");
+        if ctx.hal().disk_cache().dir().is_some() && matches!(ctx.backend(), luma_core::BackendKind::Cpu) {
+            assert!(counts.get(Counter::DiskBlobHit) + counts.get(Counter::DiskBlobMiss) >= 1, "{counts:?}");
+        }
+    }
+}
