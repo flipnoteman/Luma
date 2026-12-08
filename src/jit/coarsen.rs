@@ -507,6 +507,20 @@ mod tests {
             (&y * 2.0 + 1.0).eval().unwrap();
         });
         assert_eq!(light, ["coarsen 2"]);
+        // Scalars read by the dozen are uniform loads, not per-invocation arithmetic: 48 rounds of four operations on as many constants
+        // (`jit/fusion/wide_scalars` ran the same with 1 and 8 elements per invocation) keep the incumbent's one at every launch.
+        let wide = coarsening_of(&ctx, || {
+            let n = 1 << 20;
+            let x = Array::from_slice_on(&ctx, &values(n, 23, 0.0, 1.0), n).unwrap();
+            for _ in 0..3 {
+                let mut a = x.clone();
+                for r in 0..48 {
+                    a = (&a * (0.9 + 0.001 * r as f32) + 0.01 * r as f32).abs().minimum(3.0 + r as f32);
+                }
+                a.eval().unwrap();
+            }
+        });
+        assert!(wide.len() >= 2 && wide.iter().all(|label| label == "coarsen 1"), "{wide:?}");
     }
 
     #[test]

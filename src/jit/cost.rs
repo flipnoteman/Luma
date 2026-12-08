@@ -127,8 +127,8 @@ pub(crate) struct Kernel {
     pub(crate) bytes_onchip: f64,
     /// `f32` operation units per element.
     pub(crate) ops_elem: f64,
-    /// `f32` operation units per invocation, however many elements it computes: the index prologue, the scalar operands and their
-    /// conversions, counted by the code generator from the kernel IR (see `jit::invops`), never fitted. Coarsening amortises it.
+    /// `f32` operation units per invocation, however many elements it computes: the index prologue and the conversions of the scalar
+    /// operands, counted by the code generator from the kernel IR (see `jit::invops`), never fitted. Coarsening amortises it.
     pub(crate) ops_inv: f64,
     /// Whether every group does equally long work (GEMM tiles, staged stencil tiles), so that the groups of the busiest unit decide
     /// and, with few waves, the phases of a barrier kernel cannot overlap.

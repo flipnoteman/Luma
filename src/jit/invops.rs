@@ -1,17 +1,17 @@
 //! The per-invocation work of a kernel, counted from the Kernel IR the code generator built (COST-MODEL §3.1 revision 3, `ops_inv`).
 //!
 //! A kernel's time is `elements * ops_elem + invocations * ops_inv` operations: what an invocation does however many elements it
-//! computes (the scalar operands of the program and their conversions, the element index) is paid once per invocation, so coarsening
-//! amortises it. The count is read off the generated IR, never fitted; `tools/w5replay.py` checks it against the measured
+//! computes (the conversions of the program's scalar operands, the operators on them, the element index) is paid once per invocation, so
+//! coarsening amortises it. The count is read off the generated IR, never fitted; `tools/w5replay.py` checks it against the measured
 //! coarsening curves (REPLAY.md §5.2).
 
 use std::collections::HashSet;
 
 /// What a kernel's invocation does that does not depend on the element it computes, counted from the generated Kernel IR in units of one
-/// `f32` operation: the operators and uniform reads whose operands are literals, uniform fields and the launch size only (the scalar
-/// operands of the program and their conversions: one evaluation per invocation however many elements it computes, since the compiler
-/// shares equal ones, so each distinct one counts once), weighted by `f64_factor` where the operation is in `f64`, and the operators that
-/// make the element index `i` from the builtins. Returns `(operations, uniform reads)`.
+/// `f32` operation: the operators whose operands are literals, uniform reads and the launch size only (the conversions and arithmetic on
+/// the program's scalar operands: one evaluation per invocation however many elements it computes, since the compiler shares equal ones,
+/// so each distinct one counts once), weighted by `f64_factor` where the operation is in `f64`, and the operators that make the element
+/// index `i` from the builtins. The uniform reads themselves are counted apart. Returns `(operations, uniform reads)`.
 pub(crate) fn invocation_ops(module: &luma_core::kir::KernelModule, f64_factor: f64) -> (f64, usize) {
     use luma_core::kir::{AccessStep, Expr, LValue, ScalarTy, Stmt};
     const BUILTIN: u8 = 1;
@@ -43,8 +43,11 @@ pub(crate) fn invocation_ops(module: &luma_core::kir::KernelModule, f64_factor: 
                 Expr::Local(id) => self.deps.get(id.0 as usize).copied().unwrap_or(DATA),
                 Expr::Load { .. } | Expr::StorageRead { .. } | Expr::SharedLoad { .. } | Expr::SharedRead { .. } | Expr::AtomicLoad { .. } | Expr::Subgroup { .. } | Expr::ArrayLength { .. } | Expr::Texture { .. } => children | DATA,
                 Expr::UniformRead { .. } => {
+                    // A uniform read is a load every lane of a warp shares (one broadcast through the constant cache), not an arithmetic
+                    // operation of the invocation: it is counted for the trace, not in the operations. `fusion/wide_scalars` (192 scalars
+                    // against 256 operations per element) ran within 2 % with 1 and with 8 elements per invocation on both GPUs and both
+                    // backends, where one operation per read estimated 38 % less.
                     if children == 0 && self.seen.insert(format!("{e:?}")) {
-                        self.ops += 1.0;
                         self.reads += 1;
                     }
                     children
