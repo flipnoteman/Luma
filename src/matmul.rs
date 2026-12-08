@@ -128,6 +128,12 @@ impl MatmulTile {
     }
 }
 
+/// Whether `location` is in this file: the location a `#[track_caller]` entry point reports when it is called through a function pointer
+/// (`let mm: fn(&Array<f32>, &Array<f32>) -> Array<f32> = luma::matmul`), which cannot pass the caller's on.
+pub(crate) fn is_entry_point(location: &'static Location<'static>) -> bool {
+    location.file() == file!()
+}
+
 /// K elements of each operand a workgroup stages at a time.
 pub(crate) const SLICE: u32 = 16;
 

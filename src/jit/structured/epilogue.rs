@@ -143,7 +143,7 @@ impl EpiProgram {
 
 impl EpiProgram {
     /// One step over the combined value: `op` applied to `Ref::Acc`, with the scalar `scalar` (`op(acc, s)`, or `op(s, acc)` if
-    /// `scalar_left`) or the epilogue input `input` (always on the right: `op(acc, input)`).
+    /// `scalar_left`) or the epilogue input `input` (`op(acc, input)`, or `op(input, acc)` for [`StepOperand::InputLeft`]).
     pub(crate) fn step(kind: OpKind, operand: StepOperand) -> EpiProgram {
         let mut scalars = SmallVec::new();
         let mut inputs = SmallVec::new();
@@ -156,6 +156,10 @@ impl EpiProgram {
             StepOperand::Input(input) => {
                 inputs.push(input);
                 [Ref::Acc, Ref::Input(0), Ref::Unused]
+            }
+            StepOperand::InputLeft(input) => {
+                inputs.push(input);
+                [Ref::Input(0), Ref::Acc, Ref::Unused]
             }
         };
         EpiProgram { instrs: Arc::new(vec![Instr { op: Op::new(kind, ElemTy::F32), args }]), inputs, scalars, outputs: SmallVec::from_elem(0, 1) }
@@ -195,6 +199,8 @@ pub(crate) enum StepOperand {
     None,
     Scalar { value: Scalar, scalar_left: bool },
     Input(EpiInput),
+    /// The input is the left operand: `op(input, acc)`.
+    InputLeft(EpiInput),
 }
 
 // -- Axis reductions (W3-U4 D1) --

@@ -1,0 +1,13 @@
+[package]
+name = "mlpdiag"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+luma = { path = "../.." }
+
+[workspace]
+
+[profile.release]
+debug = false

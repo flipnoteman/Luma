@@ -955,7 +955,7 @@ impl<T: ScalarType> Array<T> {
             let (acc_left, rhs) = match operand {
                 StepOperand::None => (true, AxisRhs::None),
                 StepOperand::Scalar { value, scalar_left } => (!scalar_left, AxisRhs::Scalar(value.words()[0])),
-                StepOperand::Input(_) => return None,
+                StepOperand::Input(_) | StepOperand::InputLeft(_) => return None,
             };
             return self.absorb_axis(reduced, kind, acc_left, rhs);
         }

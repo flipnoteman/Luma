@@ -6,6 +6,10 @@ All notable changes to Luma are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- A product that is the right operand of an elementwise step (`p - lr * g`, `x / product`) joins the epilogue of its kernel like one that is the left operand: the step reads the other array first, so the bits are those of the separate kernel. Products called through a function pointer (`let mm: fn(&Array<f32>, &Array<f32>) -> Array<f32> = luma::matmul`) keep a laziness site per operand shape instead of one site for every product made through the pointer.
+
 ## [0.6.0] - <date>
 
 What breaks at compile time: the 0.5.2 deprecations are gone (`Profile::splits` / `FusionSplit`, `ContextOptions::fast_math` / `tf32_matmul`, `Context::tf32_matmul()`, `LUMA_FAST_MATH` / `LUMA_TF32_MATMUL` / `LUMA_LINALG_TF32`), and backend implementors meet a reworked GEMM HAL. What changes without a compile error: the last bits of split float reductions, half-precision products and odd-shaped products, and when some library ops launch. The release publishes seven crates (`luma`, the five `luma-hal-*` crates and the new I/O crate, B14). The list below was reconciled with the public-API diff of every crate against v0.5.2 (`tools/public-api/surface.py` and `cargo semver-checks check-release`, baseline 3b9522b0).

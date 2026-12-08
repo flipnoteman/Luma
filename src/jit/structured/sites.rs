@@ -121,7 +121,26 @@ impl SiteKey {
     /// and the tag from the address itself (distinct statics of one binary differ in it).
     #[inline]
     pub(crate) fn of(location: &'static Location<'static>) -> SiteKey {
-        let at = (std::ptr::from_ref(location) as usize as u64) >> 3;
+        SiteKey::mixed(std::ptr::from_ref(location) as usize as u64 >> 3)
+    }
+
+    /// The key of a product's call: its site, or, where `unseen` (the call came through a function pointer, which reports the location of
+    /// the library function, not of the line that called it, and all such calls share it), the site and the extents of the operands, so
+    /// that products of different shapes made through one pointer keep states of their own.
+    #[inline]
+    pub(crate) fn of_product(location: &'static Location<'static>, unseen: bool, shapes: [[usize; 4]; 2]) -> SiteKey {
+        if !unseen {
+            return SiteKey::of(location);
+        }
+        let mut at = std::ptr::from_ref(location) as usize as u64 >> 3;
+        for extent in shapes.iter().flatten() {
+            at = (at.rotate_left(7) ^ *extent as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+        SiteKey::mixed(at)
+    }
+
+    #[inline]
+    fn mixed(at: u64) -> SiteKey {
         SiteKey { slot: (at.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as u16, tag: (at & 0xffff) as u32 }
     }
 }
@@ -180,7 +199,7 @@ impl Sites {
     /// Under numerics that let a rule reassociate or reformulate, a product (and a reduction) is lazy whatever the site says, so that
     /// the rules of tier 2 (sum of a product, chain order) find the producers unforced (W3-R4R5).
     #[inline]
-    pub(crate) fn decide(&self, location: &'static Location<'static>, recording: bool, numerics: &Numerics) -> (Laziness, SiteSlot) {
+    pub(crate) fn decide(&self, key: SiteKey, recording: bool, numerics: &Numerics) -> (Laziness, SiteSlot) {
         if recording {
             return (Laziness::Eager, SiteSlot::NONE);
         }
@@ -205,7 +224,7 @@ impl Sites {
         let probe_every = self.probe_every.load(Ordering::Relaxed);
         #[cfg(not(test))]
         let probe_every = PROBE_EVERY;
-        self.decide_site(SiteKey::of(location), probe_every)
+        self.decide_site(key, probe_every)
     }
 
     /// Makes every call of tests lazy (`Some(Laziness::Lazy)`) or eager (`Some(Laziness::Eager)`) whatever its site says (a recording
@@ -347,7 +366,7 @@ mod tests {
 
     #[test]
     fn an_unseen_site_is_eager() {
-        let (laziness, slot) = sites_without_probes().decide(here(), false, &Numerics::default());
+        let (laziness, slot) = sites_without_probes().decide(SiteKey::of(here()), false, &Numerics::default());
         assert_eq!(laziness, Laziness::Eager);
         assert_ne!(slot, SiteSlot::NONE);
     }
@@ -394,7 +413,7 @@ mod tests {
         let location = std::panic::Location::caller();
         let sites = Sites::new(true);
         sites.set_attached(SiteKey::of(location), 1);
-        assert_eq!(sites.decide(location, false, &Numerics::default()).0, Laziness::Eager, "a site that absorbs still launches at the call");
+        assert_eq!(sites.decide(SiteKey::of(location), false, &Numerics::default()).0, Laziness::Eager, "a site that absorbs still launches at the call");
         let mut options = ContextOptions::default().backend(BackendKind::Cpu).calibrate(false).explore(Explore { every: 4, cross: true }).tune_cache(TuneCache::ReadWrite);
         options.safe = true;
         let ctx = Context::with_options(options).unwrap();
@@ -423,9 +442,9 @@ mod tests {
     fn a_site_reads_its_slot() {
         let sites = sites_without_probes();
         let location = here();
-        assert_eq!(sites.decide(location, false, &Numerics::default()).0, Laziness::Eager);
+        assert_eq!(sites.decide(SiteKey::of(location), false, &Numerics::default()).0, Laziness::Eager);
         sites.set_attached(SiteKey::of(location), 1);
-        assert_eq!(sites.decide(location, false, &Numerics::default()).0, Laziness::Lazy);
+        assert_eq!(sites.decide(SiteKey::of(location), false, &Numerics::default()).0, Laziness::Lazy);
     }
 
     #[test]
@@ -433,11 +452,11 @@ mod tests {
         let sites = sites_without_probes();
         let location = here();
         for numerics in [Numerics::algebraic(), Numerics::fast()] {
-            assert_eq!(sites.decide(location, false, &numerics).0, Laziness::Lazy);
-            assert_eq!(sites.decide(location, true, &numerics).0, Laziness::Eager);
+            assert_eq!(sites.decide(SiteKey::of(location), false, &numerics).0, Laziness::Lazy);
+            assert_eq!(sites.decide(SiteKey::of(location), true, &numerics).0, Laziness::Eager);
         }
         for numerics in [Numerics::default(), Numerics::strict()] {
-            assert_eq!(sites.decide(location, false, &numerics).0, Laziness::Eager);
+            assert_eq!(sites.decide(SiteKey::of(location), false, &numerics).0, Laziness::Eager);
         }
     }
 
@@ -446,7 +465,7 @@ mod tests {
         let sites = Sites::default();
         let location = here();
         sites.set_attached(SiteKey::of(location), 1);
-        assert_eq!(sites.decide(location, true, &Numerics::algebraic()).0, Laziness::Eager);
+        assert_eq!(sites.decide(SiteKey::of(location), true, &Numerics::algebraic()).0, Laziness::Eager);
     }
 
     /// The calls (counted from 1) of `calls` that are lazy at a fresh site with probes every `probe_every`.

@@ -610,6 +610,37 @@ fn in_site_mode_the_probe_makes_the_first_call_and_every_nth_lazy() {
 }
 
 #[test]
+fn products_made_through_a_function_pointer_keep_a_site_per_shape() {
+    // A function pointer to `matmul` reports the location of `matmul` for every call: one site for all of them. The probe (the first call of
+    // a site) must find a site of each shape, not only of the first.
+    let ctx = {
+        let ctx = Context::with_tuning(options(), |_| {}).unwrap();
+        ctx.jit().sites.set_probe_every(4);
+        ctx
+    };
+    let mm: fn(&A, &A) -> A = crate::matmul::matmul;
+    let (a1, b1) = (A::from_slice_on(&ctx, &ints(K * M, 1), [K, M]).unwrap(), A::from_slice_on(&ctx, &ints(N * K, 2), [N, K]).unwrap());
+    let (a2, b2) = (A::from_slice_on(&ctx, &ints(K * 2 * M, 1), [K, 2 * M]).unwrap(), A::from_slice_on(&ctx, &ints(N * K, 2), [N, K]).unwrap());
+    let mut was_lazy = Vec::new();
+    for _ in 0..3 {
+        for (a, b) in [(&a1, &b1), (&a2, &b2)] {
+            let c = mm(a, b);
+            was_lazy.push(is_lazy(&c));
+            c.eval().unwrap();
+        }
+    }
+    assert_eq!(was_lazy, [true, true, false, false, false, false], "each shape's first call is its site's probe");
+    // The methods report the line that called them: one site per line whatever the shapes.
+    let mut was_lazy = Vec::new();
+    for (a, b) in [(&a1, &b1), (&a2, &b2)] {
+        let c = a.matmul(b);
+        was_lazy.push(is_lazy(&c));
+        c.eval().unwrap();
+    }
+    assert_eq!(was_lazy, [true, false]);
+}
+
+#[test]
 fn a_narrow_n_product_is_lazy() {
     // 10 classes over 256 rows and 64 features: a narrow-N product is lazy like any other.
     let ctx = context(Laziness::Lazy);

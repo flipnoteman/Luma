@@ -22,7 +22,7 @@ use smallvec::SmallVec;
 use super::epilogue::{EpiInput, EpiMap, EpiProgram, StepOperand};
 use super::contraction::{self, ContractionAttrs, ContractionView, Geometry};
 use super::select;
-use super::sites::{Laziness, SiteSlot};
+use super::sites::{Laziness, SiteKey, SiteSlot};
 use super::strategy::{Output, Subject};
 use super::{Comp, Family, Launch, Meta, RunState, Structured};
 use crate::array::{Array, Failure, Storage};
@@ -124,6 +124,8 @@ pub(crate) struct Sidecar {
     scalar: Option<(Scalar, bool)>,
     /// The array the step reads and how it varies over the output.
     input: Option<(EpiMap, Array<f32>)>,
+    /// Whether that array is the left operand of the step (`input op acc`: the chain was the right operand of the consumer).
+    input_left: bool,
     /// The chain before this step. The program of the whole chain is made when its end is evaluated alone ([`Sidecar::assemble`]).
     prev: Option<Arc<Sidecar>>,
     shape: Shape,
@@ -193,7 +195,8 @@ impl Sidecar {
                 (Some((value, scalar_left)), _) => StepOperand::Scalar { value: *value, scalar_left: *scalar_left },
                 (None, Some((map, array))) => {
                     arrays.push(array.clone());
-                    StepOperand::Input(EpiInput { src: array.src_leaf().ok()?, map: *map, ty: ElemTy::F32 })
+                    let input = EpiInput { src: array.src_leaf().ok()?, map: *map, ty: ElemTy::F32 };
+                    if side.input_left { StepOperand::InputLeft(input) } else { StepOperand::Input(input) }
                 }
                 (None, None) => StepOperand::None,
             };
@@ -264,7 +267,7 @@ fn launch_product(lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, s
     let ctx = lhs.context();
     // An eager call is `contraction::run`, which checks the operands itself: only a lazy one checks them here.
     // A recording makes every call eager (`Sites::decide`), asked only of a call that would be lazy: the lookup is not free.
-    let (laziness, slot) = ctx.jit().sites.decide(location, false, ctx.numerics_ref());
+    let (laziness, slot) = ctx.jit().sites.decide(SiteKey::of_product(location, crate::matmul::is_entry_point(location), [lhs.shape().dims(), rhs.shape().dims()]), false, ctx.numerics_ref());
     if laziness == Laziness::Lazy && !ctx.recording_here() {
         let view = ContractionView { lhs, rhs, attrs, location, epilogue: None };
         match view.check() {
@@ -314,7 +317,7 @@ fn lazy_product(ctx: &Context, view: &ContractionView<'_>, geom: Geometry, slot:
 /// caller then runs it as it always did. `shape` is what a failure keeps.
 pub(crate) fn batched(lhs: &Array<f32>, rhs: &Array<f32>, g: &bmm::Geometry, shape: Shape, location: &'static Location<'static>) -> Option<Array<f32>> {
     let ctx = lhs.context();
-    let (laziness, slot) = ctx.jit().sites.decide(location, false, ctx.numerics_ref());
+    let (laziness, slot) = ctx.jit().sites.decide(SiteKey::of_product(location, crate::matmul::is_entry_point(location), [lhs.shape().dims(), rhs.shape().dims()]), false, ctx.numerics_ref());
     if laziness == Laziness::Eager || ctx.recording_here() {
         return None;
     }
@@ -921,7 +924,7 @@ pub(crate) fn convert_if_wanted(node: &Arc<Node>) {
 #[inline(always)]
 pub(crate) fn absorb_unary<T: ScalarType, O: ScalarType>(this: &Array<T>, op: UnOp, location: &'static Location<'static>) -> Option<Array<O>> {
     let source = source_of(this)?;
-    absorb(this, source, StepOperand::None, OpKind::Unary(op), None, location)
+    absorb(this, source, StepOperand::None, OpKind::Unary(op), None, false, location)
 }
 
 /// [`absorb_unary`] for `this op rhs`.
@@ -930,13 +933,21 @@ pub(crate) fn absorb_binary<T: ScalarType, O: ScalarType>(this: &Array<T>, rhs: 
     if op.needs_helper() {
         return None;
     }
-    let source = source_of(this)?;
+    let Some(source) = source_of(this) else {
+        // The product (or the end of a chain over one) is the right operand: `p - lr * g`. The step reads `this` on the left.
+        let Rhs::Array(chain) = rhs else { return None };
+        if scalar_left {
+            return None;
+        }
+        let source = source_of(chain)?;
+        return absorb(chain, source, StepOperand::None, OpKind::Binary(op), Some(this as &dyn AnyArray), true, location);
+    };
     match rhs {
         Rhs::Scalar(x) => {
             let scalar = Scalar::of(*x).ok()?;
-            absorb(this, source, StepOperand::Scalar { value: scalar, scalar_left }, OpKind::Binary(op), None, location)
+            absorb(this, source, StepOperand::Scalar { value: scalar, scalar_left }, OpKind::Binary(op), None, false, location)
         }
-        Rhs::Array(other) if !scalar_left => absorb(this, source, StepOperand::None, OpKind::Binary(op), Some(*other as &dyn AnyArray), location),
+        Rhs::Array(other) if !scalar_left => absorb(this, source, StepOperand::None, OpKind::Binary(op), Some(*other as &dyn AnyArray), false, location),
         Rhs::Array(_) => None,
     }
 }
@@ -974,7 +985,7 @@ impl<T: GpuType> AnyArray for Array<T> {
 
 #[cold]
 #[inline(never)]
-fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, source: Source, operand: StepOperand, kind: OpKind, other: Option<&dyn AnyArray>, location: &'static Location<'static>) -> Option<Array<O>> {
+fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, source: Source, operand: StepOperand, kind: OpKind, other: Option<&dyn AnyArray>, input_left: bool, location: &'static Location<'static>) -> Option<Array<O>> {
     let ctx = this.context();
     let base = &source.value;
     let RunState::Contraction(run) = &base.comp().run else { return None };
@@ -1095,7 +1106,7 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, source: Source, operand: S
     let acc = this.src_raw().ok()?;
     let Src::Node(acc_node) = &acc else { return None };
     let acc_node = Arc::clone(acc_node);
-    let last = step_node(ctx, kind, scalar, input.as_ref().map(|(_, array)| array), acc, shape, location).ok()?;
+    let last = step_node(ctx, kind, scalar, input.as_ref().map(|(_, array)| (array, input_left)), acc, shape, location).ok()?;
     let out = Array::<O>::from_node(ctx, shape, Arc::clone(&last));
     // A chain that something else reads already is no chain for the product's kernel (the product is recorded plain, for both): the
     // step is an ordinary node. So is one that hash-consing found, which is some other chain's end (or a node that is not new).
@@ -1109,7 +1120,7 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, source: Source, operand: S
             *array = plain;
         }
     }
-    let sidecar = Sidecar { product: Arc::downgrade(base), acc: Arc::downgrade(&acc_node), kind, scalar, input, prev: prior.map(Arc::clone), shape, steps, inputs, scalars };
+    let sidecar = Sidecar { product: Arc::downgrade(base), acc: Arc::downgrade(&acc_node), kind, scalar, input, input_left, prev: prior.map(Arc::clone), shape, steps, inputs, scalars };
     if !last.set_epilogue(Arc::new(sidecar)) {
         return Some(out);
     }
@@ -1121,11 +1132,12 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, source: Source, operand: S
 }
 
 /// The node of one step over `acc`: `kind` applied to it with the scalar (on the left if its flag says so) or the array `input`.
-fn step_node(ctx: &Context, kind: OpKind, scalar: Option<(Scalar, bool)>, input: Option<&Array<f32>>, acc: Src, shape: Shape, location: &'static Location<'static>) -> Result<Arc<Node>, Failure> {
+fn step_node(ctx: &Context, kind: OpKind, scalar: Option<(Scalar, bool)>, input: Option<(&Array<f32>, bool)>, acc: Src, shape: Shape, location: &'static Location<'static>) -> Result<Arc<Node>, Failure> {
     let args = match (scalar, input) {
         (Some((value, true)), _) => [Src::Scalar(value), acc, Src::unused()],
         (Some((value, false)), _) => [acc, Src::Scalar(value), Src::unused()],
-        (None, Some(array)) => [acc, array.broadcast_operand(shape, location)?, Src::unused()],
+        (None, Some((array, true))) => [array.broadcast_operand(shape, location)?, acc, Src::unused()],
+        (None, Some((array, false))) => [acc, array.broadcast_operand(shape, location)?, Src::unused()],
         (None, None) => [acc, Src::unused(), Src::unused()],
     };
     jit::create(ctx, shape.len(), jit::Op::new(kind, ElemTy::F32), args, "epilogue", location)

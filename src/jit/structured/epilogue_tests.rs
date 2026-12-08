@@ -59,6 +59,55 @@ fn a_scalar_chain_is_absorbed() {
 }
 
 #[test]
+fn a_product_as_the_right_operand_is_absorbed_with_the_operation_in_its_order() {
+    // `p - lr * g`, `x / c`, `x - c` and a chain after the consumer: the array is the left operand of the step, so the bits are those of the
+    // unabsorbed operation (subtraction and division do not commute), for each shape of the array.
+    let eager = context(Laziness::Eager);
+    for (shape, data) in [([N, 1], ints(N, 5)), ([1, M], ints(M, 6)), ([N, M], ints(N * M, 7))] {
+        type Consumer = fn(&A, &A) -> A;
+        let consumers: [(Consumer, usize); 4] = [
+            (|x, c| x - &(c * 0.25), 2),
+            (|x, c| &(x - c) * 2.0, 2),
+            (|x, c| &(x - c).maximum(0.0) + 1.0, 3),
+            (|x, c| &(x / c) + 1.0, 2),
+        ];
+        for (at, (consumer, ops)) in consumers.into_iter().enumerate() {
+            let one = |ctx: &Context| {
+                let (a, b) = operands(ctx);
+                let x = A::from_slice_on(ctx, &data, shape).unwrap();
+                consumer(&x, &a.matmul(&b))
+            };
+            let want = one(&eager).to_vec().unwrap();
+            let lazy = context(Laziness::Lazy);
+            lazy.record_decisions(true);
+            let out = one(&lazy);
+            assert!(is_lazy(&out), "{shape:?} consumer {at}");
+            let got = out.to_vec().unwrap();
+            assert_eq!(got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), "{shape:?} consumer {at}");
+            let log = epilogues(&lazy);
+            assert!(log.iter().any(|d| d.chosen == format!("absorbed {ops} ops")), "{shape:?} consumer {at}: {log:?}");
+        }
+    }
+}
+
+#[test]
+fn a_product_as_the_right_operand_of_an_operand_of_another_shape_is_separate() {
+    let ctx = context(Laziness::Lazy);
+    let (a, b) = operands(&ctx);
+    ctx.record_decisions(true);
+    // A `[N, M, 2]` operand is bigger than the product: the step is the broadcast it always was.
+    let big = A::from_slice_on(&ctx, &ints(N * M * 2, 3), [N, M, 2]).unwrap();
+    let out = &big - &a.matmul(&b);
+    let got = out.to_vec().unwrap();
+    let eager = context(Laziness::Eager);
+    let (a, b) = operands(&eager);
+    let big = A::from_slice_on(&eager, &ints(N * M * 2, 3), [N, M, 2]).unwrap();
+    assert_eq!(got, (&big - &a.matmul(&b)).to_vec().unwrap());
+    let log = epilogues(&ctx);
+    assert!(log.iter().all(|d| !d.chosen.starts_with("absorbed")), "{log:?}");
+}
+
+#[test]
 fn array_operands_of_each_shape_are_absorbed() {
     let ctx = context(Laziness::Eager);
     let bias_cols = ints(N, 5);
