@@ -13,6 +13,9 @@ use crate::jit::cost::CostModel;
 use luma_core::DiskCache;
 use luma_core::hal::kidx::{IndexedKernel, KERNEL_INDEX_MAGIC};
 
+#[path = "handles_tests.rs"]
+mod handles_tests;
+
 fn ctx() -> Context {
     let ctx = Context::with_options(ContextOptions::from_env().calibrate(false)).unwrap();
     ctx.set_cost_model(CostModel::TEST);
