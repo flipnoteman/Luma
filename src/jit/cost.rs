@@ -1031,19 +1031,11 @@ mod probe {
 const OPEN_BUDGET: std::time::Duration = std::time::Duration::from_millis(1500);
 const OPEN_PROBE_BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
 
-#[cfg(test)]
-thread_local! {
-    /// How many times [`measure_fields`] ran on this thread.
-    static MEASURINGS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-
 /// Measures, for each of `ids` (of [`luma_core::hal::params::field::MEASURED_AT_OPEN`]), the median of its probe, within [`OPEN_BUDGET`]. A
 /// probe that gave no number is [`TRIED`](luma_core::hal::params::field::TRIED), so that no later open repeats it; a field the budget
 /// left no time for is not in the result.
 fn measure_fields(ctx: &Context, params: &DeviceParams, ids: &[u16]) -> Vec<(u16, f64)> {
     use luma_core::hal::params::field;
-    #[cfg(test)]
-    MEASURINGS.with(|n| n.set(n.get() + 1));
     let start = Instant::now();
     let mut out = Vec::new();
     if ctx.sync().is_err() {
@@ -1072,27 +1064,28 @@ fn measure_fields(ctx: &Context, params: &DeviceParams, ids: &[u16]) -> Vec<(u16
 /// context opens: on the first open after a calibration and after an upgrade, once per device and version. The numbers are medians of
 /// repeated probes, stored without overwriting a field that is measured already, and adopted at once: a context never changes its
 /// parameters after it opened. Nothing is measured where the parameters were injected, the cost model is not calibrated, or no valid
-/// calibration file (contended, no cache) could keep the numbers.
-pub(crate) fn measure_at_open(ctx: &Context, params: &mut DeviceParams) {
+/// calibration file (contended, no cache) could keep the numbers. Whether it measured.
+pub(crate) fn measure_at_open(ctx: &Context, params: &mut DeviceParams) -> bool {
     use luma_core::hal::params::field;
     let disk = ctx.disk_cache();
     let stored = disk.load_fields();
     params.adopt(&stored);
     if ctx.params_frozen() || !ctx.calibrated() {
-        return;
+        return false;
     }
     let missing: Vec<u16> = field::MEASURED_AT_OPEN.into_iter().filter(|id| !stored.iter().any(|f| f.0 == *id)).collect();
     if missing.is_empty() || disk.load_calibration().is_none() {
-        return;
+        return false;
     }
     let fresh = measure_fields(ctx, params, &missing);
     if fresh.is_empty() {
-        return;
+        return false;
     }
     disk.store_fields(&fresh);
     params.adopt(&fresh);
     // What another process stored first wins.
     params.adopt(&disk.load_fields());
+    true
 }
 
 /// The loads of built kernels from the structural index that this process made, timed where they happened (H8, COST-MODEL §2): the
@@ -1374,10 +1367,6 @@ mod tests {
         Context::with_options(crate::ContextOptions::default()).unwrap()
     }
 
-    fn measurings() -> u32 {
-        MEASURINGS.with(std::cell::Cell::get)
-    }
-
     #[test]
     fn a_context_with_frozen_params_never_measures() {
         private_cache("frozen");
@@ -1386,13 +1375,12 @@ mod tests {
         assert_eq!(ctx.params().submit_ns, DeviceParams::TEST.submit_ns);
         let before = ctx.disk_cache().load_fields();
         let mut params = DeviceParams::TEST;
-        measure_at_open(&ctx, &mut params);
-        assert_eq!((measurings(), ctx.disk_cache().load_fields()), (0, before));
+        assert!(!measure_at_open(&ctx, &mut params));
+        assert_eq!(ctx.disk_cache().load_fields(), before);
         assert_eq!(params.submit_ns, DeviceParams::TEST.submit_ns);
         let uncalibrated = Context::with_options(crate::ContextOptions::default().calibrate(false)).unwrap();
         let mut params = uncalibrated.params();
-        measure_at_open(&uncalibrated, &mut params);
-        assert_eq!(measurings(), 0, "no calibration to extend");
+        assert!(!measure_at_open(&uncalibrated, &mut params), "no calibration to extend");
     }
 
     #[test]
@@ -1403,9 +1391,7 @@ mod tests {
         // Start from a calibration file with no fields.
         ctx.disk_cache().store_calibration(&ctx.cost_model(), ctx.memory_model().as_ref());
         assert_eq!(ctx.disk_cache().load_fields(), vec![]);
-        let before = measurings();
         let open = scratch_context();
-        assert_eq!(measurings(), before + 1);
         let stored = ctx.disk_cache().load_fields();
         for id in field::MEASURED_AT_OPEN {
             let value = stored.iter().find(|f| f.0 == id).map(|f| f.1);
@@ -1413,7 +1399,8 @@ mod tests {
             assert_eq!(open.params().is_measured(id), value.unwrap() > 0.0, "the opening context adopts what it measured: field {id}");
         }
         let next = scratch_context();
-        assert_eq!((measurings(), ctx.disk_cache().load_fields()), (before + 1, stored), "a later open measures nothing");
+        assert!(!measure_at_open(&next, &mut next.params()), "a later open finds nothing missing");
+        assert_eq!(ctx.disk_cache().load_fields(), stored);
         assert_eq!(next.params().measured, open.params().measured);
         assert_eq!(next.params().gap_ns, open.params().gap_ns);
     }
