@@ -3420,6 +3420,8 @@ pub(crate) struct JitState {
     loops: Mutex<FxMap<program::FusedKey, LoopKernels>>,
     /// What each call site of a library op has learned about being lazy (see [`structured::sites`]).
     pub(crate) sites: structured::sites::Sites,
+    /// The conservative path (`LUMA_SAFE`, see `ContextOptions::safe`): no implicit trace following, the plan cache stays off, sites stay eager.
+    safe: bool,
     /// The structured values made and not yet recorded (see [`multireduce`]), oldest first.
     structured: Mutex<Vec<std::sync::Weak<structured::Structured>>>,
     /// The lazy products made and not yet recorded, oldest first (the partners of W3-U4 A2 look for each other here).
@@ -3588,7 +3590,7 @@ pub(crate) struct StatsSnapshot {
 }
 
 impl JitState {
-    pub(crate) fn new(limits: &luma_core::DeviceLimits, numerics: &crate::numerics::Numerics) -> Self {
+    pub(crate) fn new(limits: &luma_core::DeviceLimits, numerics: &crate::numerics::Numerics, safe: bool) -> Self {
         let max_nodes = std::env::var(MAX_NODES_ENV)
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
@@ -3617,7 +3619,8 @@ impl JitState {
             reduce_kernels: Mutex::new(FxMap::default()),
             modules: BuildCache::default(),
             loops: Mutex::new(FxMap::default()),
-            sites: structured::sites::Sites::default(),
+            sites: structured::sites::Sites::new(safe),
+            safe,
             structured: Mutex::new(Vec::new()),
             products: Mutex::new(Vec::new()),
             epilogue_memo: Mutex::new(std::collections::HashMap::new()),
@@ -3678,7 +3681,7 @@ impl JitState {
             )),
             reruns: Mutex::new(rerun::Cache::default()),
             plans: Mutex::new(plancache::Table::default()),
-            plan_cache: AtomicU8::new(u8::from(plancache::enabled_by(std::env::var(plancache::ENV).ok().as_deref()))),
+            plan_cache: AtomicU8::new(u8::from(!safe && plancache::enabled_by(std::env::var(plancache::ENV).ok().as_deref()))),
             plan_epoch: AtomicU64::new(0),
             plan_stats: plancache::Stats::default(),
             factor_plans: crate::dense::graph::FactorPlans::default(),
@@ -4189,7 +4192,7 @@ impl JitState {
     /// Switches the plan cache on or off (see [`plancache`]); dropping every plan.
     pub(crate) fn set_plan_cache(&self, on: bool) {
         let explaining = self.plan_cache.load(Ordering::Relaxed) & plancache::EXPLAINING;
-        self.plan_cache.store(u8::from(on) | explaining, Ordering::Relaxed);
+        self.plan_cache.store(u8::from(on && !self.safe) | explaining, Ordering::Relaxed);
         self.plan_skip.store(0, Ordering::Relaxed);
         // The tapes of trace following carry the plans they replay: they are stamped with the epoch.
         self.plan_epoch.fetch_add(1, Ordering::Relaxed);
@@ -4203,16 +4206,26 @@ impl JitState {
         }
     }
 
-    /// Whether trace following is on for this context (always, outside tests).
+    /// Whether trace following is on for this context (always, outside tests, unless `LUMA_SAFE`).
     #[cfg(not(test))]
     #[inline(always)]
     fn follow_on(&self) -> bool {
-        true
+        !self.safe
     }
 
     #[cfg(test)]
     fn follow_on(&self) -> bool {
-        self.follow.on()
+        !self.safe && self.follow.on()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn follow_on_for_test(&self) -> bool {
+        self.follow_on()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn plan_cache_state_for_test(&self) -> u8 {
+        self.plan_cache.load(Ordering::Relaxed)
     }
 
     /// Switches trace following on or off for this context (tests).

@@ -327,6 +327,11 @@ pub struct ContextOptions {
     /// What the context does with the tuning file of measured strategy costs (see [`TuneCache`]). `None`: what `LUMA_TUNE` says,
     /// `Off` by default.
     pub tune_cache: Option<TuneCache>,
+    /// The conservative path (`LUMA_SAFE=1` turns it on for every context): no implicit trace following, no lazy-epilogue absorption (products
+    /// launch at the call), no exploration or tuning file, no plan-cache replay. Results are the same, only slower. A workaround for a suspected
+    /// planner or cache bug; for tests and investigations (a diagnostic option: hidden, not covered by semver).
+    #[doc(hidden)]
+    pub safe: bool,
 }
 
 impl Default for ContextOptions {
@@ -345,8 +350,15 @@ impl Default for ContextOptions {
             slab_bytes: None,
             explore: None,
             tune_cache: None,
+            safe: false,
         }
     }
+}
+
+/// Whether `LUMA_SAFE` asks for the conservative path (`1`, `on`, `true`); read once per process.
+fn safe_from_env() -> bool {
+    static SAFE: OnceLock<bool> = OnceLock::new();
+    *SAFE.get_or_init(|| std::env::var("LUMA_SAFE").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true")))
 }
 
 impl ContextOptions {
@@ -493,6 +505,7 @@ impl ContextOptions {
             slab_bytes: bytes("LUMA_SLAB_BYTES").filter(|&b| b > 0),
             explore: None,
             tune_cache: None,
+            safe: false,
         }
     }
 }
@@ -827,6 +840,13 @@ impl Context {
         if let Some(mode) = options.tune_cache {
             tuning.tune_cache = mode;
         }
+        // The conservative path: no exploration of rival strategies, no tuning file.
+        let safe = options.safe || safe_from_env();
+        if safe {
+            tuning.explore_every = 0;
+            tuning.explore_cross = false;
+            tuning.tune_cache = TuneCache::Off;
+        }
         let caps = Caps::of(info, &*backend, &tuning).without(removed);
         let strategy_override = match options.strategy {
             Some(text) => StrategyOverride::parse(text)?,
@@ -847,7 +867,7 @@ impl Context {
                 reduce_counter: OnceLock::new(),
                 builtins: BuildCache::default(),
                 chirps: Mutex::new(std::collections::HashMap::new()),
-                jit: JitState::new(&limits, &options.numerics),
+                jit: JitState::new(&limits, &options.numerics, safe),
                 hooked_gemms: Mutex::new(Default::default()),
                 unit_verifier: Default::default(),
                 kernels: BuildCache::default(),

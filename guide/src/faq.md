@@ -156,6 +156,14 @@ the CPU) compute `f32` products, so results also differ between a CUDA run and o
 ([Tensor cores](data.md#tensor-cores-tf32)). The dense linear algebra (`lu`, `qr`, `cholesky`, `svd`, ...)
 uses `f32` products only.
 
+## Suspected planner or cache bug
+
+If a result is wrong, or a loop misbehaves, and you suspect luma's planning rather than your program, run it once with
+`LUMA_SAFE=1`. It takes the most conservative path: no implicit trace following of loops, no plan cache, no lazy products that
+absorb an epilogue (products launch at the call), no exploration of rival strategies and no tuning file. Results are the same
+as without it; only the speed differs, and it is slower. If the problem goes away, please file an issue with a small program
+(see [`LUMA_SAFE`](environment.md#all-variables)); until it is fixed, `LUMA_SAFE=1` is the workaround.
+
 ## Performance
 
 **The first run is slow, later ones are fast.** Large kernels (especially `Df32`) take seconds

@@ -18,6 +18,8 @@ fn engine(simplify: bool, fast_math: bool) -> Config {
 }
 
 fn check(program: Program) {
+    // `fuzz::regressions_safe` is this file again, with the conservative path on.
+    super::SAFE.with(|safe| safe.set(module_path!().ends_with("regressions_safe")));
     if let Err(failure) = run(&program) {
         panic!("{failure}\n{program:?}");
     }

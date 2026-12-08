@@ -24,6 +24,10 @@ mod generator;
 mod einsum;
 mod oracle;
 mod regressions;
+/// The same programs with the conservative path (`ContextOptions::safe`, what `LUMA_SAFE=1` asks for) on in every context they open.
+#[path = "regressions.rs"]
+#[allow(clippy::duplicate_mod)]
+mod regressions_safe;
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -1284,6 +1288,8 @@ impl Arr {
 // -- Programs --
 
 thread_local! {
+    /// Whether the contexts this thread opens for programs use the conservative path (a test hook: not the process-wide environment).
+    static SAFE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The contexts this thread opened for programs that may still be alive (weak, so that they do not keep any).
     static OPENED: std::cell::RefCell<Vec<crate::context::WeakContext>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -1307,6 +1313,7 @@ fn engine(config: &Config) -> Option<Context> {
         (config.chunk_bytes, config.memory_budget)
     };
     let mut options = ContextOptions::from_env().calibrate(false).numerics(if config.fast_math { crate::Numerics::fast() } else { crate::Numerics::default() });
+    options.safe = SAFE.with(std::cell::Cell::get);
     if config.df_split {
         options = options.df_fma(false);
     }
