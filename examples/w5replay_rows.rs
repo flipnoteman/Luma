@@ -66,6 +66,8 @@ fn main() -> Result<()> {
             memory.map_or("nan".to_string(), |m| format!("{:.1}", m.latency_ns)),
             memory.map_or("nan".to_string(), |m| format!("{:.3}", m.gather_factor)),
         );
+        // What this process adopted: the measured fields of FORMAT 3 (`measured` bit per field id) and the numbers the model reads.
+        println!("DEVICE_PARAMS {:?}", ctx.params());
         return Ok(());
     }
     let row = row.expect("--row KIND:N");
@@ -136,12 +138,13 @@ fn main() -> Result<()> {
     let (done, profile) = ctx.profile(call)?;
     done?;
     println!(
-        "RESULT {{\"row\":\"{row}\",\"backend\":\"{}\",\"first_ms\":{first:.6},\"median_ms\":{:.6},\"min_ms\":{:.6},\"gpu_ms\":{:.6},\"launches\":{}}}",
+        "RESULT {{\"row\":\"{row}\",\"backend\":\"{}\",\"first_ms\":{first:.6},\"median_ms\":{:.6},\"min_ms\":{:.6},\"gpu_ms\":{:.6},\"launches\":{},\"kernel\":\"{}\"}}",
         ctx.backend(),
         times[times.len() / 2],
         times[0],
         profile.total().as_secs_f64() * 1e3,
-        profile.launches()
+        profile.launches(),
+        profile.kernels.last().map_or("", |kernel| kernel.label.as_str())
     );
     Ok(())
 }
