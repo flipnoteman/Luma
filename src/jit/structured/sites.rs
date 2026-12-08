@@ -80,6 +80,9 @@ impl Economy {
     /// backs off from nothing.
     const UNSET: Economy = Economy { period_log2: 0, alone_limit: 1, max_backoff: 0 };
     const SET: u32 = 1 << 31;
+    /// The constants the sites had before they were derived (wave 5b-2): a probe every 256 calls, sixteen lone forces in a row, three
+    /// doublings. What a site keeps where the model does not price its probe (see [`Sites::note_planned`]).
+    pub(crate) const INCUMBENT: Economy = Economy { period_log2: 8, alone_limit: 16, max_backoff: 3 };
 
     /// The word: the mask of the period's calls (`period - 1`) in the low half, so that the call that tests it reads no more than a
     /// load and a mask; an unset economy is mask 0, a probe at every call.
@@ -99,9 +102,6 @@ impl Economy {
         self.max_backoff + 2
     }
 }
-
-/// Lone forces in a row of a site whose products rules of tier 2 plan (see [`Sites::note_planned`]).
-const PLANNED_LIMIT: u8 = 16;
 
 /// What `decide_site` is told about the probe period: tests give a fixed one, and the table reads each site's own [`Economy`].
 pub(crate) const DERIVED: u32 = u32::MAX;
@@ -359,11 +359,14 @@ impl Sites {
     }
 
     /// A lazy value of `slot` was planned by a rule of tier 2 (a diagonal of a product, a chain in another order) instead of being run:
-    /// what that gains is the rule's own saving over the product it replaces, which the probe's economy does not price (the rule may
-    /// cost more than the product on a device: `rules/diag_product` 1024^2 on wgpu, 0.37 ms run, 1.2 ms planned). The incumbent's
-    /// [`PLANNED_LIMIT`] stays until the rules are on the model.
+    /// what that gains or costs is the rule's own, over the product it replaces, which the probe's economy does not price (a rule may
+    /// cost more than the product on a device: `rules/diag_product` 1024^2 on wgpu, 0.37 ms run, 1.2 ms planned). The site keeps the
+    /// incumbent's [`Economy::INCUMBENT`] until the rules are on the model.
     pub(crate) fn note_planned(&self, slot: SiteSlot) {
-        self.note_lone(slot, PLANNED_LIMIT);
+        if let Some(word) = self.economies.get(slot.index()) {
+            word.store(Economy::INCUMBENT.pack(), Ordering::Relaxed);
+        }
+        self.note_lone(slot, Economy::INCUMBENT.alone_limit);
     }
 
     fn note_lone(&self, slot: SiteSlot, limit: u8) {
@@ -457,8 +460,7 @@ mod tests {
 
     const KEY: SiteKey = SiteKey { slot: 7, tag: 0xABCD };
 
-    /// The constants the sites had before they were derived: a probe every 256 calls, sixteen lone forces, three doublings.
-    const FIXED: Economy = Economy { period_log2: 8, alone_limit: 16, max_backoff: 3 };
+    const FIXED: Economy = Economy::INCUMBENT;
 
     /// A table whose site `KEY` has the economy `FIXED`.
     fn keyed() -> Sites {
@@ -517,12 +519,13 @@ mod tests {
         let sites = keyed();
         sites.set_economy_of(KEY, Economy { period_log2: 8, alone_limit: 255, max_backoff: 3 });
         sites.set_attached(KEY, 1);
-        for round in 0..PLANNED_LIMIT {
+        for round in 0..Economy::INCUMBENT.alone_limit {
             let (laziness, slot) = sites.decide_site(KEY, 0);
             assert_eq!(laziness, Laziness::Lazy, "call {round}");
             sites.note_planned(slot);
         }
         assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Eager);
+        assert_eq!(sites.economy(SiteSlot(KEY.slot)), Economy::INCUMBENT, "and probes at the incumbent's period");
     }
 
     #[test]
