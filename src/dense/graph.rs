@@ -965,10 +965,20 @@ mod tests {
     /// batch, and the cache replays where the call is recordable.
     #[test]
     fn a_replayed_factorisation_equals_the_call() {
+        replayed_equals_the_call(&[(32, 1), (65, 1), (32, 16)]);
+    }
+
+    #[test]
+    #[ignore = "release/wave-end tier: every size (cargo nextest run --run-ignored only)"]
+    fn a_replayed_factorisation_equals_the_call_every_size() {
+        replayed_equals_the_call(&[(32, 1), (64, 1), (65, 1), (130, 1), (32, 16)]);
+    }
+
+    fn replayed_equals_the_call(shapes: &[(usize, usize)]) {
         let ctx = device();
         let plans = &ctx.jit().factor_plans;
         for name in ["lu", "qr", "cholesky", "solve", "inverse", "solve_spd"] {
-            for (n, batch) in [(32, 1), (64, 1), (65, 1), (130, 1), (32, 16)] {
+            for &(n, batch) in shapes {
                 // A symmetric dominant matrix: valid for every kind.
                 let raw = matrix(&ctx, n, n, batch, 7 + n as u64);
                 let a = (&raw + &raw.transpose()).cache();

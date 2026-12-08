@@ -343,10 +343,9 @@ fn nan_input_propagates_and_shapes_are_checked() {
     assert!(four_d.lu().lu.to_vec().is_err());
 }
 
-#[test]
-fn tall_matrices_factor_too() {
+fn tall_matrices_check(shapes: &[(usize, usize)]) {
     let ctx = Context::new().unwrap();
-    for &(n, m) in &[(1usize, 5usize), (5, 20), (40, 100), (70, 300), (33, 65), (100, 130), (5, 3), (40, 20), (100, 60), (300, 130), (32, 600), (20, 1100), (13, 2600), (33, 1500), (64, 1100)] {
+    for &(n, m) in shapes {
         let a = values(n * m, 5 + (n * 3 + m) as u64, -1.0, 1.0);
         let f = mat(&ctx, &a, n, m, 1).lu();
         assert_eq!(f.lu.shape().dims(), [n, m, 1, 1]);
@@ -362,6 +361,17 @@ fn tall_matrices_factor_too() {
         }
         assert!(diff(&lu, &pa) / fro(&widen(&a)) < 2e-5, "{m}x{n}: ||PA - LU|| = {}", diff(&lu, &pa));
     }
+}
+
+#[test]
+fn tall_matrices_factor_too() {
+    tall_matrices_check(&[(1, 5), (5, 20), (33, 65), (100, 130), (5, 3), (40, 20), (100, 60), (32, 600), (20, 1100)]);
+}
+
+#[test]
+#[ignore = "release/wave-end tier: the tall shapes up to 2600 rows (cargo nextest run --run-ignored only)"]
+fn tall_matrices_factor_too_every_shape() {
+    tall_matrices_check(&[(1, 5), (5, 20), (40, 100), (70, 300), (33, 65), (100, 130), (5, 3), (40, 20), (100, 60), (300, 130), (32, 600), (20, 1100), (13, 2600), (33, 1500), (64, 1100)]);
 }
 
 #[test]
@@ -387,11 +397,11 @@ fn infinite_entries_do_not_hang_or_poison() {
 /// Panels of more than 512 rows pick their pivot rows by a tournament between chunks of rows
 /// (and the pivots of a matrix bigger than that are not always the largest of the column): the
 /// factors must still reproduce `P A`, with multipliers that stay small, for random matrices and
-/// for matrices whose rows differ in scale by orders of magnitude.
-#[test]
-fn big_matrices_factor_with_small_residuals() {
+/// for matrices whose rows differ in scale by orders of magnitude. The default run uses the
+/// smallest sizes past the threshold; `big_matrices_..._at_scale` runs 700 and 1100 (release tier).
+fn big_matrices_check(sizes: &[usize], singular: usize) {
     let ctx = Context::new().unwrap();
-    for &n in &[513usize, 700, 1100] {
+    for &n in sizes {
         let a = random(n, 40 + n as u64);
         let scaled: Vec<f32> = a.iter().enumerate().map(|(k, &v)| v * 10f32.powi((k / n % 7) as i32 - 3)).collect();
         for (label, a) in [("random", a), ("row scaled", scaled)] {
@@ -404,7 +414,7 @@ fn big_matrices_factor_with_small_residuals() {
         }
     }
     // Near singular: the last column is the sum of two others, plus rounding noise.
-    let n = 600usize;
+    let n = singular;
     let mut a = random(n, 77);
     for i in 0..n {
         a[i * n + n - 1] = a[i * n] + a[i * n + 1] + 1e-6 * a[i * n + 2];
@@ -413,4 +423,15 @@ fn big_matrices_factor_with_small_residuals() {
     let (lu, perm) = (f.lu.to_vec().unwrap(), f.perm.to_vec().unwrap());
     let (err, _) = lu_error(&lu, &perm, &a, n);
     assert!(err < 2e-5, "near singular: ||PA - LU|| / ||A|| = {err}");
+}
+
+#[test]
+fn big_matrices_factor_with_small_residuals() {
+    big_matrices_check(&[513], 520);
+}
+
+#[test]
+#[ignore = "release/wave-end tier: n = 700 and 1100 (cargo nextest run --run-ignored only)"]
+fn big_matrices_factor_with_small_residuals_at_scale() {
+    big_matrices_check(&[513, 700, 1100], 600);
 }

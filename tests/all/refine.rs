@@ -288,11 +288,11 @@ fn a_vector_right_hand_side_gives_a_vector() {
 
 #[test]
 fn refined_is_never_selected_by_solve() {
-    let sys = system(100, 1, 1e3, false, None, 6);
+    let sys = system(40, 1, 1e3, false, None, 6);
     for numerics in [Numerics::default(), Numerics::strict(), Numerics::algebraic(), Numerics::fast()] {
         let ctx = Context::with_options(ContextOptions::from_env().numerics(numerics)).unwrap();
         let (a, b) = arrays(&ctx, &sys);
-        let spd = system(100, 1, 1e3, true, None, 6);
+        let spd = system(40, 1, 1e3, true, None, 6);
         let (s, sb) = arrays(&ctx, &spd);
         ctx.record_decisions(true);
         a.solve(&b).eval().unwrap();

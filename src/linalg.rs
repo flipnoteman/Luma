@@ -1020,13 +1020,31 @@ mod tests {
         }
     }
 
-    #[test]
-    fn block_systems_by_both_solvers() {
+    /// The sizes of `block_systems_by_both_solvers`: every block size once with a line that crosses a
+    /// warp, and the tiny, spilling and long lines on the block sizes whose kernels differ. `full`
+    /// is every size on every block size (the release tier).
+    fn block_system_sizes(b: usize, full: bool) -> Vec<(usize, usize)> {
+        if full {
+            // Big blocks compile slowly (on a software rasterizer most of all): fewer sizes.
+            return if b <= 5 { vec![(1, 2), (2, 3), (33, 3), (130, 2)] } else { vec![(5, 2), (66, 2)] };
+        }
+        let mut sizes = if b <= 5 { vec![(33, 3)] } else { vec![(5, 2)] };
+        if matches!(b, 1 | 2 | 5) {
+            sizes.push((2, 3));
+        }
+        if b == 3 {
+            sizes.push((130, 2));
+        }
+        if b == 7 {
+            sizes.push((66, 2));
+        }
+        sizes
+    }
+
+    fn block_systems(full: bool) {
         let ctx = Context::new().unwrap();
         for b in 1..=8 {
-            // Big blocks compile slowly (on a software rasterizer most of all): fewer sizes.
-            let sizes: &[(usize, usize)] = if b <= 5 { &[(1, 2), (2, 3), (33, 3), (130, 2)] } else { &[(5, 2), (66, 2)] };
-            for &(n, lines) in sizes {
+            for (n, lines) in block_system_sizes(b, full) {
                 // One line count and axis per size keeps the number of kernels (one per block
                 // size, size, budget and `starts`) small.
                 let axis = (n + b) % 2;
@@ -1039,6 +1057,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn block_systems_by_both_solvers() {
+        block_systems(false);
+    }
+
+    #[test]
+    #[ignore = "release/wave-end tier: every size on every block size (cargo nextest run --run-ignored only)"]
+    fn block_systems_by_both_solvers_every_size() {
+        block_systems(true);
     }
 
     /// The shapes of a line relaxation of a 2-D finite-volume grid: a few hundred lines of 100 to
@@ -1056,11 +1085,23 @@ mod tests {
         }
     }
 
-    #[test]
-    fn block_parts_by_both_solvers() {
+    fn block_parts(full: bool) {
         let ctx = Context::new().unwrap();
         for b in 1..=6 {
-            for &(n, lines) in &[(1usize, 2usize), (33, 3), (130, 2)] {
+            let sizes: Vec<(usize, usize)> = if full {
+                vec![(1, 2), (33, 3), (130, 2)]
+            } else {
+                // A line that crosses a warp for every block size, the tiny and long lines on a few.
+                let mut v = vec![(33, 3)];
+                if matches!(b, 1 | 6) {
+                    v.push((1, 2));
+                }
+                if matches!(b, 2 | 5) {
+                    v.push((130, 2));
+                }
+                v
+            };
+            for (n, lines) in sizes {
                 for (algo, tuning) in [("thomas", thomas()), ("cyclic", cyclic(16 * 1024)), ("spill", cyclic(1024))] {
                     // Blocks above 5 have no Thomas kernel on parts: the stacked solve runs.
                     let axis = (n + b) % 2;
@@ -1075,6 +1116,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn block_parts_by_both_solvers() {
+        block_parts(false);
+    }
+
+    #[test]
+    #[ignore = "release/wave-end tier: every size on every block size (cargo nextest run --run-ignored only)"]
+    fn block_parts_by_both_solvers_every_size() {
+        block_parts(true);
     }
 
     /// `solve_tridiagonal` and `solve_tridiagonal_from` compute their pending operands in the solver

@@ -225,10 +225,9 @@ fn solve_handles_tall_and_wide_systems() {
 /// Tall panels are factored by blocks of rows and a second factorisation of their `R`s: shapes
 /// around the block size, a last block of fewer rows than columns, many blocks, a panel of one
 /// column, scaled columns.
-#[test]
-fn tall_matrices_are_cut_into_blocks() {
+fn tall_matrices_cut_check(shapes: &[(usize, usize, bool)]) {
     let ctx = Context::new().unwrap();
-    for &(n, m, scale) in &[(32usize, 600usize, false), (32, 520, false), (32, 513, false), (1, 2000, false), (17, 1100, false), (40, 1100, false), (70, 3000, false), (32, 4100, true), (32, 8192, false), (32, 9000, false), (33, 2048, true)] {
+    for &(n, m, scale) in shapes {
         let mut a = values(n * m, 91 + (n * 13 + m) as u64, -1.0, 1.0);
         if scale {
             for i in 0..m {
@@ -249,6 +248,18 @@ fn tall_matrices_are_cut_into_blocks() {
         let atr = mul(&transpose(&ad, m, n), &r, n, m, 2);
         assert!(fro(&atr) < 5e-5 * fro(&ad) * fro(&r), "{m}x{n}: Aᵀ r = {}", fro(&atr));
     }
+}
+
+#[test]
+fn tall_matrices_are_cut_into_blocks() {
+    // Just past the block size, a panel of one column, two blocks, scaled columns.
+    tall_matrices_cut_check(&[(32, 513, false), (1, 1100, false), (40, 1100, false), (33, 2048, true)]);
+}
+
+#[test]
+#[ignore = "release/wave-end tier: up to 9000 rows (cargo nextest run --run-ignored only)"]
+fn tall_matrices_are_cut_into_blocks_every_shape() {
+    tall_matrices_cut_check(&[(32, 600, false), (32, 520, false), (32, 513, false), (1, 2000, false), (17, 1100, false), (40, 1100, false), (70, 3000, false), (32, 4100, true), (32, 8192, false), (32, 9000, false), (33, 2048, true)]);
 }
 
 /// Zero columns and an all-zero matrix of the tall shapes the tree factors: `R` has the zero on the
