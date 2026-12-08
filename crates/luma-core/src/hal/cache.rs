@@ -29,9 +29,9 @@ pub const PTX_MAGIC: [u8; 8] = *b"LUMAPTX1";
 pub const CUBIN_MAGIC: [u8; 8] = *b"LUMACUB1";
 /// Magic of compiled CPU machine-code blobs.
 pub const CPU_MAGIC: [u8; 8] = *b"LUMACPU1";
-/// Magic of the calibration file (2: measured with the faster `Df32` library, so older files
-/// are not read).
-const COST: [u8; 8] = *b"LUMACOS4";
+/// Magic of the calibration file (2: measured with the faster `Df32` library; 5: probes timed over milliseconds of launches on a warmed
+/// device, which on wgpu had read low; older files are not read).
+const COST: [u8; 8] = *b"LUMACOS5";
 /// Magic of the tuning file (measured strategy costs, verdicts and wins).
 const TUNE: [u8; 8] = *b"LUMATUN1";
 /// Bytes of one [`TuneRecord`] in the file.

@@ -14,8 +14,20 @@ use luma_core::DeviceParams;
 
 /// Times of calibration kernels are the best of this many measurements.
 const BEST_OF: usize = 5;
-/// Launches recorded before one `sync` in a measurement, amortising submission and the wait.
+/// Launches of the first measurement of a probe, and at least those of each measurement after it (see [`Rig::time_steady`]).
 const REPS: u32 = 4;
+/// The wall time one measurement of a throughput probe spans, nanoseconds. A submission (wgpu: command buffer, queue wait and poll,
+/// 25-50 us) is charged to the launches before its `sync`: with 4 launches of a 170 us copy it made an RTX 3090 on wgpu read 630 GB/s
+/// where 800 was reached back to back (see [`Rig::time_steady`]).
+const WINDOW_NS: f64 = 8e6;
+/// Most launches of one measurement (a probe of a few microseconds is bound by the host, not the device, long before this).
+const MAX_REPS: u32 = 4096;
+/// The warm-up of a GPU before it is measured (see [`warm_up`]): at least this long, until the best time of a launch has not improved
+/// by [`WARM_SETTLED`] for [`WARM_FLAT`], and at most [`WARM_MAX`].
+const WARM_MIN: f64 = 0.4;
+const WARM_FLAT: f64 = 0.25;
+const WARM_MAX: f64 = 2.0;
+const WARM_SETTLED: f64 = 0.01;
 /// Launches of the launch-overhead measurement.
 const LAUNCHES: u32 = 64;
 /// Invocations per workgroup of the calibration kernels.
@@ -69,6 +81,18 @@ impl Rig {
         Ok(Rig { core, input, output, threads, bytes })
     }
 
+    /// Wall-clock nanoseconds per launch of `reps` launches with uniform `{k, g}` and one `sync`.
+    fn run(&self, ctx: &Context, k: u32, g: u32, reps: u32) -> Result<f64> {
+        let words = [k, g];
+        let raw = [RawArg::read(&self.input, self.bytes), RawArg::write(&self.output, self.bytes), RawArg::Uniform(bytemuck::cast_slice(&words))];
+        let start = Instant::now();
+        for _ in 0..reps {
+            launch_1d(ctx, &self.core, self.threads, &raw)?;
+        }
+        ctx.sync()?;
+        Ok(start.elapsed().as_secs_f64() * 1e9 / f64::from(reps))
+    }
+
     /// Best wall-clock nanoseconds per launch with uniform `{k, g}`: one warm-up measurement,
     /// then the best of [`BEST_OF`], each `reps` launches and one `sync`.
     fn time(&self, ctx: &Context, k: u32, g: u32, reps: u32) -> Result<f64> {
@@ -77,21 +101,28 @@ impl Rig {
 
     /// [`Rig::time`] with the best of `best_of` measurements.
     fn time_best_of(&self, ctx: &Context, k: u32, g: u32, reps: u32, best_of: usize) -> Result<f64> {
-        let words = [k, g];
-        let raw = [RawArg::read(&self.input, self.bytes), RawArg::write(&self.output, self.bytes), RawArg::Uniform(bytemuck::cast_slice(&words))];
         let mut best = f64::INFINITY;
         for round in 0..=best_of {
-            let start = Instant::now();
-            for _ in 0..reps {
-                launch_1d(ctx, &self.core, self.threads, &raw)?;
-            }
-            ctx.sync()?;
-            let ns = start.elapsed().as_secs_f64() * 1e9 / f64::from(reps);
+            let ns = self.run(ctx, k, g, reps)?;
             if round > 0 {
                 best = best.min(ns);
             }
         }
         Ok(best)
+    }
+
+    /// The launches of one measurement of [`WINDOW_NS`], given the nanoseconds per launch of a first one.
+    fn window(first: f64) -> u32 {
+        ((WINDOW_NS / first).ceil() as u32).clamp(REPS, MAX_REPS)
+    }
+
+    /// The nanoseconds one launch takes back to back, which is what a kernel of the library sees in a stream of launches: [`Rig::time_best_of`]
+    /// with as many launches per measurement as span [`WINDOW_NS`] (a first measurement of [`REPS`] launches sizes it), so that the
+    /// fixed cost of a `sync` is shared by many launches. The submission and the wait are a few tens of microseconds on wgpu, a fifth
+    /// of a 170 us copy of 64 MiB.
+    fn time_steady(&self, ctx: &Context, k: u32, g: u32, best_of: usize) -> Result<f64> {
+        let first = self.run(ctx, k, g, REPS)?;
+        self.time_best_of(ctx, k, g, Self::window(first), best_of)
     }
 
     fn release(self, ctx: &Context) {
@@ -101,13 +132,43 @@ impl Rig {
 }
 
 
-/// Best wall-clock nanoseconds per launch of a kernel over `n` elements with uniform `{k, 0}`
-/// (see [`Rig::time`]); the input and output are `n` elements.
-fn time_kernel(ctx: &Context, source: String, label: &str, n: u32, k: u32, reps: u32) -> Result<f64> {
+/// Steady nanoseconds per launch of a kernel over `n` elements with uniform `{k, 0}` (see [`Rig::time_steady`]); the input and
+/// output are `n` elements.
+fn time_kernel(ctx: &Context, source: String, label: &str, n: u32, k: u32) -> Result<f64> {
     let rig = Rig::new(ctx, source, label, n, n)?;
-    let best = rig.time(ctx, k, 0, reps);
+    let best = rig.time_steady(ctx, k, 0, BEST_OF);
     rig.release(ctx);
     best
+}
+
+/// Runs the device on a kernel that loads its memory and its arithmetic units alike, until the time of a launch has settled: a GPU
+/// that has been idle sits at its lowest clocks and takes hundreds of milliseconds under load to reach the ones kernels run at (an
+/// RTX 3090 in a fresh process: a 64 MiB copy 194-250 us for 600 ms, then 168 us; the 1M-thread arithmetic probe 98 us, then 55 us
+/// after 450 ms), and the probes below span a few milliseconds each, so the first of them measured the idle clocks. The CUDA runs of
+/// the same cold device read 714 GB/s some of the time, 800 when warm. The benchmark harness warms the GPU for the same reason.
+fn warm_up(ctx: &Context, n: u32) -> Result<()> {
+    const K: u32 = 96;
+    let source = kernel_source("", "f32", "in0[i]", "x = x * 1.0001 + 0.5;", "x");
+    let rig = Rig::new(ctx, source, "CostWarm", n, n)?;
+    let spin = || -> Result<()> {
+        let reps = Rig::window(rig.run(ctx, K, 0, REPS)?);
+        let start = Instant::now();
+        let (mut best, mut improved_at) = (f64::INFINITY, 0.0);
+        loop {
+            let ns = rig.run(ctx, K, 0, reps)?;
+            let at = start.elapsed().as_secs_f64();
+            if ns < best * (1.0 - WARM_SETTLED) {
+                improved_at = at;
+            }
+            best = best.min(ns);
+            if at >= WARM_MAX || (at >= WARM_MIN && at - improved_at >= WARM_FLAT) {
+                return Ok(());
+            }
+        }
+    };
+    let result = spin();
+    rig.release(ctx);
+    result
 }
 
 /// The coalesced, strided, gathered and transposed copy of the memory measurement: `out0[i] =
@@ -189,9 +250,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 /// A working set inside L2 moves at least this much faster than DRAM.
 const L2_FASTER: f64 = 1.5;
-/// Invocations of the L2 sweep, and the launches and measurements per working set.
+/// Invocations of the L2 sweep.
 const SWEEP_THREADS: u32 = 1 << 17;
-const SWEEP_REPS: u32 = 16;
 /// Dependent loads of the latency chain.
 const CHAIN_STEPS: u32 = 4096;
 /// Reads per invocation of the workgroup-memory kernel (times 4).
@@ -234,7 +294,7 @@ fn measure_memory(ctx: &Context, dram_gbs: f64, launch_ns: f64) -> Result<Memory
             continue;
         }
         let passes = (u64::from(traffic) / words).max(1) as u32;
-        match rig.time_best_of(ctx, passes, words as u32, SWEEP_REPS, 3) {
+        match rig.time_steady(ctx, passes, words as u32, 3) {
             Ok(t) => curve.push((bytes, 4.0 * words as f64 * f64::from(passes) / t)),
             Err(err) => {
                 failed = Some(err);
@@ -264,16 +324,16 @@ fn measure_memory(ctx: &Context, dram_gbs: f64, launch_ns: f64) -> Result<Memory
     let side = 1u32 << (n_pat.ilog2() / 2);
     let rig = Rig::new(ctx, with_header(PATTERN), "CostPattern", n_pat, n_pat)?;
     let patterns = (|| -> Result<[f64; 5]> {
-        let before = rig.time_best_of(ctx, side, 1, 2, 3)?;
+        let before = rig.time_steady(ctx, side, 1, 3)?;
         let mut times = [0.0; 5];
         for (slot, stride) in times.iter_mut().zip(STRIDES) {
-            *slot = rig.time_best_of(ctx, side, stride, 2, 3)?;
+            *slot = rig.time_steady(ctx, side, stride, 3)?;
         }
-        times[3] = rig.time_best_of(ctx, side, 0, 2, 3)?;
-        times[4] = rig.time_best_of(ctx, side, u32::MAX, 2, 3)?;
+        times[3] = rig.time_steady(ctx, side, 0, 3)?;
+        times[4] = rig.time_steady(ctx, side, u32::MAX, 3)?;
         // Coalesced again at the end: a device (or the CPU backend) that is still warming up at
         // the start measures the first kernel slow.
-        let coalesced = before.min(rig.time_best_of(ctx, side, 1, 2, 3)?);
+        let coalesced = before.min(rig.time_steady(ctx, side, 1, 3)?);
         Ok(times.map(|t| t / coalesced))
     })();
     rig.release(ctx);
@@ -286,7 +346,7 @@ fn measure_memory(ctx: &Context, dram_gbs: f64, launch_ns: f64) -> Result<Memory
         let groups = ctx.units().unwrap_or(16).max(1);
         let threads = groups * 256;
         let rig = Rig::new(ctx, with_header(SHARED), "CostShared", threads, threads.max(4096))?;
-        let t = rig.time(ctx, SHARED_STEPS, 0, REPS);
+        let t = rig.time_steady(ctx, SHARED_STEPS, 0, BEST_OF);
         rig.release(ctx);
         let t = (t? - launch_ns).max(1.0);
         Some(f64::from(threads) * f64::from(SHARED_STEPS) * 16.0 / t)
@@ -294,7 +354,7 @@ fn measure_memory(ctx: &Context, dram_gbs: f64, launch_ns: f64) -> Result<Memory
 
     // Latency: one workgroup, one dependent chain per invocation.
     let rig = Rig::new(ctx, with_header(CHAIN), "CostChain", 64, 1024)?;
-    let t = rig.time_best_of(ctx, CHAIN_STEPS, 0, 8, 3);
+    let t = rig.time_steady(ctx, CHAIN_STEPS, 0, 3);
     rig.release(ctx);
     let latency_ns = (t? - launch_ns).max(launch_ns * 0.1) / f64::from(CHAIN_STEPS);
 
@@ -392,10 +452,13 @@ pub(crate) fn calibrate(ctx: &Context) -> Result<(CostModel, Option<MemoryModel>
     let lanes = transfer_lanes(ctx);
 
     let n_copy: u32 = if cpu { 1 << 20 } else { 1 << 24 }.min(cap);
-    let t_copy = time_kernel(ctx, copy(), "CostCopy", n_copy, 0, REPS)?;
+    if !cpu {
+        warm_up(ctx, n_copy)?;
+    }
+    let t_copy = time_kernel(ctx, copy(), "CostCopy", n_copy, 0)?;
     let bandwidth_gbs = 8.0 * f64::from(n_copy) / t_copy;
 
-    let t_alu = time_kernel(ctx, alu, "CostAlu", n_alu, k_alu, REPS)?;
+    let t_alu = time_kernel(ctx, alu, "CostAlu", n_alu, k_alu)?;
     let f32_ops_per_ns = 2.0 * f64::from(k_alu) * f64::from(n_alu) / t_alu;
     let per_op_f32 = t_alu / (2.0 * f64::from(k_alu) * f64::from(n_alu));
 
@@ -406,18 +469,23 @@ pub(crate) fn calibrate(ctx: &Context) -> Result<(CostModel, Option<MemoryModel>
         "x = df_add(df_mul(x, vec2<f32>(1.0001, 0.0)), vec2<f32>(0.5, 0.0));",
         "x.x + x.y",
     );
-    let t_df = time_kernel(ctx, df, "CostDf32", n_alu, k_df, REPS)?;
+    let t_df = time_kernel(ctx, df, "CostDf32", n_alu, k_df)?;
     let df32_factor = t_df / (2.0 * f64::from(k_df) * f64::from(n_alu)) / per_op_f32;
 
     let f64_factor = if ctx.caps().contains(crate::caps::Caps::F64) {
         let wide = kernel_source("", "f64", "f64(in0[i])", "x = x * f64(1.0001) + f64(0.5);", "f32(x)");
-        let t_f64 = time_kernel(ctx, wide, "CostF64", n_alu, k_f64, REPS)?;
+        let t_f64 = time_kernel(ctx, wide, "CostF64", n_alu, k_f64)?;
         Some(t_f64 / (2.0 * f64::from(k_f64) * f64::from(n_alu)) / per_op_f32)
     } else {
         None
     };
 
-    let t_launch = time_kernel(ctx, copy(), "CostLaunch", 1, 0, LAUNCHES)?;
+    let t_launch = {
+        let rig = Rig::new(ctx, copy(), "CostLaunch", 1, 1)?;
+        let best = rig.time(ctx, 0, 0, LAUNCHES);
+        rig.release(ctx);
+        best?
+    };
     let memory = match measure_memory(ctx, bandwidth_gbs, t_launch) {
         Ok(memory) => Some(memory.with_transfer(lanes.and_then(|lanes| measure_transfers(ctx, lanes)).unwrap_or_else(|err| {
             log::debug!("luma: the transfer lane calibration failed: {err}");
