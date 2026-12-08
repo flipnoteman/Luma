@@ -307,9 +307,14 @@ fn the_per_invocation_work_of_a_kernel_is_known_when_it_is_built_and_to_the_next
     first.jit().kernel(&first, &mut built, &mut scalars).unwrap();
     let counted = first.jit().invocation_ops(&first, &key).expect("the kernel the program was built as is counted");
     assert!(counted.narrow > 0.0 && counted.wide == 0.0, "the element index is per-invocation work, an f32 program has no f64 work: {counted:?}");
+    let element = first.jit().program_work(&first, &key, 1).expect("the work of an element is recorded with the count").element;
+    assert!(element.ops > 0.0 && element.bytes > 0.0, "{element:?}");
     drop(first);
     // A later process reads it before it has acquired the kernel.
     let second = open();
     assert_eq!(second.jit().invocation_ops(&second, &key), Some(counted));
+    let (mut loaded, mut scalars) = (key.clone(), Vec::new());
+    second.jit().kernel(&second, &mut loaded, &mut scalars).unwrap();
+    assert_eq!(second.jit().program_work(&second, &key, 1).map(|work| work.element), Some(element), "the next process reads the work of an element, it does not lower");
     second.hal().disk_cache().remove_blob(&stem);
 }

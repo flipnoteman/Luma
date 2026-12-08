@@ -22,8 +22,6 @@
 
 use luma_core::DeviceParams;
 
-use std::sync::Arc;
-
 use crate::context::Context;
 use crate::gpu::lock;
 
@@ -69,6 +67,11 @@ pub(crate) struct Work {
 }
 
 impl Work {
+    /// The work of one element of a program's plain store kernel.
+    pub(crate) fn element(ops: f64, bytes: f64, rbytes: f64, gbytes: f64, gin: f64) -> Work {
+        Work { elements: 1.0, bytes, rbytes, gbytes, gin, onchip: 0.0, ops, groups: 1.0, threads: 1.0, uniform: false }
+    }
+
     /// The kernel of this work whose invocations each do `ops_inv` operations of their own.
     pub(crate) fn kernel(&self, ops_inv: f64) -> Kernel {
         Kernel {
@@ -148,32 +151,56 @@ pub(crate) fn challenge<T: Copy>(p: &DeviceParams, batch: BatchState, margin: f6
 pub(super) struct Known {
     /// The kernel's [`InvOps`]; `None` while no kernel of this program has been built or loaded.
     pub(super) inv: Option<InvOps>,
+    /// What one element of the program's plain store kernel moves and computes (counted with `inv`; `None` for a staged kernel or a
+    /// program that does not lower to one kernel).
+    element: Option<Work>,
     /// Whether the kernel cache has been asked for the count (once per program).
     checked: bool,
     /// The elements per invocation (bit `c`) of the kernels of this program that this process has acquired: built, or found built or on
     /// disk (see [`JitState::know_kernel`]).
     acquired: u16,
-    /// The program's work (a plain store kernel; `Some(None)`: it cannot be described).
-    work: Option<Option<Arc<ProgramWork>>>,
 }
 
-/// The file of the kernel cache a count is kept in, and its payload: the `f32` and `f64` operations as `f64` and the uniform reads as `u32`.
-const COUNTED_MAGIC: [u8; 8] = *b"LUMAK3I1";
-pub(super) const COUNTED_BYTES: usize = 20;
+/// What is known of a kernel when it is generated: its [`InvOps`] and the work of one element of its program, kept together so that the
+/// model's first look at a program is a lookup, with no lowering.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Counted {
+    pub(super) inv: InvOps,
+    pub(super) element: Option<Work>,
+}
 
-fn encode(inv: &InvOps) -> [u8; COUNTED_BYTES] {
+/// The file of the kernel cache a count is kept in, and its payload: the `f32` and `f64` operations as `f64`, the uniform reads as `u32`,
+/// a flag for the element's work and its `ops`, `bytes`, `rbytes`, `gbytes` and `gin` as `f64`.
+const COUNTED_MAGIC: [u8; 8] = *b"LUMAK3I2";
+pub(super) const COUNTED_BYTES: usize = 20 + 1 + 5 * 8;
+
+fn encode(counted: &Counted) -> [u8; COUNTED_BYTES] {
     let mut out = [0u8; COUNTED_BYTES];
+    let inv = &counted.inv;
     out[..8].copy_from_slice(&inv.narrow.to_le_bytes());
     out[8..16].copy_from_slice(&inv.wide.to_le_bytes());
-    out[16..].copy_from_slice(&(inv.reads as u32).to_le_bytes());
+    out[16..20].copy_from_slice(&(inv.reads as u32).to_le_bytes());
+    if let Some(e) = &counted.element {
+        out[20] = 1;
+        for (at, value) in [e.ops, e.bytes, e.rbytes, e.gbytes, e.gin].into_iter().enumerate() {
+            out[21 + 8 * at..29 + 8 * at].copy_from_slice(&value.to_le_bytes());
+        }
+    }
     out
 }
 
-fn decode(bytes: &[u8]) -> Option<InvOps> {
+fn decode(bytes: &[u8]) -> Option<Counted> {
     let bytes: &[u8; COUNTED_BYTES] = bytes.try_into().ok()?;
-    let (narrow, wide) = (f64::from_le_bytes(bytes[..8].try_into().ok()?), f64::from_le_bytes(bytes[8..16].try_into().ok()?));
-    let reads = u32::from_le_bytes(bytes[16..].try_into().ok()?) as usize;
-    (narrow.is_finite() && wide.is_finite()).then_some(InvOps { narrow, wide, reads })
+    let f = |at: usize| f64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    let (narrow, wide) = (f(0), f(8));
+    let reads = u32::from_le_bytes(bytes[16..20].try_into().ok()?) as usize;
+    let element = match bytes[20] {
+        0 => None,
+        1 => Some(Work::element(f(21), f(29), f(37), f(45), f(53))),
+        _ => return None,
+    };
+    let finite = narrow.is_finite() && wide.is_finite() && element.is_none_or(|e| [e.ops, e.bytes, e.rbytes, e.gbytes, e.gin].iter().all(|v| v.is_finite()));
+    finite.then_some(Counted { inv: InvOps { narrow, wide, reads }, element })
 }
 
 impl JitState {
@@ -197,7 +224,9 @@ impl JitState {
         let known = known.entry(key.clone()).or_default();
         // (A kernel of the program may have been counted since the lookup.)
         known.checked = true;
-        known.inv = known.inv.or(loaded);
+        if let (None, Some(loaded)) = (known.inv, loaded) {
+            (known.inv, known.element) = (Some(loaded.inv), loaded.element);
+        }
         known.inv
     }
 
@@ -218,15 +247,30 @@ impl JitState {
     /// Only the kernel with one element per invocation is counted: the walk is paid in the call that generates the kernel, and a coarsened
     /// kernel writes the program out once per element (8 copies: 0.57 ms against 0.05 ms for `f64` chain of 16 operations). The program
     /// whose incumbent is a coarsened kernel is left to its incumbent until a kernel of one element has been generated.
-    pub(super) fn count_built(&self, built: &FusedKey, module: &luma_core::kir::KernelModule) {
+    ///
+    /// The work of one element of a plain program is taken with it, from the lowering the generator has (`lowered`) or, for a program that
+    /// does not inline, one made here, in the call that generates the kernel: the model's look at the program is then a lookup.
+    pub(super) fn count_built(&self, built: &FusedKey, module: &luma_core::kir::KernelModule, lowered: Option<&inline::Lowered>, cost: &crate::jit::cost::CostModel) {
         if built.coarsen != 1 || Self::counted_key(built).is_none() {
             return;
         }
+        let element = if built.staging.is_some() {
+            None
+        } else {
+            match lowered {
+                Some(inline::Lowered::Plain(inlined)) => Some(inline::direct_work(built, inlined, 1.0, 1)),
+                Some(inline::Lowered::Staged(_)) => None,
+                None => match inline::inline(built, usize::MAX, cost) {
+                    Verdict::Fits(inlined) => Some(inline::direct_work(built, &inlined, 1.0, 1)),
+                    Verdict::TooBig { .. } => None,
+                },
+            }
+        };
         let mut counted = lock(&self.k3_built);
         if counted.len() >= 4096 {
             counted.clear();
         }
-        counted.insert(built.clone(), invops::invocation_ops(module));
+        counted.insert(built.clone(), Counted { inv: invops::invocation_ops(module), element });
     }
 
     /// The kernel of `built`, with `coarsen` elements per invocation, is acquired for the program `planned` (see
@@ -242,10 +286,10 @@ impl JitState {
         }
         let known = known.entry(planned).or_default();
         known.acquired |= 1 << coarsen.min(15);
-        if let (Some(inv), None) = (generated, known.inv) {
-            known.inv = Some(inv);
+        if let (Some(counted), None) = (generated, known.inv) {
+            (known.inv, known.element) = (Some(counted.inv), counted.element);
             if let Some(stem) = stem {
-                lock(&self.k3_pending).push((stem, encode(&inv)));
+                lock(&self.k3_pending).push((stem, encode(&counted)));
             }
             self.k3_counted.fetch_add(1, Ordering::Release);
         }
@@ -275,33 +319,21 @@ impl JitState {
         Some(format!("k3inv-{:016x}", hasher.finish()))
     }
 
-    /// The work of one element of the plain store kernel of `key` and of one of its invocations (see [`ProgramWork`]), found once per
-    /// program, for the launch whose incumbent rule says `incumbent` elements per invocation. `None` (the incumbent decides) until this
-    /// process has acquired the kernel of the incumbent (the first call of a program is its acquisition, K7: a first call does not also
-    /// switch to a kernel it must still build or load), where the per-invocation work is not known (see [`JitState::invocation_ops`]), where
-    /// the program does not lower to one kernel, and where the kernel is not a Kernel IR module.
-    pub(super) fn program_work(&self, ctx: &Context, key: &FusedKey, incumbent: u8) -> Option<Arc<ProgramWork>> {
-        match lock(&self.k3).get(key) {
-            Some(known) if known.acquired & (1 << incumbent.min(15)) != 0 => {
-                if let Some(work) = &known.work {
-                    return work.clone();
-                }
-            }
-            _ => return None,
+    /// The work of one element of the plain store kernel of `key` and of one of its invocations (see [`ProgramWork`]), for the launch whose
+    /// incumbent rule says `incumbent` elements per invocation: a lookup of what was recorded with the count (see
+    /// [`JitState::count_built`]). `None` (the incumbent decides) until this process has acquired the kernel of the incumbent (the first call
+    /// of a program is its acquisition, K7: a first call does not also switch to a kernel it must still build or load), where the program was
+    /// not counted, and where it does not lower to one kernel.
+    pub(super) fn program_work(&self, ctx: &Context, key: &FusedKey, incumbent: u8) -> Option<ProgramWork> {
+        let acquired = lock(&self.k3).get(key).is_some_and(|known| known.acquired & (1 << incumbent.min(15)) != 0);
+        if !acquired {
+            return None;
         }
+        // (Reads the kernel cache's file once if no kernel of the program was generated here.)
         let inv = self.invocation_ops(ctx, key)?;
-        let described = describe(ctx, key, &inv).map(Arc::new);
-        lock(&self.k3).entry(key.clone()).or_default().work = Some(described.clone());
-        described
+        let element = lock(&self.k3).get(key)?.element?;
+        Some(ProgramWork { element, ops_inv: inv.ops(ctx.cost_model().f64_factor.unwrap_or(32.0)) })
     }
-}
-
-fn describe(ctx: &Context, key: &FusedKey, inv: &InvOps) -> Option<ProgramWork> {
-    let cost = ctx.cost_model();
-    let Verdict::Fits(inlined) = inline::inline(key, usize::MAX, &cost) else {
-        return None;
-    };
-    Some(ProgramWork { element: inline::direct_work(key, &inlined, 1.0, 1), ops_inv: inv.ops(cost.f64_factor.unwrap_or(32.0)) })
 }
 
 #[cfg(test)]

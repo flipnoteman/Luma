@@ -3424,7 +3424,7 @@ pub(crate) struct JitState {
     /// content. Written when the context closes (see [`JitState::k3_take`]).
     k3_pending: Mutex<Vec<(String, [u8; k3::COUNTED_BYTES])>>,
     /// The per-invocation work of the kernels generated in this process, by their keys as built (see [`JitState::know_kernel`]).
-    k3_built: Mutex<FxMap<program::FusedKey, k3::InvOps>>,
+    k3_built: Mutex<FxMap<program::FusedKey, k3::Counted>>,
     /// What every key of `k3` is fingerprinted with besides the key.
     k3_env: OnceLock<u64>,
     /// How many kernels have been counted: a judgement that lacked a count looks again once this has moved.
@@ -5037,7 +5037,7 @@ impl JitState {
         let (core, size) = match built {
             codegen::Built::Module(module) => {
                 w5trace::built(&label, &module, cost.f64_factor.unwrap_or(32.0));
-                self.count_built(key, &module);
+                self.count_built(key, &module, lowered.as_ref(), &cost);
                 let statements = format!("{} statements of Kernel IR", module.entry_body.len());
                 (kernel::build_module(ctx, module, Some(&label), luma_core::KernelTrust::Trusted)?, statements)
             }
