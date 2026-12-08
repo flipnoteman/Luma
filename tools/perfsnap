@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""Counter snapshots of the planner's choices on frozen device personas (COST-MODEL §5.2-5.3).
+
+usage: perfsnap bless   [--persona P[,P...]] [--set fast|full] [--suite S[,S...]] [--bin PATH] [--no-build] [--jobs N]
+       perfsnap check   [same options] [--runs N]
+       perfsnap regret  --device cuda|wgpu|cpu --suite S --only CASE[,CASE...] --force CLASS:ALT[,CLASS:ALT...] [--rounds N] [--bin PATH] [--no-build]
+       perfsnap --self-test
+
+`bless` runs luma-bench on the plan-only null backend of each persona (`luma-bench --persona P`: nothing executes) and writes
+`tests/perf-golden/<persona>/<suite>.jsonl`. `check` runs the same and fails on any difference, printing for each case what changed:
+the event counters of its cold, warm and steady calls and the planner's decisions. `--runs N` (check) repeats the runs and fails unless
+they agree with each other too (the determinism guard: a snapshot that is not identical across runs is not a snapshot).
+
+Two processes per persona and suite, never one: the counters pass (`--counters`, no decision recording: recording turns off plan
+replay and exploration) and the decision pass (`LUMA_BENCH_DECISIONS`, `--iters 1`). Both run under `setarch $(uname -m) -R` (site slots
+hash the addresses of `Location` statics, which ASLR would move between runs) in a scrubbed environment: no `LUMA_*` variable of the
+caller reaches the run.
+
+`--set fast` (the default) leaves out the groups of SLOW_GROUPS, which take seconds each; `--set full` runs everything. A golden of the
+fast set is written next to the rest and only the fast set's suites are compared by `check --set fast`.
+
+`regret` is for a real device (run it through the GPU queue): it runs each rival of `--force` (`LUMA_FORCE`, see
+guide/src/environment.md) and the default choice on the same rows, `--rounds` rotated rounds, and prints per row each variant's median and
+the default's ratio to the best (1.00 means the model chose the fastest). Nothing here decides a pass or fail threshold: the numbers are
+the evidence of COST-MODEL §4.
+"""
+import argparse
+import concurrent.futures
+import difflib
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+GOLDEN = os.path.join(ROOT, "tests", "perf-golden")
+PERSONAS = ["defaults", "rtx3090-cuda", "rtx3090-wgpu", "rtx3080l-cuda", "rtx3080l-wgpu", "cpu-1t", "cpu-16t", "generic-wgpu"]
+SUITES = ["ml", "cfd", "datasci", "compute", "compact", "jit", "sparse", "accum"]
+# Groups (`suite/group`) that took a second or more on the null backend of rtx3090-cuda when the set was drawn: the full set only.
+SLOW_GROUPS = {
+    "cfd/euler/2d",
+    "cfd/euler/3d",
+    "compact/elementwise",
+    "compact/sort",
+    "compact/views",
+    "compute/dense",
+    "compute/ew",
+    "compute/gather",
+    "compute/image",
+    "compute/int",
+    "compute/keccak",
+    "compute/matmul",
+    "compute/mc",
+    "compute/mlkem",
+    "compute/particles",
+    "compute/rng",
+    "compute/scan",
+    "compute/spectral",
+    "compute/transpose",
+    "compute/wide",
+    "datasci/argsort",
+    "datasci/file",
+    "datasci/quantile",
+    "datasci/search",
+    "datasci/sort",
+    "jit/fusion",
+    "jit/hostexec",
+    "jit/slab",
+    "jit/split",
+    "sparse/cg",
+    "sparse/convert",
+    "sparse/matrix",
+    "sparse/pagerank",
+}
+
+
+class Failure(Exception):
+    """A run that did not produce a snapshot."""
+
+
+def die(message):
+    print(f"perfsnap: {message}", file=sys.stderr)
+    sys.exit(2)
+
+
+# -- running the bench ---------------------------------------------------------------------------
+
+
+def build(args):
+    if args.bin:
+        return os.path.abspath(args.bin)
+    if not args.no_build:
+        subprocess.run(["cargo", "build", "--release", "-p", "luma-bench"], cwd=ROOT, check=True)
+    out = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    return os.path.join(json.loads(out)["target_directory"], "release", "luma-bench")
+
+
+def clean_env():
+    """The caller's environment without any LUMA_* variable (and without what only a device run reads)."""
+    keep = ("HOME", "PATH", "LANG", "LC_ALL", "TMPDIR", "USER")
+    return {k: v for k, v in os.environ.items() if k in keep}
+
+
+def no_aslr():
+    setarch = shutil.which("setarch")
+    if not setarch:
+        die("setarch is not installed: the site slots of the planner hash static addresses, which only a run without ASLR keeps stable")
+    return [setarch, platform.machine(), "-R"]
+
+
+def bench(binary, persona, suite, extra, env_extra, groups=None):
+    """Runs luma-bench for one persona and suite; returns (exit status, stdout)."""
+    cmd = no_aslr() + [binary, "--persona", persona, "--suite", suite] + extra
+    if groups:
+        cmd += ["--group", ",".join(groups)]
+    env = clean_env()
+    env.update(env_extra)
+    done = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True)
+    return done.returncode, done.stdout
+
+
+def units(binary, persona, suite):
+    """The `suite/group` units a run of the suite has."""
+    code, out = bench(binary, persona, suite, ["--list-groups"], {})
+    if code != 0:
+        die(f"--list-groups failed for {persona} {suite}")
+    return [line for line in out.splitlines() if line.startswith(suite + "/")]
+
+
+def run_snapshot(binary, persona, suite, wanted, tmp):
+    """The snapshot lines of one persona and suite, as a list of strings (see `golden_lines`)."""
+    groups = None
+    if wanted == "fast":
+        groups = [u for u in units(binary, persona, suite) if u not in SLOW_GROUPS]
+        if not groups:
+            return []
+    counters = os.path.join(tmp, f"{persona}-{suite}.counters.jsonl")
+    decisions = os.path.join(tmp, f"{persona}-{suite}.decisions.jsonl")
+    code, out = bench(binary, persona, suite, ["--counters", counters], {}, groups)
+    if code not in (0, 1):  # 1: some case was skipped (see below)
+        raise Failure(f"luma-bench --persona {persona} --suite {suite} --counters exited {code}:\n{out[-2000:]}")
+    skipped = [line for line in out.splitlines() if line.startswith("SKIPPED")]
+    if skipped:
+        raise Failure(f"{persona} {suite}: cases were skipped (a case panicked on the null backend; it needs an entry in crates/luma-bench/src/null.rs):\n" + "\n".join(skipped))
+    code, out = bench(binary, persona, suite, ["--iters", "1"], {"LUMA_BENCH_DECISIONS": decisions}, groups)
+    if code not in (0, 1):
+        raise Failure(f"luma-bench --persona {persona} --suite {suite} (decisions) exited {code}:\n{out[-2000:]}")
+    return golden_lines(counters, decisions)
+
+
+def golden_lines(counters, decisions):
+    lines = []
+    with open(counters) as fh:
+        lines.extend(line.rstrip("\n") for line in fh if line.strip())
+    cases = {}
+    order = []
+    with open(decisions) as fh:
+        for line in fh:
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            r = json.loads(line)
+            if "kernels" in r:
+                continue
+            if r["site"] == "Launch":
+                # One record per launch with the kernel's label: 93 % of a log, and the counters already say how many launches ran.
+                continue
+            if r["case"] not in cases:
+                cases[r["case"]] = {"cold": [], "warm": []}
+                order.append(r["case"])
+            where = os.path.basename(r["location"].rsplit(":", 2)[0])
+            cases[r["case"]][r["pass"]].append(f'{r["site"]} {r["op"]} {r["chosen"]} @{where}')
+    for case in order:
+        record = {"case": case, "pass": "decisions"}
+        for which in ("cold", "warm"):
+            counts = {}
+            for item in cases[case][which]:
+                counts[item] = counts.get(item, 0) + 1
+            record[which] = [item if n == 1 else f"{item} x{n}" for item, n in sorted(counts.items())]
+        lines.append(json.dumps(record, separators=(",", ":")))
+    return lines
+
+
+# -- comparing -------------------------------------------------------------------------------------
+
+
+def key_of(line):
+    r = json.loads(line)
+    return (r["case"], r.get("size", ""), r.get("pass", "excluded" if "excluded" in r else ""))
+
+
+def explain(persona, old, new):
+    """The differences between two snapshots of one suite, as printed lines (empty if equal)."""
+    out = []
+    olds = {key_of(l): json.loads(l) for l in old}
+    news = {key_of(l): json.loads(l) for l in new}
+    for key in list(olds) + [k for k in news if k not in olds]:
+        case, size, which = key
+        a, b = olds.get(key), news.get(key)
+        if a == b:
+            continue
+        head = f"{case} {size} [{persona}, {which}]".replace("  ", " ")
+        if a is None:
+            out.append(f"{head}: added")
+        elif b is None:
+            out.append(f"{head}: removed")
+        elif which == "decisions":
+            for w in ("cold", "warm"):
+                gone = [x for x in a[w] if x not in b[w]]
+                came = [x for x in b[w] if x not in a[w]]
+                if gone or came:
+                    out.append(head + f" decisions ({w}):")
+                    out.extend(f"  - {x}" for x in gone)
+                    out.extend(f"  + {x}" for x in came)
+        elif which == "excluded":
+            out.append(f"{head}: {a['excluded']!r} -> {b['excluded']!r}")
+        else:
+            names = sorted(set(a["counters"]) | set(b["counters"]))
+            changes = [f"{n} {a['counters'].get(n, 0)} -> {b['counters'].get(n, 0)}" for n in names if a["counters"].get(n, 0) != b["counters"].get(n, 0)]
+            extra = []
+            if a.get("stable") != b.get("stable"):
+                extra.append(f"stable {a.get('stable')} -> {b.get('stable')}")
+            out.append(head + ": " + "  ".join(changes + extra))
+    return out
+
+
+def read_golden(persona, suite):
+    path = os.path.join(GOLDEN, persona, suite + ".jsonl")
+    if not os.path.exists(path):
+        return None
+    with open(path) as fh:
+        return [l.rstrip("\n") for l in fh if l.strip()]
+
+
+# -- commands ----------------------------------------------------------------------------------------
+
+
+def selected(args):
+    personas = args.persona.split(",") if args.persona else PERSONAS
+    for p in personas:
+        if p not in PERSONAS:
+            die(f"unknown persona {p}; one of {', '.join(PERSONAS)}")
+    suites = args.suite.split(",") if args.suite else SUITES
+    return personas, suites
+
+
+def snapshots(args, binary):
+    """{(persona, suite): lines} for the selection, run in parallel."""
+    personas, suites = selected(args)
+    results = {}
+    failures = []
+    with tempfile.TemporaryDirectory(prefix="perfsnap-") as tmp, concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        futures = {pool.submit(run_snapshot, binary, p, s, args.set, tmp): (p, s) for p in personas for s in suites}
+        for future in concurrent.futures.as_completed(futures):
+            try:
+                results[futures[future]] = future.result()
+            except Failure as failure:
+                failures.append(str(failure))
+    if failures:
+        die("\n".join(failures))
+    return results
+
+
+def cmd_bless(args):
+    binary = build(args)
+    results = snapshots(args, binary)
+    total = 0
+    for (persona, suite), lines in sorted(results.items()):
+        directory = os.path.join(GOLDEN, persona)
+        os.makedirs(directory, exist_ok=True)
+        path = os.path.join(directory, suite + ".jsonl")
+        with open(path, "w") as fh:
+            fh.write("".join(l + "\n" for l in lines))
+        total += os.path.getsize(path)
+        print(f"blessed {os.path.relpath(path, ROOT)}: {len(lines)} lines")
+    print(f"{total / 1e6:.2f} MB")
+
+
+def cmd_check(args):
+    binary = build(args)
+    runs = [snapshots(args, binary) for _ in range(max(args.runs, 1))]
+    failed = False
+    for later in runs[1:]:
+        for key, lines in later.items():
+            if lines != runs[0][key]:
+                failed = True
+                print(f"NOT DETERMINISTIC {key[0]} {key[1]}:")
+                for line in explain(key[0], runs[0][key], lines)[:20]:
+                    print("  " + line)
+    for (persona, suite), lines in sorted(runs[0].items()):
+        golden = read_golden(persona, suite)
+        if golden is None:
+            failed = True
+            print(f"{persona}/{suite}: no golden (perfsnap bless)")
+            continue
+        if args.set == "fast":
+            # Only the groups of the fast set were run: compare the cases both sides have.
+            ran = {json.loads(l)["case"] for l in lines}
+            golden = [l for l in golden if json.loads(l)["case"] in ran]
+        diff = explain(persona, golden, lines)
+        if diff:
+            failed = True
+            print("\n".join(diff))
+    print("perfsnap: " + ("FAILED" if failed else "unchanged"))
+    return 1 if failed else 0
+
+
+def cmd_regret(args):
+    binary = build(args)
+    variants = ["default"] + [v for v in args.force.split(";") if v]
+    rows = args.only.split(",")
+    env_base = dict(os.environ)
+    env_base["LUMA_BACKEND"] = args.device
+    env_base.pop("LUMA_FORCE", None)
+    medians = {}
+    with tempfile.TemporaryDirectory(prefix="perfsnap-regret-") as tmp:
+        for round_ in range(args.rounds):
+            order = variants[round_ % len(variants):] + variants[:round_ % len(variants)]
+            for variant in order:
+                path = os.path.join(tmp, f"{round_}-{variant.replace(':', '_').replace(',', '+')}.jsonl")
+                env = dict(env_base)
+                if variant != "default":
+                    env["LUMA_FORCE"] = variant
+                cmd = [binary, "--suite", args.suite, "--only", ",".join(rows), "--json", path] + (["--quick"] if args.quick else [])
+                done = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True)
+                if done.returncode not in (0, 1) or not os.path.exists(path):
+                    die(f"luma-bench for {variant} exited {done.returncode}:\n{done.stdout[-1500:]}{done.stderr[-1500:]}")
+                with open(path) as fh:
+                    for line in fh:
+                        r = json.loads(line)
+                        medians.setdefault((r["suite"] + "/" + r["case"], r["size"]), {}).setdefault(variant, []).append(r["median_ms"])
+    print(f"regret on {args.device}, {args.rounds} rounds, median of the rounds' medians (ms); ratio = default / best variant")
+    worst = 1.0
+    for (case, size), by in sorted(medians.items()):
+        best = min(sorted(v)[len(v) // 2] for v in by.values())
+        default = sorted(by["default"])[len(by["default"]) // 2]
+        cells = "  ".join(f"{name}={sorted(v)[len(v) // 2] * 1e3:.1f}us" for name, v in sorted(by.items()))
+        print(f"{case} {size}: {cells}  ratio {default / best:.3f}")
+        worst = max(worst, default / best)
+    print(f"worst ratio {worst:.3f}")
+    return 0
+
+
+def self_test():
+    old = ['{"case":"a/b","size":"4","pass":"cold","counters":{"launch_direct":14,"sync":1}}',
+           '{"case":"a/b","pass":"decisions","cold":["Stage x staged @f.rs"],"warm":[]}']
+    new = ['{"case":"a/b","size":"4","pass":"cold","counters":{"launch_direct":12,"sync":1}}',
+           '{"case":"a/b","pass":"decisions","cold":["Stage x direct @f.rs"],"warm":[]}']
+    got = explain("p", old, new)
+    assert got[0] == "a/b 4 [p, cold]: launch_direct 14 -> 12", got
+    assert got[1:] == ["a/b [p, decisions] decisions (cold):", "  - Stage x staged @f.rs", "  + Stage x direct @f.rs"], got
+    assert explain("p", old, old) == []
+    print("perfsnap self-test ok")
+
+
+def main():
+    if "--self-test" in sys.argv:
+        return self_test()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    for name in ("bless", "check"):
+        p = sub.add_parser(name)
+        p.add_argument("--persona")
+        p.add_argument("--suite")
+        p.add_argument("--set", choices=["fast", "full"], default="fast")
+        p.add_argument("--bin")
+        p.add_argument("--no-build", action="store_true")
+        p.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1))
+        if name == "check":
+            p.add_argument("--runs", type=int, default=1)
+    p = sub.add_parser("regret")
+    p.add_argument("--device", choices=["cuda", "wgpu", "cpu"], required=True)
+    p.add_argument("--suite", required=True)
+    p.add_argument("--only", required=True)
+    p.add_argument("--force", required=True, help="rival alternatives separated by ';' (each a LUMA_FORCE value), e.g. 'stage:staged;stage:direct'")
+    p.add_argument("--rounds", type=int, default=3)
+    p.add_argument("--quick", action="store_true")
+    p.add_argument("--bin")
+    p.add_argument("--no-build", action="store_true")
+    args = parser.parse_args()
+    if args.cmd == "bless":
+        return cmd_bless(args)
+    if args.cmd == "check":
+        return cmd_check(args)
+    return cmd_regret(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
