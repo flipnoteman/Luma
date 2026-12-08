@@ -10,7 +10,7 @@
 //!    family is over `Tuning::variant_budget`: the call falls back **only to a candidate of the same `BitClass`**; with none, it
 //!    blocks on the compile (the same call must not return different bits early and late in a process).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -165,14 +165,18 @@ pub(crate) fn signature(subject: &Subject<'_>) -> u64 {
 
 // -- The selection cache --
 //
-// A call whose inputs to `fits` are the ones of an earlier call reuses that call's answer: the first strategy of the entries that
-// fits, with its parameters. Everything a `fits` reads is one of
+// One per-thread cache answers every selection: a call whose inputs to `fits` are the ones of an earlier call reuses that call's
+// answer, whether the answer is the first strategy of the entries that fits, with its parameters (a boundary op, a product of a plain
+// table), or the entries that fit with their parameters and their order (a product of a ranked table). The key is a [`SelectKey`]:
+// the context's generation and params epoch, the table (the first entry asked about and how many), the extents, the attributes, and,
+// for a product, its residency, what the `fits` read of its operands, the telemetry epoch (of a ranking) and the kind of the answer. Everything a
+// `fits` reads is one of
 //
 // * the subject: its shape and attributes (in the key); a contraction also reads the state of its operands (`FitsInputs::OPERANDS`),
-//   which no key holds today: products are not cached (`CACHED`);
-// * what is fixed when the context opens (capabilities, limits, tuning, numerics, budgets, `LUMA_STRATEGY`, the environment): not in
-//   the key, but every key names the context it was made on (the generation below), so a context that forced another strategy
-//   never shares an answer;
+//   which the key of a product holds (`product_key`);
+// * what is fixed when the context opens (capabilities, limits, tuning, numerics, budgets, `LUMA_STRATEGY`, the environment, the device
+//   parameters): not in the key, but every key names the context it was made on (the generation and the params epoch), so a context
+//   that forced another strategy or adopted other parameters never shares an answer;
 // * this thread's recording (`Context::can_run_on_host`, `recording_open`): while any thread has a recording open on the context its
 //   selections do not use the cache (`SelState::gate`), so an answer from before a recording opened is never used inside it;
 // * whether the device is profiling (`can_run_on_host`): bumps the generation (`enable_profiling`, `finish_profiling`), as does
@@ -180,10 +184,10 @@ pub(crate) fn signature(subject: &Subject<'_>) -> u64 {
 // * the life of other values (`FitsInputs::LIVE`: the reductions' partners): the family is not cached.
 //
 // Each strategy's `reads` says which of these its `fits` has; the union over the family's table is what `cacheable` and the tests
-// check. The cache is a per-thread table of 64 slots, direct mapped, overwritten on collision: no lock, and the context's gate and
-// generation are the only shared reads. It serves tables that are priority chains (no cost, every entry a baseline), where the
-// first strategy that fits is the selection: a table that ranks by cost or gates variants selects through `select_in`, whose
-// ranking has a cache of its own (`SelectionCache`).
+// check. The cache is a per-thread table of 64 slots, direct mapped, overwritten on collision: no lock, and the context's gate,
+// generation and params epoch are the only shared reads. A miss runs the full `fits`; a table that ranks by cost or gates variants
+// ranks on a miss through `select_in`, whose ranking has a cache of its own (`SelectionCache`: it keeps the cost order across calls
+// whose shape class is the same).
 
 /// `LUMA_SELCACHE`: `on` (default), `off`, or `verify`, which runs the full `fits` on every hit and panics on a different answer
 /// (debug builds do that on 1 hit in 16 under `on`).
@@ -211,6 +215,9 @@ impl CacheMode {
 /// Generations are told apart across contexts: each starts in a range of its own (the low 32 bits count its bumps).
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1 << 32);
 
+/// The epochs of device parameters, one per adoption (`SelState::adopt_params`).
+static NEXT_PARAMS: AtomicU64 = AtomicU64::new(1);
+
 /// Set in [`SelState::gate`] when the mode is not plain `on`: every lookup takes the slow path, which does what the mode says.
 const GATE_MODE: u32 = 1 << 31;
 
@@ -219,6 +226,9 @@ const GATE_MODE: u32 = 1 << 31;
 pub(crate) struct SelState {
     /// The generation that a global input of `fits` changing bumps (see the module comment).
     generation: AtomicU64,
+    /// The epoch of the device parameters (`Context::params`): fixed when the context opens (a process never changes its parameters
+    /// afterwards), told apart from every other adoption by the cache's key.
+    params: AtomicU64,
     /// 0 where a lookup may use the cache: the mode is `on` and no thread has a recording open on the context. Else the number of
     /// recordings open, with [`GATE_MODE`] where the mode is `off` or `verify`.
     gate: AtomicU32,
@@ -230,9 +240,15 @@ impl SelState {
         let mode = CacheMode::from_env();
         SelState {
             generation: AtomicU64::new(NEXT_GENERATION.fetch_add(1 << 32, Ordering::Relaxed)),
+            params: AtomicU64::new(0),
             gate: AtomicU32::new(if mode == CacheMode::On { 0 } else { GATE_MODE }),
             mode,
         }
+    }
+
+    /// The context adopted its device parameters (`Context::params`): nothing selected under others is answered again.
+    pub(crate) fn adopt_params(&self) {
+        self.params.store(NEXT_PARAMS.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
     }
 
     /// An input of `fits` that the key does not hold changed: everything cached so far is stale.
@@ -300,7 +316,8 @@ static READS: [FitsInputs; FAMILY_COUNT] = [
 /// [`FitsInputs::LIVE`]) and a lookup costs less than the live walk. Measured with `tools/hosttime` (CPU, `luma_self`, per call):
 /// every boundary family gains from the cache (`cumsum_small` 5433 to 5330, `medfilt_small` 5492 to 5246); a product's live walk is
 /// short on the CPU (one `fits` of the native product) and the cache cost more than it saved (`launchcost/matmul32` +0.84%), so
-/// products are not cached. Reductions read `LIVE`.
+/// a product's first fit is not looked up here but by `product_key` (whose key holds what its `fits` read of its operands). Reductions
+/// read `LIVE`.
 static CACHED: [bool; FAMILY_COUNT] = [false, true, true, true, false, false, false, false, true, true, false, false, true, true, true, false];
 
 #[inline(always)]
@@ -310,10 +327,18 @@ pub(crate) fn cacheable(family: FamilyTag) -> bool {
 
 const SLOTS: usize = 64;
 
-/// One slot of the per-thread table: the key (`generation` and the words of [`Words`]) and what it answered.
+/// A strategy's place in its table and its parameters: what the entries that fit a key first answered (kind [`KIND_FIRST`], and
+/// every boundary).
+const KIND_FIRST: u64 = 1;
+/// The entries that fit a product, their parameters and their order (steps 1-5 of [`select_in`]).
+const KIND_RANKED: u64 = 2;
+
+/// One slot of the per-thread table: the key (the generation and the params epoch of the context, and the words of [`Words`]) and
+/// what it answered.
 struct Slot {
     /// The context and its generation; 0 for an empty slot (no generation is 0).
     generation: Cell<u64>,
+    params: Cell<u64>,
     stage: Cell<u64>,
     d01: Cell<u64>,
     d23: Cell<u64>,
@@ -321,13 +346,18 @@ struct Slot {
     k1: Cell<u64>,
     k2: Cell<u64>,
     k3: Cell<u64>,
-    found: Cell<(StrategyId, Params)>,
+    /// The first entry that fits (a boundary, or a product of kind [`KIND_FIRST`]): its place in the table, with its parameters.
+    at: Cell<u8>,
+    answer: Cell<Params>,
+    /// The ranking of a product of kind [`KIND_RANKED`].
+    ranked: RefCell<Option<Staged>>,
 }
 
 impl Slot {
     const fn empty() -> Slot {
         Slot {
             generation: Cell::new(0),
+            params: Cell::new(0),
             stage: Cell::new(0),
             d01: Cell::new(0),
             d23: Cell::new(0),
@@ -335,13 +365,15 @@ impl Slot {
             k1: Cell::new(0),
             k2: Cell::new(0),
             k3: Cell::new(0),
-            found: Cell::new((StrategyId(FamilyTag::Reduce, 0), Params::Reduce(ReduceParams { pass: PassMode::Auto, groups: 0 }))),
+            at: Cell::new(0),
+            answer: Cell::new(Params::Reduce(ReduceParams { pass: PassMode::Auto, groups: 0 })),
+            ranked: RefCell::new(None),
         }
     }
 }
 
 thread_local! {
-    static PICKS: [Slot; SLOTS] = const { [const { Slot::empty() }; SLOTS] };
+    static CACHE: [Slot; SLOTS] = const { [const { Slot::empty() }; SLOTS] };
     /// Hits so far on this thread, for the sampled verification of debug builds.
     static HITS: Cell<u32> = const { Cell::new(0) };
     /// Whether the last [`first_fit`] of this thread was answered from the cache (tests).
@@ -349,7 +381,7 @@ thread_local! {
     static LAST_HIT: Cell<bool> = const { Cell::new(false) };
 }
 
-/// What a lookup is keyed on besides the generation, in seven words.
+/// What a lookup is keyed on besides the context, in seven words.
 #[derive(Clone, Copy)]
 struct Words {
     /// The first entry asked about (see [`entries_id`]: a stage of a family's table, which also says the family) and how many (above bit 48).
@@ -357,8 +389,11 @@ struct Words {
     /// The shape: a contraction's fourth extent, which is 1, holds the precision asked for and the state of its operands.
     d01: u64,
     d23: u64,
-    /// The attributes of a boundary (`BoundaryAttrs::pack`).
+    /// A boundary: its attributes (`BoundaryAttrs::pack`). A product: the hash of its attributes, the residency and what the `fits`
+    /// read of its operands, the epoch of the telemetry and the kind of the answer.
     k: [u64; 4],
+    /// What the slot hashes besides the table and the extents: nothing for a boundary, the hash of the attributes for a product.
+    mix: u64,
 }
 
 /// What names the entries asked about in a key: the family and the number of the first one, in disjoint fields (the number in bits 0..8,
@@ -380,29 +415,55 @@ fn entries_id(entries: &[Strategy]) -> u64 {
 impl Words {
     #[inline(always)]
     fn new(entries: &[Strategy], dims: [u32; 4], k: [u64; 4]) -> Words {
-        Words { stage: entries_id(entries) | (entries.len() as u64) << 48, d01: u64::from(dims[0]) | u64::from(dims[1]) << 32, d23: u64::from(dims[2]) | u64::from(dims[3]) << 32, k }
+        Words { stage: entries_id(entries) | (entries.len() as u64) << 48, d01: u64::from(dims[0]) | u64::from(dims[1]) << 32, d23: u64::from(dims[2]) | u64::from(dims[3]) << 32, k, mix: 0 }
+    }
+
+    /// The words of a product: its attributes tell two products of the same extents apart in the table, too.
+    #[inline(always)]
+    fn product(entries: &[Strategy], dims: [u32; 4], k: [u64; 4]) -> Words {
+        Words { mix: k[0], ..Words::new(entries, dims, k) }
     }
 
     #[inline(always)]
     fn slot(&self) -> usize {
-        ((self.stage ^ self.d01 ^ self.d23.rotate_left(32)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) as usize
+        ((self.stage ^ self.d01 ^ self.d23.rotate_left(32) ^ self.mix).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) as usize
+    }
+}
+
+/// What every selection of the cache is keyed on: the context (its generation, which a global input of `fits` changing bumps), the
+/// epoch of its device parameters (`Context::params`), and the words of the subject.
+#[derive(Clone, Copy)]
+struct SelectKey {
+    generation: u64,
+    params: u64,
+    words: Words,
+}
+
+impl SelState {
+    /// The key of `words` on this context now.
+    #[inline(always)]
+    fn key(&self, words: Words) -> SelectKey {
+        SelectKey { generation: self.generation.load(Ordering::Acquire), params: self.params.load(Ordering::Relaxed), words }
     }
 }
 
 /// This thread's slots, without going through a closure that the compiler would leave out of line.
 #[inline(always)]
 fn slots() -> &'static [Slot; SLOTS] {
-    // SAFETY: `PICKS` is const-initialised and has no destructor, so its storage lives as long as the thread and is never torn down
-    // before it ends. The reference stays on the calling thread (`Slot` holds `Cell`s, so it is not `Sync`), and every access to a
-    // slot is a `Cell::get` or `set` of one word: nothing borrows into a cell, so reentrancy cannot alias.
-    PICKS.with(|slots| unsafe { &*std::ptr::from_ref(slots) })
+    // SAFETY: `CACHE` is const-initialised and has no destructor (its slots hold `Copy` data), so its storage lives as long as the
+    // thread and is never torn down before it ends. The reference stays on the calling thread (`Slot` holds `Cell`s, so it is not
+    // `Sync`), and every access to a slot is a `Cell::get` or `set` of one word or a short `RefCell` borrow that calls nothing:
+    // reentrancy cannot alias.
+    CACHE.with(|slots| unsafe { &*std::ptr::from_ref(slots) })
 }
 
-/// The answer the slot of the key holds, if it holds that key's.
+/// The slot of the key, if it holds that key's answer.
 #[inline(always)]
-fn probe(generation: u64, words: &Words) -> Option<(StrategyId, Params)> {
+fn probe(key: &SelectKey) -> Option<&'static Slot> {
+    let words = &key.words;
     let slot = &slots()[words.slot()];
-    let differs = (slot.generation.get() ^ generation)
+    let differs = (slot.generation.get() ^ key.generation)
+        | (slot.params.get() ^ key.params)
         | (slot.stage.get() ^ words.stage)
         | (slot.d01.get() ^ words.d01)
         | (slot.d23.get() ^ words.d23)
@@ -410,7 +471,33 @@ fn probe(generation: u64, words: &Words) -> Option<(StrategyId, Params)> {
         | (slot.k1.get() ^ words.k[1])
         | (slot.k2.get() ^ words.k[2])
         | (slot.k3.get() ^ words.k[3]);
-    if differs == 0 { Some(slot.found.get()) } else { None }
+    (differs == 0).then_some(slot)
+}
+
+/// The slot of the key, now its own: the caller sets the answer.
+#[inline(never)]
+fn claim(key: &SelectKey) -> &'static Slot {
+    let words = &key.words;
+    let slot = &slots()[words.slot()];
+    slot.generation.set(key.generation);
+    slot.params.set(key.params);
+    slot.stage.set(words.stage);
+    slot.d01.set(words.d01);
+    slot.d23.set(words.d23);
+    slot.k0.set(words.k[0]);
+    slot.k1.set(words.k[1]);
+    slot.k2.set(words.k[2]);
+    slot.k3.set(words.k[3]);
+    slot
+}
+
+/// Keeps `found` (a strategy of `entries` and its parameters) as the first fit of `key`.
+fn store_first(key: &SelectKey, entries: &[Strategy], found: (StrategyId, Params)) {
+    if let Some(at) = entries.iter().position(|strategy| strategy.id == found.0) {
+        let slot = claim(key);
+        slot.at.set(at as u8);
+        slot.answer.set(found.1);
+    }
 }
 
 /// Whether the last selection of this thread came from the cache (tests).
@@ -425,8 +512,9 @@ pub(crate) fn last_was_hit() -> bool {
 pub(crate) fn first_fit_boundary(ctx: &Context, boundary: &Boundary<'_>, entries: &'static [Strategy]) -> Option<(StrategyId, Params)> {
     let state = &ctx.jit().selcache;
     if state.gate.load(Ordering::Relaxed) == 0 {
-        let words = Words::new(entries, boundary.dims, boundary.key);
-        if let Some(found) = probe(state.generation.load(Ordering::Acquire), &words) {
+        let key = state.key(Words::new(entries, boundary.dims, boundary.key));
+        if let Some(slot) = probe(&key) {
+            let found = (entries[usize::from(slot.at.get())].id, slot.answer.get());
             boundary.from_cache.set(true);
             ctx.jit().counters.bump(Counter::SelcacheHit);
             #[cfg(test)]
@@ -456,14 +544,14 @@ fn first_fit_slow(ctx: &Context, subject: &Subject<'_>, entries: &'static [Strat
     if state.mode == CacheMode::Off || gate & !GATE_MODE != 0 || !cacheable(subject.family()) {
         return first_fit_live(ctx, subject, entries);
     }
-    let generation = state.generation.load(Ordering::Acquire);
-    let words = match subject {
-        Subject::Boundary(boundary) => Words::new(entries, boundary.dims, boundary.key),
+    let key = match subject {
+        Subject::Boundary(boundary) => state.key(Words::new(entries, boundary.dims, boundary.key)),
         Subject::Contraction(_) | Subject::Comp(_) | Subject::Form(..) => return first_fit_live(ctx, subject, entries),
     };
     if state.mode == CacheMode::Verify
-        && let Some(found) = probe(generation, &words)
+        && let Some(slot) = probe(&key)
     {
+        let found = (entries[usize::from(slot.at.get())].id, slot.answer.get());
         verify(ctx, subject, entries, found);
         ctx.jit().counters.bump(Counter::SelcacheHit);
         #[cfg(test)]
@@ -475,16 +563,7 @@ fn first_fit_slow(ctx: &Context, subject: &Subject<'_>, entries: &'static [Strat
     }
     let live = first_fit_live(ctx, subject, entries);
     if let Some(found) = live {
-        let slot = &slots()[words.slot()];
-        slot.generation.set(generation);
-        slot.stage.set(words.stage);
-        slot.d01.set(words.d01);
-        slot.d23.set(words.d23);
-        slot.k0.set(words.k[0]);
-        slot.k1.set(words.k[1]);
-        slot.k2.set(words.k[2]);
-        slot.k3.set(words.k[3]);
-        slot.found.set(found);
+        store_first(&key, entries, found);
     }
     live
 }
@@ -654,46 +733,22 @@ pub(crate) fn select(ctx: &Context, subject: &Subject<'_>, res: &Residencies) ->
     select_in(table(subject.family()), ctx, subject, res, ctx.strategy_override(subject.family()))
 }
 
-// -- The staged selections of products --
+// -- The selections of products --
 //
 // The `fits` of a product without partners read only what the key below holds (none reads the absorbed epilogue, whose presence the
 // key holds too): the extents (a stored operand's leading
 // dimension, offset and alignment follow from them), what they read of an operand that is a pending expression (whether it is one,
 // whether the backend's own kernels can take it, its layout, see `contraction::operand_bits`; a shape a skinny kernel can take reads
-// the expressions themselves and is not staged when an operand is pending), the precision asked for and the context (fixed when it opens, and its generation, see the selection cache above). The key also holds the epoch of the telemetry
-// (a measurement changes the ranking). A call with that key reuses the entries that fit, their parameters and their order. It is
+// the expressions themselves and is not cached when an operand is pending), the precision asked for and the context (fixed when it opens,
+// and its generation and params epoch, see the selection cache above). The key of a ranking also holds the epoch of the telemetry
+// (a measurement changes the ranking). A call with that key reuses what it answered: the first entry that fits (a plain table, see
+// `execute_cached`) or the entries that fit, their parameters and their order (a ranked one, steps 1-5 of `select_in`). It is
 // not used where the tuning file or exploration measures, a recording is open or `LUMA_SELCACHE` is not `on`; the gate of step 6 (a
 // kernel still compiling, the variant budget) is live. Debug builds compare 1 hit in 16 with the full `fits`.
 
-const STAGED_SLOTS: usize = 16;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct StagedKey {
-    generation: u64,
-    epoch: u64,
-    table: u64,
-    attrs: u64,
-    dims: [u32; 4],
-    res: ResClass,
-    /// What the `fits` read of pending operands (`contraction::operand_bits`, 0 where both are stored), and above bit 30 whether the
-    /// product has an absorbed epilogue.
-    operands: u32,
-}
-
-thread_local! {
-    static STAGED: std::cell::RefCell<[Option<(StagedKey, Staged)>; STAGED_SLOTS]> = const { std::cell::RefCell::new([None; STAGED_SLOTS]) };
-}
-
-impl StagedKey {
-    #[inline(always)]
-    fn slot(&self) -> usize {
-        let h = u64::from(self.dims[0]) ^ u64::from(self.dims[1]).rotate_left(21) ^ u64::from(self.dims[2]).rotate_left(42) ^ self.attrs ^ self.table;
-        (h.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 60) as usize
-    }
-}
-
+/// The key of a product's selection of `kind`, or none where it is not cached (see above).
 #[inline]
-fn staged_key(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &Residencies) -> Option<StagedKey> {
+fn product_key(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &Residencies, kind: u64) -> Option<SelectKey> {
     let Subject::Contraction(view) = subject else { return None };
     let state = &ctx.jit().selcache;
     if state.gate.load(Ordering::Relaxed) != 0
@@ -707,47 +762,27 @@ fn staged_key(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &
     if crate::linalg::tuning_forced() {
         return None;
     }
-    // A pending operand is keyed by what the `fits` read of it; a shape a skinny kernel takes is not staged then.
+    // A pending operand is keyed by what the `fits` read of it; a shape a skinny kernel takes is not cached then.
     let operands = if view.lhs.pending().is_some() || view.rhs.pending().is_some() { super::contraction::operand_bits(view, ctx)? } else { 0 };
     // No `fits` or cost reads the absorbed epilogue (the strategies that take one apply it when they lower); the key still tells
     // the two apart.
     let operands = operands | u32::from(view.epilogue.is_some()) << 31;
     let mut hasher = FxHasher::default();
     view.attrs.hash(&mut hasher);
-    Some(StagedKey {
-        operands,
-        generation: state.generation.load(Ordering::Acquire),
-        epoch: ctx.jit().telemetry.epoch(),
-        table: entries_id(entries) | (entries.len() as u64) << 48,
-        attrs: hasher.finish(),
-        dims: view.dims(),
-        res: res.class,
-    })
-}
-
-thread_local! {
-    /// The first entry of a plain table that fitted a key, and its parameters.
-    static PICKED: std::cell::RefCell<[Option<(StagedKey, usize, Params)>; STAGED_SLOTS]> = const { std::cell::RefCell::new([None; STAGED_SLOTS]) };
+    let class = res.class as u64 | u64::from(operands) << 8;
+    // A measurement changes a ranking, not the first entry of a priority chain that fits: only a ranking is keyed by the telemetry's epoch.
+    let epoch = if kind == KIND_RANKED { ctx.jit().telemetry.epoch() } else { 0 };
+    Some(state.key(Words::product(entries, view.dims(), [hasher.finish(), class, epoch, kind])))
 }
 
 #[inline]
-fn picked_probe(key: &StagedKey) -> Option<(usize, Params)> {
-    PICKED.with(|slots| slots.borrow()[key.slot()].as_ref().filter(|(held, _, _)| held == key).map(|&(_, at, params)| (at, params)))
+fn staged_probe(key: &SelectKey) -> Option<Staged> {
+    probe(key).and_then(|slot| *slot.ranked.borrow())
 }
 
 #[inline(never)]
-fn picked_store(key: &StagedKey, at: usize, params: Params) {
-    PICKED.with(|slots| slots.borrow_mut()[key.slot()] = Some((*key, at, params)));
-}
-
-#[inline]
-fn staged_probe(key: &StagedKey) -> Option<Staged> {
-    STAGED.with(|slots| slots.borrow()[key.slot()].as_ref().filter(|(held, _)| held == key).map(|(_, staged)| *staged))
-}
-
-#[inline(never)]
-fn staged_store(key: &StagedKey, staged: &Staged) {
-    STAGED.with(|slots| slots.borrow_mut()[key.slot()] = Some((*key, *staged)));
+fn staged_store(key: &SelectKey, staged: &Staged) {
+    *claim(key).ranked.borrow_mut() = Some(*staged);
 }
 
 /// What steps 1-5 of [`select_in`] decide.
@@ -829,22 +864,24 @@ fn stage(entries: &'static [Strategy], ctx: &Context, subject: &Subject<'_>, res
 /// [`select`] over `entries`, with `forced` as the override (tests give their own table).
 pub(crate) fn select_in(entries: &'static [Strategy], ctx: &Context, subject: &Subject<'_>, res: &Residencies, forced: Option<StrategyId>) -> Option<Selection> {
     // A product of stored operands asks what it asked before: the entries that fit, their parameters and their order (steps 1-5)
-    // are a function of the key of `staged_key`, so they are looked up. The gate of step 6 is live.
-    let key = if forced.is_none() { staged_key(entries, ctx, subject, res) } else { None };
+    // are a function of the key of `product_key`, so they are looked up. The gate of step 6 is live.
+    let key = if forced.is_none() { product_key(entries, ctx, subject, res, KIND_RANKED) } else { None };
     // (Debug builds compare 1 hit in 16 with the full `fits`, below.)
     if let Some(key) = key.as_ref().filter(|_| !cfg!(debug_assertions) || !sampled()) {
         // A hit whose first entry is a baseline (step 6 passes it as it is) makes the selection where it is kept: nothing is copied out.
-        if let Some(selection) = STAGED.with(|slots| {
-            let slots = slots.borrow();
-            let (held, staged) = slots[key.slot()].as_ref()?;
+        if let Some(selection) = probe(key).and_then(|slot| {
+            let held = slot.ranked.borrow();
+            let staged = held.as_ref()?;
             let at = usize::from(staged.order[0]);
-            (held == key && entries[at].baseline).then(|| assemble(entries, staged, at, &staged.skipped))
+            entries[at].baseline.then(|| assemble(entries, staged, at, &staged.skipped))
         }) {
+            ctx.jit().counters.bump(Counter::SelcacheHit);
             return Some(selection);
         }
     }
     let staged = match key.as_ref().and_then(staged_probe) {
         Some(staged) => {
+            ctx.jit().counters.bump(Counter::SelcacheHit);
             // A hit gets here in debug builds when it was sampled above, or when its first entry is gated.
             #[cfg(debug_assertions)]
             {
@@ -1018,26 +1055,13 @@ pub(crate) fn execute(ctx: &Context, subject: &Subject<'_>) -> Result<Output, Fa
     let plain = PLAIN[family.index()] || PLAIN_WITHOUT_TILES[family.index()] && !ctx.caps().contains(Caps::GEMM_TILES);
     let forced = ctx.strategy_override(family);
     // The plan cache is replaying this value's step (which runs the strategy it recorded), or recording the run.
-    let planned = crate::jit::plancache::structured_flags();
-    if planned != 0 {
+    if crate::jit::plancache::structured_flags() != 0 {
         return execute_planned(ctx, subject, plain, forced);
     }
-    if super::contraction::is_half(subject)
-        && let Some(done) = execute_half(ctx, subject, forced)
-    {
+    if let Some(done) = execute_special::<false>(ctx, subject, forced) {
         return done;
     }
-    if family == FamilyTag::Contraction
-        && ctx.caps().contains(Caps::F16_ROUNDED)
-        && let Some(done) = execute_f16::<false>(ctx, subject, forced)
-    {
-        return done;
-    }
-    // Where the operand spans several segments and the context splits, the one strategy for it (see `crate::jit::split`).
-    if let Some(done) = execute_streamed(ctx, subject) {
-        return done;
-    }
-    execute_with::<false>(table(family), plain, ctx, subject, forced)
+    execute_with::<false>(table(family), plain, ctx, subject, forced, &Residencies::DEVICE)
 }
 
 /// [`execute`] while the plan cache replays or records: a replayed value skips `select` and runs the strategy of the recorded run
@@ -1060,41 +1084,34 @@ fn execute_planned(ctx: &Context, subject: &Subject<'_>, plain: bool, forced: Op
             Lowered::Declined => crate::jit::plancache::replay_declined(),
         }
     }
-    if super::contraction::is_half(subject)
-        && let Some(done) = execute_half(ctx, subject, forced)
-    {
+    if let Some(done) = execute_special::<true>(ctx, subject, forced) {
         return done;
     }
-    if family == FamilyTag::Contraction
+    execute_with::<true>(table(family), plain, ctx, subject, forced, &Residencies::DEVICE)
+}
+
+/// The subjects that run a table of their own, chosen here and not in the main table's `fits`; `None` leaves the subject to the main
+/// table. In order: a Gram product (`ContractionAttrs::half`) takes the half-work strategy, which is in a table of its own so that a
+/// plain product never asks its `fits` (it stays on the main table where it does not fit, or another strategy is forced); a product on
+/// a device with the rounded-operand unit takes its opt-in strategy ([`execute_f16`]); a reduction over an operand of several segments
+/// on a splitting context (see `crate::jit::split`) takes the streamed strategy.
+#[cold]
+#[inline(never)]
+fn execute_special<const NOTE: bool>(ctx: &Context, subject: &Subject<'_>, forced: Option<StrategyId>) -> Option<Result<Output, Failure>> {
+    if super::contraction::is_half(subject) {
+        let entries = &super::contraction::CONTRACTION_HALF;
+        if !forced.is_some_and(|forced| forced != entries[0].id) && admit(&entries[0], subject, ctx, &Residencies::DEVICE).is_ok() {
+            return Some(execute_ranked::<false>(entries, ctx, subject, forced, &Residencies::DEVICE));
+        }
+    }
+    if subject.family() == FamilyTag::Contraction
         && ctx.caps().contains(Caps::F16_ROUNDED)
-        && let Some(done) = execute_f16::<true>(ctx, subject, forced)
+        && let Some(done) = execute_f16::<NOTE>(ctx, subject, forced)
     {
-        return done;
+        return Some(done);
     }
-    if let Some(done) = execute_streamed(ctx, subject) {
-        return done;
-    }
-    execute_with::<true>(table(family), plain, ctx, subject, forced)
-}
-
-/// A reduction over an operand of several segments on a splitting context: the streamed strategy. `None` for every other subject.
-#[cold]
-#[inline(never)]
-fn execute_streamed(ctx: &Context, subject: &Subject<'_>) -> Option<Result<Output, Failure>> {
     let Subject::Comp(reduced) = subject else { return None };
-    reduced.streamed(ctx).then(|| execute_with_res::<false>(&crate::reduce::REDUCE_STREAMED, true, ctx, subject, None, &Residencies::STREAMED))
-}
-
-/// A Gram product (`ContractionAttrs::half`): the half-work strategy, which is in a table of its own so that a plain product never
-/// asks its `fits`. `None` where it does not fit (or another strategy is forced): the product takes the main table.
-#[cold]
-#[inline(never)]
-fn execute_half(ctx: &Context, subject: &Subject<'_>, forced: Option<StrategyId>) -> Option<Result<Output, Failure>> {
-    let entries = &super::contraction::CONTRACTION_HALF;
-    if forced.is_some_and(|forced| forced != entries[0].id) || admit(&entries[0], subject, ctx, &Residencies::DEVICE).is_err() {
-        return None;
-    }
-    Some(execute_ranked::<false>(entries, ctx, subject, forced, &Residencies::DEVICE))
+    reduced.streamed(ctx).then(|| execute_with::<false>(&crate::reduce::REDUCE_STREAMED, true, ctx, subject, None, &Residencies::STREAMED))
 }
 
 /// A product on a device with the rounded-operand unit: the opt-in strategy (`CONTRACTION_F16`) where the context's numerics allow it and
@@ -1165,18 +1182,20 @@ const fn plain(entries: &[Strategy]) -> bool {
 }
 
 /// [`execute_in`] for a table that is a priority chain (see [`plain`]), when no one listens to the Decision: the entries are
-/// tried in table order, each one's `fits` evaluated when it is its turn, which is what the `if` chains it replaces did. Nothing
-/// is ranked or cached (a product's live `fits` walk costs no more than a lookup: see [`CACHED`]).
-fn execute_plain<const NOTE: bool>(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &Residencies) -> Result<Output, Failure> {
+/// tried in table order, each one's `fits` evaluated when it is its turn, which is what the `if` chains it replaces did. A product
+/// of stored operands asks the cache first: the first entry that fitted its key is tried first (see the selections of products).
+fn execute_cached<const NOTE: bool>(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &Residencies) -> Result<Output, Failure> {
     use super::strategy::Lowered;
     let telemetry = &ctx.jit().telemetry;
-    // The first entry that fits is the same for a product of stored operands with the key of `staged_key` (see the staged selections).
     // It is tried first; where it declines the others follow, as they would have after it.
-    let key = staged_key(entries, ctx, subject, res);
+    let key = product_key(entries, ctx, subject, res, KIND_FIRST);
     let mut tried = usize::MAX;
-    if let Some((at, params)) = key.as_ref().and_then(picked_probe) {
+    if let Some(slot) = key.as_ref().and_then(probe) {
+        let at = usize::from(slot.at.get());
+        let params = slot.answer.get();
         let strategy = &entries[at];
         if let Some(lower) = strategy.lower {
+            ctx.jit().counters.bump(Counter::SelcacheHit);
             tried = at;
             let mut begun = telemetry.begin(ctx, subject, strategy.id, strategy.needs.contains(Caps::HOST_PATH));
             let result = lower(subject, &params, &mut begun.emit);
@@ -1199,7 +1218,7 @@ fn execute_plain<const NOTE: bool>(entries: &[Strategy], ctx: &Context, subject:
         if first_fit {
             first_fit = false;
             if let Some(key) = key.as_ref().filter(|_| tried == usize::MAX) {
-                picked_store(key, at, params);
+                store_first(key, entries, (strategy.id, params));
             }
         }
         let mut begun = telemetry.begin(ctx, subject, strategy.id, strategy.needs.contains(Caps::HOST_PATH));
@@ -1217,18 +1236,14 @@ fn execute_plain<const NOTE: bool>(entries: &[Strategy], ctx: &Context, subject:
 
 #[cfg(test)]
 pub(crate) fn execute_in(entries: &'static [Strategy], ctx: &Context, subject: &Subject<'_>, forced: Option<StrategyId>) -> Result<Output, Failure> {
-    execute_with::<false>(entries, plain(entries), ctx, subject, forced)
+    execute_with::<false>(entries, plain(entries), ctx, subject, forced, &Residencies::DEVICE)
 }
 
+/// The table a subject runs through: the cached priority chain where it is one (and nothing needs the ranking), else the ranking.
 #[inline(always)]
-fn execute_with<const NOTE: bool>(entries: &'static [Strategy], plain: bool, ctx: &Context, subject: &Subject<'_>, forced: Option<StrategyId>) -> Result<Output, Failure> {
-    execute_with_res::<NOTE>(entries, plain, ctx, subject, forced, &Residencies::DEVICE)
-}
-
-#[inline(always)]
-fn execute_with_res<const NOTE: bool>(entries: &'static [Strategy], plain: bool, ctx: &Context, subject: &Subject<'_>, forced: Option<StrategyId>, res: &Residencies) -> Result<Output, Failure> {
+fn execute_with<const NOTE: bool>(entries: &'static [Strategy], plain: bool, ctx: &Context, subject: &Subject<'_>, forced: Option<StrategyId>, res: &Residencies) -> Result<Output, Failure> {
     if forced.is_none() && plain && !ctx.jit().recording_decisions() && ctx.jit().explorer.idle(ctx, subject.family()) {
-        return execute_plain::<NOTE>(entries, ctx, subject, res);
+        return execute_cached::<NOTE>(entries, ctx, subject, res);
     }
     execute_ranked::<NOTE>(entries, ctx, subject, forced, res)
 }

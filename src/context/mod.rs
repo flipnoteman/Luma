@@ -1004,6 +1004,7 @@ impl Context {
             params.units = ctx.info().compute_units;
             params.release = if ctx.inner.backend.launches_on_record() { Release::AtRecord } else { Release::AtFlush };
             let _ = ctx.inner.params.set(params);
+            ctx.inner.jit.selcache.adopt_params();
             return Ok(ctx);
         }
         let model = if let Some(injected) = options.device_params {
@@ -1055,6 +1056,7 @@ impl Context {
             params
         });
         let _ = ctx.inner.params.set(params);
+        ctx.inner.jit.selcache.adopt_params();
         if options.calibrate && options.device_params.is_none() && params.next_missing().is_some() {
             cost::register_exit_measurement(&ctx);
         }

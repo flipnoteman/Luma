@@ -190,6 +190,21 @@ fn a_global_input_that_is_not_in_the_key_bumps_the_generation() {
 }
 
 #[test]
+fn an_answer_made_under_other_device_parameters_is_not_reused() {
+    let ctx = cpu("");
+    if !caching(&ctx) {
+        return;
+    }
+    let b = scan(5000, ScanOperand::Buffer);
+    ask(&ctx, &b);
+    assert!(ask(&ctx, &b).0);
+    // What a context that adopts other parameters does (the cost model is a different one now).
+    ctx.jit().selcache.adopt_params();
+    assert!(!ask(&ctx, &b).0, "the first call under a new params epoch is a miss");
+    assert!(ask(&ctx, &b).0);
+}
+
+#[test]
 fn a_recording_opened_between_two_identical_calls_is_never_answered_from_before() {
     let ctx = cpu("");
     if !caching(&ctx) {
