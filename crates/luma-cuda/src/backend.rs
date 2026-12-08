@@ -488,21 +488,18 @@ fn upgrade_kept(ctx: &Arc<CudaContext>, disk: &Arc<DiskCache>, func: &crate::jit
     crate::jit::upgrade_later(ctx, func, image, entry, whole_program, move |upgrade| match upgrade {
         crate::jit::Upgrade::Cubin(cubin) => {
             disk.store_blob(&stem, CUBIN_MAGIC, cubin);
-            release_marker(&disk, &stem);
         }
         crate::jit::Upgrade::Module => {
             let ptx = kept.strip_suffix(&[0]).unwrap_or(&kept);
             let module_stem = format!("cumod-{}", stem.trim_start_matches("cubin-"));
             disk.remove_blob(&stem);
             disk.store_blob(&module_stem, PTX_MAGIC, ptx);
-            release_marker(&disk, &stem);
             if crate::ptxjit::available() {
                 crate::jit::run_later(
                     builds_idle,
                     Box::new(move || {
                         if let Ok(cubin) = crate::jit::compile_cubin(&ctx2, &kept, true) {
                             disk.store_blob(&stem, CUBIN_MAGIC, &cubin);
-                            release_marker(&disk, &stem);
                             disk.remove_blob(&module_stem);
                         }
                     }),
@@ -1025,6 +1022,8 @@ impl CudaShared {
             }
         }
         let _building = Building::enter();
+        // Owns the marker of the structural index that waits for the binary, until the binary is kept.
+        let build = BinaryBuild::begin(stem);
         self.kernels.note_kernel_compiled();
         let (text, nvvm) = ptx()?;
         let started = Instant::now();
@@ -1044,7 +1043,7 @@ impl CudaShared {
                     Box::new(move || {
                         let Ok(cubin) = crate::jit::compile_cubin(&ctx, &image, whole_program) else { return };
                         disk.store_blob(&stem, CUBIN_MAGIC, &cubin);
-                        release_marker(&disk, &stem);
+                        build.stored(&disk);
                         // A linked kernel: the search for a better build a process that built it at once starts (no thread waits for it).
                         if !(whole_program && crate::ptxjit::available())
                             && let Ok(first) = crate::jit::load(&ctx, &cubin, &entry)
@@ -1059,7 +1058,7 @@ impl CudaShared {
             let cubin = crate::jit::compile_cubin(&self.ctx, &image, whole_program).map_err(gpu)?;
             let func = crate::jit::load(&self.ctx, &cubin, entry).map_err(gpu)?;
             self.kernels.store_blob(stem, CUBIN_MAGIC, &cubin);
-            release_marker(&self.kernels, stem);
+            build.stored(&self.kernels);
             self.upgrade_later(&func, image, entry, stem);
             func
         };
@@ -1926,14 +1925,19 @@ impl Backend for CudaBackend {
             return;
         }
         let Some(record) = IndexRecord::decode(record) else { return };
-        // Parked before the binary is looked for: a worker that stores it between the two finds the marker and writes it.
-        {
-            let mut parked = lock(&PARKED_MARKERS);
-            parked.retain(|(binary, ..)| *binary != record.stem);
-            parked.push((record.stem.clone(), stem.to_owned(), payload));
-        }
-        if self.has_binary(&record.stem) {
-            release_marker(&self.shared.kernels, &record.stem);
+        // Parked before the binary is looked for: a build that stores it between the two finds the marker and writes it. A binary no build
+        // is making is kept (the marker is written now) or never will be (the marker is dropped: a later process makes it).
+        match park_marker(&record.stem, stem, payload) {
+            Ok(()) => {
+                if self.has_binary(&record.stem) {
+                    release_marker(&self.shared.kernels, &record.stem);
+                }
+            }
+            Err(payload) => {
+                if self.has_binary(&record.stem) {
+                    self.shared.kernels.store_blob(stem, luma_core::hal::kidx::KERNEL_INDEX_MAGIC, &payload);
+                }
+            }
         }
     }
 
@@ -2021,8 +2025,7 @@ impl Backend for CudaBackend {
     }
 
     fn kernel_revision(&self) -> u64 {
-        static REVISION: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-        *REVISION.get_or_init(|| cache::source_revision(&[include_str!("tensor.rs"), include_str!("tensor16.rs"), include_str!("sgemm.rs"), include_str!("gemm_copy.rs")]))
+        GEMM_REVISION
     }
 
     fn gemm_tiles(&self, unit: GemmUnit) -> &[(u32, u32)] {
@@ -2582,15 +2585,71 @@ fn is_whole_program(stem: &str) -> bool {
     !stem.starts_with("cubin-g")
 }
 
-/// The markers of the structural index whose binaries are not kept yet, by the stem of the binary: the marker's file name and content.
-static PARKED_MARKERS: Mutex<Vec<(String, String, Vec<u8>)>> = Mutex::new(Vec::new());
+/// The builds of binaries in progress and the markers of the structural index that wait for them.
+struct Markers {
+    /// The binaries (by stem) a build has begun for, with the number of builds of each: [`BinaryBuild`]s alive.
+    building: Vec<(String, usize)>,
+    /// The markers whose binaries are not kept yet: the stem of the binary, the marker's file name and its content. Only a binary that
+    /// is being built has one.
+    parked: Vec<(String, String, Vec<u8>)>,
+}
+
+static MARKERS: Mutex<Markers> = Mutex::new(Markers { building: Vec::new(), parked: Vec::new() });
+
+/// A build of the binary of `stem` that is under way (the compile of a cubin, here or by `jit::run_later`'s worker), which owns the marker
+/// of the structural index that waits for the binary (see [`CudaBackend::index_store`]): the marker is written when the build keeps the
+/// binary ([`BinaryBuild::stored`]) and dropped when the build ends without one (it failed, was cut off, or its job was dropped unrun).
+/// Nothing is parked for a binary that no build makes, so nothing waits forever.
+struct BinaryBuild {
+    stem: String,
+}
+
+impl BinaryBuild {
+    fn begin(stem: &str) -> BinaryBuild {
+        let mut markers = lock(&MARKERS);
+        match markers.building.iter_mut().find(|(building, _)| building == stem) {
+            Some((_, count)) => *count += 1,
+            None => markers.building.push((stem.to_owned(), 1)),
+        }
+        BinaryBuild { stem: stem.to_owned() }
+    }
+
+    /// The build kept its binary in `disk`: writes the marker that waits for it.
+    fn stored(self, disk: &DiskCache) {
+        release_marker(disk, &self.stem);
+    }
+}
+
+impl Drop for BinaryBuild {
+    fn drop(&mut self) {
+        let mut markers = lock(&MARKERS);
+        let Some(at) = markers.building.iter().position(|(building, _)| *building == self.stem) else { return };
+        markers.building[at].1 -= 1;
+        if markers.building[at].1 == 0 {
+            markers.building.swap_remove(at);
+            let stem = &self.stem;
+            markers.parked.retain(|(binary, ..)| binary != stem);
+        }
+    }
+}
+
+/// Parks the marker `marker` (with `payload`) for the binary `binary` if a build of it is under way; `Err` gives the payload back otherwise.
+fn park_marker(binary: &str, marker: &str, payload: Vec<u8>) -> Result<(), Vec<u8>> {
+    let mut markers = lock(&MARKERS);
+    if !markers.building.iter().any(|(building, _)| building == binary) {
+        return Err(payload);
+    }
+    markers.parked.retain(|(parked, ..)| parked != binary);
+    markers.parked.push((binary.to_owned(), marker.to_owned(), payload));
+    Ok(())
+}
 
 /// Writes the marker parked for the binary `stem` (see [`CudaBackend::index_store`]), now that `disk` keeps the binary.
 fn release_marker(disk: &DiskCache, stem: &str) {
-    let mut parked = lock(&PARKED_MARKERS);
-    if let Some(at) = parked.iter().position(|(binary, ..)| binary == stem) {
-        let (_, marker, payload) = parked.swap_remove(at);
-        drop(parked);
+    let mut markers = lock(&MARKERS);
+    if let Some(at) = markers.parked.iter().position(|(binary, ..)| binary == stem) {
+        let (_, marker, payload) = markers.parked.swap_remove(at);
+        drop(markers);
         disk.store_blob(&marker, luma_core::hal::kidx::KERNEL_INDEX_MAGIC, &payload);
     }
 }
@@ -2678,22 +2737,11 @@ impl IndexRecord {
     }
 }
 
-/// Revision of the code generator, a hash of the sources that emit and compile the NVVM IR.
+include!(concat!(env!("OUT_DIR"), "/revisions.rs"));
+
+/// Revision of the code generator, a hash of the sources that emit and compile the NVVM IR (see `build.rs`).
 fn cuda_code_revision() -> u64 {
-    static REVISION: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *REVISION.get_or_init(|| {
-        cache::source_revision(&[
-            include_str!("codegen/mod.rs"),
-            include_str!("codegen/ops.rs"),
-            include_str!("codegen/fb.rs"),
-            include_str!("codegen/conv.rs"),
-            include_str!("nvvm.rs"),
-            include_str!("ptxjit.rs"),
-            include_str!("ptx.rs"),
-            include_str!("jit.rs"),
-            include_str!("backend.rs"),
-        ])
-    })
+    CODE_REVISION
 }
 
 #[cfg(test)]
@@ -2854,12 +2902,19 @@ mod tests {
         let stem = format!("cubin-test-idx-{:016x}", cache::fnv1a(std::process::id().to_string().as_bytes()));
         let record = IndexRecord { stem: stem.clone(), workgroup: [32, 1, 1], shared_bytes: 0, param_abis: vec![CudaArgAbi::DevicePtr], array_lengths: Vec::new(), strides: Vec::new() }.encode();
         assert!(backend.load_indexed(&record).is_none(), "no binary, no kernel");
-        // A marker for a binary that is not kept yet waits for it.
+        // A marker for a binary that no build is making is dropped.
         let marker = format!("kidx-test-{:016x}", cache::fnv1a(stem.as_bytes()));
         backend.index_store(&marker, b"payload".to_vec(), &record);
-        assert!(!shared.kernels.has_blob(&marker), "no marker names a binary that is not there");
+        assert!(!shared.kernels.has_blob(&marker) && !markers_waiting(&stem), "no marker names a binary that is not there and never will be");
+        // A marker for a binary that is being built waits for it.
         let ptx = format!(".version 7.8\n.target sm_80\n.address_size 64\n.visible .entry {ENTRY}()\n{{\nret;\n}}\n");
-        shared.cached_function(&stem, ENTRY, || Ok((ptx, Duration::ZERO))).expect("the PTX compiles");
+        shared
+            .cached_function(&stem, ENTRY, || {
+                backend.index_store(&marker, b"payload".to_vec(), &record);
+                assert!(!shared.kernels.has_blob(&marker) && markers_waiting(&stem), "the marker waits for the binary");
+                Ok((ptx, Duration::ZERO))
+            })
+            .expect("the PTX compiles");
         let start = Instant::now();
         while !(backend.has_binary(&stem) && shared.kernels.has_blob(&marker)) {
             assert!(start.elapsed() < Duration::from_secs(60), "the cubin of a lone build is never stored, or its marker is not written");
@@ -2880,6 +2935,84 @@ mod tests {
         assert!(backend.load_indexed(&record).is_none());
         assert!(!shared.kernels.has_blob(&stem));
         shared.kernels.remove_blob(&format!("cumod-{}", stem.trim_start_matches("cubin-")));
+    }
+
+    /// Whether a marker of the structural index waits for the binary `stem` (see [`BinaryBuild`]).
+    fn markers_waiting(stem: &str) -> bool {
+        lock(&MARKERS).parked.iter().any(|(binary, ..)| binary == stem)
+    }
+
+    fn building(stem: &str) -> bool {
+        lock(&MARKERS).building.iter().any(|(binary, _)| binary == stem)
+    }
+
+    fn scratch_cache(name: &str) -> (std::path::PathBuf, Arc<DiskCache>) {
+        let dir = std::env::temp_dir().join(format!("luma-cuda-markers-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let disk = DiskCache::open(Some(dir.clone()), "test".into());
+        (dir, disk)
+    }
+
+    #[test]
+    fn a_marker_waits_only_for_a_binary_a_build_makes() {
+        let (dir, disk) = scratch_cache("owned");
+        let magic = luma_core::hal::kidx::KERNEL_INDEX_MAGIC;
+        // No build: nothing is parked, the payload comes back.
+        assert_eq!(park_marker("cubin-owned-0", "kidx-owned-0", b"p".to_vec()), Err(b"p".to_vec()));
+        // A build that keeps its binary writes the marker.
+        let build = BinaryBuild::begin("cubin-owned-1");
+        assert_eq!(park_marker("cubin-owned-1", "kidx-owned-1", b"one".to_vec()), Ok(()));
+        assert!(markers_waiting("cubin-owned-1") && !disk.has_blob("kidx-owned-1"));
+        build.stored(&disk);
+        assert!(!markers_waiting("cubin-owned-1") && !building("cubin-owned-1"));
+        assert_eq!(disk.load_blob("kidx-owned-1", magic).as_deref(), Some(&b"one"[..]));
+        // A build that ends without one (it failed, was cut off, or its job was dropped unrun) takes the marker with it.
+        let build = BinaryBuild::begin("cubin-owned-2");
+        assert_eq!(park_marker("cubin-owned-2", "kidx-owned-2", b"two".to_vec()), Ok(()));
+        drop(build);
+        assert!(!markers_waiting("cubin-owned-2") && !building("cubin-owned-2"));
+        assert!(!disk.has_blob("kidx-owned-2"));
+        assert_eq!(park_marker("cubin-owned-2", "kidx-owned-2", b"two".to_vec()), Err(b"two".to_vec()), "and later ones are not kept either");
+        // Two builds of one binary: the marker stays until the last of them ends.
+        let (first, second) = (BinaryBuild::begin("cubin-owned-3"), BinaryBuild::begin("cubin-owned-3"));
+        assert_eq!(park_marker("cubin-owned-3", "kidx-owned-3", b"three".to_vec()), Ok(()));
+        drop(first);
+        assert!(markers_waiting("cubin-owned-3"));
+        second.stored(&disk);
+        assert!(disk.has_blob("kidx-owned-3") && !building("cubin-owned-3"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_marker_of_a_kernel_whose_build_fails_is_not_kept() {
+        let Ok(backend) = open_backend() else {
+            println!("SKIPPED: no CUDA device");
+            return;
+        };
+        let shared = &backend.shared;
+        if shared.kernels.dir().is_none() {
+            println!("SKIPPED: the disk cache is off");
+            return;
+        }
+        let stem = format!("cubin-test-fail-{:016x}", cache::fnv1a(std::process::id().to_string().as_bytes()));
+        let record = IndexRecord { stem: stem.clone(), workgroup: [32, 1, 1], shared_bytes: 0, param_abis: vec![CudaArgAbi::DevicePtr], array_lengths: Vec::new(), strides: Vec::new() }.encode();
+        let marker = format!("kidx-test-{:016x}", cache::fnv1a(stem.as_bytes()));
+        let failed = shared.cached_function(&stem, ENTRY, || {
+            // The context that built the kernel closes while the kernel compiles.
+            backend.index_store(&marker, b"payload".to_vec(), &record);
+            assert!(markers_waiting(&stem));
+            Err(BackendError::ShaderCompile("the compile fails".into()))
+        });
+        assert!(failed.is_err());
+        assert!(!markers_waiting(&stem) && !building(&stem), "a failed build leaves nothing parked");
+        // A PTX that loads but never compiles to a cubin (the load fails): the same.
+        let failed = shared.cached_function(&stem, ENTRY, || {
+            backend.index_store(&marker, b"payload".to_vec(), &record);
+            Ok((".version 7.8\n.target sm_80\n.address_size 64\nnot ptx".to_owned(), Duration::ZERO))
+        });
+        assert!(failed.is_err());
+        assert!(!markers_waiting(&stem) && !building(&stem), "a build whose PTX does not load leaves nothing parked");
+        assert!(!shared.kernels.has_blob(&marker), "and no marker names a kernel that was never built");
     }
 
     #[test]

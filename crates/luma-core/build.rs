@@ -1,31 +1,41 @@
-//! Hashes this crate's sources into `LUMA_CORE_SRC_REVISION`: part of the key of the structural kernel index (`hal::kidx`), whose
-//! markers name a kernel by the program it was generated from, so a build whose generators differ never reads another's marker.
+//! Hashes the sources that determine the kernels this crate generates (the Kernel IR, its builder, WGSL front end and optimiser, and the
+//! backend interface) into `LUMA_CORE_SRC_REVISION`: part of the key of the structural kernel index (`hal::kidx`), whose markers name a
+//! kernel by the program it was generated from, so a build whose generators differ never reads another's marker.
+//!
+//! Normalised text only (see `src/srcrev.rs`), and not the modules of `hal` that read or copy memory, keep caches, calibrate or stand in for
+//! a device. An edit of those neither changes the revision nor runs this script. `LUMA_KIDX_VERIFY` (on in the unit tests of `luma`)
+//! regenerates each kernel an index load returns and fails if it differs, which is what finds a module that was left out wrongly.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-fn walk(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            walk(&path, files);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            files.push(path);
-        }
-    }
-}
+#[path = "src/srcrev.rs"]
+mod srcrev;
+
+/// Modules of `src/hal` that decide nothing about the source of a kernel.
+const HOST_ONLY: &[&str] = &[
+    "src/hal/cache.rs",
+    "src/hal/copy.rs",
+    "src/hal/deferred.rs",
+    "src/hal/hostbytes.rs",
+    "src/hal/null.rs",
+    "src/hal/params.rs",
+    "src/hal/persona.rs",
+    "src/hal/texture.rs",
+    "src/hal/topology.rs",
+    "src/hal/transfer.rs",
+    "src/hal/verify.rs",
+    "src/srcrev.rs",
+];
 
 fn main() {
-    println!("cargo:rerun-if-changed=src");
-    let mut files = Vec::new();
-    walk(Path::new("src"), &mut files);
+    let mut files: Vec<PathBuf> = Vec::new();
+    srcrev::walk(Path::new("src"), &mut files);
+    files.retain(|file| !HOST_ONLY.contains(&file.to_string_lossy().replace('\\', "/").as_str()));
     files.sort();
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for file in files {
-        let bytes = std::fs::read(&file).unwrap_or_default();
-        for &byte in file.to_string_lossy().as_bytes().iter().chain(&[0]).chain(&bytes).chain(&[0]) {
-            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-        }
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/srcrev.rs");
+    for file in &files {
+        println!("cargo:rerun-if-changed={}", file.display());
     }
-    println!("cargo:rustc-env=LUMA_CORE_SRC_REVISION={hash:016x}");
+    println!("cargo:rustc-env=LUMA_CORE_SRC_REVISION={:016x}", srcrev::revision(&files));
 }

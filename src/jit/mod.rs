@@ -220,6 +220,17 @@ use crate::kernel::{self, KernelCore, KernelKey};
 use crate::profile::{Decision, DecisionSite, SplitReason, Verdict as DecisionVerdict};
 use luma_core::kir::KernelModule;
 
+/// Whether a context verifies the kernels it loads from the structural index: `LUMA_KIDX_VERIFY` (`1`, `on`, `true`; `0`, `off`, `false`
+/// switch it off, read once per process), on in the unit tests of the crate. It costs a build of every kernel an index load returns, so it is
+/// a check for tests and not for production runs.
+fn kidx_verify_default() -> bool {
+    static VERIFY: OnceLock<bool> = OnceLock::new();
+    *VERIFY.get_or_init(|| match std::env::var("LUMA_KIDX_VERIFY") {
+        Ok(value) => matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"),
+        Err(_) => cfg!(test),
+    })
+}
+
 use inline::{inline, Judgement, Lowered, Verdict};
 use looped::LoopPlan;
 pub(crate) use program::{AtomicOp, Instr, Ref};
@@ -3464,6 +3475,8 @@ pub(crate) struct JitState {
     kidx_env: OnceLock<u64>,
     /// The timed loads from the index, for H8 (see [`cost::DiskLoads`]).
     disk_loads: cost::DiskLoads,
+    /// Whether a kernel loaded from the structural index is checked against a fresh build (see [`JitState::verify_indexed`]).
+    kidx_verify: AtomicBool,
     /// What the first axis reduction made since the last `eval_all` reads (see [`JitState::note_axis_site`]).
     axis_first_read: Mutex<multireduce::FirstRead>,
     axis_merged: AtomicU32,
@@ -3661,6 +3674,7 @@ impl JitState {
             kidx_pending: Mutex::new(Vec::new()),
             kidx_env: OnceLock::new(),
             disk_loads: cost::DiskLoads::default(),
+            kidx_verify: AtomicBool::new(kidx_verify_default()),
             axis_first_read: Mutex::new(multireduce::FirstRead::default()),
             axis_merged: AtomicU32::new(0),
             axis_iteration: Mutex::new(Vec::new()),
@@ -4931,7 +4945,7 @@ impl JitState {
             // names, which no process notices that runs with one setting throughout. Those that name the cache or the report are no part of it.
             let mut settings: Vec<(String, String)> = std::env::vars_os()
                 .filter_map(|(name, value)| Some((name.into_string().ok()?, value.to_string_lossy().into_owned())))
-                .filter(|(name, _)| name.starts_with("LUMA_") && !matches!(name.as_str(), "LUMA_CACHE_DIR" | "LUMA_CACHE" | "LUMA_TELEMETRY"))
+                .filter(|(name, _)| name.starts_with("LUMA_") && !matches!(name.as_str(), "LUMA_CACHE_DIR" | "LUMA_CACHE" | "LUMA_TELEMETRY" | "LUMA_KIDX_VERIFY"))
                 .collect();
             settings.sort();
             settings.hash(&mut hasher);
@@ -5005,6 +5019,9 @@ impl JitState {
                     if timed {
                         self.disk_loads.note(ctx, start.elapsed().as_secs_f64() * 1e9);
                     }
+                    if self.kidx_verify.load(Ordering::Relaxed) {
+                        self.verify_indexed(ctx, stem, label, &core, build)?;
+                    }
                     log::debug!("luma: loaded {label} from the structural index");
                     return Ok(core);
                 }
@@ -5016,6 +5033,32 @@ impl JitState {
             lock(&self.kidx_pending).push((stem, Arc::clone(&core)));
         }
         Ok(core)
+    }
+
+    /// Sets whether a load from the index is verified (see [`JitState::verify_indexed`]).
+    #[cfg(test)]
+    pub(crate) fn set_kidx_verify(&self, on: bool) {
+        self.kidx_verify.store(on, Ordering::Relaxed);
+    }
+
+    /// `LUMA_KIDX_VERIFY`: the kernel `loaded` from the marker `stem` is built again by `build` (the generators run, the binary it makes is the
+    /// one the cache keeps) and what the backend and the host record of the new kernel must be what the marker holds. They are not when
+    /// a source that generates kernels is not in the revision the marker's name has (see `build.rs`): the marker would hand out a binary
+    /// of other code, which no key tells. Panics then, naming the kernel.
+    fn verify_indexed(&self, ctx: &Context, stem: &str, label: &str, loaded: &KernelCore, build: impl FnOnce() -> Result<Arc<KernelCore>>) -> Result<()> {
+        let fresh = build()?;
+        // A kernel that failed to compile is the launch's to report; an index record is made of a kernel that compiled.
+        if fresh.raw.resolve_any().is_err() {
+            return Ok(());
+        }
+        let backend = ctx.hal();
+        let (Some(was), Some(now)) = (backend.index_record(&loaded.raw), backend.index_record(&fresh.raw)) else { return Ok(()) };
+        let (was, now) = (luma_core::hal::kidx::IndexedKernel::encode(loaded, &was), luma_core::hal::kidx::IndexedKernel::encode(&fresh, &now));
+        assert!(
+            was == now,
+            "LUMA_KIDX_VERIFY: the structural index holds a stale kernel `{label}` (marker {stem}): generating it again gives another kernel than the marker names. A source that generates kernels is missing from the revision (`build.rs` of luma or luma-core), or the generator is not deterministic.\n marker: {was:02x?}\n  fresh: {now:02x?}"
+        );
+        Ok(())
     }
 
     /// The kernels this process built that the structural index does not know yet (see `Inner::drop`): the file name of each marker, its content

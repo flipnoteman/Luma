@@ -1,5 +1,7 @@
 pub mod hal;
 pub mod kir;
+#[cfg(test)]
+mod srcrev;
 
 pub use hal::{
     Backend, BackendError, BackendKind, BindingInfo, BindingKind, Buffer, BufferUsage, TextureCaps, TextureDesc, TextureFilter, TextureFormat,

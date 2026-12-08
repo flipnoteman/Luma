@@ -122,6 +122,8 @@ fn a_second_process_child() {
         let ctx = Context::with_options(ContextOptions::from_env().calibrate(false)).unwrap();
         ctx.set_cost_model(CostModel::TEST);
         ctx.set_counting(true);
+        // The counts below are of a process that loads, without the build `LUMA_KIDX_VERIFY` would make of each kernel.
+        ctx.jit().set_kidx_verify(false);
         ctx
     };
     let run = |ctx: &Context| {
@@ -264,4 +266,21 @@ fn a_second_process_child() {
     let eighth = open();
     assert_eq!(run(&eighth).4, 0, "and the first setting still does");
     drop(eighth);
+
+    // `LUMA_KIDX_VERIFY`: every kernel a good marker gives is the one generating it again makes.
+    let verified = open();
+    verified.jit().set_kidx_verify(true);
+    run(&verified);
+    run_product(&verified);
+    drop(verified);
+    // A marker that names the binary of another kernel loads (the binary is there), and the build of the kernel shows that it is not the
+    // kernel: what a source of the generators that the revision leaves out would make of a marker.
+    let other = index.load_blob(&markers[1], KERNEL_INDEX_MAGIC).expect("the scan kernel's marker is there");
+    assert!(index.store_blob(&stem, KERNEL_INDEX_MAGIC, &other));
+    let stale = open();
+    stale.jit().set_kidx_verify(true);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&stale)));
+    let payload = caught.expect_err("a stale marker is found out");
+    let message = payload.downcast_ref::<String>().cloned().or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_owned())).unwrap_or_default();
+    assert!(message.contains("LUMA_KIDX_VERIFY") && message.contains(&stem), "the failure names the marker: {message}");
 }
