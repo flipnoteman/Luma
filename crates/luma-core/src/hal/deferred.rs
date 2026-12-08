@@ -176,6 +176,15 @@ mod main_exit {
     static REGISTER: extern "C" fn() = register;
 }
 
+/// Set by [`set_inline_jobs`].
+static INLINE: AtomicBool = AtomicBool::new(false);
+
+/// Runs every job submitted from now on on the calling thread, so that whether a kernel is built is never a matter of timing (a context
+/// opened with `ContextOptions::synchronous_builds`; process-wide).
+pub fn set_inline_jobs(on: bool) {
+    INLINE.store(on, Ordering::Relaxed);
+}
+
 /// Starts the worker `index`; it takes jobs until the process exits.
 fn spawn_worker(pool: &'static Pool, index: usize) -> std::io::Result<()> {
     std::thread::Builder::new().name(format!("luma-compile-{index}")).stack_size(WORKER_STACK).spawn(move || {
@@ -203,6 +212,9 @@ fn spawn_worker(pool: &'static Pool, index: usize) -> std::io::Result<()> {
 /// on a thread costs milliseconds (its per-thread state, the driver's binding of the context), so
 /// a kernel compiled by itself must reach a worker that has compiled one before, not a new one.
 fn submit(task: Arc<Task>) {
+    if INLINE.load(Ordering::Relaxed) {
+        return task.run();
+    }
     let Some(pool) = pool() else { return task.run() };
     hook_exit_once();
     let mut state = lock(&pool.state);

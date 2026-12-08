@@ -16,8 +16,7 @@ replay and exploration) and the decision pass (`LUMA_BENCH_DECISIONS`, `--iters 
 hash the addresses of `Location` statics, which ASLR would move between runs) in a scrubbed environment: no `LUMA_*` variable of the
 caller reaches the run.
 
-`--set fast` (the default) leaves out the groups of SLOW_GROUPS, which take seconds each; `--set full` runs everything. A golden of the
-fast set is written next to the rest and only the fast set's suites are compared by `check --set fast`.
+`--set fast` (the default) leaves out the groups of SLOW_GROUPS, which take seconds each; `--set full` runs everything. The fast set's golden is tests/perf-golden, the full set's tests/perf-golden-full (a group runs after the ones before it in the process, so a subset is not a cut of the whole).
 
 `regret` is for a real device (run it through the GPU queue): it runs each rival of `--force` (`LUMA_FORCE`, see
 guide/src/environment.md) and the default choice on the same rows, `--rounds` rotated rounds, and prints per row each variant's median and
@@ -36,7 +35,12 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GOLDEN = os.path.join(ROOT, "tests", "perf-golden")
+GOLDEN_ROOT = os.path.join(ROOT, "tests")
+
+
+def golden_dir(which):
+    """The fast and the full set are separate snapshots: a group runs after the ones before it in the process, so a subset is not a cut of the whole."""
+    return os.path.join(GOLDEN_ROOT, "perf-golden" if which == "fast" else "perf-golden-full")
 PERSONAS = ["defaults", "rtx3090-cuda", "rtx3090-wgpu", "rtx3080l-cuda", "rtx3080l-wgpu", "cpu-1t", "cpu-16t", "generic-wgpu"]
 SUITES = ["ml", "cfd", "datasci", "compute", "compact", "jit", "sparse", "accum"]
 # Groups (`suite/group`) that took a second or more on the null backend of rtx3090-cuda when the set was drawn: the full set only.
@@ -227,8 +231,8 @@ def explain(persona, old, new):
     return out
 
 
-def read_golden(persona, suite):
-    path = os.path.join(GOLDEN, persona, suite + ".jsonl")
+def read_golden(persona, suite, which):
+    path = os.path.join(golden_dir(which), persona, suite + ".jsonl")
     if not os.path.exists(path):
         return None
     with open(path) as fh:
@@ -269,7 +273,7 @@ def cmd_bless(args):
     results = snapshots(args, binary)
     total = 0
     for (persona, suite), lines in sorted(results.items()):
-        directory = os.path.join(GOLDEN, persona)
+        directory = os.path.join(golden_dir(args.set), persona)
         os.makedirs(directory, exist_ok=True)
         path = os.path.join(directory, suite + ".jsonl")
         with open(path, "w") as fh:
@@ -291,15 +295,11 @@ def cmd_check(args):
                 for line in explain(key[0], runs[0][key], lines)[:20]:
                     print("  " + line)
     for (persona, suite), lines in sorted(runs[0].items()):
-        golden = read_golden(persona, suite)
+        golden = read_golden(persona, suite, args.set)
         if golden is None:
             failed = True
             print(f"{persona}/{suite}: no golden (perfsnap bless)")
             continue
-        if args.set == "fast":
-            # Only the groups of the fast set were run: compare the cases both sides have.
-            ran = {json.loads(l)["case"] for l in lines}
-            golden = [l for l in golden if json.loads(l)["case"] in ran]
         diff = explain(persona, golden, lines)
         if diff:
             failed = True

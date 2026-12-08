@@ -5,7 +5,7 @@
 //! a count from the device and builds the next shape from it would plan something else with a zero in that place, so it is
 //! excluded: the run does not execute it, and the counters file lists it with the reason. Wall-clock A/B runs cover them.
 //!
-//! A name is the full name of a case or group (`suite/group/case`); it also excludes everything below it.
+//! A name is the full name of a case or group (`suite/group/case`); it also excludes everything below it. A name ending in `*` is a prefix.
 
 /// `(name, reason)`.
 pub const EXCLUDED: &[(&str, &str)] = &[
@@ -21,10 +21,27 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     ("compute/visionops/corners", "harris and susan: the number of corners is read back and sizes the result"),
     ("compute/visionops/descriptors", "orb and sift: the number of keypoints is read back and sizes the descriptors"),
     ("jit/threads/shared4", "four threads share one context: which of them records, follows or allocates first is the scheduler's, and the counters follow it"),
+    ("compute/visionops/corners_*", "the corner detectors read their count back and size the result"),
+    ("compute/visionops/fast_*", "fast: the number of corners is read back and sizes the result"),
+    ("sparse/matrix/add_dense", "a sparse matrix built from device data: its entry count (zero here) picks the strategy"),
+    ("sparse/matrix/csr_to_dense", "a sparse matrix built from device data: its entry count (zero here) picks the strategy"),
+    ("sparse/matrix/dense_to_csr", "the entry count of the result is read back and sizes it"),
+    ("sparse/matrix/mul_dense", "a sparse matrix built from device data: its entry count (zero here) picks the strategy"),
+    ("sparse/matrix/scale", "a sparse matrix built from device data: its entry count (zero here) picks the strategy"),
+    ("sparse/matrix/powerlaw_*", "a sparse matrix built from device data: its row lengths (zero here) pick the strategy"),
+    ("sparse/bfs/dense_sync", "the number of fresh nodes is read back per level and ends the loop at once"),
+    ("compute/boundary/spmv_small", "the strategy follows the entry count of a matrix built from device data"),
+    ("compute/dense/solve_refined*", "the decision log carries the residual the refinement reached, a value read from the device"),
     ("compute/visionops/fast", "fast: the number of corners is read back and sizes the result"),
 ];
 
 /// Why `full` (a case or group name) is excluded, if it is.
 pub fn excluded(full: &str) -> Option<&'static str> {
-    EXCLUDED.iter().find(|(name, _)| full == *name || full.strip_prefix(name).is_some_and(|rest| rest.starts_with('/'))).map(|(_, why)| *why)
+    EXCLUDED
+        .iter()
+        .find(|(name, _)| match name.strip_suffix('*') {
+            Some(prefix) => full.starts_with(prefix),
+            None => full == *name || full.strip_prefix(name).is_some_and(|rest| rest.starts_with('/')),
+        })
+        .map(|(_, why)| *why)
 }

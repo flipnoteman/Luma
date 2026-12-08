@@ -967,6 +967,9 @@ impl Context {
                 backend,
             }),
         };
+        if options.synchronous_builds {
+            luma_core::hal::set_inline_jobs(true);
+        }
         ctx.inner.jit.set_synchronous_builds(options.synchronous_builds);
         ctx.inner.jit.timers_pinned.store(options.persona.is_some(), std::sync::atomic::Ordering::Relaxed);
         ctx.inner.jit.explorer.configure(ctx.inner.tuning.explore_every, ctx.inner.tuning.explore_cross, ctx.inner.tuning.tune_cache);

@@ -1,78 +1,3 @@
-{"case":"datasci/sort/f32_rand_1k","size":"1000","pass":"cold","counters":{"launch_direct":12,"flush":1,"sync":1,"alloc":5,"pool_miss":5,"selcache_hit":5}}
-{"case":"datasci/sort/f32_rand_1k","size":"1000","pass":"warm","counters":{"launch_direct":12,"flush":1,"sync":1,"pool_hit":5,"selcache_hit":5}}
-{"case":"datasci/sort/f32_rand_1k","size":"1000","pass":"steady","stable":true,"counters":{"launch_direct":12,"flush":1,"sync":1,"pool_hit":5,"selcache_hit":5}}
-{"case":"datasci/sort/f32_rand_100k","size":"100000","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"alloc":13,"pool_miss":13,"selcache_hit":9}}
-{"case":"datasci/sort/f32_rand_100k","size":"100000","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":13,"selcache_hit":9}}
-{"case":"datasci/sort/f32_rand_100k","size":"100000","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":13,"selcache_hit":9}}
-{"case":"datasci/sort/f32_rand_1m","size":"1000000","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"alloc":13,"pool_miss":13,"selcache_hit":9}}
-{"case":"datasci/sort/f32_rand_1m","size":"1000000","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":13,"selcache_hit":9}}
-{"case":"datasci/sort/f32_rand_1m","size":"1000000","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":13,"selcache_hit":9}}
-{"case":"datasci/sort/f32_rand_10m","size":"10000000","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"alloc":13,"pool_miss":13,"selcache_hit":9}}
-{"case":"datasci/sort/f32_rand_10m","size":"10000000","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":13,"selcache_hit":9}}
-{"case":"datasci/sort/f32_rand_10m","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":13,"selcache_hit":9}}
-{"case":"datasci/sort/f32_rand_100m","size":"100000000","pass":"cold","counters":{"launch_direct":28,"flush":1,"sync":1,"alloc":21,"pool_miss":21,"selcache_hit":13}}
-{"case":"datasci/sort/f32_rand_100m","size":"100000000","pass":"warm","counters":{"launch_direct":28,"flush":1,"sync":1,"pool_hit":21,"selcache_hit":13}}
-{"case":"datasci/sort/f32_rand_100m","size":"100000000","pass":"steady","stable":true,"counters":{"launch_direct":28,"flush":1,"sync":1,"pool_hit":21,"selcache_hit":13}}
-{"case":"datasci/sort/u32_rand","size":"10000000","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"alloc":13,"pool_miss":13,"selcache_hit":9}}
-{"case":"datasci/sort/u32_rand","size":"10000000","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":13,"selcache_hit":9}}
-{"case":"datasci/sort/u32_rand","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":13,"selcache_hit":9}}
-{"case":"datasci/sort/i32_rand","size":"10000000","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"alloc":13,"pool_miss":13,"selcache_hit":9}}
-{"case":"datasci/sort/i32_rand","size":"10000000","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":13,"selcache_hit":9}}
-{"case":"datasci/sort/i32_rand","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":13,"selcache_hit":9}}
-{"case":"datasci/sort/f32_sorted","size":"10000000","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"alloc":13,"pool_miss":13,"selcache_hit":9}}
-{"case":"datasci/sort/f32_sorted","size":"10000000","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":13,"selcache_hit":9}}
-{"case":"datasci/sort/f32_sorted","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":13,"selcache_hit":9}}
-{"case":"datasci/sort/f32_dups","size":"10000000","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"alloc":13,"pool_miss":13,"selcache_hit":9}}
-{"case":"datasci/sort/f32_dups","size":"10000000","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":13,"selcache_hit":9}}
-{"case":"datasci/sort/f32_dups","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":13,"selcache_hit":9}}
-{"case":"datasci/sort/axis0","size":"1024x4096","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"selcache_hit":1}}
-{"case":"datasci/sort/axis0","size":"1024x4096","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
-{"case":"datasci/sort/axis0","size":"1024x4096","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
-{"case":"datasci/sort/axis1","size":"4096x1024","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"selcache_hit":1}}
-{"case":"datasci/sort/axis1","size":"4096x1024","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
-{"case":"datasci/sort/axis1","size":"4096x1024","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
-{"case":"datasci/sort/f32_desc","size":"10000000","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"alloc":13,"pool_miss":13,"selcache_hit":9}}
-{"case":"datasci/sort/f32_desc","size":"10000000","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":13,"selcache_hit":9}}
-{"case":"datasci/sort/f32_desc","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":13,"selcache_hit":9}}
-{"case":"datasci/sort/lexsort2_u32","size":"10000000","pass":"cold","counters":{"launch_direct":41,"flush":1,"sync":1,"alloc":16,"pool_hit":15,"pool_miss":16,"kernel_built":1,"kernel_memory_hit":2,"codegen_run":1,"plan_miss":1,"plan_record":1,"follow_record":1,"selcache_hit":18,"kernel_compiled":1}}
-{"case":"datasci/sort/lexsort2_u32","size":"10000000","pass":"warm","counters":{"launch_direct":41,"flush":1,"sync":1,"pool_hit":31,"kernel_memory_hit":3,"plan_hit":1,"selcache_hit":18}}
-{"case":"datasci/sort/lexsort2_u32","size":"10000000","pass":"steady","stable":false,"counters":{"launch_direct":41,"flush":1,"sync":1,"pool_hit":31,"kernel_memory_hit":3,"plan_hit":1,"selcache_hit":18}}
-{"case":"datasci/sort/axis0_len16","size":"16x262144","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"selcache_hit":1}}
-{"case":"datasci/sort/axis0_len16","size":"16x262144","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
-{"case":"datasci/sort/axis0_len16","size":"16x262144","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
-{"case":"datasci/sort/axis0_x64","size":"1048576x64","pass":"cold","counters":{"launch_direct":35,"flush":1,"sync":1,"alloc":24,"pool_hit":7,"pool_miss":24,"kernel_memory_hit":2,"selcache_hit":16}}
-{"case":"datasci/sort/axis0_x64","size":"1048576x64","pass":"warm","counters":{"launch_direct":35,"flush":1,"sync":1,"pool_hit":31,"kernel_memory_hit":2,"selcache_hit":16}}
-{"case":"datasci/sort/axis0_x64","size":"1048576x64","pass":"steady","stable":true,"counters":{"launch_direct":35,"flush":1,"sync":1,"pool_hit":31,"kernel_memory_hit":2,"selcache_hit":16}}
-{"case":"datasci/sort/axis1_x64","size":"1048576x64","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"selcache_hit":1}}
-{"case":"datasci/sort/axis1_x64","size":"1048576x64","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
-{"case":"datasci/sort/axis1_x64","size":"1048576x64","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
-{"case":"datasci/sort/axis0_len64","size":"64x1048576","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"selcache_hit":1}}
-{"case":"datasci/sort/axis0_len64","size":"64x1048576","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
-{"case":"datasci/sort/axis0_len64","size":"64x1048576","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
-{"case":"datasci/argsort/f32_rand_1k","size":"1000","pass":"cold","counters":{"launch_direct":12,"flush":1,"sync":1,"alloc":7,"pool_miss":7,"selcache_hit":5}}
-{"case":"datasci/argsort/f32_rand_1k","size":"1000","pass":"warm","counters":{"launch_direct":12,"flush":1,"sync":1,"pool_hit":7,"selcache_hit":5}}
-{"case":"datasci/argsort/f32_rand_1k","size":"1000","pass":"steady","stable":true,"counters":{"launch_direct":12,"flush":1,"sync":1,"pool_hit":7,"selcache_hit":5}}
-{"case":"datasci/argsort/f32_rand_100k","size":"100000","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"alloc":15,"pool_miss":15,"selcache_hit":9}}
-{"case":"datasci/argsort/f32_rand_100k","size":"100000","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":15,"selcache_hit":9}}
-{"case":"datasci/argsort/f32_rand_100k","size":"100000","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":15,"selcache_hit":9}}
-{"case":"datasci/argsort/f32_rand_10m","size":"10000000","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"alloc":15,"pool_miss":15,"selcache_hit":9}}
-{"case":"datasci/argsort/f32_rand_10m","size":"10000000","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":15,"selcache_hit":9}}
-{"case":"datasci/argsort/f32_rand_10m","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":15,"selcache_hit":9}}
-{"case":"datasci/argsort/f32_dups","size":"1000000","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"alloc":15,"pool_miss":15,"selcache_hit":9}}
-{"case":"datasci/argsort/f32_dups","size":"1000000","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":15,"selcache_hit":9}}
-{"case":"datasci/argsort/f32_dups","size":"1000000","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":15,"selcache_hit":9}}
-{"case":"datasci/argsort/f32_sorted","size":"1000000","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"alloc":15,"pool_miss":15,"selcache_hit":9}}
-{"case":"datasci/argsort/f32_sorted","size":"1000000","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":15,"selcache_hit":9}}
-{"case":"datasci/argsort/f32_sorted","size":"1000000","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":15,"selcache_hit":9}}
-{"case":"datasci/argsort/u32_rand","size":"10000000","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"alloc":15,"pool_miss":15,"selcache_hit":9}}
-{"case":"datasci/argsort/u32_rand","size":"10000000","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":15,"selcache_hit":9}}
-{"case":"datasci/argsort/u32_rand","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"pool_hit":15,"selcache_hit":9}}
-{"case":"datasci/argsort/f32_rand_100m","size":"100000000","pass":"cold","counters":{"launch_direct":28,"flush":1,"sync":1,"alloc":23,"pool_miss":23,"selcache_hit":13}}
-{"case":"datasci/argsort/f32_rand_100m","size":"100000000","pass":"warm","counters":{"launch_direct":28,"flush":1,"sync":1,"pool_hit":23,"selcache_hit":13}}
-{"case":"datasci/argsort/f32_rand_100m","size":"100000000","pass":"steady","stable":true,"counters":{"launch_direct":28,"flush":1,"sync":1,"pool_hit":23,"selcache_hit":13}}
-{"case":"datasci/argsort/rank_f32","size":"10000000","pass":"cold","counters":{"launch_direct":40,"flush":1,"sync":1,"alloc":16,"pool_hit":14,"pool_miss":16,"selcache_hit":18}}
-{"case":"datasci/argsort/rank_f32","size":"10000000","pass":"warm","counters":{"launch_direct":40,"flush":1,"sync":1,"pool_hit":30,"selcache_hit":18}}
-{"case":"datasci/argsort/rank_f32","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":40,"flush":1,"sync":1,"pool_hit":30,"selcache_hit":18}}
 {"case":"datasci/reduce/sum_f32_1k","size":"1000","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"alloc":1,"pool_miss":1,"kernel_memory_hit":1}}
 {"case":"datasci/reduce/sum_f32_1k","size":"1000","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"pool_hit":1,"kernel_memory_hit":1}}
 {"case":"datasci/reduce/sum_f32_1k","size":"1000","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"pool_hit":1,"kernel_memory_hit":1}}
@@ -297,33 +222,6 @@
 {"case":"datasci/group/sum_i32_g1k","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1,"selcache_hit":1}}
 {"case":"datasci/group/multikey_sum_mean","excluded":"factorize: the distinct count is read back and sizes the group table"}
 {"case":"datasci/factorize","excluded":"factorize and unique: the distinct count is read back and sizes the result"}
-{"case":"datasci/quantile/median_1m","size":"1000000","pass":"cold","counters":{"launch_direct":21,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"alloc":14,"pool_miss":14,"kernel_memory_hit":1,"selcache_hit":9}}
-{"case":"datasci/quantile/median_1m","size":"1000000","pass":"warm","counters":{"launch_direct":21,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"pool_hit":14,"kernel_memory_hit":1,"selcache_hit":9}}
-{"case":"datasci/quantile/median_1m","size":"1000000","pass":"steady","stable":true,"counters":{"launch_direct":21,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"pool_hit":14,"kernel_memory_hit":1,"selcache_hit":9}}
-{"case":"datasci/quantile/median_10m","size":"10000000","pass":"cold","counters":{"launch_direct":21,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"alloc":14,"pool_miss":14,"kernel_memory_hit":1,"selcache_hit":9}}
-{"case":"datasci/quantile/median_10m","size":"10000000","pass":"warm","counters":{"launch_direct":21,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"pool_hit":14,"kernel_memory_hit":1,"selcache_hit":9}}
-{"case":"datasci/quantile/median_10m","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":21,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"pool_hit":14,"kernel_memory_hit":1,"selcache_hit":9}}
-{"case":"datasci/quantile/five_1m","size":"1000000","pass":"cold","counters":{"launch_direct":101,"flush":1,"sync":1,"alloc":22,"pool_hit":48,"pool_miss":22,"kernel_memory_hit":1,"selcache_hit":45}}
-{"case":"datasci/quantile/five_1m","size":"1000000","pass":"warm","counters":{"launch_direct":101,"flush":1,"sync":1,"pool_hit":70,"kernel_memory_hit":1,"selcache_hit":45}}
-{"case":"datasci/quantile/five_1m","size":"1000000","pass":"steady","stable":true,"counters":{"launch_direct":101,"flush":1,"sync":1,"pool_hit":70,"kernel_memory_hit":1,"selcache_hit":45}}
-{"case":"datasci/quantile/five_multi_1m","size":"1000000","pass":"cold","counters":{"launch_direct":24,"flush":1,"sync":1,"alloc":17,"pool_hit":3,"pool_miss":17,"kernel_built":1,"kernel_memory_hit":3,"codegen_run":1,"selcache_hit":9,"kernel_compiled":1}}
-{"case":"datasci/quantile/five_multi_1m","size":"1000000","pass":"warm","counters":{"launch_direct":24,"flush":1,"sync":1,"pool_hit":20,"kernel_memory_hit":4,"selcache_hit":9}}
-{"case":"datasci/quantile/five_multi_1m","size":"1000000","pass":"steady","stable":true,"counters":{"launch_direct":24,"flush":1,"sync":1,"pool_hit":20,"kernel_memory_hit":4,"selcache_hit":9}}
-{"case":"datasci/quantile/median_axis0","size":"1024x4096","pass":"cold","counters":{"launch_direct":2,"flush":1,"sync":1,"alloc":2,"pool_miss":2,"kernel_memory_hit":1,"selcache_hit":1}}
-{"case":"datasci/quantile/median_axis0","size":"1024x4096","pass":"warm","counters":{"launch_direct":2,"flush":1,"sync":1,"pool_hit":2,"kernel_memory_hit":1,"selcache_hit":1}}
-{"case":"datasci/quantile/median_axis0","size":"1024x4096","pass":"steady","stable":true,"counters":{"launch_direct":2,"flush":1,"sync":1,"pool_hit":2,"kernel_memory_hit":1,"selcache_hit":1}}
-{"case":"datasci/quantile/cols3_x64","size":"1048576x64","pass":"cold","counters":{"launch_direct":106,"flush":1,"sync":1,"alloc":29,"pool_hit":67,"pool_miss":29,"kernel_memory_hit":7,"selcache_hit":48}}
-{"case":"datasci/quantile/cols3_x64","size":"1048576x64","pass":"warm","counters":{"launch_direct":106,"flush":1,"sync":1,"pool_hit":96,"kernel_memory_hit":7,"selcache_hit":48}}
-{"case":"datasci/quantile/cols3_x64","size":"1048576x64","pass":"steady","stable":true,"counters":{"launch_direct":106,"flush":1,"sync":1,"pool_hit":96,"kernel_memory_hit":7,"selcache_hit":48}}
-{"case":"datasci/quantile/cols3_multi_x64","size":"1048576x64","pass":"cold","counters":{"launch_direct":39,"flush":1,"sync":1,"alloc":28,"pool_hit":10,"pool_miss":28,"kernel_memory_hit":6,"selcache_hit":16}}
-{"case":"datasci/quantile/cols3_multi_x64","size":"1048576x64","pass":"warm","counters":{"launch_direct":39,"flush":1,"sync":1,"pool_hit":38,"kernel_memory_hit":6,"selcache_hit":16}}
-{"case":"datasci/quantile/cols3_multi_x64","size":"1048576x64","pass":"steady","stable":true,"counters":{"launch_direct":39,"flush":1,"sync":1,"pool_hit":38,"kernel_memory_hit":6,"selcache_hit":16}}
-{"case":"datasci/quantile/seven_16m","size":"16777216","pass":"cold","counters":{"launch_direct":141,"flush":1,"sync":1,"alloc":26,"pool_hit":72,"pool_miss":26,"kernel_memory_hit":1,"selcache_hit":63}}
-{"case":"datasci/quantile/seven_16m","size":"16777216","pass":"warm","counters":{"launch_direct":141,"flush":1,"sync":1,"pool_hit":98,"kernel_memory_hit":1,"selcache_hit":63}}
-{"case":"datasci/quantile/seven_16m","size":"16777216","pass":"steady","stable":true,"counters":{"launch_direct":141,"flush":1,"sync":1,"pool_hit":98,"kernel_memory_hit":1,"selcache_hit":63}}
-{"case":"datasci/quantile/seven_multi_16m","size":"16777216","pass":"cold","counters":{"launch_direct":24,"flush":1,"sync":1,"alloc":17,"pool_hit":3,"pool_miss":17,"kernel_memory_hit":4,"selcache_hit":9}}
-{"case":"datasci/quantile/seven_multi_16m","size":"16777216","pass":"warm","counters":{"launch_direct":24,"flush":1,"sync":1,"pool_hit":20,"kernel_memory_hit":4,"selcache_hit":9}}
-{"case":"datasci/quantile/seven_multi_16m","size":"16777216","pass":"steady","stable":true,"counters":{"launch_direct":24,"flush":1,"sync":1,"pool_hit":20,"kernel_memory_hit":4,"selcache_hit":9}}
 {"case":"datasci/hist/f32_64bins","size":"10000000","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"kernel_memory_hit":1,"selcache_hit":1}}
 {"case":"datasci/hist/f32_64bins","size":"10000000","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1,"selcache_hit":1}}
 {"case":"datasci/hist/f32_64bins","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1,"selcache_hit":1}}
@@ -342,34 +240,16 @@
 {"case":"datasci/hist/bincount_1m","size":"10000000","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"kernel_memory_hit":1,"selcache_hit":1}}
 {"case":"datasci/hist/bincount_1m","size":"10000000","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1,"selcache_hit":1}}
 {"case":"datasci/hist/bincount_1m","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1,"selcache_hit":1}}
-{"case":"datasci/topk/top10_1m","size":"1000000","pass":"cold","counters":{"launch_direct":22,"flush":1,"sync":1,"alloc":17,"pool_miss":17,"kernel_memory_hit":2,"selcache_hit":9}}
-{"case":"datasci/topk/top10_1m","size":"1000000","pass":"warm","counters":{"launch_direct":22,"flush":1,"sync":1,"pool_hit":17,"kernel_memory_hit":2,"selcache_hit":9}}
-{"case":"datasci/topk/top10_1m","size":"1000000","pass":"steady","stable":true,"counters":{"launch_direct":22,"flush":1,"sync":1,"pool_hit":17,"kernel_memory_hit":2,"selcache_hit":9}}
-{"case":"datasci/topk/bottom10_1m","size":"1000000","pass":"cold","counters":{"launch_direct":22,"flush":1,"sync":1,"alloc":17,"pool_miss":17,"kernel_memory_hit":2,"selcache_hit":9}}
-{"case":"datasci/topk/bottom10_1m","size":"1000000","pass":"warm","counters":{"launch_direct":22,"flush":1,"sync":1,"pool_hit":17,"kernel_memory_hit":2,"selcache_hit":9}}
-{"case":"datasci/topk/bottom10_1m","size":"1000000","pass":"steady","stable":true,"counters":{"launch_direct":22,"flush":1,"sync":1,"pool_hit":17,"kernel_memory_hit":2,"selcache_hit":9}}
+{"case":"datasci/topk/top10_1m","size":"1000000","pass":"cold","counters":{"launch_direct":22,"flush":1,"sync":1,"alloc":17,"pool_miss":17,"kernel_memory_hit":2,"selcache_hit":1}}
+{"case":"datasci/topk/top10_1m","size":"1000000","pass":"warm","counters":{"launch_direct":22,"flush":1,"sync":1,"pool_hit":17,"kernel_memory_hit":2,"selcache_hit":1}}
+{"case":"datasci/topk/top10_1m","size":"1000000","pass":"steady","stable":true,"counters":{"launch_direct":22,"flush":1,"sync":1,"pool_hit":17,"kernel_memory_hit":2,"selcache_hit":1}}
+{"case":"datasci/topk/bottom10_1m","size":"1000000","pass":"cold","counters":{"launch_direct":22,"flush":1,"sync":1,"alloc":17,"pool_miss":17,"kernel_memory_hit":2,"selcache_hit":1}}
+{"case":"datasci/topk/bottom10_1m","size":"1000000","pass":"warm","counters":{"launch_direct":22,"flush":1,"sync":1,"pool_hit":17,"kernel_memory_hit":2,"selcache_hit":1}}
+{"case":"datasci/topk/bottom10_1m","size":"1000000","pass":"steady","stable":true,"counters":{"launch_direct":22,"flush":1,"sync":1,"pool_hit":17,"kernel_memory_hit":2,"selcache_hit":1}}
 {"case":"datasci/topk/top10_10m","size":"10000000","pass":"cold","counters":{"launch_direct":22,"flush":1,"sync":1,"alloc":17,"pool_miss":17,"kernel_memory_hit":2,"selcache_hit":9}}
 {"case":"datasci/topk/top10_10m","size":"10000000","pass":"warm","counters":{"launch_direct":22,"flush":1,"sync":1,"pool_hit":17,"kernel_memory_hit":2,"selcache_hit":9}}
 {"case":"datasci/topk/top10_10m","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":22,"flush":1,"sync":1,"pool_hit":17,"kernel_memory_hit":2,"selcache_hit":9}}
 {"case":"datasci/filter","excluded":"filter and nonzero: the kept count is read back and sizes the result"}
-{"case":"datasci/search/sorted_100k_in_1k","size":"100000 in 1000","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"kernel_memory_hit":1}}
-{"case":"datasci/search/sorted_100k_in_1k","size":"100000 in 1000","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"datasci/search/sorted_100k_in_1k","size":"100000 in 1000","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"datasci/search/sorted_big_in_1k","size":"10000000 in 1000","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"kernel_memory_hit":1}}
-{"case":"datasci/search/sorted_big_in_1k","size":"10000000 in 1000","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"datasci/search/sorted_big_in_1k","size":"10000000 in 1000","pass":"steady","stable":false,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"datasci/search/sorted_big_in_1m","size":"10000000 in 1000000","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"kernel_memory_hit":1}}
-{"case":"datasci/search/sorted_big_in_1m","size":"10000000 in 1000000","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"datasci/search/sorted_big_in_1m","size":"10000000 in 1000000","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"datasci/search/digitize_hist","size":"10000000","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"kernel_memory_hit":1,"selcache_hit":1}}
-{"case":"datasci/search/digitize_hist","size":"10000000","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1,"selcache_hit":1}}
-{"case":"datasci/search/digitize_hist","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1,"selcache_hit":1}}
-{"case":"datasci/search/isin_u32","size":"10000000 in 10000","pass":"cold","counters":{"launch_direct":13,"flush":1,"sync":1,"alloc":6,"pool_miss":6,"kernel_memory_hit":1,"selcache_hit":5}}
-{"case":"datasci/search/isin_u32","size":"10000000 in 10000","pass":"warm","counters":{"launch_direct":13,"flush":1,"sync":1,"pool_hit":6,"kernel_memory_hit":1,"selcache_hit":5}}
-{"case":"datasci/search/isin_u32","size":"10000000 in 10000","pass":"steady","stable":true,"counters":{"launch_direct":13,"flush":1,"sync":1,"pool_hit":6,"kernel_memory_hit":1,"selcache_hit":5}}
-{"case":"datasci/search/join_lookup","size":"10000000 in 100000","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"kernel_memory_hit":1}}
-{"case":"datasci/search/join_lookup","size":"10000000 in 100000","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"datasci/search/join_lookup","size":"10000000 in 100000","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
 {"case":"datasci/take/random_100k","size":"100000","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"kernel_memory_hit":1}}
 {"case":"datasci/take/random_100k","size":"100000","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
 {"case":"datasci/take/random_100k","size":"100000","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
@@ -405,7 +285,7 @@
 {"case":"datasci/pivot/sum_24x7","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1,"selcache_hit":1}}
 {"case":"datasci/pivot/mean_100x10","size":"10000000","pass":"cold","counters":{"launch_direct":3,"flush":1,"sync":1,"alloc":3,"pool_miss":3,"kernel_memory_hit":3,"selcache_hit":2}}
 {"case":"datasci/pivot/mean_100x10","size":"10000000","pass":"warm","counters":{"launch_direct":3,"flush":1,"sync":1,"pool_hit":3,"kernel_memory_hit":3,"selcache_hit":2}}
-{"case":"datasci/pivot/mean_100x10","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":3,"flush":1,"sync":1,"pool_hit":3,"kernel_memory_hit":3,"selcache_hit":2}}
+{"case":"datasci/pivot/mean_100x10","size":"10000000","pass":"steady","stable":false,"counters":{"launch_direct":3,"flush":1,"sync":1,"pool_hit":3,"kernel_memory_hit":3,"selcache_hit":2}}
 {"case":"datasci/pivot/onehot_10","size":"1000000x10","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"kernel_memory_hit":1}}
 {"case":"datasci/pivot/onehot_10","size":"1000000x10","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
 {"case":"datasci/pivot/onehot_10","size":"1000000x10","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
@@ -419,7 +299,7 @@
 {"case":"datasci/rolling/mean_w16","size":"10000000","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
 {"case":"datasci/rolling/mean_w16","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
 {"case":"datasci/rolling/mean_w128","size":"1000000","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"kernel_memory_hit":1}}
-{"case":"datasci/rolling/mean_w128","size":"1000000","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1,"plan_miss":1,"plan_record":1}}
+{"case":"datasci/rolling/mean_w128","size":"1000000","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
 {"case":"datasci/rolling/mean_w128","size":"1000000","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
 {"case":"datasci/rolling/std_w32","size":"10000000","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"kernel_memory_hit":1}}
 {"case":"datasci/rolling/std_w32","size":"10000000","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
@@ -486,46 +366,6 @@
 {"case":"datasci/spill/recompute_sweep","size":"12x4194304","pass":"cold","counters":{"flush":1,"sync":1}}
 {"case":"datasci/spill/recompute_sweep","size":"12x4194304","pass":"warm","counters":{"flush":1,"sync":1}}
 {"case":"datasci/spill/recompute_sweep","size":"12x4194304","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"datasci/file/sum_cold","size":"4096MiB/1024MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"datasci/file/sum_cold","size":"4096MiB/1024MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"datasci/file/sum_cold","size":"4096MiB/1024MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"datasci/file/sum_warm","size":"4096MiB/1024MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"datasci/file/sum_warm","size":"4096MiB/1024MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"datasci/file/sum_warm","size":"4096MiB/1024MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"datasci/file/axpy_to_file","size":"4096MiB/1024MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"datasci/file/axpy_to_file","size":"4096MiB/1024MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"datasci/file/axpy_to_file","size":"4096MiB/1024MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"datasci/file/h2d_pinned","size":"4096MiB/1024MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"datasci/file/h2d_pinned","size":"4096MiB/1024MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"datasci/file/h2d_pinned","size":"4096MiB/1024MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"datasci/file/chain3_reads_3x","size":"4096MiB/1024MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"datasci/file/chain3_reads_3x","size":"4096MiB/1024MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"datasci/file/chain3_reads_3x","size":"4096MiB/1024MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"datasci/sort/f32_rand_1k","pass":"decisions","cold":["ScanPlan scan chunk_single @sort.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["ScanPlan scan chunk_single @sort.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/sort/f32_rand_100k","pass":"decisions","cold":["ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/sort/f32_rand_1m","pass":"decisions","cold":["ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/sort/f32_rand_10m","pass":"decisions","cold":["ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/sort/f32_rand_100m","pass":"decisions","cold":["ScanPlan scan chunk_three_pass @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["ScanPlan scan chunk_three_pass @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/sort/u32_rand","pass":"decisions","cold":["ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/sort/i32_rand","pass":"decisions","cold":["ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/sort/f32_sorted","pass":"decisions","cold":["ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/sort/f32_dups","pass":"decisions","cold":["ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/sort/axis0","pass":"decisions","cold":["SortPlan sort_axis lines @sort.rs"],"warm":["SortPlan sort_axis lines @sort.rs"]}
-{"case":"datasci/sort/axis1","pass":"decisions","cold":["SortPlan sort_axis lines @sort.rs"],"warm":["SortPlan sort_axis lines @sort.rs"]}
-{"case":"datasci/sort/f32_desc","pass":"decisions","cold":["ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/sort/lexsort2_u32","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs","ScanPlan scan chunk_single @scan.rs x8","ScanPlan scan chunk_three_pass @sort.rs x8","SortPlan sort radix ballot @sort.rs x2"],"warm":["PlanReplay take replay @datasci.rs","ScanPlan scan chunk_single @scan.rs x8","ScanPlan scan chunk_three_pass @sort.rs x8","SortPlan sort radix ballot @sort.rs x2"]}
-{"case":"datasci/sort/axis0_len16","pass":"decisions","cold":["SortPlan sort_axis lines @sort.rs"],"warm":["SortPlan sort_axis lines @sort.rs"]}
-{"case":"datasci/sort/axis0_x64","pass":"decisions","cold":["ScanPlan scan chunk_three_pass @scan.rs x5","ScanPlan scan chunk_three_pass @sort.rs x5","ScanPlan scan rows @scan.rs x5","SortPlan sort radix ballot @sort.rs x2","SortPlan sort_axis lines_radix @sort.rs"],"warm":["ScanPlan scan chunk_three_pass @scan.rs x5","ScanPlan scan chunk_three_pass @sort.rs x5","ScanPlan scan rows @scan.rs x5","SortPlan sort radix ballot @sort.rs x2","SortPlan sort_axis lines_radix @sort.rs"]}
-{"case":"datasci/sort/axis1_x64","pass":"decisions","cold":["SortPlan sort_axis lines @sort.rs"],"warm":["SortPlan sort_axis lines @sort.rs"]}
-{"case":"datasci/sort/axis0_len64","pass":"decisions","cold":["SortPlan sort_axis lines @sort.rs"],"warm":["SortPlan sort_axis lines @sort.rs"]}
-{"case":"datasci/argsort/f32_rand_1k","pass":"decisions","cold":["ScanPlan scan chunk_single @sort.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["ScanPlan scan chunk_single @sort.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/argsort/f32_rand_100k","pass":"decisions","cold":["ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/argsort/f32_rand_10m","pass":"decisions","cold":["ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/argsort/f32_dups","pass":"decisions","cold":["ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/argsort/f32_sorted","pass":"decisions","cold":["ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/argsort/u32_rand","pass":"decisions","cold":["ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/argsort/f32_rand_100m","pass":"decisions","cold":["ScanPlan scan chunk_three_pass @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["ScanPlan scan chunk_three_pass @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/argsort/rank_f32","pass":"decisions","cold":["ScanPlan scan chunk_single @scan.rs x8","ScanPlan scan chunk_three_pass @sort.rs x8","SortPlan sort radix ballot @sort.rs x2"],"warm":["ScanPlan scan chunk_single @scan.rs x8","ScanPlan scan chunk_three_pass @sort.rs x8","SortPlan sort radix ballot @sort.rs x2"]}
 {"case":"datasci/reduce/batch8","pass":"decisions","cold":["ReducePlan sum merged groups=49 @datasci.rs"],"warm":["ReducePlan sum merged groups=49 @datasci.rs"]}
 {"case":"datasci/reduce/sum_axis1_32xM","pass":"decisions","cold":["ReducePlan sum_axis axis @datasci.rs"],"warm":["ReducePlan sum_axis axis @datasci.rs"]}
 {"case":"datasci/reduce/sum_axis0_4xM","pass":"decisions","cold":["ReducePlan sum_axis axis @datasci.rs"],"warm":["ReducePlan sum_axis axis @datasci.rs"]}
@@ -580,15 +420,6 @@
 {"case":"datasci/group/count_g1k","pass":"decisions","cold":["ScatterPlan bincount atomic_private @datasci.rs"],"warm":["ScatterPlan bincount atomic_private @datasci.rs"]}
 {"case":"datasci/group/agg4_g1k","pass":"decisions","cold":["ScatterPlan bincount atomic_private @datasci.rs","ScatterPlan group_max atomic_private @datasci.rs","ScatterPlan group_min atomic_private @datasci.rs","ScatterPlan group_sum atomic_private @datasci.rs"],"warm":["ScatterPlan bincount atomic_private @datasci.rs","ScatterPlan group_max atomic_private @datasci.rs","ScatterPlan group_min atomic_private @datasci.rs","ScatterPlan group_sum atomic_private @datasci.rs"]}
 {"case":"datasci/group/sum_i32_g1k","pass":"decisions","cold":["ScatterPlan group_sum atomic_private @datasci.rs"],"warm":["ScatterPlan group_sum atomic_private @datasci.rs"]}
-{"case":"datasci/quantile/median_1m","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs","ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["Coarsen elementwise coarsen 1 @launch.rs","ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/quantile/median_10m","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs","ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["Coarsen elementwise coarsen 1 @launch.rs","ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/quantile/five_1m","pass":"decisions","cold":["Coarsen add coarsen 1 @quantile.rs","ScanPlan scan chunk_three_pass @sort.rs x20","ScanPlan scan rows @scan.rs x20","SortPlan sort radix ballot @sort.rs x5"],"warm":["PlanReplay add replay @quantile.rs","ScanPlan scan chunk_three_pass @sort.rs x20","ScanPlan scan rows @scan.rs x20","SortPlan sort radix ballot @sort.rs x5"]}
-{"case":"datasci/quantile/five_multi_1m","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["Coarsen elementwise coarsen 1 @launch.rs x3","PlanReplay add replay @quantile.rs","ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/quantile/median_axis0","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs","SortPlan sort_axis lines @sort.rs"],"warm":["PlanReplay add replay @quantile.rs","SortPlan sort_axis lines @sort.rs"]}
-{"case":"datasci/quantile/cols3_x64","pass":"decisions","cold":["Coarsen add coarsen 1 @quantile.rs","ScanPlan scan chunk_three_pass @scan.rs x15","ScanPlan scan chunk_three_pass @sort.rs x15","ScanPlan scan rows @scan.rs x15","SortPlan sort radix ballot @sort.rs x6","SortPlan sort_axis lines_radix @sort.rs x3"],"warm":["PlanReplay add replay @quantile.rs","ScanPlan scan chunk_three_pass @scan.rs x15","ScanPlan scan chunk_three_pass @sort.rs x15","ScanPlan scan rows @scan.rs x15","SortPlan sort radix ballot @sort.rs x6","SortPlan sort_axis lines_radix @sort.rs x3"]}
-{"case":"datasci/quantile/cols3_multi_x64","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x4","ScanPlan scan chunk_three_pass @scan.rs x5","ScanPlan scan chunk_three_pass @sort.rs x5","ScanPlan scan rows @scan.rs x5","SortPlan sort radix ballot @sort.rs x2","SortPlan sort_axis lines_radix @sort.rs"],"warm":["Coarsen elementwise coarsen 1 @launch.rs x3","PlanReplay add replay @quantile.rs","ScanPlan scan chunk_three_pass @scan.rs x5","ScanPlan scan chunk_three_pass @sort.rs x5","ScanPlan scan rows @scan.rs x5","SortPlan sort radix ballot @sort.rs x2","SortPlan sort_axis lines_radix @sort.rs"]}
-{"case":"datasci/quantile/seven_16m","pass":"decisions","cold":["Coarsen add coarsen 1 @quantile.rs","ScanPlan scan chunk_single @scan.rs x28","ScanPlan scan chunk_three_pass @sort.rs x28","SortPlan sort radix ballot @sort.rs x7"],"warm":["PlanReplay add replay @quantile.rs","ScanPlan scan chunk_single @scan.rs x28","ScanPlan scan chunk_three_pass @sort.rs x28","SortPlan sort radix ballot @sort.rs x7"]}
-{"case":"datasci/quantile/seven_multi_16m","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x4","ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["Coarsen elementwise coarsen 1 @launch.rs x3","PlanReplay add replay @quantile.rs","ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"]}
 {"case":"datasci/hist/f32_64bins","pass":"decisions","cold":["ScatterPlan bincount atomic_private @datasci.rs"],"warm":["ScatterPlan bincount atomic_private @datasci.rs"]}
 {"case":"datasci/hist/f32_256bins","pass":"decisions","cold":["ScatterPlan bincount atomic_private @datasci.rs"],"warm":["ScatterPlan bincount atomic_private @datasci.rs"]}
 {"case":"datasci/hist/f32_4096bins","pass":"decisions","cold":["ScatterPlan bincount atomic_private @datasci.rs"],"warm":["ScatterPlan bincount atomic_private @datasci.rs"]}
@@ -598,12 +429,6 @@
 {"case":"datasci/topk/top10_1m","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x2","ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["PlanReplay slice replay @filter.rs","PlanReplay take replay @filter.rs","ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"]}
 {"case":"datasci/topk/bottom10_1m","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x2","ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["PlanReplay slice replay @filter.rs","PlanReplay take replay @filter.rs","ScanPlan scan chunk_three_pass @sort.rs x4","ScanPlan scan rows @scan.rs x4","SortPlan sort radix ballot @sort.rs"]}
 {"case":"datasci/topk/top10_10m","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x2","ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"],"warm":["PlanReplay slice replay @filter.rs","PlanReplay take replay @filter.rs","ScanPlan scan chunk_single @scan.rs x4","ScanPlan scan chunk_three_pass @sort.rs x4","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/search/sorted_100k_in_1k","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs","Inline add inline @search.rs","SearchPlan search search::unrolled @search.rs","Staging add direct @search.rs"],"warm":["PlanReplay add replay @search.rs","SearchPlan search search::unrolled @search.rs"]}
-{"case":"datasci/search/sorted_big_in_1k","pass":"decisions","cold":["Coarsen elementwise coarsen 4 @launch.rs","Inline add inline @search.rs","SearchPlan search search::unrolled @search.rs","Staging add direct @search.rs"],"warm":["PlanReplay add replay @search.rs","SearchPlan search search::unrolled @search.rs"]}
-{"case":"datasci/search/sorted_big_in_1m","pass":"decisions","cold":["Coarsen elementwise coarsen 4 @launch.rs","Inline add inline @search.rs","SearchPlan search search::unrolled @search.rs","Staging add direct @search.rs"],"warm":["PlanReplay add replay @search.rs","SearchPlan search search::unrolled @search.rs"]}
-{"case":"datasci/search/digitize_hist","pass":"decisions","cold":["Inline bincount inline @datasci.rs","ScatterPlan bincount atomic_private @datasci.rs","SearchPlan search search::unrolled @search.rs","Staging bincount direct @datasci.rs"],"warm":["Inline bincount inline @datasci.rs","ScatterPlan bincount atomic_private @datasci.rs","SearchPlan search search::unrolled @search.rs","Staging bincount direct @datasci.rs"]}
-{"case":"datasci/search/isin_u32","pass":"decisions","cold":["ScanPlan scan chunk_single @sort.rs x4","SearchPlan search search::unrolled @search.rs","SortPlan sort radix ballot @sort.rs"],"warm":["PlanReplay eq replay @datasci.rs","ScanPlan scan chunk_single @sort.rs x4","SearchPlan search search::unrolled @search.rs","SortPlan sort radix ballot @sort.rs"]}
-{"case":"datasci/search/join_lookup","pass":"decisions","cold":["Coarsen elementwise coarsen 4 @launch.rs","SearchPlan search search::unrolled @search.rs"],"warm":["PlanReplay select replay @datasci.rs","SearchPlan search search::unrolled @search.rs"]}
 {"case":"datasci/take/random_100k","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay take replay @datasci.rs"]}
 {"case":"datasci/take/random","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay take replay @datasci.rs"]}
 {"case":"datasci/take/sorted_idx","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay take replay @datasci.rs"]}

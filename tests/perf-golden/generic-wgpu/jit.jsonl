@@ -97,336 +97,27 @@
 {"case":"jit/hoststep/chain1000_planoff","size":"n=4096","pass":"cold","counters":{"launch_direct":2,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":2}}
 {"case":"jit/hoststep/chain1000_planoff","size":"n=4096","pass":"warm","counters":{"launch_direct":2,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":2}}
 {"case":"jit/hoststep/chain1000_planoff","size":"n=4096","pass":"steady","stable":true,"counters":{"launch_direct":2,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":2}}
-{"case":"jit/hostexec/small_map","size":"n=2^6","pass":"cold","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20,"plan_hit":19,"plan_miss":1,"plan_record":1,"follow_record":1,"follow_replay":19}}
-{"case":"jit/hostexec/small_map","size":"n=2^6","pass":"warm","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20,"plan_hit":20,"follow_replay":20}}
-{"case":"jit/hostexec/small_map","size":"n=2^6","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20,"plan_hit":20,"follow_replay":20}}
-{"case":"jit/hostexec/small_sum","size":"n=2^6","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20,"follow_backoff":1}}
-{"case":"jit/hostexec/small_sum","size":"n=2^6","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_sum","size":"n=2^6","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^6","pass":"cold","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_built":1,"kernel_memory_hit":19,"codegen_run":1,"kernel_compiled":1}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^6","pass":"warm","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^6","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^6","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_built":1,"kernel_memory_hit":19,"codegen_run":1,"kernel_compiled":1}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^6","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^6","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^6","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^6","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^6","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^6","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^6","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^6","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^6","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^6","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^6","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^6","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^6","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^6","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_map","size":"n=2^8","pass":"cold","counters":{"launch_direct":20,"flush":21,"sync":21,"alloc":1,"pool_hit":19,"pool_miss":1,"kernel_memory_hit":20,"plan_hit":19,"plan_miss":1,"plan_record":1,"follow_record":1,"follow_replay":18}}
-{"case":"jit/hostexec/small_map","size":"n=2^8","pass":"warm","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20,"plan_hit":20,"follow_replay":20}}
-{"case":"jit/hostexec/small_map","size":"n=2^8","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20,"plan_hit":20,"follow_replay":20}}
-{"case":"jit/hostexec/small_sum","size":"n=2^8","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20,"follow_backoff":1}}
-{"case":"jit/hostexec/small_sum","size":"n=2^8","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_sum","size":"n=2^8","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^8","pass":"cold","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_built":1,"kernel_memory_hit":19,"codegen_run":1,"kernel_compiled":1}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^8","pass":"warm","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^8","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^8","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_built":1,"kernel_memory_hit":19,"codegen_run":1,"kernel_compiled":1}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^8","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^8","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^8","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^8","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^8","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^8","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^8","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^8","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^8","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^8","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^8","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^8","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^8","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^8","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_map","size":"n=2^10","pass":"cold","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20,"plan_hit":19,"plan_miss":1,"plan_record":1,"follow_record":1,"follow_replay":18}}
-{"case":"jit/hostexec/small_map","size":"n=2^10","pass":"warm","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20,"plan_hit":20,"follow_replay":20}}
-{"case":"jit/hostexec/small_map","size":"n=2^10","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20,"plan_hit":20,"follow_replay":20}}
-{"case":"jit/hostexec/small_sum","size":"n=2^10","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20,"follow_backoff":1}}
-{"case":"jit/hostexec/small_sum","size":"n=2^10","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_sum","size":"n=2^10","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^10","pass":"cold","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^10","pass":"warm","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^10","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^10","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^10","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^10","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^10","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^10","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^10","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^10","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^10","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^10","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^10","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^10","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^10","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^10","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^10","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^10","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_map","size":"n=2^12","pass":"cold","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20,"plan_hit":19,"plan_miss":1,"plan_record":1,"follow_record":1,"follow_replay":18}}
-{"case":"jit/hostexec/small_map","size":"n=2^12","pass":"warm","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20,"plan_hit":20,"follow_replay":20}}
-{"case":"jit/hostexec/small_map","size":"n=2^12","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20,"plan_hit":20,"follow_replay":20}}
-{"case":"jit/hostexec/small_sum","size":"n=2^12","pass":"cold","counters":{"launch_direct":40,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":40,"kernel_memory_hit":20,"follow_backoff":1}}
-{"case":"jit/hostexec/small_sum","size":"n=2^12","pass":"warm","counters":{"launch_direct":40,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":40,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_sum","size":"n=2^12","pass":"steady","stable":true,"counters":{"launch_direct":40,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":40,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^12","pass":"cold","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^12","pass":"warm","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^12","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^12","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^12","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^12","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^12","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^12","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^12","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^12","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^12","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^12","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^12","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^12","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^12","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^12","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^12","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^12","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_map","size":"n=2^14","pass":"cold","counters":{"launch_direct":20,"flush":21,"sync":21,"alloc":1,"pool_hit":19,"pool_miss":1,"kernel_memory_hit":20,"plan_hit":19,"plan_miss":1,"plan_record":1,"follow_record":1,"follow_replay":18}}
-{"case":"jit/hostexec/small_map","size":"n=2^14","pass":"warm","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20,"plan_hit":20,"follow_replay":20}}
-{"case":"jit/hostexec/small_map","size":"n=2^14","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20,"plan_hit":20,"follow_replay":20}}
-{"case":"jit/hostexec/small_sum","size":"n=2^14","pass":"cold","counters":{"launch_direct":40,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":40,"kernel_memory_hit":20,"follow_backoff":1}}
-{"case":"jit/hostexec/small_sum","size":"n=2^14","pass":"warm","counters":{"launch_direct":40,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":40,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_sum","size":"n=2^14","pass":"steady","stable":true,"counters":{"launch_direct":40,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":40,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^14","pass":"cold","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^14","pass":"warm","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^14","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^14","pass":"cold","counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^14","pass":"warm","counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^14","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^14","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^14","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^14","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^14","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^14","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^14","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^14","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^14","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^14","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^14","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^14","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^14","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_map","size":"n=2^16","pass":"cold","counters":{"launch_direct":20,"flush":21,"sync":21,"alloc":1,"pool_hit":19,"pool_miss":1,"kernel_memory_hit":20,"plan_hit":19,"plan_miss":1,"plan_record":1,"follow_record":1,"follow_replay":18}}
-{"case":"jit/hostexec/small_map","size":"n=2^16","pass":"warm","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20,"plan_hit":20,"follow_replay":20}}
-{"case":"jit/hostexec/small_map","size":"n=2^16","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20,"plan_hit":20,"follow_replay":20}}
-{"case":"jit/hostexec/small_sum","size":"n=2^16","pass":"cold","counters":{"launch_direct":40,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":40,"kernel_memory_hit":20,"follow_backoff":1}}
-{"case":"jit/hostexec/small_sum","size":"n=2^16","pass":"warm","counters":{"launch_direct":40,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":40,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_sum","size":"n=2^16","pass":"steady","stable":true,"counters":{"launch_direct":40,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":40,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^16","pass":"cold","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^16","pass":"warm","counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_axis_sum","size":"n=2^16","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":21,"sync":21,"pool_hit":20,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^16","pass":"cold","counters":{"launch_direct":40,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":40,"kernel_built":1,"kernel_memory_hit":20,"kernel_compiled":1}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^16","pass":"warm","counters":{"launch_direct":40,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":40,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_argmax","size":"n=2^16","pass":"steady","stable":true,"counters":{"launch_direct":40,"flush":1,"sync":1,"readback":20,"readback_bytes":80,"pool_hit":40,"kernel_memory_hit":20}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^16","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^16","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_map_cpujit","size":"n=2^16","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^16","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^16","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_sum_cpujit","size":"n=2^16","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^16","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^16","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_axis_sum_cpujit","size":"n=2^16","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^16","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^16","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_argmax_cpujit","size":"n=2^16","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_matmul","size":"16x16","pass":"cold","counters":{"launch_direct":10,"flush":11,"sync":11,"pool_hit":10,"kernel_built":1,"kernel_memory_hit":9,"codegen_run":1,"kernel_compiled":1}}
-{"case":"jit/hostexec/small_matmul","size":"16x16","pass":"warm","counters":{"launch_direct":10,"flush":11,"sync":11,"pool_hit":10,"kernel_memory_hit":10}}
-{"case":"jit/hostexec/small_matmul","size":"16x16","pass":"steady","stable":true,"counters":{"launch_direct":10,"flush":11,"sync":11,"pool_hit":10,"kernel_memory_hit":10}}
-{"case":"jit/hostexec/small_matmul_cpujit","size":"16x16","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_matmul_cpujit","size":"16x16","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_matmul_cpujit","size":"16x16","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_matmul","size":"32x32","pass":"cold","counters":{"launch_direct":10,"flush":11,"sync":11,"pool_hit":10,"kernel_built":1,"kernel_memory_hit":9,"codegen_run":1,"follow_backoff":1,"kernel_compiled":1}}
-{"case":"jit/hostexec/small_matmul","size":"32x32","pass":"warm","counters":{"launch_direct":10,"flush":11,"sync":11,"pool_hit":10,"kernel_memory_hit":10}}
-{"case":"jit/hostexec/small_matmul","size":"32x32","pass":"steady","stable":true,"counters":{"launch_direct":10,"flush":11,"sync":11,"pool_hit":10,"kernel_memory_hit":10}}
-{"case":"jit/hostexec/small_matmul_cpujit","size":"32x32","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_matmul_cpujit","size":"32x32","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_matmul_cpujit","size":"32x32","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_matmul","size":"64x64","pass":"cold","counters":{"launch_direct":10,"flush":11,"sync":11,"pool_hit":10,"kernel_memory_hit":10,"follow_backoff":1}}
-{"case":"jit/hostexec/small_matmul","size":"64x64","pass":"warm","counters":{"launch_direct":10,"flush":11,"sync":11,"pool_hit":10,"kernel_memory_hit":10}}
-{"case":"jit/hostexec/small_matmul","size":"64x64","pass":"steady","stable":true,"counters":{"launch_direct":10,"flush":11,"sync":11,"pool_hit":10,"kernel_memory_hit":10}}
-{"case":"jit/hostexec/small_matmul_cpujit","size":"64x64","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_matmul_cpujit","size":"64x64","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_matmul_cpujit","size":"64x64","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_matmul","size":"100x100","pass":"cold","counters":{"launch_direct":10,"flush":11,"sync":11,"pool_hit":10,"kernel_memory_hit":10,"follow_backoff":1}}
-{"case":"jit/hostexec/small_matmul","size":"100x100","pass":"warm","counters":{"launch_direct":10,"flush":11,"sync":11,"pool_hit":10,"kernel_memory_hit":10}}
-{"case":"jit/hostexec/small_matmul","size":"100x100","pass":"steady","stable":true,"counters":{"launch_direct":10,"flush":11,"sync":11,"pool_hit":10,"kernel_memory_hit":10}}
-{"case":"jit/hostexec/small_matmul_cpujit","size":"100x100","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_matmul_cpujit","size":"100x100","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/small_matmul_cpujit","size":"100x100","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/upload","size":"16MiB","pass":"cold","counters":{"flush":2,"sync":2,"alloc":1,"pool_miss":1}}
-{"case":"jit/hostexec/upload","size":"16MiB","pass":"warm","counters":{"flush":2,"sync":2,"pool_hit":1}}
-{"case":"jit/hostexec/upload","size":"16MiB","pass":"steady","stable":true,"counters":{"flush":2,"sync":2,"pool_hit":1}}
-{"case":"jit/hostexec/map_dev","size":"16MiB","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"alloc":1,"pool_hit":1,"pool_miss":1,"kernel_memory_hit":1,"plan_miss":1,"plan_record":1,"follow_record":1}}
-{"case":"jit/hostexec/map_dev","size":"16MiB","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/map_dev","size":"16MiB","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/map_dev_rb","size":"16MiB","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":16777216,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/map_dev_rb","size":"16MiB","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":16777216,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/map_dev_rb","size":"16MiB","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":16777216,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/map_cpucopy","size":"16MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/map_cpucopy","size":"16MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/map_cpucopy","size":"16MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/map_cpujit","size":"16MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/map_cpujit","size":"16MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/map_cpujit","size":"16MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_dev","size":"16MiB","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":2,"kernel_built":1,"codegen_run":1,"plan_miss":1,"plan_record":1,"follow_record":1,"kernel_compiled":1}}
-{"case":"jit/hostexec/chain16_dev","size":"16MiB","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/chain16_dev","size":"16MiB","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/chain16_dev_rb","size":"16MiB","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":16777216,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/chain16_dev_rb","size":"16MiB","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":16777216,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/chain16_dev_rb","size":"16MiB","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":16777216,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/chain16_cpucopy","size":"16MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_cpucopy","size":"16MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_cpucopy","size":"16MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_cpujit","size":"16MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_cpujit","size":"16MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_cpujit","size":"16MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_dev","size":"16MiB","pass":"cold","counters":{"launch_direct":2,"flush":2,"sync":2,"pool_hit":3,"kernel_built":1,"codegen_run":1,"follow_backoff":1,"kernel_compiled":1}}
-{"case":"jit/hostexec/sum_dev","size":"16MiB","pass":"warm","counters":{"launch_direct":2,"flush":2,"sync":2,"pool_hit":3,"kernel_memory_hit":1}}
-{"case":"jit/hostexec/sum_dev","size":"16MiB","pass":"steady","stable":true,"counters":{"launch_direct":2,"flush":2,"sync":2,"pool_hit":3,"kernel_memory_hit":1}}
-{"case":"jit/hostexec/sum_cpucopy","size":"16MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_cpucopy","size":"16MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_cpucopy","size":"16MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_cpujit","size":"16MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_cpujit","size":"16MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_cpujit","size":"16MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_dev","size":"16MiB","pass":"cold","counters":{"launch_direct":3,"flush":2,"sync":2,"alloc":1,"pool_hit":3,"pool_miss":1,"kernel_built":2,"codegen_run":2,"plan_miss":1,"kernel_compiled":3}}
-{"case":"jit/hostexec/minmax_dev","size":"16MiB","pass":"warm","counters":{"launch_direct":3,"flush":2,"sync":2,"pool_hit":4,"kernel_memory_hit":2,"plan_miss":1}}
-{"case":"jit/hostexec/minmax_dev","size":"16MiB","pass":"steady","stable":false,"counters":{"launch_direct":3,"flush":2,"sync":2,"pool_hit":4,"kernel_memory_hit":2,"plan_miss":1,"follow_backoff":1}}
-{"case":"jit/hostexec/minmax_cpucopy","size":"16MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_cpucopy","size":"16MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_cpucopy","size":"16MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_cpujit","size":"16MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_cpujit","size":"16MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_cpujit","size":"16MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/upload","size":"64MiB","pass":"cold","counters":{"flush":2,"sync":2,"alloc":1,"pool_miss":1}}
-{"case":"jit/hostexec/upload","size":"64MiB","pass":"warm","counters":{"flush":2,"sync":2,"pool_hit":1}}
-{"case":"jit/hostexec/upload","size":"64MiB","pass":"steady","stable":true,"counters":{"flush":2,"sync":2,"pool_hit":1}}
-{"case":"jit/hostexec/map_dev","size":"64MiB","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"alloc":1,"pool_hit":1,"pool_miss":1,"kernel_memory_hit":1,"plan_miss":1,"plan_record":1}}
-{"case":"jit/hostexec/map_dev","size":"64MiB","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1}}
-{"case":"jit/hostexec/map_dev","size":"64MiB","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1}}
-{"case":"jit/hostexec/map_dev_rb","size":"64MiB","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":67108864,"pool_hit":2,"kernel_memory_hit":1}}
-{"case":"jit/hostexec/map_dev_rb","size":"64MiB","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":67108864,"pool_hit":2,"kernel_memory_hit":1,"follow_record":1}}
-{"case":"jit/hostexec/map_dev_rb","size":"64MiB","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":67108864,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/map_cpucopy","size":"64MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/map_cpucopy","size":"64MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/map_cpucopy","size":"64MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/map_cpujit","size":"64MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/map_cpujit","size":"64MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/map_cpujit","size":"64MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_dev","size":"64MiB","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":1,"plan_miss":1,"plan_record":1,"follow_record":1}}
-{"case":"jit/hostexec/chain16_dev","size":"64MiB","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/chain16_dev","size":"64MiB","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/chain16_dev_rb","size":"64MiB","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":67108864,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/chain16_dev_rb","size":"64MiB","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":67108864,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/chain16_dev_rb","size":"64MiB","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":67108864,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/chain16_cpucopy","size":"64MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_cpucopy","size":"64MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_cpucopy","size":"64MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_cpujit","size":"64MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_cpujit","size":"64MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_cpujit","size":"64MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_dev","size":"64MiB","pass":"cold","counters":{"launch_direct":2,"flush":2,"sync":2,"pool_hit":3,"kernel_memory_hit":1,"follow_backoff":1}}
-{"case":"jit/hostexec/sum_dev","size":"64MiB","pass":"warm","counters":{"launch_direct":2,"flush":2,"sync":2,"pool_hit":3,"kernel_memory_hit":1}}
-{"case":"jit/hostexec/sum_dev","size":"64MiB","pass":"steady","stable":true,"counters":{"launch_direct":2,"flush":2,"sync":2,"pool_hit":3,"kernel_memory_hit":1}}
-{"case":"jit/hostexec/sum_cpucopy","size":"64MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_cpucopy","size":"64MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_cpucopy","size":"64MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_cpujit","size":"64MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_cpujit","size":"64MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_cpujit","size":"64MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_dev","size":"64MiB","pass":"cold","counters":{"launch_direct":3,"flush":2,"sync":2,"pool_hit":4,"kernel_memory_hit":2,"plan_miss":1}}
-{"case":"jit/hostexec/minmax_dev","size":"64MiB","pass":"warm","counters":{"launch_direct":3,"flush":2,"sync":2,"pool_hit":4,"kernel_memory_hit":2,"plan_miss":1}}
-{"case":"jit/hostexec/minmax_dev","size":"64MiB","pass":"steady","stable":false,"counters":{"launch_direct":3,"flush":2,"sync":2,"pool_hit":4,"kernel_memory_hit":2,"plan_miss":1,"follow_backoff":1}}
-{"case":"jit/hostexec/minmax_cpucopy","size":"64MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_cpucopy","size":"64MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_cpucopy","size":"64MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_cpujit","size":"64MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_cpujit","size":"64MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_cpujit","size":"64MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/upload","size":"256MiB","pass":"cold","counters":{"flush":2,"sync":2,"alloc":1,"pool_miss":1}}
-{"case":"jit/hostexec/upload","size":"256MiB","pass":"warm","counters":{"flush":2,"sync":2,"pool_hit":1}}
-{"case":"jit/hostexec/upload","size":"256MiB","pass":"steady","stable":true,"counters":{"flush":2,"sync":2,"pool_hit":1}}
-{"case":"jit/hostexec/map_dev","size":"256MiB","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"alloc":1,"pool_hit":1,"pool_miss":1,"kernel_memory_hit":1,"plan_miss":1,"plan_record":1}}
-{"case":"jit/hostexec/map_dev","size":"256MiB","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1}}
-{"case":"jit/hostexec/map_dev","size":"256MiB","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1}}
-{"case":"jit/hostexec/map_dev_rb","size":"256MiB","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":268435456,"pool_hit":2,"kernel_memory_hit":1}}
-{"case":"jit/hostexec/map_dev_rb","size":"256MiB","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":268435456,"pool_hit":2,"kernel_memory_hit":1,"follow_record":1}}
-{"case":"jit/hostexec/map_dev_rb","size":"256MiB","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":268435456,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/map_cpucopy","size":"256MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/map_cpucopy","size":"256MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/map_cpucopy","size":"256MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/map_cpujit","size":"256MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/map_cpujit","size":"256MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/map_cpujit","size":"256MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_dev","size":"256MiB","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":1,"plan_miss":1,"plan_record":1,"follow_record":1}}
-{"case":"jit/hostexec/chain16_dev","size":"256MiB","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/chain16_dev","size":"256MiB","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/chain16_dev_rb","size":"256MiB","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":268435456,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/chain16_dev_rb","size":"256MiB","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":268435456,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/chain16_dev_rb","size":"256MiB","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"readback":1,"readback_bytes":268435456,"pool_hit":2,"kernel_memory_hit":1,"plan_hit":1,"follow_replay":1}}
-{"case":"jit/hostexec/chain16_cpucopy","size":"256MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_cpucopy","size":"256MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_cpucopy","size":"256MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_cpujit","size":"256MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_cpujit","size":"256MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/chain16_cpujit","size":"256MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_dev","size":"256MiB","pass":"cold","counters":{"launch_direct":2,"flush":2,"sync":2,"pool_hit":3,"kernel_memory_hit":1,"follow_backoff":1}}
-{"case":"jit/hostexec/sum_dev","size":"256MiB","pass":"warm","counters":{"launch_direct":2,"flush":2,"sync":2,"pool_hit":3,"kernel_memory_hit":1}}
-{"case":"jit/hostexec/sum_dev","size":"256MiB","pass":"steady","stable":true,"counters":{"launch_direct":2,"flush":2,"sync":2,"pool_hit":3,"kernel_memory_hit":1}}
-{"case":"jit/hostexec/sum_cpucopy","size":"256MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_cpucopy","size":"256MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_cpucopy","size":"256MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_cpujit","size":"256MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_cpujit","size":"256MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/sum_cpujit","size":"256MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_dev","size":"256MiB","pass":"cold","counters":{"launch_direct":3,"flush":2,"sync":2,"pool_hit":4,"kernel_memory_hit":2,"plan_miss":1}}
-{"case":"jit/hostexec/minmax_dev","size":"256MiB","pass":"warm","counters":{"launch_direct":3,"flush":2,"sync":2,"pool_hit":4,"kernel_memory_hit":2,"plan_miss":1}}
-{"case":"jit/hostexec/minmax_dev","size":"256MiB","pass":"steady","stable":false,"counters":{"launch_direct":3,"flush":2,"sync":2,"pool_hit":4,"kernel_memory_hit":2,"plan_miss":1,"follow_backoff":1}}
-{"case":"jit/hostexec/minmax_cpucopy","size":"256MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_cpucopy","size":"256MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_cpucopy","size":"256MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_cpujit","size":"256MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_cpujit","size":"256MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/minmax_cpujit","size":"256MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/spilled_map","size":"16MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/spilled_map","size":"16MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/spilled_map","size":"16MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/spilled_map","size":"64MiB","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/spilled_map","size":"64MiB","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/hostexec/spilled_map","size":"64MiB","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
 {"case":"jit/matmul_build","size":"32x32 x10000","pass":"cold","counters":{"launch_direct":9960,"flush":1,"sync":1,"alloc":9957,"pool_hit":3,"pool_miss":9957}}
 {"case":"jit/matmul_build","size":"32x32 x10000","pass":"warm","counters":{"launch_direct":9961,"flush":1,"sync":1,"alloc":1,"pool_hit":9960,"pool_miss":1}}
 {"case":"jit/matmul_build","size":"32x32 x10000","pass":"steady","stable":true,"counters":{"launch_direct":9961,"flush":1,"sync":1,"pool_hit":9961}}
-{"case":"jit/reduce_build","size":"n=1024 x10000","pass":"cold","counters":{"flush":1,"sync":1}}
+{"case":"jit/reduce_build","size":"n=1024 x10000","pass":"cold","counters":{"flush":1,"sync":1,"follow_backoff":1}}
 {"case":"jit/reduce_build","size":"n=1024 x10000","pass":"warm","counters":{"flush":1,"sync":1}}
 {"case":"jit/reduce_build","size":"n=1024 x10000","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
 {"case":"jit/reduce_force","size":"n=256 x1000","pass":"cold","counters":{"launch_direct":760,"flush":2,"sync":2,"alloc":639,"pool_hit":121,"pool_miss":639,"kernel_memory_hit":760}}
 {"case":"jit/reduce_force","size":"n=256 x1000","pass":"warm","counters":{"launch_direct":760,"flush":2,"sync":2,"pool_hit":760,"kernel_memory_hit":760}}
 {"case":"jit/reduce_force","size":"n=256 x1000","pass":"steady","stable":true,"counters":{"launch_direct":760,"flush":2,"sync":2,"pool_hit":760,"kernel_memory_hit":760}}
-{"case":"jit/loop/eval_elem","size":"n=4096 x1000","pass":"cold","counters":{"launch_direct":1000,"flush":2,"sync":2,"pool_hit":1000,"kernel_memory_hit":1,"plan_miss":17,"follow_backoff":10}}
-{"case":"jit/loop/eval_elem","size":"n=4096 x1000","pass":"warm","counters":{"launch_direct":1000,"flush":2,"sync":2,"pool_hit":1000,"kernel_memory_hit":2,"plan_miss":15,"follow_backoff":7}}
-{"case":"jit/loop/eval_elem","size":"n=4096 x1000","pass":"steady","stable":false,"counters":{"launch_direct":1000,"flush":2,"sync":2,"pool_hit":1000,"kernel_memory_hit":2,"plan_miss":16,"follow_backoff":8}}
+{"case":"jit/loop/eval_elem","size":"n=4096 x1000","pass":"cold","counters":{"launch_direct":1000,"flush":2,"sync":2,"pool_hit":1000,"kernel_memory_hit":1,"plan_miss":17,"follow_backoff":9}}
+{"case":"jit/loop/eval_elem","size":"n=4096 x1000","pass":"warm","counters":{"launch_direct":1000,"flush":2,"sync":2,"pool_hit":1000,"kernel_memory_hit":2,"plan_miss":15,"follow_backoff":8}}
+{"case":"jit/loop/eval_elem","size":"n=4096 x1000","pass":"steady","stable":false,"counters":{"launch_direct":1000,"flush":2,"sync":2,"pool_hit":1000,"kernel_memory_hit":2,"plan_miss":16,"follow_backoff":7}}
 {"case":"jit/loop/iterate_elem","size":"n=4096 x1000","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
 {"case":"jit/loop/iterate_elem","size":"n=4096 x1000","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
 {"case":"jit/loop/iterate_elem","size":"n=4096 x1000","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
-{"case":"jit/loop/eval_stencil","size":"n=4096 x1000","pass":"cold","counters":{"launch_direct":1000,"flush":2,"sync":2,"pool_hit":1000,"kernel_built":1,"kernel_memory_hit":2,"plan_miss":16,"follow_backoff":10,"kernel_compiled":1}}
-{"case":"jit/loop/eval_stencil","size":"n=4096 x1000","pass":"warm","counters":{"launch_direct":1000,"flush":2,"sync":2,"pool_hit":1000,"kernel_memory_hit":2,"plan_miss":15,"follow_backoff":8}}
+{"case":"jit/loop/eval_stencil","size":"n=4096 x1000","pass":"cold","counters":{"launch_direct":1000,"flush":2,"sync":2,"pool_hit":1000,"kernel_built":1,"kernel_memory_hit":2,"plan_miss":16,"follow_backoff":11,"kernel_compiled":1}}
+{"case":"jit/loop/eval_stencil","size":"n=4096 x1000","pass":"warm","counters":{"launch_direct":1000,"flush":2,"sync":2,"pool_hit":1000,"kernel_memory_hit":2,"plan_miss":15,"follow_backoff":7}}
 {"case":"jit/loop/eval_stencil","size":"n=4096 x1000","pass":"steady","stable":false,"counters":{"launch_direct":1000,"flush":2,"sync":2,"pool_hit":1000,"kernel_memory_hit":2,"plan_miss":15,"follow_backoff":8}}
 {"case":"jit/loop/eval_stencil_read16","size":"n=4096 x1000","pass":"cold","counters":{"launch_direct":1124,"flush":2,"sync":2,"readback":62,"readback_bytes":248,"pool_hit":1124,"kernel_built":1,"kernel_memory_hit":63,"codegen_run":1,"plan_miss":15,"follow_backoff":10,"kernel_compiled":2}}
 {"case":"jit/loop/eval_stencil_read16","size":"n=4096 x1000","pass":"warm","counters":{"launch_direct":1124,"flush":2,"sync":2,"readback":62,"readback_bytes":248,"pool_hit":1124,"kernel_memory_hit":64,"plan_miss":16,"follow_backoff":8}}
-{"case":"jit/loop/eval_stencil_read16","size":"n=4096 x1000","pass":"steady","stable":false,"counters":{"launch_direct":1124,"flush":2,"sync":2,"readback":62,"readback_bytes":248,"pool_hit":1124,"kernel_memory_hit":64,"plan_miss":15,"follow_backoff":8}}
+{"case":"jit/loop/eval_stencil_read16","size":"n=4096 x1000","pass":"steady","stable":true,"counters":{"launch_direct":1124,"flush":2,"sync":2,"readback":62,"readback_bytes":248,"pool_hit":1124,"kernel_memory_hit":64,"plan_miss":15,"follow_backoff":8}}
 {"case":"jit/loop/iterate_stencil","size":"n=4096 x1000","pass":"cold","counters":{"launch_direct":1000,"flush":2,"sync":2,"pool_hit":4,"kernel_memory_hit":1}}
 {"case":"jit/loop/iterate_stencil","size":"n=4096 x1000","pass":"warm","counters":{"launch_direct":1000,"flush":2,"sync":2,"pool_hit":4,"kernel_memory_hit":1}}
 {"case":"jit/loop/iterate_stencil","size":"n=4096 x1000","pass":"steady","stable":true,"counters":{"launch_direct":1000,"flush":2,"sync":2,"pool_hit":4,"kernel_memory_hit":1}}
@@ -445,60 +136,6 @@
 {"case":"jit/loop/iterate_elem_big","size":"n=4194304 x1000","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
 {"case":"jit/loop/iterate_elem_big","size":"n=4194304 x1000","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
 {"case":"jit/loop/iterate_elem_big","size":"n=4194304 x1000","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
-{"case":"jit/fusion/chain8","size":"8op n=1048576","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1,"follow_backoff":1}}
-{"case":"jit/fusion/chain8","size":"8op n=1048576","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/chain8","size":"8op n=1048576","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/chain32","size":"32op n=1048576","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/chain32","size":"32op n=1048576","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/chain32","size":"32op n=1048576","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/chain128","size":"128op n=1048576","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/chain128","size":"128op n=1048576","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/chain128","size":"128op n=1048576","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/chain256","size":"256op n=1048576","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/chain256","size":"256op n=1048576","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/chain256","size":"256op n=1048576","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/chain512","size":"512op n=1048576","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/chain512","size":"512op n=1048576","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/chain512","size":"512op n=1048576","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/chain32_eager","size":"32op n=1048576","pass":"cold","counters":{"launch_direct":32,"flush":2,"sync":2,"alloc":2,"pool_miss":2,"kernel_memory_hit":32}}
-{"case":"jit/fusion/chain32_eager","size":"32op n=1048576","pass":"warm","counters":{"launch_direct":32,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":32}}
-{"case":"jit/fusion/chain32_eager","size":"32op n=1048576","pass":"steady","stable":true,"counters":{"launch_direct":32,"flush":2,"sync":2,"pool_hit":2,"kernel_memory_hit":32}}
-{"case":"jit/fusion/heavy_f32","size":"24op f32 n=1048576","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/heavy_f32","size":"24op f32 n=1048576","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/heavy_f32","size":"24op f32 n=1048576","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/df32_heavy","size":"24op df32 n=1048576","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/df32_heavy","size":"24op df32 n=1048576","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/df32_heavy","size":"24op df32 n=1048576","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/complex_chain","size":"c32 z*w+z conj / (w+1) abs n=4194304","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1,"plan_miss":1,"plan_record":1}}
-{"case":"jit/fusion/complex_chain","size":"c32 z*w+z conj / (w+1) abs n=4194304","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/complex_chain","size":"c32 z*w+z conj / (w+1) abs n=4194304","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/wide_scalars","size":"192 scalars n=1048576","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/wide_scalars","size":"192 scalars n=1048576","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/wide_scalars","size":"192 scalars n=1048576","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/wide_inputs","size":"24 inputs n=1048576","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/wide_inputs","size":"24 inputs n=1048576","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/wide_inputs","size":"24 inputs n=1048576","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/outputs16","size":"16 outs n=262144","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":16,"kernel_memory_hit":1}}
-{"case":"jit/fusion/outputs16","size":"16 outs n=262144","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":16,"kernel_memory_hit":1}}
-{"case":"jit/fusion/outputs16","size":"16 outs n=262144","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":16,"kernel_memory_hit":1}}
-{"case":"jit/fusion/outputs64","size":"64 outs n=262144","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":64,"kernel_memory_hit":1}}
-{"case":"jit/fusion/outputs64","size":"64 outs n=262144","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":64,"kernel_memory_hit":1}}
-{"case":"jit/fusion/outputs64","size":"64 outs n=262144","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":64,"kernel_memory_hit":1}}
-{"case":"jit/fusion/dag","size":"48 levels n=1048576","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/dag","size":"48 levels n=1048576","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/dag","size":"48 levels n=1048576","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/stencil_pad2d","size":"24op+pad 1024x1024","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/stencil_pad2d","size":"24op+pad 1024x1024","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1,"follow_backoff":1}}
-{"case":"jit/fusion/stencil_pad2d","size":"24op+pad 1024x1024","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/stencil_shift2d","size":"shift 1024x1024","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/stencil_shift2d","size":"shift 1024x1024","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/stencil_shift2d","size":"shift 1024x1024","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/transpose","size":"(a^T+b)*0.5 2048x2048","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
-{"case":"jit/fusion/transpose","size":"(a^T+b)*0.5 2048x2048","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
-{"case":"jit/fusion/transpose","size":"(a^T+b)*0.5 2048x2048","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
-{"case":"jit/fusion/select8","size":"8 nested n=1048576","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/select8","size":"8 nested n=1048576","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"jit/fusion/select8","size":"8 nested n=1048576","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
 {"case":"jit/fuse/bias_relu_256","size":"256x256x256","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1}}
 {"case":"jit/fuse/bias_relu_256","size":"256x256x256","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1}}
 {"case":"jit/fuse/bias_relu_256","size":"256x256x256","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1}}
@@ -520,7 +157,7 @@
 {"case":"jit/trace/step30_pass6_replay","size":"30k+6 64x64 x200","pass":"cold","counters":{"launch_direct":6000,"flush":2,"sync":2,"pool_hit":30,"kernel_memory_hit":30}}
 {"case":"jit/trace/step30_pass6_replay","size":"30k+6 64x64 x200","pass":"warm","counters":{"launch_direct":6000,"flush":2,"sync":2,"pool_hit":30,"kernel_memory_hit":30}}
 {"case":"jit/trace/step30_pass6_replay","size":"30k+6 64x64 x200","pass":"steady","stable":true,"counters":{"launch_direct":6000,"flush":2,"sync":2,"pool_hit":30,"kernel_memory_hit":30}}
-{"case":"jit/trace/step30_replay_big","size":"30k 512x512 x20","pass":"cold","counters":{"launch_direct":600,"flush":2,"sync":2,"pool_hit":6,"kernel_memory_hit":30}}
+{"case":"jit/trace/step30_replay_big","size":"30k 512x512 x20","pass":"cold","counters":{"launch_direct":600,"flush":2,"sync":2,"alloc":5,"pool_hit":1,"pool_miss":5,"kernel_memory_hit":30}}
 {"case":"jit/trace/step30_replay_big","size":"30k 512x512 x20","pass":"warm","counters":{"launch_direct":600,"flush":2,"sync":2,"pool_hit":6,"kernel_memory_hit":30}}
 {"case":"jit/trace/step30_replay_big","size":"30k 512x512 x20","pass":"steady","stable":true,"counters":{"launch_direct":600,"flush":2,"sync":2,"pool_hit":6,"kernel_memory_hit":30}}
 {"case":"jit/trace/until30_rec1","size":"30k 64x64 x200","pass":"cold","counters":{"launch_direct":200,"launch_indirect":6400,"flush":2,"sync":2,"readback":5,"readback_bytes":944,"pool_hit":103,"kernel_memory_hit":31}}
@@ -541,12 +178,12 @@
 {"case":"jit/trace/chunked_compiled","size":"30k 64x64 10x10","pass":"cold","counters":{"launch_direct":100,"launch_indirect":3200,"flush":2,"sync":2,"readback":20,"readback_bytes":760,"pool_hit":34,"kernel_memory_hit":31}}
 {"case":"jit/trace/chunked_compiled","size":"30k 64x64 10x10","pass":"warm","counters":{"launch_direct":100,"launch_indirect":3200,"flush":2,"sync":2,"readback":20,"readback_bytes":760,"pool_hit":10}}
 {"case":"jit/trace/chunked_compiled","size":"30k 64x64 10x10","pass":"steady","stable":true,"counters":{"launch_direct":100,"launch_indirect":3200,"flush":2,"sync":2,"readback":20,"readback_bytes":760,"pool_hit":10}}
-{"case":"jit/trace/fresh_until","size":"8k new 64x64 x20","pass":"cold","counters":{"launch_direct":20,"launch_indirect":200,"flush":2,"sync":2,"readback":3,"readback_bytes":152,"pool_hit":30,"kernel_built":8,"kernel_memory_hit":1,"codegen_run":8,"follow_backoff":1,"kernel_compiled":8}}
+{"case":"jit/trace/fresh_until","size":"8k new 64x64 x20","pass":"cold","counters":{"launch_direct":20,"launch_indirect":200,"flush":2,"sync":2,"readback":3,"readback_bytes":152,"pool_hit":30,"kernel_built":8,"kernel_memory_hit":1,"codegen_run":8,"kernel_compiled":8}}
 {"case":"jit/trace/fresh_until","size":"8k new 64x64 x20","pass":"warm","counters":{"launch_direct":20,"launch_indirect":200,"flush":2,"sync":2,"readback":3,"readback_bytes":152,"pool_hit":30,"kernel_built":8,"kernel_memory_hit":1,"codegen_run":8,"kernel_compiled":8}}
 {"case":"jit/trace/fresh_until","size":"8k new 64x64 x20","pass":"steady","stable":true,"counters":{"launch_direct":20,"launch_indirect":200,"flush":2,"sync":2,"readback":3,"readback_bytes":152,"pool_hit":30,"kernel_built":8,"kernel_memory_hit":1,"codegen_run":8,"kernel_compiled":8}}
 {"case":"jit/memory/step3d_eager","size":"128^3x5 st 40M held 80M+80M pool x20","pass":"cold","counters":{"launch_direct":200,"flush":1,"sync":1,"alloc":15,"pool_hit":185,"pool_miss":15,"kernel_memory_hit":200,"follow_backoff":3}}
 {"case":"jit/memory/step3d_eager","size":"128^3x5 st 40M held 80M+80M pool x20","pass":"warm","counters":{"launch_direct":200,"flush":1,"sync":1,"pool_hit":200,"kernel_memory_hit":200,"follow_backoff":3}}
-{"case":"jit/memory/step3d_eager","size":"128^3x5 st 40M held 80M+80M pool x20","pass":"steady","stable":false,"counters":{"launch_direct":200,"flush":1,"sync":1,"pool_hit":200,"kernel_memory_hit":200,"follow_backoff":2}}
+{"case":"jit/memory/step3d_eager","size":"128^3x5 st 40M held 80M+80M pool x20","pass":"steady","stable":false,"counters":{"launch_direct":200,"flush":1,"sync":1,"pool_hit":200,"kernel_memory_hit":200,"follow_backoff":3}}
 {"case":"jit/memory/step3d_iterate_all","size":"128^3x5 st 40M held 80M+120M pool x20","pass":"cold","counters":{"launch_direct":200,"flush":1,"sync":1,"alloc":25,"pool_miss":25,"kernel_memory_hit":10}}
 {"case":"jit/memory/step3d_iterate_all","size":"128^3x5 st 40M held 80M+120M pool x20","pass":"warm","counters":{"launch_direct":200,"flush":1,"sync":1,"alloc":5,"pool_hit":20,"pool_miss":5,"kernel_memory_hit":10}}
 {"case":"jit/memory/step3d_iterate_all","size":"128^3x5 st 40M held 80M+120M pool x20","pass":"steady","stable":true,"counters":{"launch_direct":200,"flush":1,"sync":1,"alloc":5,"pool_hit":20,"pool_miss":5,"kernel_memory_hit":10}}
@@ -580,18 +217,6 @@
 {"case":"jit/readback/upload_big","size":"n=16777216","pass":"cold","counters":{"flush":2,"sync":2,"alloc":1,"pool_miss":1}}
 {"case":"jit/readback/upload_big","size":"n=16777216","pass":"warm","counters":{"flush":2,"sync":2,"pool_hit":1}}
 {"case":"jit/readback/upload_big","size":"n=16777216","pass":"steady","stable":true,"counters":{"flush":2,"sync":2,"pool_hit":1}}
-{"case":"jit/slab/map_k8_2x/auto","size":"n=33547264","pass":"cold","counters":{"launch_direct":16,"flush":3,"sync":3,"transfer_out":16,"kernel_memory_hit":1,"plan_miss":1}}
-{"case":"jit/slab/map_k8_2x/auto","size":"n=33547264","pass":"warm","counters":{"launch_direct":16,"flush":3,"sync":3,"transfer_out":16,"kernel_memory_hit":1,"plan_miss":1}}
-{"case":"jit/slab/map_k8_2x/auto","size":"n=33547264","pass":"steady","stable":true,"counters":{"launch_direct":16,"flush":3,"sync":3,"transfer_out":16,"kernel_memory_hit":1,"plan_miss":1}}
-{"case":"jit/slab/shift1_2x/auto","size":"n=33547264","pass":"cold","counters":{"launch_direct":16,"flush":3,"sync":3,"transfer_out":16,"pool_hit":16,"kernel_memory_hit":1,"plan_miss":1}}
-{"case":"jit/slab/shift1_2x/auto","size":"n=33547264","pass":"warm","counters":{"launch_direct":16,"flush":3,"sync":3,"transfer_out":16,"pool_hit":16,"kernel_memory_hit":1,"plan_miss":1}}
-{"case":"jit/slab/shift1_2x/auto","size":"n=33547264","pass":"steady","stable":true,"counters":{"launch_direct":16,"flush":3,"sync":3,"transfer_out":16,"pool_hit":16,"kernel_memory_hit":1,"plan_miss":1}}
-{"case":"jit/slab/stencil5_2x/auto","size":"n=33547264","pass":"cold","counters":{"launch_direct":32,"flush":3,"sync":3,"transfer_out":32,"alloc":2,"pool_hit":16,"pool_miss":2,"kernel_memory_hit":2}}
-{"case":"jit/slab/stencil5_2x/auto","size":"n=33547264","pass":"warm","counters":{"launch_direct":32,"flush":3,"sync":3,"transfer_out":32,"alloc":2,"pool_hit":16,"pool_miss":2,"kernel_memory_hit":2}}
-{"case":"jit/slab/stencil5_2x/auto","size":"n=33547264","pass":"steady","stable":true,"counters":{"launch_direct":32,"flush":3,"sync":3,"transfer_out":32,"alloc":2,"pool_hit":16,"pool_miss":2,"kernel_memory_hit":2}}
-{"case":"jit/slab/pad_edge_2x/auto","size":"n=33547264","pass":"cold","counters":{"launch_direct":32,"flush":3,"sync":3,"transfer_out":32,"pool_hit":38,"kernel_memory_hit":2,"plan_miss":1,"follow_backoff":1}}
-{"case":"jit/slab/pad_edge_2x/auto","size":"n=33547264","pass":"warm","counters":{"launch_direct":32,"flush":3,"sync":3,"transfer_out":32,"pool_hit":38,"kernel_memory_hit":2,"plan_miss":1}}
-{"case":"jit/slab/pad_edge_2x/auto","size":"n=33547264","pass":"steady","stable":true,"counters":{"launch_direct":32,"flush":3,"sync":3,"transfer_out":32,"pool_hit":38,"kernel_memory_hit":2,"plan_miss":1}}
 {"case":"jit/threads/alone","size":"1 thr 64x64 x64","pass":"cold","counters":{"launch_indirect":130,"flush":1,"sync":1,"readback":7,"readback_bytes":16800,"alloc":1,"pool_hit":29,"pool_miss":1,"kernel_memory_hit":1}}
 {"case":"jit/threads/alone","size":"1 thr 64x64 x64","pass":"warm","counters":{"launch_indirect":130,"flush":1,"sync":1,"readback":7,"readback_bytes":16800,"alloc":1,"pool_hit":29,"pool_miss":1,"kernel_memory_hit":1}}
 {"case":"jit/threads/alone","size":"1 thr 64x64 x64","pass":"steady","stable":true,"counters":{"launch_indirect":130,"flush":1,"sync":1,"readback":7,"readback_bytes":16800,"alloc":1,"pool_hit":29,"pool_miss":1,"kernel_memory_hit":1}}
@@ -599,24 +224,6 @@
 {"case":"jit/threads/private4","size":"4 thr 64x64 x64","pass":"cold","counters":{"flush":1,"sync":1}}
 {"case":"jit/threads/private4","size":"4 thr 64x64 x64","pass":"warm","counters":{"flush":1,"sync":1}}
 {"case":"jit/threads/private4","size":"4 thr 64x64 x64","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/split/chain8_fits_auto","size":"256M/512M","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/split/chain8_fits_auto","size":"256M/512M","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/split/chain8_fits_auto","size":"256M/512M","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/split/chain8_2x_auto","size":"1024M/512M","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/split/chain8_2x_auto","size":"1024M/512M","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/split/chain8_2x_auto","size":"1024M/512M","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/split/sum_of_product_2x_auto","size":"2x512M/512M","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/split/sum_of_product_2x_auto","size":"2x512M/512M","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/split/sum_of_product_2x_auto","size":"2x512M/512M","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/split/bool_count_gt_2x_auto","size":"2x512M/512M","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/split/bool_count_gt_2x_auto","size":"2x512M/512M","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/split/bool_count_gt_2x_auto","size":"2x512M/512M","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/split/bool_any_gt_2x_auto","size":"2x512M/512M","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/split/bool_any_gt_2x_auto","size":"2x512M/512M","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/split/bool_any_gt_2x_auto","size":"2x512M/512M","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
-{"case":"jit/split/bool_mask_count_2x_auto","size":"134217728/16 segments","pass":"cold","counters":{"flush":1,"sync":1}}
-{"case":"jit/split/bool_mask_count_2x_auto","size":"134217728/16 segments","pass":"warm","counters":{"flush":1,"sync":1}}
-{"case":"jit/split/bool_mask_count_2x_auto","size":"134217728/16 segments","pass":"steady","stable":true,"counters":{"flush":1,"sync":1}}
 {"case":"jit/ext/fn_chain","size":"n=4194304","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
 {"case":"jit/ext/fn_chain","size":"n=4194304","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
 {"case":"jit/ext/fn_chain","size":"n=4194304","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1,"kernel_memory_hit":1}}
@@ -635,7 +242,7 @@
 {"case":"jit/explore/matmul_ragged","size":"1801x1801x1801 tf32","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
 {"case":"jit/explore/matmul_ragged","size":"1801x1801x1801 tf32","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
 {"case":"jit/explore/matmul_ragged","size":"1801x1801x1801 tf32","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
-{"case":"jit/explore/matmul_skinny","size":"4096x32x4096 tf32","pass":"cold","counters":{"launch_direct":2,"flush":2,"sync":2,"alloc":1,"pool_hit":1,"pool_miss":1,"kernel_compiled":2}}
+{"case":"jit/explore/matmul_skinny","size":"4096x32x4096 tf32","pass":"cold","counters":{"launch_direct":2,"flush":2,"sync":2,"pool_hit":2,"kernel_compiled":2}}
 {"case":"jit/explore/matmul_skinny","size":"4096x32x4096 tf32","pass":"warm","counters":{"launch_direct":2,"flush":2,"sync":2,"pool_hit":2}}
 {"case":"jit/explore/matmul_skinny","size":"4096x32x4096 tf32","pass":"steady","stable":true,"counters":{"launch_direct":2,"flush":2,"sync":2,"pool_hit":2}}
 {"case":"jit/explore/matmul_large","size":"4097x4097x4097 tf32","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"alloc":1,"pool_miss":1}}
@@ -653,7 +260,7 @@
 {"case":"jit/explore/matmul_large","size":"4097x4097x4097 f32","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
 {"case":"jit/explore/matmul_large","size":"4097x4097x4097 f32","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
 {"case":"jit/explore/matmul_large","size":"4097x4097x4097 f32","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
-{"case":"jit/explore/sort","size":"n=1048576","pass":"cold","counters":{"launch_direct":20,"flush":2,"sync":2,"alloc":11,"pool_hit":2,"pool_miss":11,"kernel_built":3,"selcache_hit":6,"kernel_compiled":11}}
+{"case":"jit/explore/sort","size":"n=1048576","pass":"cold","counters":{"launch_direct":20,"flush":2,"sync":2,"alloc":9,"pool_hit":4,"pool_miss":9,"kernel_built":3,"selcache_hit":6,"kernel_compiled":11}}
 {"case":"jit/explore/sort","size":"n=1048576","pass":"warm","counters":{"launch_direct":20,"flush":2,"sync":2,"pool_hit":13,"selcache_hit":9}}
 {"case":"jit/explore/sort","size":"n=1048576","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":2,"sync":2,"pool_hit":13,"selcache_hit":9}}
 {"case":"jit/explore/argsort","size":"n=1048576","pass":"cold","counters":{"launch_direct":20,"flush":2,"sync":2,"alloc":2,"pool_hit":13,"pool_miss":2,"selcache_hit":8,"kernel_compiled":4}}
@@ -691,14 +298,6 @@
 {"case":"jit/hoststep/chain1000","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x2","Cut(Depth { limit: 512 }) add depth >512 @hoststep.rs"],"warm":["Coarsen elementwise coarsen 1 @launch.rs","Cut(Depth { limit: 512 }) add depth >512 @hoststep.rs","PlanReplay sub replay @hoststep.rs"]}
 {"case":"jit/hoststep/wide1000","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay add replay @hoststep.rs"]}
 {"case":"jit/hoststep/chain1000_planoff","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x2","Cut(Depth { limit: 512 }) add depth >512 @hoststep.rs"],"warm":["Coarsen elementwise coarsen 1 @launch.rs","Cut(Depth { limit: 512 }) add depth >512 @hoststep.rs","PlanReplay sub replay @hoststep.rs"]}
-{"case":"jit/hostexec/small_map","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x6","PlanReplay add replay @hostexec.rs x114"],"warm":["PlanReplay add replay @hostexec.rs x120"]}
-{"case":"jit/hostexec/small_matmul","pass":"decisions","cold":["MatmulPlan matmul tiled 32x32 split=1 @hostexec.rs x20","MatmulPlan matmul tiled 32x32 split=1 aligned @hostexec.rs x20"],"warm":["MatmulPlan matmul tiled 32x32 split=1 @hostexec.rs x20","MatmulPlan matmul tiled 32x32 split=1 aligned @hostexec.rs x20"]}
-{"case":"jit/hostexec/map_dev","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x3"],"warm":["PlanReplay add replay @hostexec.rs x3"]}
-{"case":"jit/hostexec/map_dev_rb","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x3"],"warm":["Coarsen elementwise coarsen 1 @launch.rs x3"]}
-{"case":"jit/hostexec/chain16_dev","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x3"],"warm":["PlanReplay add replay @hostexec.rs x3"]}
-{"case":"jit/hostexec/chain16_dev_rb","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x3"],"warm":["Coarsen elementwise coarsen 1 @launch.rs x3"]}
-{"case":"jit/hostexec/sum_dev","pass":"decisions","cold":["ReducePlan sum two-pass groups=1024 @hostexec.rs x3"],"warm":["ReducePlan sum two-pass groups=1024 @hostexec.rs x3"]}
-{"case":"jit/hostexec/minmax_dev","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x3","ReducePlan min merged groups=1024 @hostexec.rs x3"],"warm":["Coarsen elementwise coarsen 1 @launch.rs x3","ReducePlan min merged groups=1024 @hostexec.rs x3"]}
 {"case":"jit/matmul_build","pass":"decisions","cold":["MatmulPlan matmul tiled 32x32 split=1 aligned @matmul_build.rs x9961"],"warm":["MatmulPlan matmul tiled 32x32 split=1 aligned @matmul_build.rs x9961"]}
 {"case":"jit/reduce_force","pass":"decisions","cold":["ReducePlan sum merged @reduce_force.rs x16","ReducePlan sum two-pass @reduce_force.rs x744"],"warm":["ReducePlan sum merged @reduce_force.rs x16","ReducePlan sum two-pass @reduce_force.rs x744"]}
 {"case":"jit/loop/eval_elem","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs","PlanReplay add replay @loops.rs"],"warm":["Coarsen elementwise coarsen 1 @launch.rs x2"]}
@@ -707,24 +306,6 @@
 {"case":"jit/loop/iterate_stencil","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["Coarsen elementwise coarsen 1 @launch.rs"]}
 {"case":"jit/loop/eval_stencil_big","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs","PlanReplay add replay @loops.rs"],"warm":["Coarsen elementwise coarsen 1 @launch.rs x2"]}
 {"case":"jit/loop/iterate_stencil_big","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x2"],"warm":["Coarsen elementwise coarsen 1 @launch.rs x2"]}
-{"case":"jit/fusion/chain8","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay add replay @fusion.rs"]}
-{"case":"jit/fusion/chain32","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay sin replay @fusion.rs"]}
-{"case":"jit/fusion/chain128","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay sin replay @fusion.rs"]}
-{"case":"jit/fusion/chain256","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay tanh replay @fusion.rs"]}
-{"case":"jit/fusion/chain512","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay minimum replay @fusion.rs"]}
-{"case":"jit/fusion/chain32_eager","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x32","Cut(Nodes { nodes: 2, limit: 1 }) abs nodes 2>1 @fusion.rs x2","Cut(Nodes { nodes: 2, limit: 1 }) add nodes 2>1 @fusion.rs x3","Cut(Nodes { nodes: 2, limit: 1 }) maximum nodes 2>1 @fusion.rs x5","Cut(Nodes { nodes: 2, limit: 1 }) minimum nodes 2>1 @fusion.rs x4","Cut(Nodes { nodes: 2, limit: 1 }) mul nodes 2>1 @fusion.rs x6","Cut(Nodes { nodes: 2, limit: 1 }) sin nodes 2>1 @fusion.rs x5","Cut(Nodes { nodes: 2, limit: 1 }) tanh nodes 2>1 @fusion.rs x6"],"warm":["Coarsen elementwise coarsen 1 @launch.rs x31","Cut(Nodes { nodes: 2, limit: 1 }) abs nodes 2>1 @fusion.rs x2","Cut(Nodes { nodes: 2, limit: 1 }) add nodes 2>1 @fusion.rs x3","Cut(Nodes { nodes: 2, limit: 1 }) maximum nodes 2>1 @fusion.rs x5","Cut(Nodes { nodes: 2, limit: 1 }) minimum nodes 2>1 @fusion.rs x4","Cut(Nodes { nodes: 2, limit: 1 }) mul nodes 2>1 @fusion.rs x6","Cut(Nodes { nodes: 2, limit: 1 }) sin nodes 2>1 @fusion.rs x5","Cut(Nodes { nodes: 2, limit: 1 }) tanh nodes 2>1 @fusion.rs x6","PlanReplay sin replay @fusion.rs"]}
-{"case":"jit/fusion/heavy_f32","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay maximum replay @common.rs"]}
-{"case":"jit/fusion/df32_heavy","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["Coarsen elementwise coarsen 1 @launch.rs"]}
-{"case":"jit/fusion/complex_chain","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay abs replay @fusion.rs"]}
-{"case":"jit/fusion/wide_scalars","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay minimum replay @fusion.rs"]}
-{"case":"jit/fusion/wide_inputs","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay add replay @fusion.rs"]}
-{"case":"jit/fusion/outputs16","pass":"decisions","cold":["Coarsen add coarsen 1 @fusion.rs"],"warm":["PlanReplay add replay @fusion.rs"]}
-{"case":"jit/fusion/outputs64","pass":"decisions","cold":["Coarsen add coarsen 1 @fusion.rs"],"warm":["PlanReplay add replay @fusion.rs"]}
-{"case":"jit/fusion/dag","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay add replay @fusion.rs"]}
-{"case":"jit/fusion/stencil_pad2d","pass":"decisions","cold":["Inline add inline @fusion.rs","Staging add staged tile=32x16 subs=1 @fusion.rs"],"warm":["PlanReplay add replay @fusion.rs"]}
-{"case":"jit/fusion/stencil_shift2d","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay add replay @fusion.rs"]}
-{"case":"jit/fusion/transpose","pass":"decisions","cold":["TransposeFusion elementwise fused transpose @launch.rs"],"warm":["PlanReplay mul replay @fusion.rs"]}
-{"case":"jit/fusion/select8","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay select replay @fusion.rs"]}
 {"case":"jit/fuse/bias_relu_256","pass":"decisions","cold":["Epilogue epilogue absorbed 1 ops @fuse.rs","Epilogue epilogue absorbed 2 ops @fuse.rs","Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs","Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @contraction.rs","Epilogue epilogue tiled: slices 1, program applied true @fuse.rs","MatmulPlan matmul tiled 128x128 split=1 aligned @fuse.rs"],"warm":["Epilogue epilogue absorbed 1 ops @fuse.rs","Epilogue epilogue absorbed 2 ops @fuse.rs","Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs","Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @contraction.rs","Epilogue epilogue tiled: slices 1, program applied true @fuse.rs","MatmulPlan matmul tiled 128x128 split=1 aligned @fuse.rs"]}
 {"case":"jit/fuse/bias_relu_1024","pass":"decisions","cold":["Epilogue epilogue absorbed 1 ops @fuse.rs","Epilogue epilogue absorbed 2 ops @fuse.rs","Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs","Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @contraction.rs","Epilogue epilogue tiled: slices 1, program applied true @fuse.rs","MatmulPlan matmul tiled 128x128 split=1 aligned @fuse.rs"],"warm":["Epilogue epilogue absorbed 1 ops @fuse.rs","Epilogue epilogue absorbed 2 ops @fuse.rs","Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs","Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @contraction.rs","Epilogue epilogue tiled: slices 1, program applied true @fuse.rs","MatmulPlan matmul tiled 128x128 split=1 aligned @fuse.rs"]}
 {"case":"jit/fuse/bias_relu_4096","pass":"decisions","cold":["Epilogue epilogue absorbed 1 ops @fuse.rs","Epilogue epilogue absorbed 2 ops @fuse.rs","Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs","Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @contraction.rs","Epilogue epilogue tiled: slices 1, program applied true @fuse.rs","MatmulPlan matmul tiled 128x128 split=1 aligned @fuse.rs"],"warm":["Epilogue epilogue absorbed 1 ops @fuse.rs","Epilogue epilogue absorbed 2 ops @fuse.rs","Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs","Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @contraction.rs","Epilogue epilogue tiled: slices 1, program applied true @fuse.rs","MatmulPlan matmul tiled 128x128 split=1 aligned @fuse.rs"]}
@@ -742,10 +323,6 @@
 {"case":"jit/memory/step3d_iterate_all","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x10","Inline sub inline @memory.rs x5","Staging sub direct @memory.rs x5"],"warm":["Coarsen elementwise coarsen 1 @launch.rs x10","Inline sub inline @memory.rs x5","Staging sub direct @memory.rs x5"]}
 {"case":"jit/memory/step3d_until","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x10","Inline sub inline @memory.rs x5","ReducePlan max two-pass groups=1024 @memory.rs","Staging sub direct @memory.rs x5"],"warm":["Coarsen elementwise coarsen 1 @launch.rs x10","Inline sub inline @memory.rs x5","ReducePlan max two-pass groups=1024 @memory.rs","Staging sub direct @memory.rs x5"]}
 {"case":"jit/readback/to_vec_expr_4096","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs x100"],"warm":["Coarsen elementwise coarsen 1 @launch.rs x100"]}
-{"case":"jit/slab/map_k8_2x/auto","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs","Schedule elementwise stages=1 slabs=16 window=2 retain=0 stream=2 elided=0 @launch.rs"],"warm":["Coarsen elementwise coarsen 1 @launch.rs","Schedule elementwise stages=1 slabs=16 window=2 retain=0 stream=2 elided=0 @launch.rs"]}
-{"case":"jit/slab/shift1_2x/auto","pass":"decisions","cold":["Schedule elementwise stages=1 slabs=16 window=2 retain=0 stream=1 elided=0 @launch.rs"],"warm":["Schedule elementwise stages=1 slabs=16 window=2 retain=0 stream=1 elided=0 @launch.rs"]}
-{"case":"jit/slab/stencil5_2x/auto","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs","Schedule elementwise stages=2 slabs=32 window=2 retain=0 stream=3 elided=0 @launch.rs"],"warm":["Coarsen elementwise coarsen 1 @launch.rs","Schedule elementwise stages=2 slabs=32 window=2 retain=0 stream=3 elided=0 @launch.rs"]}
-{"case":"jit/slab/pad_edge_2x/auto","pass":"decisions","cold":["Schedule elementwise stages=2 slabs=32 window=2 retain=0 stream=3 elided=0 @launch.rs"],"warm":["Schedule elementwise stages=2 slabs=32 window=2 retain=0 stream=3 elided=0 @launch.rs"]}
 {"case":"jit/threads/alone","pass":"decisions","cold":["Inline add inline @threads.rs","Staging add direct @threads.rs"],"warm":["Inline add inline @threads.rs","Staging add direct @threads.rs"]}
 {"case":"jit/ext/fn_chain","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay add replay @ext.rs"]}
 {"case":"jit/ext/fn_chain_builtin","pass":"decisions","cold":["Coarsen elementwise coarsen 1 @launch.rs"],"warm":["PlanReplay add replay @ext.rs"]}
