@@ -98,7 +98,7 @@
    "allow_dead": 4,
    "env_read": 1,
    "exit_hook": 1,
-   "global_unjustified": 9,
+   "global_unjustified": 6,
    "lines": 3032,
    "unsafe_no_safety": 2
   },
@@ -165,9 +165,13 @@
   },
   "src/context/mod.rs": {
    "allow_dead": 1,
-   "env_read": 10,
-   "global_unjustified": 4,
-   "lines": 1880
+   "env_read": 9,
+   "global_unjustified": 3,
+   "lines": 1857
+  },
+  "src/context/policy.rs": {
+   "env_read": 2,
+   "global_unjustified": 1
   },
   "src/context/record.rs": {
    "global_unjustified": 2
@@ -286,6 +290,10 @@
    "allow_dead": 1,
    "lines": 2156
   },
+  "src/jit/kidx.rs": {
+   "allow_dead": 2,
+   "env_read": 1
+  },
   "src/jit/kirgen.rs": {
    "lines": 3278
   },
@@ -297,10 +305,10 @@
    "global_unjustified": 1
   },
   "src/jit/mod.rs": {
-   "allow_dead": 3,
-   "env_read": 4,
+   "allow_dead": 1,
+   "env_read": 3,
    "global_unjustified": 13,
-   "lines": 5367,
+   "lines": 5254,
    "unsafe_no_safety": 1
   },
   "src/jit/multireduce.rs": {
