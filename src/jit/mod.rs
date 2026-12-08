@@ -3462,6 +3462,8 @@ pub(crate) struct JitState {
     kidx_pending: Mutex<Vec<(String, Arc<KernelCore>)>>,
     /// What every key of this context is fingerprinted with besides the key (see [`JitState::index_stem`]).
     kidx_env: OnceLock<u64>,
+    /// The timed loads from the index, for H8 (see [`cost::DiskLoads`]).
+    disk_loads: cost::DiskLoads,
     /// What the first axis reduction made since the last `eval_all` reads (see [`JitState::note_axis_site`]).
     axis_first_read: Mutex<multireduce::FirstRead>,
     axis_merged: AtomicU32,
@@ -3658,6 +3660,7 @@ impl JitState {
             axis_marks: Mutex::new(Vec::new()),
             kidx_pending: Mutex::new(Vec::new()),
             kidx_env: OnceLock::new(),
+            disk_loads: cost::DiskLoads::default(),
             axis_first_read: Mutex::new(multireduce::FirstRead::default()),
             axis_merged: AtomicU32::new(0),
             axis_iteration: Mutex::new(Vec::new()),
@@ -4990,12 +4993,18 @@ impl JitState {
         if let Some((index, stem)) = &stem
             && Self::acquire_marked(Some((index, stem))) == Acquire::OnDisk
         {
+            let start = std::time::Instant::now();
+            let mut timed = false;
             let loaded = index.load_blob(stem, luma_core::hal::kidx::KERNEL_INDEX_MAGIC).and_then(|bytes| luma_core::hal::kidx::IndexedKernel::decode(&bytes)).and_then(|marker| {
-                let raw = if marker.backend == luma_core::hal::kidx::NATIVE_RECORD { native?(&marker)? } else { ctx.hal().load_indexed(&marker.backend)? };
+                let raw = if marker.backend == luma_core::hal::kidx::NATIVE_RECORD { native?(&marker)? } else { timed = true; ctx.hal().load_indexed(&marker.backend)? };
                 Some(Arc::new(marker.into_kernel(Arc::from(label), raw)))
             });
             match loaded {
                 Some(core) => {
+                    // H8 is the load of a binary through the index; a kernel made again from its spec is another cost.
+                    if timed {
+                        self.disk_loads.note(ctx, start.elapsed().as_secs_f64() * 1e9);
+                    }
                     log::debug!("luma: loaded {label} from the structural index");
                     return Ok(core);
                 }

@@ -188,6 +188,24 @@ fn read_blob(path: &Path, magic: [u8; 8]) -> Option<Vec<u8>> {
 }
 
 /// Distinguishes the temporary files of threads of one process.
+/// An advisory lock on a file of its own (`flock`), held until dropped: it serialises the processes that read, extend and replace a file
+/// whose replacement is atomic but whose content depends on what it held.
+struct Lock(std::fs::File);
+
+impl Lock {
+    fn take(path: &Path) -> Option<Lock> {
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
+        file.lock().ok()?;
+        Some(Lock(file))
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 static TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
 /// Writes `payload` to `path` atomically: a temporary file in the same directory, renamed over
@@ -639,22 +657,37 @@ impl DiskCache {
         split_fields(&bytes).map_or_else(Vec::new, |(_, fields)| fields)
     }
 
-    /// Stores `value` under `id` in this device's calibration file, keeping everything else in it; whether it was written. Nothing is
-    /// written when there is no valid calibration file to extend (the fields belong to the numbers they were measured beside).
+    /// [`DiskCache::store_fields`] for one field.
     pub fn store_field(&self, id: u16, value: f64) -> bool {
         self.store_fields(&[(id, value)])
     }
 
-    /// [`DiskCache::store_field`] for several fields, in one write.
+    /// Stores each of `new` under its id in this device's calibration file, keeping everything else in it; whether the file was written.
+    /// A field that already holds a positive number is never replaced (a measured field is not overwritten by a later, noisier run; a
+    /// [`field::TRIED`](super::params::field::TRIED) marker or no entry is). Processes that store at the same time do not lose each
+    /// other's fields: the file is read, extended and replaced (written aside, then renamed) while holding an advisory lock of its own.
+    /// Nothing is written when there is no valid calibration file to extend (the fields belong to the numbers they were measured beside).
     pub fn store_fields(&self, new: &[(u16, f64)]) -> bool {
-        let stem = format!("cost-{}", self.key);
+        let (Some(dir), stem) = (&self.dir, format!("cost-{}", self.key)) else { return false };
+        let Some(_lock) = Lock::take(&dir.join(format!("{stem}.lock"))) else { return false };
         let Some(mut bytes) = self.load_blob(&stem, COST) else { return false };
         let Some((legacy, mut fields)) = split_fields(&bytes) else { return false };
+        let mut changed = false;
         for &(id, value) in new {
             match fields.iter_mut().find(|(have, _)| *have == id) {
-                Some(pair) => pair.1 = value,
-                None => fields.push((id, value)),
+                Some(pair) if pair.1.is_finite() && pair.1 > 0.0 => {}
+                Some(pair) => {
+                    changed |= pair.1.to_bits() != value.to_bits();
+                    pair.1 = value;
+                }
+                None => {
+                    fields.push((id, value));
+                    changed = true;
+                }
             }
+        }
+        if !changed {
+            return true;
         }
         bytes.truncate(legacy.len());
         for (id, value) in fields {
@@ -714,6 +747,33 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("luma-cache-unit-{name}-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn concurrent_writers_of_fields_lose_none() {
+        let dir = scratch("fields-concurrent");
+        let disk = Arc::new(DiskCache::open(Some(dir.clone()), "test-key".into()));
+        disk.store_calibration(&CostModel::new(2.0, 800.0, 20.0, 5.0, None), None);
+        // Two caches over one directory stand for two processes: they share nothing but the files and the lock.
+        let writers: Vec<_> = (0..2u16)
+            .map(|w| {
+                let disk = Arc::new(DiskCache::open(Some(dir.clone()), "test-key".into()));
+                std::thread::spawn(move || {
+                    for i in 0..50u16 {
+                        assert!(disk.store_field(1 + w * 100 + i, f64::from(i) + 1.0));
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let mut ids: Vec<u16> = disk.load_fields().iter().map(|f| f.0).collect();
+        ids.sort_unstable();
+        let expected: Vec<u16> = (0..2u16).flat_map(|w| (0..50u16).map(move |i| 1 + w * 100 + i)).collect();
+        assert_eq!(ids, expected, "every field of both writers is in the file");
+        assert!(disk.load_cost().is_some(), "the file is whole");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -939,9 +999,14 @@ mod tests {
         assert_eq!(disk.load_fields(), vec![], "a FORMAT 2 file has no fields");
         assert!(disk.store_field(2, 27_000.0));
         assert!(disk.store_field(5, 4096.0));
-        assert!(disk.store_field(2, 30_000.0), "a stored field is replaced");
-        assert_eq!(disk.load_fields(), vec![(2, 30_000.0), (5, 4096.0)]);
+        assert!(disk.store_field(2, 30_000.0), "a second run is accepted");
+        assert_eq!(disk.load_fields(), vec![(2, 27_000.0), (5, 4096.0)], "a measured field is not replaced by a later run");
+        assert!(disk.store_field(7, -1.0));
+        assert!(disk.store_field(7, 55.0), "a field that was only tried is replaced");
+        assert_eq!(disk.load_fields(), vec![(2, 27_000.0), (5, 4096.0), (7, 55.0)]);
         assert_eq!(disk.load_calibration(), Some((with_f64, Some(lanes))), "the legacy numbers are untouched by fields");
+        disk.store_calibration(&with_f64, Some(&lanes));
+        assert!(disk.store_field(2, 27_000.0) && disk.store_field(5, 4096.0));
         let mut future = read_blob(&file, COST).unwrap();
         future.extend_from_slice(&900u16.to_le_bytes());
         future.extend_from_slice(&1.5f64.to_le_bytes());

@@ -296,9 +296,13 @@ pub(crate) fn run_at_exit(job: ExitJob) {
     if CLOSED.load(Ordering::Acquire) {
         return;
     }
-    // Registered again by every job, as by every relink (see [`Relink::start`]): after the handlers of the driver's libraries.
+    // Registered once for all jobs: the handler of a relink (see [`Relink::start`]) is registered by every relink, so it is after the
+    // driver's libraries' handlers whenever a relink ran.
+    static HOOK: std::sync::Once = std::sync::Once::new();
     // SAFETY: `wait_for_relinks` is a plain `extern "C"` function that does not unwind.
-    unsafe { atexit(wait_for_relinks) };
+    HOOK.call_once(|| unsafe {
+        atexit(wait_for_relinks);
+    });
     EXIT_JOBS_SINCE.get_or_init(Instant::now);
     jobs.push(job);
 }

@@ -358,7 +358,7 @@ pub struct ContextOptions {
     #[doc(hidden)]
     pub force: Option<&'static str>,
     /// Replaces the device parameters of the cost model, loaded or measured, and freezes them: the context neither calibrates nor
-    /// measures at exit (a diagnostic option: hidden, not covered by semver). `DeviceParams::TEST` for tests.
+    /// measures (a diagnostic option: hidden, not covered by semver). `DeviceParams::TEST` for tests.
     #[doc(hidden)]
     pub device_params: Option<DeviceParams>,
 }
@@ -1070,15 +1070,12 @@ impl Context {
             params.units = ctx.info().compute_units;
             params.release = if ctx.inner.backend.launches_on_record() { Release::AtRecord } else { Release::AtFlush };
             if options.calibrate {
-                params.adopt(&ctx.disk_cache().load_fields());
+                cost::measure_at_open(&ctx, &mut params);
             }
             params
         });
         let _ = ctx.inner.params.set(params);
         ctx.inner.jit.selcache.adopt_params();
-        if options.calibrate && options.device_params.is_none() && params.next_missing().is_some() {
-            cost::register_exit_measurement(&ctx);
-        }
         Ok(ctx)
     }
 
@@ -1091,7 +1088,7 @@ impl Context {
     }
 
     /// The device parameters of the cost model (COST-MODEL §1): the cost and memory models' numbers, the compute units, and what earlier
-    /// processes measured at exit. Fixed when the context opens; a process never changes them afterwards.
+    /// processes measured when they opened, and what real kernel loads measured. Fixed when the context opens; a process never changes them afterwards.
     pub fn params(&self) -> DeviceParams {
         self.inner.params.get().copied().unwrap_or_else(|| DeviceParams::new(&self.cost_model(), self.inner.memory.get().and_then(Option::as_ref)))
     }
@@ -1105,11 +1102,6 @@ impl Context {
     /// Whether the cost model was calibrated (`ContextOptions::calibrate`).
     pub(crate) fn calibrated(&self) -> bool {
         self.inner.calibrated
-    }
-
-    /// Hands `job` to the backend's exit jobs (see [`luma_core::Backend::run_at_exit`]); whether it took it.
-    pub(crate) fn run_at_exit(&self, job: Box<dyn FnOnce(std::time::Instant) + Send>) -> bool {
-        self.inner.backend.run_at_exit(job)
     }
 
     /// Whether the parameters were injected (`ContextOptions::device_params`) and so never measured.

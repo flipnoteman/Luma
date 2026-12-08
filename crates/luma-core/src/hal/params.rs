@@ -19,24 +19,15 @@ pub mod field {
     pub const MEM_PARALLELISM: u16 = 5;
     /// D7c: invocations that saturate the ALUs.
     pub const ALU_PARALLELISM: u16 = 6;
-    /// H8: loading a built kernel from the disk index, nanoseconds (not measured until the index exists).
+    /// H8: loading a built kernel from the disk index, nanoseconds: the median of the loads a process made (see `JitState::indexed`).
     pub const DISK_LOAD_NS: u16 = 7;
-    /// Diagnostic, not a parameter: how long the last exit measurement ran (thread, sync, probes), nanoseconds.
-    pub const LAST_EXIT_NS: u16 = 8;
-    /// Diagnostic: the time the exit's jobs had left when that measurement started, nanoseconds. `LAST_EXIT_NS` never exceeds it.
-    pub const LAST_EXIT_BUDGET_NS: u16 = 9;
-    /// The fields the exit measurement fills, in the order it takes them (one per exit).
-    pub const MEASURED_AT_EXIT: [u16; 6] = [SUBMIT_NS, FLUSH_NS, SYNC_NS, GAP_NS, MEM_PARALLELISM, ALU_PARALLELISM];
-    /// The id of the field that counts the exits that contributed to field `id`: a field the exit measurement fills holds the mean of
-    /// the medians of its exits, and is adopted once that count reaches [`SAMPLES_TO_ADOPT`].
-    pub const fn count_of(id: u16) -> u16 {
-        COUNT_BASE | id
-    }
-    /// Ids from here up count the exits of the field in their low bits (see [`count_of`]).
-    pub const COUNT_BASE: u16 = 0x100;
-    /// How many exits contribute to a measured field before a context adopts it: a probe that fits in an exit's budget is a median of
-    /// a few dozen repetitions, and a few such medians are what a stored number rests on.
-    pub const SAMPLES_TO_ADOPT: f64 = 3.0;
+    /// Retired ids, never reused: 8 and 9 were diagnostics of the exit measurement, `0x100 | id` counted its samples.
+    pub const RETIRED: [u16; 2] = [8, 9];
+    /// The fields the calibration at open measures, in the order it takes them (COST-MODEL §2). [`DISK_LOAD_NS`] is measured by real loads.
+    pub const MEASURED_AT_OPEN: [u16; 6] = [SUBMIT_NS, FLUSH_NS, SYNC_NS, GAP_NS, MEM_PARALLELISM, ALU_PARALLELISM];
+    /// What a probe that was tried and gave no number leaves as the field's value: the field is not measured again (until a number replaces
+    /// it), and is not adopted.
+    pub const TRIED: f64 = -1.0;
 }
 
 /// When a launch of a batch reaches the device (COST-MODEL §3.2, `S_i`).
@@ -177,20 +168,11 @@ impl DeviceParams {
         self.measured & (1 << id) != 0
     }
 
-    /// The first of the [`field::MEASURED_AT_EXIT`] that is not measured yet.
-    pub fn next_missing(&self) -> Option<u16> {
-        field::MEASURED_AT_EXIT.into_iter().find(|&id| !self.is_measured(id))
-    }
-
-    /// Takes the stored `fields` (ids this version does not know are ignored; values that are not positive numbers are ignored). A
-    /// field the exit measurement fills counts only once enough exits contributed to it (see [`field::count_of`]).
+    /// Takes the stored `fields` (ids this version does not know are ignored; values that are not positive numbers are ignored).
     pub fn adopt(&mut self, fields: &[(u16, f64)]) {
         let value_of = |id: u16| fields.iter().rev().find(|f| f.0 == id).map(|f| f.1).filter(|v| v.is_finite() && *v > 0.0);
         for id in [field::SUBMIT_NS, field::FLUSH_NS, field::SYNC_NS, field::GAP_NS, field::MEM_PARALLELISM, field::ALU_PARALLELISM, field::DISK_LOAD_NS] {
             let Some(value) = value_of(id) else { continue };
-            if field::MEASURED_AT_EXIT.contains(&id) && value_of(field::count_of(id)).is_none_or(|n| n < field::SAMPLES_TO_ADOPT) {
-                continue;
-            }
             match id {
                 field::SUBMIT_NS => self.submit_ns = value,
                 field::FLUSH_NS => self.flush_ns = value,

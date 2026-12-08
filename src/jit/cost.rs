@@ -827,10 +827,10 @@ pub(crate) fn calibrate_clean(ctx: &Context, reference: &CostModel) -> Result<Op
     Ok(None)
 }
 
-/// Probes for [`measure_at_exit`] (COST-MODEL §2, §3.2), after the launch-timing experiment (C1) that fixed the fits. Each is a median of
-/// repetitions, checks the exit's deadline before every repetition and returns `None` when it cannot finish a minimum of them before
+/// Probes for [`measure_at_open`] (COST-MODEL §2, §3.2), after the launch-timing experiment (C1) that fixed the fits. Each is a median of
+/// repetitions, checks its deadline before every repetition and returns `None` when it cannot finish a minimum of them before
 /// it, or when the device fails: a probe that did not finish is not a measurement.
-mod exit_probe {
+mod probe {
     use super::*;
 
     /// The fewest repetitions a probe's median may rest on, and the most it takes (C1 used 25).
@@ -1026,70 +1026,110 @@ mod exit_probe {
     }
 }
 
-/// Measures the first device parameter that not enough exits measured yet (the order of [`luma_core::hal::params::field::MEASURED_AT_EXIT`])
-/// and adds the result to the calibration file's running mean of that field, for a later process to adopt when it opens (a context never
-/// changes its parameters): a probe that is a median of repetitions is one sample, and a field is adopted from
-/// [`luma_core::hal::params::field::SAMPLES_TO_ADOPT`] of them. Meant to run when the process exits, where the device has none of the
-/// program's work left (see [`register_exit_measurement`]); `deadline` is the instant by which the exit's jobs are to be done, and the
-/// probes stop at it. Returns the field a sample was added to. Nothing is measured on a context whose parameters were injected or whose
-/// cost model was not calibrated.
-pub(crate) fn measure_at_exit(ctx: &Context, deadline: Instant) -> Option<u16> {
-    use luma_core::hal::params::field;
-    if ctx.params_frozen() || !ctx.calibrated() {
-        return None;
-    }
-    let disk = ctx.disk_cache();
-    // What other processes stored since this one opened counts.
-    let mut params = ctx.params();
-    let stored = disk.load_fields();
-    params.adopt(&stored);
-    let id = params.next_missing()?;
-    if Instant::now() >= deadline || ctx.sync().is_err() {
-        return None;
-    }
-    let sample = match id {
-        field::SUBMIT_NS => exit_probe::submit(ctx, deadline),
-        field::FLUSH_NS => exit_probe::flush(ctx, deadline),
-        field::SYNC_NS => exit_probe::sync(ctx, deadline),
-        field::GAP_NS => exit_probe::gap(ctx, params.dram_gbs, deadline),
-        field::MEM_PARALLELISM => exit_probe::mem_parallelism(ctx, params.l2_bytes, deadline),
-        field::ALU_PARALLELISM => exit_probe::alu_parallelism(ctx, params.f32_ops_per_ns, params.dram_gbs, deadline),
-        _ => None,
-    }?;
-    let have = |id: u16| stored.iter().rev().find(|f| f.0 == id).map(|f| f.1).filter(|v| v.is_finite() && *v > 0.0);
-    let (mean, count) = (have(id).unwrap_or(0.0), have(field::count_of(id)).unwrap_or(0.0));
-    let mean = if count > 0.0 { (mean * count + sample) / (count + 1.0) } else { sample };
-    (sample.is_finite() && sample > 0.0 && disk.store_fields(&[(id, mean), (field::count_of(id), count + 1.0)])).then_some(id)
+/// How long the calibration at open may spend on the missing fields in all, and on one probe: a device that cannot finish a probe in its
+/// share is marked as tried (see [`measure_fields`]); the fields left when the total is spent wait for the next open.
+const OPEN_BUDGET: std::time::Duration = std::time::Duration::from_millis(1500);
+const OPEN_PROBE_BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`measure_fields`] ran on this thread.
+    static MEASURINGS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-/// Gives the backend [`measure_at_exit`] to run when the process exits: once per process and device, holding the context weakly (a
-/// context its program has dropped is not kept alive for it, and measures nothing). A backend without exit jobs drops it.
-pub(crate) fn register_exit_measurement(ctx: &Context) {
-    use std::sync::Mutex;
-    static REGISTERED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-    let device = std::ptr::from_ref(ctx.disk_cache()) as usize;
-    {
-        let mut registered = REGISTERED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if registered.contains(&device) {
+/// Measures, for each of `ids` (of [`luma_core::hal::params::field::MEASURED_AT_OPEN`]), the median of its probe, within [`OPEN_BUDGET`]. A
+/// probe that gave no number is [`TRIED`](luma_core::hal::params::field::TRIED), so that no later open repeats it; a field the budget
+/// left no time for is not in the result.
+fn measure_fields(ctx: &Context, params: &DeviceParams, ids: &[u16]) -> Vec<(u16, f64)> {
+    use luma_core::hal::params::field;
+    #[cfg(test)]
+    MEASURINGS.with(|n| n.set(n.get() + 1));
+    let start = Instant::now();
+    let mut out = Vec::new();
+    if ctx.sync().is_err() {
+        return out;
+    }
+    for &id in ids {
+        if start.elapsed() >= OPEN_BUDGET {
+            break;
+        }
+        let deadline = Instant::now() + OPEN_PROBE_BUDGET;
+        let sample = match id {
+            field::SUBMIT_NS => probe::submit(ctx, deadline),
+            field::FLUSH_NS => probe::flush(ctx, deadline),
+            field::SYNC_NS => probe::sync(ctx, deadline),
+            field::GAP_NS => probe::gap(ctx, params.dram_gbs, deadline),
+            field::MEM_PARALLELISM => probe::mem_parallelism(ctx, params.l2_bytes, deadline),
+            field::ALU_PARALLELISM => probe::alu_parallelism(ctx, params.f32_ops_per_ns, params.dram_gbs, deadline),
+            _ => None,
+        };
+        out.push((id, sample.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(field::TRIED)));
+    }
+    out
+}
+
+/// Takes the stored device parameters into `params` (COST-MODEL §2), measuring the ones the calibration file does not have yet when the
+/// context opens: on the first open after a calibration and after an upgrade, once per device and version. The numbers are medians of
+/// repeated probes, stored without overwriting a field that is measured already, and adopted at once: a context never changes its
+/// parameters after it opened. Nothing is measured where the parameters were injected, the cost model is not calibrated, or no valid
+/// calibration file (contended, no cache) could keep the numbers.
+pub(crate) fn measure_at_open(ctx: &Context, params: &mut DeviceParams) {
+    use luma_core::hal::params::field;
+    let disk = ctx.disk_cache();
+    let stored = disk.load_fields();
+    params.adopt(&stored);
+    if ctx.params_frozen() || !ctx.calibrated() {
+        return;
+    }
+    let missing: Vec<u16> = field::MEASURED_AT_OPEN.into_iter().filter(|id| !stored.iter().any(|f| f.0 == *id)).collect();
+    if missing.is_empty() || disk.load_calibration().is_none() {
+        return;
+    }
+    let fresh = measure_fields(ctx, params, &missing);
+    if fresh.is_empty() {
+        return;
+    }
+    disk.store_fields(&fresh);
+    params.adopt(&fresh);
+    // What another process stored first wins.
+    params.adopt(&disk.load_fields());
+}
+
+/// The loads of built kernels from the structural index that this process made, timed where they happened (H8, COST-MODEL §2): the
+/// median of the first [`DiskLoads::SAMPLES`] of them is stored once, for the next process to adopt.
+#[derive(Debug, Default)]
+pub(crate) struct DiskLoads {
+    samples: std::sync::Mutex<Vec<f64>>,
+    stored: std::sync::atomic::AtomicBool,
+}
+
+impl DiskLoads {
+    /// The loads the stored median rests on.
+    pub(crate) const SAMPLES: usize = 9;
+
+    /// Notes a load that took `ns` nanoseconds; stores the median with the last of [`DiskLoads::SAMPLES`]. Nothing is kept once the field is
+    /// stored or measured, where the parameters are injected and where the cost model is not calibrated.
+    pub(crate) fn note(&self, ctx: &Context, ns: f64) {
+        use luma_core::hal::params::field;
+        use std::sync::atomic::Ordering;
+        if self.stored.load(Ordering::Relaxed) {
             return;
         }
-        registered.push(device);
-    }
-    let weak = ctx.downgrade();
-    ctx.run_at_exit(Box::new(move |deadline| {
-        use luma_core::hal::params::field;
-        let Some(ctx) = weak.upgrade() else { return };
-        let (start, budget) = (Instant::now(), deadline.saturating_duration_since(Instant::now()));
-        // The exit handlers run on the main thread after its thread-locals were destroyed, and luma's launch path uses them: the
-        // measurement runs on a thread of its own, which the handler waits for (a panic there is the measurement's, not an abort).
-        let on_thread = ctx.clone();
-        let measured = std::thread::Builder::new().name("luma-exit-measure".into()).spawn(move || measure_at_exit(&on_thread, deadline)).ok().and_then(|thread| thread.join().ok()).flatten();
-        if measured.is_some() {
-            // What the job cost against what it was given, for whoever checks that an exit stays inside its budget.
-            let elapsed = start.elapsed().as_nanos() as f64;
-            ctx.disk_cache().store_fields(&[(field::LAST_EXIT_NS, elapsed), (field::LAST_EXIT_BUDGET_NS, budget.as_nanos() as f64)]);
+        let mut samples = self.samples.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if ctx.params_frozen() || !ctx.calibrated() || ctx.params().is_measured(field::DISK_LOAD_NS) {
+            self.stored.store(true, Ordering::Relaxed);
+            return;
         }
-    }));
+        if ns.is_finite() && ns > 0.0 {
+            samples.push(ns);
+        }
+        if samples.len() >= Self::SAMPLES {
+            samples.sort_by(f64::total_cmp);
+            ctx.disk_cache().store_fields(&[(field::DISK_LOAD_NS, samples[samples.len() / 2])]);
+            samples.clear();
+            self.stored.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1313,81 +1353,145 @@ mod tests {
     fn parameters_adopt_stored_fields_and_ignore_the_rest() {
         use luma_core::hal::params::field;
         let mut p = DeviceParams::TEST;
-        assert_eq!(p.next_missing(), Some(field::SUBMIT_NS));
-        p.adopt(&[(field::SUBMIT_NS, 4000.0), (field::count_of(field::SUBMIT_NS), 3.0), (field::FLUSH_NS, -1.0), (900, 5.0), (field::SYNC_NS, f64::NAN), (field::GAP_NS, 700.0), (field::count_of(field::GAP_NS), 2.0)]);
+        p.adopt(&[(field::SUBMIT_NS, 4000.0), (field::FLUSH_NS, -1.0), (900, 5.0), (field::SYNC_NS, f64::NAN), (field::GAP_NS, 700.0), (field::MEM_PARALLELISM, field::TRIED)]);
         assert_eq!(p.submit_ns, 4000.0);
-        assert_eq!(p.gap_ns, 0.0, "a field with too few samples is not adopted");
+        assert_eq!(p.gap_ns, 700.0);
         assert_eq!(p.flush_ns, 0.0, "a value that is not positive leaves the default");
-        assert_eq!(p.next_missing(), Some(field::FLUSH_NS));
+        assert_eq!(p.mem_parallelism, None, "a probe that was tried and gave nothing is no value");
+        assert_eq!(p.measured, (1 << field::SUBMIT_NS) | (1 << field::GAP_NS));
+    }
+
+    /// Gives this test a cache directory of its own (the runner starts a process per test, so the variable is the test's): the
+    /// calibration file it stores into is shared with no other test.
+    fn private_cache(name: &str) {
+        let dir = std::env::temp_dir().join(format!("luma-cost-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // SAFETY: set before the test opens a context or starts a thread.
+        unsafe { std::env::set_var("LUMA_CACHE_DIR", dir) };
     }
 
     fn scratch_context() -> Context {
         Context::with_options(crate::ContextOptions::default()).unwrap()
     }
 
+    fn measurings() -> u32 {
+        MEASURINGS.with(std::cell::Cell::get)
+    }
+
     #[test]
     fn a_context_with_frozen_params_never_measures() {
+        private_cache("frozen");
         let ctx = Context::with_options(crate::ContextOptions::default().device_params(DeviceParams::TEST)).unwrap();
         assert!(ctx.params_frozen());
         assert_eq!(ctx.params().submit_ns, DeviceParams::TEST.submit_ns);
         let before = ctx.disk_cache().load_fields();
-        assert_eq!(measure_at_exit(&ctx, Instant::now() + std::time::Duration::from_secs(60)), None);
-        assert_eq!(ctx.disk_cache().load_fields(), before);
+        let mut params = DeviceParams::TEST;
+        measure_at_open(&ctx, &mut params);
+        assert_eq!((measurings(), ctx.disk_cache().load_fields()), (0, before));
+        assert_eq!(params.submit_ns, DeviceParams::TEST.submit_ns);
         let uncalibrated = Context::with_options(crate::ContextOptions::default().calibrate(false)).unwrap();
-        assert_eq!(measure_at_exit(&uncalibrated, Instant::now() + std::time::Duration::from_secs(60)), None, "no calibration to extend");
+        let mut params = uncalibrated.params();
+        measure_at_open(&uncalibrated, &mut params);
+        assert_eq!(measurings(), 0, "no calibration to extend");
     }
 
     #[test]
-    fn exit_measurement_adds_a_sample_per_exit_and_a_field_is_adopted_from_three_of_them() {
+    fn an_open_with_missing_fields_measures_them_once_and_no_later_open_does() {
+        private_cache("open");
         use luma_core::hal::params::field;
         let ctx = scratch_context();
         // Start from a calibration file with no fields.
         ctx.disk_cache().store_calibration(&ctx.cost_model(), ctx.memory_model().as_ref());
-        let open = scratch_context();
-        assert_eq!(open.params().next_missing(), Some(field::SUBMIT_NS));
-        let deadline = Instant::now() + std::time::Duration::from_secs(60);
-        assert_eq!(measure_at_exit(&open, Instant::now()), None, "an exit with its budget spent measures nothing");
         assert_eq!(ctx.disk_cache().load_fields(), vec![]);
-        for expected in field::MEASURED_AT_EXIT {
-            for taken in 1..=3 {
-                assert_eq!(measure_at_exit(&open, deadline), Some(expected), "a field takes {} exits, in priority order", field::SAMPLES_TO_ADOPT);
-                let stored = ctx.disk_cache().load_fields();
-                let get = |id| stored.iter().find(|f| f.0 == id).map(|f| f.1);
-                assert_eq!(get(field::count_of(expected)), Some(f64::from(taken)), "{stored:?}");
-                assert!(get(expected).is_some_and(|v| v.is_finite() && v > 0.0), "{stored:?}");
-                let mut adopted = DeviceParams::TEST;
-                adopted.adopt(&stored);
-                assert_eq!(adopted.is_measured(expected), taken == 3, "adopted from the third sample on");
-            }
-        }
-        assert_eq!(measure_at_exit(&open, deadline), None, "nothing is missing");
-        assert_eq!(open.params().next_missing(), Some(field::SUBMIT_NS), "a process never adopts what it measured itself");
-        let next = scratch_context();
-        assert_eq!(next.params().next_missing(), None, "the next open adopts all of it");
+        let before = measurings();
+        let open = scratch_context();
+        assert_eq!(measurings(), before + 1);
         let stored = ctx.disk_cache().load_fields();
-        assert_eq!(next.params().submit_ns, stored.iter().find(|f| f.0 == field::SUBMIT_NS).unwrap().1);
-        assert_eq!(next.params().mem_parallelism, stored.iter().find(|f| f.0 == field::MEM_PARALLELISM).map(|f| f.1));
+        for id in field::MEASURED_AT_OPEN {
+            let value = stored.iter().find(|f| f.0 == id).map(|f| f.1);
+            assert!(value.is_some_and(|v| v > 0.0 || v == field::TRIED), "field {id}: {stored:?}");
+            assert_eq!(open.params().is_measured(id), value.unwrap() > 0.0, "the opening context adopts what it measured: field {id}");
+        }
+        let next = scratch_context();
+        assert_eq!((measurings(), ctx.disk_cache().load_fields()), (before + 1, stored), "a later open measures nothing");
+        assert_eq!(next.params().measured, open.params().measured);
+        assert_eq!(next.params().gap_ns, open.params().gap_ns);
     }
 
     #[test]
-    fn every_exit_probe_stops_at_its_deadline() {
+    fn a_measured_field_is_not_overwritten_by_a_later_run() {
+        private_cache("keep");
+        use luma_core::hal::params::field;
+        let ctx = scratch_context();
+        ctx.disk_cache().store_calibration(&ctx.cost_model(), ctx.memory_model().as_ref());
+        assert!(ctx.disk_cache().store_fields(&[(field::SUBMIT_NS, 700.0), (field::FLUSH_NS, field::TRIED)]));
+        assert!(ctx.disk_cache().store_fields(&[(field::SUBMIT_NS, 9000.0), (field::FLUSH_NS, 300.0)]));
+        assert_eq!(ctx.disk_cache().load_fields(), vec![(field::SUBMIT_NS, 700.0), (field::FLUSH_NS, 300.0)]);
+    }
+
+    #[test]
+    fn disk_loads_store_their_median_once_after_the_minimum_count() {
+        private_cache("h8");
+        use luma_core::hal::params::field;
+        let ctx = scratch_context();
+        ctx.disk_cache().store_calibration(&ctx.cost_model(), ctx.memory_model().as_ref());
+        let loads = DiskLoads::default();
+        for i in 0..DiskLoads::SAMPLES - 1 {
+            loads.note(&ctx, 1000.0 + i as f64);
+        }
+        assert_eq!(ctx.disk_cache().load_fields().iter().find(|f| f.0 == field::DISK_LOAD_NS), None, "too few loads");
+        loads.note(&ctx, 9_000_000.0);
+        let stored = ctx.disk_cache().load_fields().into_iter().find(|f| f.0 == field::DISK_LOAD_NS).map(|f| f.1);
+        assert_eq!(stored, Some(1004.0), "the median, not the mean");
+        let frozen = Context::with_options(crate::ContextOptions::default().device_params(DeviceParams::TEST)).unwrap();
+        ctx.disk_cache().store_calibration(&ctx.cost_model(), ctx.memory_model().as_ref());
+        let loads = DiskLoads::default();
+        for _ in 0..2 * DiskLoads::SAMPLES {
+            loads.note(&frozen, 1000.0);
+        }
+        assert_eq!(ctx.disk_cache().load_fields(), vec![], "a frozen context measures nothing");
+    }
+
+    #[test]
+    fn every_probe_stops_at_its_deadline() {
+        private_cache("probes");
         // The probes alone: nothing is stored, so this does not share the calibration file with the test above.
         let ctx = scratch_context();
         let budget = std::time::Duration::from_millis(4);
         let (dram, f32, l2) = (ctx.params().dram_gbs, ctx.params().f32_ops_per_ns, ctx.params().l2_bytes);
         type Probe<'a> = Box<dyn Fn(Instant) -> Option<f64> + 'a>;
         let probes: [(&str, Probe<'_>); 6] = [
-            ("submit", Box::new(|d| exit_probe::submit(&ctx, d))),
-            ("flush", Box::new(|d| exit_probe::flush(&ctx, d))),
-            ("sync", Box::new(|d| exit_probe::sync(&ctx, d))),
-            ("gap", Box::new(|d| exit_probe::gap(&ctx, dram, d))),
-            ("mem", Box::new(|d| exit_probe::mem_parallelism(&ctx, l2, d))),
-            ("alu", Box::new(|d| exit_probe::alu_parallelism(&ctx, f32, dram, d))),
+            ("submit", Box::new(|d| probe::submit(&ctx, d))),
+            ("flush", Box::new(|d| probe::flush(&ctx, d))),
+            ("sync", Box::new(|d| probe::sync(&ctx, d))),
+            ("gap", Box::new(|d| probe::gap(&ctx, dram, d))),
+            ("mem", Box::new(|d| probe::mem_parallelism(&ctx, l2, d))),
+            ("alu", Box::new(|d| probe::alu_parallelism(&ctx, f32, dram, d))),
         ];
         for (name, probe) in &probes {
             let start = Instant::now();
             probe(start + budget);
             assert!(start.elapsed() < budget + std::time::Duration::from_millis(80), "{name}: {:?}", start.elapsed());
+        }
+    }
+
+    /// The one-time cost of the calibration at open, printed (`--run-ignored only --no-capture` on a device): the open that measures the
+    /// missing fields against the open that finds them.
+    #[test]
+    #[ignore = "a device report, not a check"]
+    fn print_the_open_cost() {
+        private_cache("opencost");
+        let cold = Instant::now();
+        let ctx = scratch_context();
+        println!("cold open (calibration and fields): {:?}", cold.elapsed());
+        ctx.disk_cache().store_calibration(&ctx.cost_model(), ctx.memory_model().as_ref());
+        let first = Instant::now();
+        let open = scratch_context();
+        println!("open with missing fields: {:?}; fields {:?}", first.elapsed(), open.disk_cache().load_fields());
+        for _ in 0..3 {
+            let warm = Instant::now();
+            let _ = scratch_context();
+            println!("warm open: {:?}", warm.elapsed());
         }
     }
 
@@ -1406,13 +1510,13 @@ mod tests {
             ns
         };
         println!("device f32 {:.0} ops/ns, dram {:.0} GB/s, balance {:.1} ops/B, launch floor {:.0} ns", p.f32_ops_per_ns, p.dram_gbs, p.f32_ops_per_ns / p.dram_gbs, tiny_floor);
-        let copy_curve = exit_probe::curve(&ctx, kernel_source("", "f32", "in0[i]", "", "x"), "CostCopy", 0, far).unwrap();
-        let floor = exit_probe::floor(&ctx, far).unwrap();
-        let from = exit_probe::dram_from(p.l2_bytes);
+        let copy_curve = probe::curve(&ctx, kernel_source("", "f32", "in0[i]", "", "x"), "CostCopy", 0, far).unwrap();
+        let floor = probe::floor(&ctx, far).unwrap();
+        let from = probe::dram_from(p.l2_bytes);
         println!("floor {floor:.0} ns, DRAM sizes from 2^{} (L2 {:?})", from.ilog2(), p.l2_bytes);
         let print = |name: &str, points: &[(u32, f64)], work: f64, unit: &str, from: u32| {
             let best = points.iter().map(|&(n, ns)| work * f64::from(n) / ns).fold(0.0, f64::max);
-            println!("{name}: knee net of the floor {:?}, over the whole time {:?}", exit_probe::knee_of(points, work, floor, from), exit_probe::knee_of(points, work, 0.0, 0));
+            println!("{name}: knee net of the floor {:?}, over the whole time {:?}", probe::knee_of(points, work, floor, from), probe::knee_of(points, work, 0.0, 0));
             for &(n, ns) in points {
                 let rate = work * f64::from(n) / ns;
                 let net = work * f64::from(n) / (ns - floor).max(0.25 * ns);
@@ -1421,9 +1525,9 @@ mod tests {
         };
         print("copy (D7b)", &copy_curve, 8.0, "GB/s", from);
         let alu = || kernel_source("", "f32", "in0[i]", "x = x * 1.0001 + 0.5;", "x");
-        let chosen = exit_probe::alu_steps(p.f32_ops_per_ns, p.dram_gbs);
+        let chosen = probe::alu_steps(p.f32_ops_per_ns, p.dram_gbs);
         for k in [128, chosen, 4 * chosen] {
-            let curve = exit_probe::curve(&ctx, alu(), "CostAlu", k, far).unwrap();
+            let curve = probe::curve(&ctx, alu(), "CostAlu", k, far).unwrap();
             print(&format!("alu k={k}{} (D7c)", if k == chosen { " (chosen)" } else { "" }), &curve, 2.0 * f64::from(k), "ops/ns", 0);
         }
     }

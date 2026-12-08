@@ -1818,12 +1818,6 @@ pub trait Backend: fmt::Debug + Send + Sync + 'static {
     fn launches_on_record(&self) -> bool {
         false
     }
-    /// Runs `job` when the process exits, after the program's own work and within a time budget (see `luma-cuda`'s `run_at_exit`), given
-    /// the instant by which the exit's jobs are to be done; whether the backend took it. The default has no exit to run on and drops it.
-    fn run_at_exit(&self, job: Box<dyn FnOnce(std::time::Instant) + Send>) -> bool {
-        drop(job);
-        false
-    }
     /// Submits and waits for all work; returns how long the wait took.
     fn sync(&self, spin_budget: Duration) -> Result<Duration, BackendError>;
     /// Reads `src` into `dst`; `spill` allows a larger-than-memory chunked readback.
