@@ -1,0 +1,464 @@
+{
+ "cap": 1000,
+ "files": {
+  "crates/luma-bench/src/harness.rs": {
+   "env_read": 3,
+   "global_unjustified": 2
+  },
+  "crates/luma-bench/src/main.rs": {
+   "env_read": 2
+  },
+  "crates/luma-bench/src/null.rs": {
+   "global_unjustified": 1
+  },
+  "crates/luma-bench/src/suites/cfd.rs": {
+   "lines": 1466
+  },
+  "crates/luma-bench/src/suites/compute/crypto.rs": {
+   "allow_dead": 7
+  },
+  "crates/luma-bench/src/suites/compute/linalg.rs": {
+   "env_read": 6
+  },
+  "crates/luma-bench/src/suites/datasci.rs": {
+   "lines": 1941
+  },
+  "crates/luma-bench/src/suites/datasci/file.rs": {
+   "env_read": 1
+  },
+  "crates/luma-bench/src/suites/jit/common.rs": {
+   "env_read": 1,
+   "global_unjustified": 2
+  },
+  "crates/luma-bench/src/suites/jit/hoststep.rs": {
+   "env_read": 1,
+   "global_unjustified": 1
+  },
+  "crates/luma-bench/src/suites/sparse.rs": {
+   "env_read": 1
+  },
+  "crates/luma-bench/src/verify.rs": {
+   "global_unjustified": 1
+  },
+  "crates/luma-core/src/hal/cache.rs": {
+   "env_read": 4,
+   "global_unjustified": 2,
+   "lines": 1018
+  },
+  "crates/luma-core/src/hal/copy.rs": {
+   "global_unjustified": 1,
+   "ptr_identity": 2
+  },
+  "crates/luma-core/src/hal/deferred.rs": {
+   "env_read": 1,
+   "exit_hook": 2,
+   "global_unjustified": 6
+  },
+  "crates/luma-core/src/hal/hostbytes.rs": {
+   "global_unjustified": 2
+  },
+  "crates/luma-core/src/hal/mod.rs": {
+   "global_unjustified": 3,
+   "lines": 2308
+  },
+  "crates/luma-core/src/hal/null.rs": {
+   "unsafe_no_safety": 2
+  },
+  "crates/luma-core/src/hal/topology.rs": {
+   "global_unjustified": 1
+  },
+  "crates/luma-core/src/kir/builder.rs": {
+   "global_unjustified": 2
+  },
+  "crates/luma-core/src/kir/from_wgsl.rs": {
+   "lines": 1975
+  },
+  "crates/luma-core/src/kir/opt.rs": {
+   "lines": 1795
+  },
+  "crates/luma-cpu/src/backend.rs": {
+   "global_unjustified": 2,
+   "lines": 1034
+  },
+  "crates/luma-cpu/src/codegen.rs": {
+   "global_unjustified": 3,
+   "lines": 4649
+  },
+  "crates/luma-cpu/src/exec.rs": {
+   "env_read": 2,
+   "global_unjustified": 2,
+   "lines": 1124,
+   "unsafe_no_safety": 5
+  },
+  "crates/luma-cpu/src/solve.rs": {
+   "global_unjustified": 1,
+   "unsafe_no_safety": 44
+  },
+  "crates/luma-cuda/src/backend.rs": {
+   "allow_dead": 4,
+   "env_read": 1,
+   "exit_hook": 2,
+   "global_unjustified": 9,
+   "lines": 3037,
+   "unsafe_no_safety": 2
+  },
+  "crates/luma-cuda/src/codegen/mod.rs": {
+   "lines": 2256,
+   "ptr_identity": 2
+  },
+  "crates/luma-cuda/src/jit.rs": {
+   "env_read": 1,
+   "exit_hook": 3,
+   "global_unjustified": 5,
+   "unsafe_no_safety": 1
+  },
+  "crates/luma-cuda/src/nvvm.rs": {
+   "unsafe_no_safety": 4
+  },
+  "crates/luma-cuda/src/ptxjit.rs": {
+   "env_read": 1,
+   "global_unjustified": 2,
+   "unsafe_no_safety": 1
+  },
+  "crates/luma-io/src/engine.rs": {
+   "env_read": 1,
+   "global_unjustified": 1
+  },
+  "crates/luma-metal/src/backend.rs": {
+   "global_unjustified": 2,
+   "lines": 1642
+  },
+  "crates/luma-metal/src/codegen.rs": {
+   "lines": 1906
+  },
+  "crates/luma-wgpu/src/backend.rs": {
+   "env_read": 5,
+   "global_unjustified": 2,
+   "lines": 2691,
+   "unsafe_no_safety": 2
+  },
+  "crates/luma-wgpu/src/codegen.rs": {
+   "lines": 1574
+  },
+  "crates/luma-wgpu/src/device.rs": {
+   "global_unjustified": 4,
+   "unsafe_no_safety": 4
+  },
+  "crates/luma-wgpu/src/exit.rs": {
+   "env_read": 1,
+   "exit_hook": 1,
+   "global_unjustified": 5
+  },
+  "src/accum/moments.rs": {
+   "lines": 1277
+  },
+  "src/array.rs": {
+   "global_unjustified": 1,
+   "lines": 1392
+  },
+  "src/builtin.rs": {
+   "global_unjustified": 5,
+   "lines": 3295
+  },
+  "src/caps.rs": {
+   "allow_dead": 1
+  },
+  "src/context/mod.rs": {
+   "allow_dead": 1,
+   "env_read": 10,
+   "exit_hook": 1,
+   "global_unjustified": 4,
+   "lines": 1888
+  },
+  "src/context/record.rs": {
+   "global_unjustified": 2
+  },
+  "src/dense/chol.rs": {
+   "env_read": 1
+  },
+  "src/dense/graph.rs": {
+   "allow_dead": 3,
+   "exit_hook": 1,
+   "global_unjustified": 2,
+   "lines": 1099
+  },
+  "src/dense/lu.rs": {
+   "lines": 1262
+  },
+  "src/dense/mod.rs": {
+   "env_read": 2,
+   "global_unjustified": 1
+  },
+  "src/dense/route.rs": {
+   "global_unjustified": 1
+  },
+  "src/dense/svd.rs": {
+   "env_read": 1,
+   "lines": 1218
+  },
+  "src/dense/tri.rs": {
+   "env_read": 2
+  },
+  "src/dense/trsv.rs": {
+   "env_read": 3
+  },
+  "src/dense/tsqr.rs": {
+   "env_read": 1
+  },
+  "src/erased.rs": {
+   "allow_dead": 3
+  },
+  "src/explain.rs": {
+   "lines": 1152
+  },
+  "src/ext/mod.rs": {
+   "global_unjustified": 1
+  },
+  "src/file.rs": {
+   "global_unjustified": 3,
+   "lines": 1192
+  },
+  "src/fuzz/gen.rs": {
+   "lines": 2275
+  },
+  "src/fuzz/mod.rs": {
+   "lines": 1999
+  },
+  "src/fuzz/oracle.rs": {
+   "lines": 1093
+  },
+  "src/fuzz/regressions.rs": {
+   "lines": 1364
+  },
+  "src/gpu/lower.rs": {
+   "global_unjustified": 1
+  },
+  "src/gpu/pager.rs": {
+   "env_read": 1,
+   "global_unjustified": 1,
+   "lines": 2199
+  },
+  "src/host.rs": {
+   "lines": 1224
+  },
+  "src/image/mod.rs": {
+   "lines": 1249
+  },
+  "src/iterate.rs": {
+   "global_unjustified": 1
+  },
+  "src/jit/bits.rs": {
+   "global_unjustified": 1,
+   "unsafe_no_safety": 2
+  },
+  "src/jit/calls.rs": {
+   "global_unjustified": 1
+  },
+  "src/jit/codegen.rs": {
+   "lines": 1869
+  },
+  "src/jit/comprehension/build.rs": {
+   "global_unjustified": 5
+  },
+  "src/jit/comprehension/lower/contract.rs": {
+   "global_unjustified": 1
+  },
+  "src/jit/comprehension/lower/mod.rs": {
+   "env_read": 1,
+   "global_unjustified": 1
+  },
+  "src/jit/comprehension/mod.rs": {
+   "allow_dead": 1
+  },
+  "src/jit/cost.rs": {
+   "allow_dead": 7,
+   "exit_hook": 2,
+   "global_unjustified": 1,
+   "lines": 1430,
+   "ptr_identity": 1
+  },
+  "src/jit/follow.rs": {
+   "global_unjustified": 10,
+   "lines": 1928,
+   "ptr_identity": 1
+  },
+  "src/jit/hostexec.rs": {
+   "allow_dead": 4,
+   "env_read": 1
+  },
+  "src/jit/inline.rs": {
+   "allow_dead": 1,
+   "lines": 2156
+  },
+  "src/jit/kirgen.rs": {
+   "lines": 3278
+  },
+  "src/jit/launch.rs": {
+   "global_unjustified": 1,
+   "lines": 3312
+  },
+  "src/jit/looped.rs": {
+   "global_unjustified": 1
+  },
+  "src/jit/mod.rs": {
+   "allow_dead": 3,
+   "env_read": 4,
+   "global_unjustified": 13,
+   "lines": 5361,
+   "unsafe_no_safety": 1
+  },
+  "src/jit/multireduce.rs": {
+   "ptr_identity": 1
+  },
+  "src/jit/params.rs": {
+   "lines": 1043
+  },
+  "src/jit/placement.rs": {
+   "allow_dead": 2
+  },
+  "src/jit/plancache.rs": {
+   "env_read": 1,
+   "global_unjustified": 11,
+   "lines": 2296,
+   "ptr_identity": 9
+  },
+  "src/jit/plancache_tests.rs": {
+   "lines": 1153
+  },
+  "src/jit/program.rs": {
+   "global_unjustified": 1,
+   "lines": 2633
+  },
+  "src/jit/replay.rs": {
+   "allow_dead": 7
+  },
+  "src/jit/rerun.rs": {
+   "global_unjustified": 3,
+   "ptr_identity": 1
+  },
+  "src/jit/rules/harness.rs": {
+   "lines": 1181
+  },
+  "src/jit/rules/mod.rs": {
+   "allow_dead": 1
+  },
+  "src/jit/rules/registry.rs": {
+   "allow_dead": 1,
+   "global_unjustified": 2
+  },
+  "src/jit/rules/stage.rs": {
+   "global_unjustified": 1,
+   "ptr_identity": 1
+  },
+  "src/jit/split/mod.rs": {
+   "allow_dead": 1,
+   "global_unjustified": 3,
+   "ptr_identity": 1
+  },
+  "src/jit/stack.rs": {
+   "ptr_identity": 1
+  },
+  "src/jit/structured/boundary.rs": {
+   "allow_dead": 1
+  },
+  "src/jit/structured/contraction.rs": {
+   "allow_dead": 1,
+   "env_read": 1,
+   "global_unjustified": 1,
+   "lines": 2754
+  },
+  "src/jit/structured/emit.rs": {
+   "allow_dead": 1
+  },
+  "src/jit/structured/epilogue.rs": {
+   "allow_dead": 3,
+   "global_unjustified": 2
+  },
+  "src/jit/structured/explore.rs": {
+   "global_unjustified": 1,
+   "lines": 1684
+  },
+  "src/jit/structured/lazy.rs": {
+   "lines": 1193,
+   "ptr_identity": 1
+  },
+  "src/jit/structured/opaque.rs": {
+   "allow_dead": 3
+  },
+  "src/jit/structured/select.rs": {
+   "env_read": 1,
+   "global_unjustified": 5,
+   "lines": 1976
+  },
+  "src/jit/structured/sites.rs": {
+   "ptr_identity": 1
+  },
+  "src/jit/structured/strategy.rs": {
+   "allow_dead": 6
+  },
+  "src/jit/tests.rs": {
+   "lines": 5547
+  },
+  "src/jit/transpose.rs": {
+   "lines": 1047
+  },
+  "src/kernel.rs": {
+   "env_read": 1
+  },
+  "src/lib.rs": {
+   "allow_dead": 1
+  },
+  "src/linalg.rs": {
+   "lines": 1352
+  },
+  "src/matmul.rs": {
+   "lines": 1334
+  },
+  "src/ops.rs": {
+   "lines": 2418
+  },
+  "src/props.rs": {
+   "global_unjustified": 2
+  },
+  "src/reduce.rs": {
+   "lines": 1800,
+   "ptr_identity": 1
+  },
+  "src/sampler.rs": {
+   "env_read": 2,
+   "global_unjustified": 2
+  },
+  "src/scan.rs": {
+   "global_unjustified": 2,
+   "lines": 2330,
+   "ptr_identity": 1
+  },
+  "src/sort.rs": {
+   "lines": 1611
+  },
+  "src/sparse.rs": {
+   "lines": 1460
+  },
+  "src/spectral.rs": {
+   "lines": 1286
+  },
+  "src/trace.rs": {
+   "allow_dead": 1,
+   "env_read": 1,
+   "lines": 1182
+  },
+  "src/tuning.rs": {
+   "env_read": 18
+  },
+  "src/until.rs": {
+   "allow_dead": 2,
+   "lines": 2259
+  },
+  "src/view.rs": {
+   "lines": 1671
+  },
+  "src/vision/descriptors/sift.rs": {
+   "lines": 1107
+  }
+ }
+}

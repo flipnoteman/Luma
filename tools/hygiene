@@ -1,0 +1,673 @@
+#!/usr/bin/env python3
+"""hygiene: the code-hygiene ratchet of specs/wave-5/PLAN.md §0, run by handoff/merge.sh.
+
+  tools/hygiene check [--baseline-ref REF] [--baseline FILE] [--tighten]
+  tools/hygiene baseline            write tools/hygiene-baseline.json from the tree (the only command that may raise it)
+  tools/hygiene report [--top N]    totals per rule and the worst files
+  tools/hygiene show RULE [PATH]    every counted line of a rule (optionally of one file)
+  (all take --root DIR, default the repository root)
+
+Scope: `src/` and `crates/*/src` (`*.rs`). Per file and rule it counts:
+
+  lines               lines of the file; the cap is 1000 and a file over it may not grow
+  global_unjustified  `thread_local!` items and `static` Mutex/RwLock/OnceLock/LazyLock/Cell/atomics/`static mut`
+                      without a `// global: <why it cannot be owned>` comment on or directly above the item
+  global_justified    the same items with that comment (they count against the baseline too)
+  ptr_identity        pointers cast to integers (`as_ptr() as usize`, `ptr::from_ref(x) as usize`, `as *const T as usize`)
+  allow_dead          `#[allow(dead_code)]` / `#[allow(unused...)]` (and `expect`) outside cfg(test)
+  exit_hook           `atexit`/`on_exit`/`run_at_exit` registrations, ctor/dtor, and thread/process spawns on an exit path
+  env_read            `env::var`/`var_os`/`vars` outside CONFIG_MODULES (empty: luma has no single config module yet)
+  unsafe_no_safety    `unsafe` blocks/fns/impls/traits with no `SAFETY:` comment (same line, or the comment lines directly above
+                      or just inside; `# Safety` doc sections count for `unsafe fn`/`trait`)
+
+Test code is exempt from every rule but `lines` and `unsafe_no_safety`: `#[cfg(test)]` items and blocks, `#![cfg(test)]` files,
+files declared by `#[cfg(test)] mod x;`, and `tests.rs`, `*_tests.rs` and `tests/` files.
+
+`check` fails (exit 1) when a count rises above the baseline or a file crosses the cap, naming file, rule, old and new count and
+the offending lines (those added since the merge base with REF are marked `+`). The baseline is `--baseline FILE`, or the file as
+committed on `--baseline-ref REF` (merge.sh passes `integ`, so a branch cannot loosen the ratchet by editing the file; when REF has
+no baseline the work-tree file is used). A file that is new relative to the baseline (a split or a move) may carry counts up to
+what other files of the same rule dropped in the same change. `--tighten` (when the check passes) rewrites
+tools/hygiene-baseline.json with every count that fell, for the branch to commit. `check` prints a NOTE when it could.
+"""
+import argparse
+import bisect
+import json
+import os
+import re
+import subprocess
+import sys
+
+CAP = 1000
+SCAN = ["src", "crates"]
+BASELINE = os.path.join("tools", "hygiene-baseline.json")
+SKIP_DIRS = {"target", ".git", "node_modules"}
+# Modules that may read the environment. luma has no single one today (src/tuning.rs and ContextOptions::from_env are the nearest, and
+# the variables are read at 30 other places too), so the baseline records every site.
+CONFIG_MODULES = ()
+RULES = ["lines", "global_unjustified", "global_justified", "ptr_identity", "allow_dead", "exit_hook", "env_read", "unsafe_no_safety"]
+# Rules where test code does not count.
+TEST_EXEMPT = {"global_unjustified", "global_justified", "ptr_identity", "allow_dead", "exit_hook", "env_read"}
+HELP = {
+    "lines": "split the file first: pure moves, in their own commit",
+    "global_unjustified": "own the state (Context, JitState, Backend, DiskCache) or pass it; an exception needs `// global: <why>` on the item",
+    "global_justified": "a new justified global needs the baseline raised on integ first (a reviewed `tools/hygiene baseline` commit)",
+    "ptr_identity": "use a stable id, not an address",
+    "allow_dead": "delete the dead code instead of silencing the lint",
+    "exit_hook": "work belongs in open, in Drop of its owner, or in a background job its owner joins",
+    "env_read": "read environment variables in the one config place",
+    "unsafe_no_safety": "add a `// SAFETY:` comment",
+}
+
+# ---- lexer: code with comments and string contents blanked, comments kept by line ---------------------------------------
+
+TOKEN = re.compile(
+    r"""(?P<lc>//[^\n]*)
+      | (?P<bc>/\*)
+      | (?<![\w])b?r(?P<hash>\#*)"
+      | (?P<str>"(?:\\.|[^"\\])*")
+      | (?P<chr>'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^\\'\n])')""",
+    re.X | re.S,
+)
+NOT_NL = re.compile(r"[^\n]")
+
+
+def blank(text):
+    return NOT_NL.sub(" ", text)
+
+
+def lex(text):
+    """-> (code, comments): `code` has the length and newlines of `text` with comments and literal contents blanked; `comments` maps a 0-based line to its comment text."""
+    out = []
+    comments = {}
+    pos = 0
+
+    def note(at, body):
+        first = text.count("\n", 0, at)
+        for k, part in enumerate(body.split("\n")):
+            comments[first + k] = comments.get(first + k, "") + part
+
+    while True:
+        m = TOKEN.search(text, pos)
+        if not m:
+            out.append(text[pos:])
+            break
+        out.append(text[pos : m.start()])
+        if m.group("lc") is not None:
+            out.append(blank(m.group()))
+            note(m.start(), m.group())
+            end = m.end()
+        elif m.group("bc") is not None:
+            depth, i = 1, m.end()
+            while depth and i < len(text):
+                j = text.find("*/", i)
+                k = text.find("/*", i)
+                if j < 0:
+                    i = len(text)
+                    break
+                if 0 <= k < j:
+                    depth += 1
+                    i = k + 2
+                else:
+                    depth -= 1
+                    i = j + 2
+            out.append(blank(text[m.start() : i]))
+            note(m.start(), text[m.start() : i])
+            end = i
+        elif m.group("hash") is not None:
+            close = '"' + m.group("hash")
+            i = text.find(close, m.end())
+            end = len(text) if i < 0 else i + len(close)
+            out.append(blank(text[m.start() : end]))
+        else:
+            body = m.group()
+            out.append(body[0] + blank(body[1:-1]) + body[-1])
+            end = m.end()
+        pos = end
+    return "".join(out), comments
+
+
+# ---- structure ---------------------------------------------------------------------------------------------------------
+
+BRACKET = re.compile(r"[(){}\[\]]")
+PAIRS = {")": "(", "]": "[", "}": "{"}
+
+
+def partners(code):
+    """Maps every open bracket to its close and back."""
+    out, stack = {}, []
+    for m in BRACKET.finditer(code):
+        ch = m.group()
+        if ch in "([{":
+            stack.append((ch, m.start()))
+        elif stack and stack[-1][0] == PAIRS[ch]:
+            _, at = stack.pop()
+            out[at] = m.start()
+            out[m.start()] = at
+    return out
+
+
+CFG_TEST = re.compile(r"#\s*(!?)\s*\[\s*cfg\s*\(\s*(?:test\s*\)|all\s*\(\s*test\b)")
+MOD_DECL = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
+PATH_ATTR = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]*)"\s*\]')
+TEST_FILE = re.compile(r"(?:^|/)(?:tests?|[\w]+_tests?)\.rs$|(?:^|/)tests/")
+
+
+class Source:
+    def __init__(self, rel, text):
+        self.rel = rel
+        self.text = text
+        self.lines = text.split("\n")
+        if self.lines and self.lines[-1] == "":
+            self.lines.pop()
+        self.code, self.comments = lex(text)
+        self.code_lines = self.code.split("\n")
+        self.starts = [0]
+        for m in re.finditer("\n", self.code):
+            self.starts.append(m.end())
+        self.br = partners(self.code)
+        self.test = [False] * (len(self.lines) + 1)
+        self.whole_test = bool(TEST_FILE.search(rel))
+        self.test_mods = []  # (name, path attribute or None) of `#[cfg(test)] mod x;`
+        self.mods = []  # all `mod x;` declarations (name, path attribute or None)
+        self._test_regions()
+        for m in MOD_DECL.finditer(self.code):
+            self.mods.append((m.group(1), self._path_attr(m.start())))
+
+    def line_of(self, pos):
+        return bisect.bisect_right(self.starts, pos) - 1
+
+    def _path_attr(self, pos):
+        before = self.text[max(0, pos - 200) : pos]
+        found = list(PATH_ATTR.finditer(before))
+        if found and not before[found[-1].end() :].strip(" \t\n"):
+            return found[-1].group(1)
+        return None
+
+    def _skip_attrs(self, i):
+        code, n = self.code, len(self.code)
+        while True:
+            while i < n and code[i].isspace():
+                i += 1
+            if code.startswith("#", i) and code.startswith("[", i + 1) and (i + 1) in self.br:
+                i = self.br[i + 1] + 1
+            else:
+                return i
+
+    def _test_regions(self):
+        code, n = self.code, len(self.code)
+        for m in CFG_TEST.finditer(code):
+            if m.group(1):  # `#![cfg(test)]`
+                self.whole_test = True
+                continue
+            lb = code.index("[", m.start())
+            if lb not in self.br:
+                continue
+            item = self._skip_attrs(self.br[lb] + 1)
+            i, end = item, n - 1
+            while i < n:
+                ch = code[i]
+                if ch in "([":
+                    i = self.br.get(i, n) + 1
+                    continue
+                if ch == "{":
+                    end = self.br.get(i, n - 1)
+                    break
+                if ch == ";":
+                    end = i
+                    break
+                i += 1
+            decl = MOD_DECL.match(code, item)
+            if decl:
+                self.test_mods.append((decl.group(1), self._path_attr(item)))
+            for ln in range(self.line_of(m.start()), self.line_of(end) + 1):
+                self.test[ln] = True
+
+    def is_test(self, line):
+        return self.whole_test or self.test[line]
+
+    def comment_only(self, line):
+        return not self.code_lines[line].strip() and line in self.comments
+
+
+def resolve_mods(src, decls, files):
+    """The files of `mod x;` declarations of `src`."""
+    base = os.path.dirname(src.rel)
+    stem = os.path.basename(src.rel)[:-3]
+    here = base if stem in ("mod", "lib", "main") else os.path.join(base, stem)
+    found = []
+    for name, path in decls:
+        cands = [os.path.normpath(os.path.join(base, path))] if path else [os.path.join(here, name + ".rs"), os.path.join(here, name, "mod.rs")]
+        found += [c for c in cands if c in files]
+    return found
+
+
+# ---- rules -------------------------------------------------------------------------------------------------------------
+
+STATIC = re.compile(r"(?<!')\bstatic\s+(mut\s+)?([A-Z_][A-Z0-9_]*)\s*:")
+STATE = re.compile(r"\b(?:Mutex|RwLock|OnceLock|OnceCell|LazyLock|LazyCell|Lazy|Atomic\w+|Cell|RefCell|UnsafeCell|Condvar|Once|Barrier|ArcSwap\w*)\b")
+THREAD_LOCAL = re.compile(r"\bthread_local\s*!\s*[{(\[]")
+GLOBAL_MARK = re.compile(r"//[/!]?\s*global:")
+PTR_INT = r"(?:usize|u64|isize|i64|u128|i128|u32)"
+ARGS = r"\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
+PTR_KEY = re.compile(r"ptr|\*const|\*mut|from_ref|from_mut")
+PTR_PATTERNS = [
+    re.compile(r"\bas_(?:mut_)?ptr\s*" + ARGS + r"(?:\s+as\s+\*(?:const|mut)\s+[\w:<>\[\]'; ]+?)?\s+as\s+" + PTR_INT + r"\b"),
+    re.compile(r"\bptr::(?:from_ref|from_mut|addr_of(?:_mut)?!?)\s*" + ARGS + r"\s+as\s+" + PTR_INT + r"\b"),
+    re.compile(r"\bas\s+\*(?:const|mut)\s+[\w:<>\[\]'; ]+?\s+as\s+" + PTR_INT + r"\b"),
+    re.compile(r"\b\w*ptr\w*\s+as\s+" + PTR_INT + r"\b"),
+    re.compile(r"\bas_(?:mut_)?ptr\s*" + ARGS + r"\s*\.\s*(?:addr|expose_provenance)\s*\(\s*\)"),
+]
+ALLOW = re.compile(r"#\s*!?\s*\[[^\]]*?\b(?:allow|expect)\s*\(([^()]*)\)")
+CFG_ATTR_TEST = re.compile(r"cfg_attr\s*\(\s*test\s*,")
+LINT = re.compile(r"\b(?:dead_code|unused\w*)\b")
+EXIT_REG = re.compile(r"\b(?:libc::)?(?:atexit|at_quick_exit|on_exit|__cxa_atexit)\s*\(")
+EXIT_RUN = re.compile(r"\brun_at_exit\s*\(")
+EXIT_ATTR = re.compile(r"#\s*\[\s*(?:ctor|dtor|used)\b|\.fini_array|\.init_array")
+EXIT_FN = re.compile(r"\bfn\s+(\w+)")
+EXIT_ANY = re.compile(r"exit|\bctor\b|\bdtor\b|#\s*\[\s*used|init_array|fini_array")
+EXIT_NAME = re.compile(r"(?:^|_)exit(?:_|$)")
+SPAWN = re.compile(r"\bthread::spawn\s*\(|\.spawn\s*\(|\bCommand::new\s*\(")
+ENV = re.compile(r"\benv::(?:var|var_os|vars|vars_os)\b")
+UNSAFE = re.compile(r"\bunsafe\b")
+SAFETY = re.compile(r"(?i)\bsafety\s*:|#\s*safety\b")
+EXTERN_HEAD = re.compile(r'extern\s*(?:"[^"]*")?\s*')
+FN_PTR = re.compile(r"fn\b\s*\(")
+AFTER_UNSAFE = re.compile(r"\s*(\{|fn\b\s*(\()?|impl\b|trait\b|extern\b)")
+
+
+def hits_global(s):
+    tls = [(m.start(), s.br[m.end() - 1]) for m in THREAD_LOCAL.finditer(s.code) if (m.end() - 1) in s.br]
+    out = []
+    for m in STATIC.finditer(s.code):
+        i, n = m.end(), len(s.code)
+        while i < n:
+            ch = s.code[i]
+            if ch in "([{":
+                i = s.br.get(i, n) + 1
+                continue
+            if ch in ")]};":
+                break
+            i += 1
+        first, last = s.line_of(m.start()), s.line_of(min(i, n - 1))
+        in_tl = next(((a, b) for a, b in tls if a < m.start() < b), None)
+        if not (m.group(1) or in_tl or STATE.search(s.code, m.start(), i)):
+            continue
+        out.append((first, last, in_tl))
+    return out
+
+
+def marked_above(s, line, pattern):
+    j = line - 1
+    while j >= 0:
+        if pattern.search(s.comments.get(j, "")):
+            return True
+        stripped = s.code_lines[j].strip()
+        if stripped and not stripped.startswith("#["):
+            return False
+        if not stripped and j not in s.comments:
+            return False
+        j -= 1
+    return False
+
+
+def justified(s, first, last, in_tl):
+    if any(GLOBAL_MARK.search(s.comments.get(j, "")) for j in range(first, last + 1)) or marked_above(s, first, GLOBAL_MARK):
+        return True
+    if in_tl:
+        head = s.line_of(in_tl[0])
+        return GLOBAL_MARK.search(s.comments.get(head, "")) is not None or marked_above(s, head, GLOBAL_MARK)
+    return False
+
+
+def has_safety(s, line):
+    if SAFETY.search(s.comments.get(line, "")):
+        return True
+    j, steps = line - 1, 0
+    while j >= 0 and steps < 12:
+        comment = s.comments.get(j, "")
+        if SAFETY.search(comment):
+            return True
+        stripped = s.code_lines[j].strip()
+        if not stripped and j not in s.comments:
+            break
+        if stripped and not stripped.startswith("#[") and stripped[-1] in ";{}":
+            break
+        j, steps = j - 1, steps + 1
+    if s.code_lines[line].rstrip().endswith("{"):
+        for j in range(line + 1, min(line + 4, len(s.lines))):
+            if SAFETY.search(s.comments.get(j, "")):
+                return True
+            if s.code_lines[j].strip():
+                break
+    return False
+
+
+def exit_spans(s):
+    """Source spans of exit paths: bodies of `*exit*` fns and the arguments of run_at_exit calls."""
+    spans = []
+    for m in EXIT_FN.finditer(s.code):
+        if not EXIT_NAME.search(m.group(1)):
+            continue
+        i, n = m.end(), len(s.code)
+        while i < n:
+            ch = s.code[i]
+            if ch in "([":
+                i = s.br.get(i, n) + 1
+                continue
+            if ch == "{":
+                spans.append((i, s.br.get(i, n - 1)))
+                break
+            if ch == ";":
+                break
+            i += 1
+    for m in EXIT_RUN.finditer(s.code):
+        if re.search(r"\bfn\s+$", s.code[max(0, m.start() - 8) : m.start()]):
+            continue
+        open_at = m.end() - 1
+        if open_at in s.br:
+            spans.append((open_at, s.br[open_at]))
+    return spans
+
+
+def scan(s):
+    """-> {rule: [0-based line, ...]} for one source file."""
+    hits = {rule: [] for rule in RULES if rule != "lines"}
+    code = s.code
+
+    for first, last, in_tl in hits_global(s):
+        if s.is_test(first):
+            continue
+        hits["global_justified" if justified(s, first, last, in_tl) else "global_unjustified"].append(first)
+
+    for line in sorted({s.line_of(m.start()) for m in PTR_KEY.finditer(code)}):
+        if not s.is_test(line) and any(p.search(s.code_lines[line]) for p in PTR_PATTERNS):
+            hits["ptr_identity"].append(line)
+
+    for m in ALLOW.finditer(code):
+        line = s.line_of(m.start())
+        if not s.is_test(line) and LINT.search(m.group(1)) and not CFG_ATTR_TEST.search(m.group()):
+            hits["allow_dead"].append(line)
+
+    exit_lines = []
+    if EXIT_ANY.search(code):
+        for m in EXIT_REG.finditer(code):
+            if re.search(r"\bfn\s+$", code[max(0, m.start() - 8) : m.start()]):
+                continue
+            exit_lines.append(s.line_of(m.start()))
+        for m in EXIT_RUN.finditer(code):
+            if not re.search(r"\bfn\s+$", code[max(0, m.start() - 8) : m.start()]):
+                exit_lines.append(s.line_of(m.start()))
+        exit_lines += [s.line_of(m.start()) for m in EXIT_ATTR.finditer(code)]
+        spawned = set()
+        for a, b in exit_spans(s):
+            for m in SPAWN.finditer(code, a, b):
+                spawned.add(m.start())
+        exit_lines += [s.line_of(p) for p in spawned]
+        hits["exit_hook"] = sorted(line for line in exit_lines if not s.is_test(line))
+
+    if s.rel not in CONFIG_MODULES:
+        for m in ENV.finditer(code):
+            line = s.line_of(m.start())
+            if not s.is_test(line):
+                hits["env_read"].append(line)
+
+    for m in UNSAFE.finditer(code):
+        after = AFTER_UNSAFE.match(code, m.end())
+        if not after:
+            continue
+        word = after.group(1)
+        if word.startswith("fn"):
+            if after.group(2):  # `unsafe fn(..)`: a function pointer type
+                continue
+        elif word == "extern":
+            head = EXTERN_HEAD.match(code, after.start(1))
+            nxt = code[head.end() : head.end() + 3] if head else ""
+            if nxt.startswith("{"):
+                continue  # `unsafe extern "C" { .. }`: declarations
+            if FN_PTR.match(code, head.end()):
+                continue  # a function pointer type
+        line = s.line_of(m.start())
+        if not has_safety(s, line):
+            hits["unsafe_no_safety"].append(line)
+    return hits
+
+
+# ---- tree --------------------------------------------------------------------------------------------------------------
+
+
+def rust_files(root):
+    for top in SCAN:
+        base = os.path.join(root, top)
+        for dirpath, dirnames, names in os.walk(base):
+            rel_dir = os.path.relpath(dirpath, root).split(os.sep)
+            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+            if top == "crates" and len(rel_dir) == 2 and rel_dir[0] == "crates":
+                dirnames[:] = [d for d in dirnames if d == "src"]
+            if top == "crates" and len(rel_dir) < 3 and "src" not in rel_dir:
+                names = []
+            for name in sorted(names):
+                if name.endswith(".rs"):
+                    yield os.path.relpath(os.path.join(dirpath, name), root).replace(os.sep, "/")
+
+
+def scan_tree(root):
+    """-> {path: {rule: [0-based line, ...]}}, {path: Source}"""
+    sources = {}
+    for rel in rust_files(root):
+        with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
+            sources[rel] = Source(rel, fh.read())
+    # Files that `#[cfg(test)] mod x;` names, and what those name in turn, are test code.
+    queue = [f for s in sources.values() for f in resolve_mods(s, s.test_mods, sources)]
+    queue += [rel for rel, s in sources.items() if s.whole_test]
+    done = set()
+    while queue:
+        rel = queue.pop()
+        if rel in done:
+            continue
+        done.add(rel)
+        sources[rel].whole_test = True
+        queue += resolve_mods(sources[rel], sources[rel].mods, sources)
+    return {rel: scan(s) for rel, s in sources.items()}, sources
+
+
+def counts(hits, sources):
+    """{path: {rule: count}}; `lines` is the length of the file."""
+    out = {}
+    for rel, by_rule in hits.items():
+        out[rel] = {rule: len(by_rule[rule]) if rule != "lines" else len(sources[rel].lines) for rule in RULES}
+    return out
+
+
+def snapshot(now):
+    """The baseline form of counts: each file's non-zero counts, and its lines when over the cap; clean files are left out."""
+    files = {}
+    for rel, by_rule in now.items():
+        entry = {rule: n for rule, n in by_rule.items() if n and (rule != "lines" or n > CAP)}
+        if entry:
+            files[rel] = entry
+    return {"cap": CAP, "files": files}
+
+
+def write_baseline(path, baseline):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        json.dump(baseline, fh, indent=1, sort_keys=True)
+        fh.write("\n")
+
+
+def load_baseline(root, path, ref):
+    if ref:
+        run = subprocess.run(["git", "-C", root, "show", f"{ref}:{BASELINE.replace(os.sep, '/')}"], capture_output=True, text=True)
+        if run.returncode == 0:
+            return json.loads(run.stdout), f"{ref}:{BASELINE}"
+    path = path or os.path.join(root, BASELINE)
+    if not os.path.exists(path):
+        sys.exit(f"hygiene: no baseline at {path}; run `tools/hygiene baseline`")
+    with open(path) as fh:
+        return json.load(fh), path
+
+
+def added_lines(root, ref):
+    """{path: set of 1-based lines added or changed since the merge base with REF (work tree included)}."""
+    base = subprocess.run(["git", "-C", root, "merge-base", ref, "HEAD"], capture_output=True, text=True)
+    if base.returncode:
+        return {}
+    diff = subprocess.run(["git", "-C", root, "diff", "-U0", base.stdout.strip(), "--", "src", "crates"], capture_output=True, text=True).stdout
+    out, path = {}, None
+    for line in diff.splitlines():
+        if line.startswith("+++ b/"):
+            path = line[6:]
+        elif line.startswith("@@") and path:
+            m = re.search(r"\+(\d+)(?:,(\d+))?", line)
+            start, length = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+            out.setdefault(path, set()).update(range(start, start + length))
+    return out
+
+
+def compare(now, old):
+    """-> (violations [(path, rule, old, new)], number of counts below the baseline).
+
+    A file the baseline does not list (a split or move target, or a new file) may hold what other files shed in the same rule, and a
+    justified global may replace an unjustified one."""
+    listed = old["files"]
+    cap = old.get("cap", CAP)
+    violations, newcomers, fell = [], [], 0
+    freed = {rule: 0 for rule in RULES}
+    for rel in sorted(set(now) | set(listed)):
+        for rule in RULES:
+            new = now.get(rel, {}).get(rule, 0)
+            prev = listed.get(rel, {}).get(rule, 0)
+            if rule == "lines":
+                if new > max(cap, prev):
+                    violations.append((rel, rule, max(cap, prev), new))
+                fell += prev > new
+            elif new > prev:
+                (violations if rel in listed and rule != "global_justified" else newcomers).append((rel, rule, prev, new))
+            elif new < prev:
+                freed[rule] += prev - new
+                fell += 1
+    for rel, rule, prev, new in newcomers:
+        # Justifying an unjustified global (the comment turns one count into the other) is paid for by the unjustified one it replaces.
+        pools = ["global_justified", "global_unjustified"] if rule == "global_justified" else [rule]
+        take = 0
+        for pool in pools:
+            used = min(freed[pool], new - prev - take)
+            freed[pool] -= used
+            take += used
+        if take < new - prev:
+            violations.append((rel, rule, prev + take, new))
+    return violations, fell
+
+
+def render(violations, hits, sources, marks):
+    lines = []
+    for rel, rule, old, new in violations:
+        if rule == "lines":
+            lines.append(f"{rel}: lines: {new}, limit {old}  ({HELP[rule]})")
+            continue
+        lines.append(f"{rel}: {rule}: baseline {old} -> now {new}  ({HELP[rule]})")
+        shown = sorted(set(hits[rel][rule]))
+        added = [ln for ln in shown if (ln + 1) in marks.get(rel, ())]
+        for ln in (added or shown)[:15]:
+            mark = "+" if (ln + 1) in marks.get(rel, ()) else " "
+            lines.append(f"  {mark} {rel}:{ln + 1}: {sources[rel].lines[ln].strip()[:150]}")
+        if len(added or shown) > 15:
+            lines.append(f"    ... {len(added or shown) - 15} more")
+    return lines
+
+
+def cmd_check(args):
+    hits, sources = scan_tree(args.root)
+    now = counts(hits, sources)
+    old, origin = load_baseline(args.root, args.baseline, args.baseline_ref)
+    violations, fell = compare(now, old)
+    if violations:
+        marks = added_lines(args.root, args.baseline_ref) if args.baseline_ref else {}
+        print(f"FAIL hygiene: {len(violations)} count(s) above the baseline ({origin})")
+        print("\n".join(render(violations, hits, sources, marks)))
+        if marks:
+            print(f"(`+` marks lines added since the merge base with {args.baseline_ref})")
+        return 1
+    path = os.path.join(args.root, BASELINE)
+    tight = snapshot(now)
+    current = None
+    if os.path.exists(path):
+        with open(path) as fh:
+            current = json.load(fh)
+    if current != tight:
+        if args.tighten:
+            write_baseline(path, tight)
+            print(f"hygiene: wrote {BASELINE} ({fell} count(s) below the baseline); commit it")
+        else:
+            print(f"NOTE hygiene: {fell} count(s) are below the baseline; run `tools/hygiene check --tighten` and commit {BASELINE}")
+    print("hygiene: ok")
+    return 0
+
+
+def cmd_baseline(args):
+    hits, sources = scan_tree(args.root)
+    write_baseline(os.path.join(args.root, BASELINE), snapshot(counts(hits, sources)))
+    print(f"hygiene: wrote {BASELINE}")
+    return 0
+
+
+def cmd_report(args):
+    hits, sources = scan_tree(args.root)
+    now = counts(hits, sources)
+    print(f"{'rule':20} {'total':>7} {'files':>6}")
+    for rule in RULES:
+        if rule == "lines":
+            over = [n[rule] for n in now.values() if n[rule] > CAP]
+            print(f"{rule:20} {sum(over):>7} {len(over):>6}   (lines of the {len(over)} files over {CAP}; {sum(n[rule] for n in now.values())} lines in {len(now)} files)")
+            continue
+        print(f"{rule:20} {sum(n[rule] for n in now.values()):>7} {sum(1 for n in now.values() if n[rule]):>6}")
+    others = [r for r in RULES if r != "lines"]
+    print(f"\ntop {args.top} files by violations (all rules but lines):")
+    ranked = sorted(now.items(), key=lambda kv: (-sum(kv[1][r] for r in others), kv[0]))[: args.top]
+    for rel, n in ranked:
+        detail = " ".join(f"{r}={n[r]}" for r in others if n[r])
+        print(f"  {sum(n[r] for r in others):>4}  {rel}  lines={n['lines']}  {detail}")
+    print(f"\ntop {args.top} files by lines:")
+    for rel, n in sorted(now.items(), key=lambda kv: (-kv[1]["lines"], kv[0]))[: args.top]:
+        print(f"  {n['lines']:>5}  {rel}")
+    return 0
+
+
+def cmd_show(args):
+    hits, sources = scan_tree(args.root)
+    for rel in sorted(hits):
+        if args.path and rel != args.path:
+            continue
+        for ln in hits[rel][args.rule]:
+            print(f"{rel}:{ln + 1}: {sources[rel].lines[ln].strip()[:160]}" if args.rule != "lines" else f"{rel}: {len(sources[rel].lines)}")
+            if args.rule == "lines":
+                break
+    return 0
+
+
+def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    parser = argparse.ArgumentParser(description="code-hygiene ratchet (PLAN §0)")
+    parser.add_argument("--root", default=os.path.dirname(here))
+    sub = parser.add_subparsers(dest="cmd")
+    check = sub.add_parser("check")
+    check.add_argument("--baseline")
+    check.add_argument("--baseline-ref")
+    check.add_argument("--tighten", action="store_true")
+    sub.add_parser("baseline")
+    report = sub.add_parser("report")
+    report.add_argument("--top", type=int, default=15)
+    show = sub.add_parser("show")
+    show.add_argument("rule", choices=RULES)
+    show.add_argument("path", nargs="?")
+    args = parser.parse_args()
+    handler = {"check": cmd_check, "baseline": cmd_baseline, "report": cmd_report, "show": cmd_show}
+    if args.cmd is None:
+        args = parser.parse_args(["--root", args.root, "check"])
+        args.cmd = "check"
+    sys.exit(handler[args.cmd](args))
+
+
+if __name__ == "__main__":
+    main()
