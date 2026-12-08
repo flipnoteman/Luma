@@ -352,7 +352,7 @@ thread_local! {
 /// What a lookup is keyed on besides the generation, in seven words.
 #[derive(Clone, Copy)]
 struct Words {
-    /// Where the entries asked about start (a stage of a family's table: this also says the family) and how many (above bit 48).
+    /// The first entry asked about (see [`entries_id`]: a stage of a family's table, which also says the family) and how many (above bit 48).
     stage: u64,
     /// The shape: a contraction's fourth extent, which is 1, holds the precision asked for and the state of its operands.
     d01: u64,
@@ -361,10 +361,26 @@ struct Words {
     k: [u64; 4],
 }
 
+/// What names the entries asked about in a key: the family and the number of the first one, in disjoint fields (the number in bits 0..8,
+/// the family in 8..16, bit 16 set when there is a first entry). With the length (which the caller puts above bit 48) it names the
+/// entries uniquely: every slice a key is made of is a run of a family's table (the whole table, a stage, a single entry) or a table
+/// of the contraction family's own (`CONTRACTION_HALF`), a strategy's number is its place in its table, and a run of a table is
+/// named by where it starts and how long it is (`entries_are_named_uniquely` checks it over every run of every table). It is not an
+/// address: the slot a key hashes to (and so which keys evict one another, which the event counters show) must not move with the
+/// layout of the binary.
+#[inline(always)]
+fn entries_id(entries: &[Strategy]) -> u64 {
+    debug_assert!(entries.len() < 1 << 16);
+    match entries.first() {
+        Some(first) => u64::from(first.id.1) | u64::from(first.id.0 as u8) << 8 | 1 << 16,
+        None => 0,
+    }
+}
+
 impl Words {
     #[inline(always)]
     fn new(entries: &[Strategy], dims: [u32; 4], k: [u64; 4]) -> Words {
-        Words { stage: entries.as_ptr() as u64 | (entries.len() as u64) << 48, d01: u64::from(dims[0]) | u64::from(dims[1]) << 32, d23: u64::from(dims[2]) | u64::from(dims[3]) << 32, k }
+        Words { stage: entries_id(entries) | (entries.len() as u64) << 48, d01: u64::from(dims[0]) | u64::from(dims[1]) << 32, d23: u64::from(dims[2]) | u64::from(dims[3]) << 32, k }
     }
 
     #[inline(always)]
@@ -655,7 +671,7 @@ const STAGED_SLOTS: usize = 16;
 struct StagedKey {
     generation: u64,
     epoch: u64,
-    table: usize,
+    table: u64,
     attrs: u64,
     dims: [u32; 4],
     res: ResClass,
@@ -671,7 +687,7 @@ thread_local! {
 impl StagedKey {
     #[inline(always)]
     fn slot(&self) -> usize {
-        let h = u64::from(self.dims[0]) ^ u64::from(self.dims[1]).rotate_left(21) ^ u64::from(self.dims[2]).rotate_left(42) ^ self.attrs ^ self.table as u64;
+        let h = u64::from(self.dims[0]) ^ u64::from(self.dims[1]).rotate_left(21) ^ u64::from(self.dims[2]).rotate_left(42) ^ self.attrs ^ self.table;
         (h.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 60) as usize
     }
 }
@@ -703,7 +719,7 @@ fn staged_key(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &
         operands,
         generation: state.generation.load(Ordering::Acquire),
         epoch: ctx.jit().telemetry.epoch(),
-        table: entries.as_ptr() as usize,
+        table: entries_id(entries) | (entries.len() as u64) << 48,
         attrs: hasher.finish(),
         dims: view.dims(),
         res: res.class,
@@ -1465,6 +1481,61 @@ mod tests {
             split,
             warm,
             lower: Some(lower),
+        }
+    }
+
+    /// Every key a table's entries make in the selection caches names them uniquely: no two entry slices with different strategies share
+    /// (first id, length). A new table that reuses a family's numbers, or a stage that starts where another does and is as long, fails here
+    /// before one table's selection can be answered for another's.
+    #[test]
+    fn entries_are_named_uniquely() {
+        use std::collections::HashMap;
+        use super::super::strategy::{table, extra};
+        use crate::jit::structured::strategy::FamilyTag;
+        let mut tables: Vec<&'static [Strategy]> = Vec::new();
+        for family in 0..FAMILY_COUNT {
+            let tag = [FamilyTag::Reduce, FamilyTag::Sort, FamilyTag::Scan, FamilyTag::Scatter, FamilyTag::Search, FamilyTag::Compact, FamilyTag::Merge, FamilyTag::Contraction, FamilyTag::LineSolve, FamilyTag::Factor, FamilyTag::Spectral, FamilyTag::Sample, FamilyTag::Conv, FamilyTag::Window, FamilyTag::Opaque, FamilyTag::Generic][family];
+            assert_eq!(tag.index(), family);
+            tables.push(table(tag));
+            tables.push(extra(tag));
+        }
+        tables.push(&super::super::contraction::CONTRACTION_HALF);
+        // A strategy's number is its place in its family's table (the contraction family numbers across its main table and the tables
+        // beside it), and no number repeats within a table.
+        for entries in &tables {
+            let mut numbers: Vec<_> = entries.iter().map(|entry| entry.id).collect();
+            numbers.sort_by_key(|id| (id.0.index(), id.1));
+            numbers.dedup();
+            assert_eq!(numbers.len(), entries.len());
+        }
+        for family in (0..FAMILY_COUNT).filter(|&family| family != FamilyTag::Contraction.index()) {
+            for (at, entry) in tables[2 * family].iter().enumerate() {
+                assert_eq!((entry.id.0.index(), usize::from(entry.id.1)), (family, at), "{}", entry.name);
+            }
+        }
+        // Every run of every table (the whole table, any stage of it, one entry) and its key; equal keys must be equal entries.
+        let mut seen: HashMap<(u64, usize), Vec<(StrategyId, &'static str, usize)>> = HashMap::new();
+        for entries in &tables {
+            for start in 0..entries.len() {
+                for end in start + 1..=entries.len() {
+                    let run = &entries[start..end];
+                    let key = (entries_id(run), run.len());
+                    let content: Vec<_> = run.iter().map(|entry| (entry.id, entry.name, entry.fits as usize)).collect();
+                    match seen.get(&key) {
+                        Some(held) => assert_eq!(held, &content, "two different runs of entries share the key {key:?}"),
+                        None => {
+                            seen.insert(key, content);
+                        }
+                    }
+                }
+            }
+        }
+        // The fields of the id are disjoint: the family and number of the first entry read back out of it.
+        for entries in &tables {
+            for entry in entries.iter() {
+                let id = entries_id(std::slice::from_ref(entry));
+                assert_eq!((id & 0xff, (id >> 8) & 0xff, id >> 16), (u64::from(entry.id.1), entry.id.0.index() as u64, 1));
+            }
         }
     }
 
