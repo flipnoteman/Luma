@@ -52,9 +52,9 @@
 {"case":"accum/hist/2d_32x32_concat","size":"32x1048576","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_built":1,"codegen_run":1,"kernel_compiled":1}}
 {"case":"accum/hist/2d_32x32_concat","size":"32x1048576","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1,"selcache_hit":1}}
 {"case":"accum/hist/2d_32x32_concat","size":"32x1048576","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1,"selcache_hit":1}}
-{"case":"accum/topk/k100_push","size":"32x1048576","pass":"cold","counters":{"launch_direct":108,"flush":1,"sync":1,"alloc":7,"pool_hit":81,"pool_miss":7,"kernel_built":3,"kernel_memory_hit":5,"codegen_run":3,"plan_miss":3,"plan_record":2,"selcache_hit":23,"kernel_compiled":3}}
-{"case":"accum/topk/k100_push","size":"32x1048576","pass":"warm","counters":{"launch_direct":108,"flush":1,"sync":1,"pool_hit":88,"kernel_memory_hit":8,"plan_miss":1,"selcache_hit":24}}
-{"case":"accum/topk/k100_push","size":"32x1048576","pass":"steady","stable":false,"counters":{"launch_direct":108,"flush":1,"sync":1,"pool_hit":88,"kernel_memory_hit":8,"plan_hit":1,"selcache_hit":24}}
+{"case":"accum/topk/k100_push","size":"32x1048576","pass":"cold","counters":{"launch_direct":108,"flush":1,"sync":1,"alloc":7,"pool_hit":81,"pool_miss":7,"kernel_built":3,"kernel_memory_hit":5,"codegen_run":3,"plan_miss":3,"plan_record":2,"selcache_hit":26,"kernel_compiled":3}}
+{"case":"accum/topk/k100_push","size":"32x1048576","pass":"warm","counters":{"launch_direct":108,"flush":1,"sync":1,"pool_hit":88,"kernel_memory_hit":8,"plan_miss":1,"selcache_hit":28}}
+{"case":"accum/topk/k100_push","size":"32x1048576","pass":"steady","stable":false,"counters":{"launch_direct":108,"flush":1,"sync":1,"pool_hit":88,"kernel_memory_hit":8,"plan_hit":1,"selcache_hit":28}}
 {"case":"accum/topk/k100_concat","size":"32x1048576","pass":"cold","counters":{"launch_direct":30,"flush":1,"sync":1,"alloc":11,"pool_hit":14,"pool_miss":11,"kernel_built":1,"kernel_memory_hit":2,"plan_miss":2,"plan_record":2,"selcache_hit":9,"kernel_compiled":1}}
 {"case":"accum/topk/k100_concat","size":"32x1048576","pass":"warm","counters":{"launch_direct":30,"flush":1,"sync":1,"pool_hit":25,"kernel_memory_hit":2,"plan_hit":2,"selcache_hit":13}}
 {"case":"accum/topk/k100_concat","size":"32x1048576","pass":"steady","stable":true,"counters":{"launch_direct":30,"flush":1,"sync":1,"pool_hit":25,"kernel_memory_hit":2,"plan_hit":2,"selcache_hit":13}}
