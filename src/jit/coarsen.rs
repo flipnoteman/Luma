@@ -67,7 +67,7 @@ fn vector_plan(ctx: &Context, key: &FusedKey, single_buffers: bool, len: usize) 
         return None;
     }
     let units = f64::from(tuning.compute_units.max(1));
-    let waves = len as f64 / (units * RESIDENT_PER_UNIT);
+    let waves = len as f64 / (units * f64::from(tuning.resident_threads_per_unit));
     // Auto takes only grids of `VECTOR_WAVES` and short programs: judged before the program is scanned (most launches are outside).
     if tuning.vector != VectorMode::Force && !(waves >= VECTOR_WAVES.0 && waves < VECTOR_WAVES.1 && (2..=VECTOR_AUTO_OPS).contains(&key.instrs.len())) {
         return None;
@@ -93,7 +93,7 @@ fn vector_plan(ctx: &Context, key: &FusedKey, single_buffers: bool, len: usize) 
 /// Most instructions of the program of a launch that runs the vector variant in `Auto`.
 const VECTOR_AUTO_OPS: usize = 48;
 
-/// The launches (in waves of invocations of the scalar kernel, see `RESIDENT_PER_UNIT`) that run the vector variant in `Auto`.
+/// The launches (in waves of invocations of the scalar kernel, see `Tuning::resident_threads_per_unit`) that run the vector variant in `Auto`.
 /// With fewer waves the longer invocation does not hide its prologue (`ew/saxpy` at 4096 elements ran up to 5 % slower);
 /// from `BANDWIDTH_WAVES` the scalar kernel already moves the bytes at the pace of the memory (the curves are flat to within 0.5 %).
 /// Between, `ew/saxpy` gained 0 to 3.5 % on an RTX 3080 Laptop, cuda and wgpu.
@@ -110,7 +110,7 @@ fn plan_scalar(ctx: &Context, key: &FusedKey, len: usize) -> u8 {
         Coarsen::Auto => {
             // The grid is judged before the program is looked at: a program is scanned only for
             // launches big enough to be coarsened.
-            let waves = len as f64 / (f64::from(tuning.compute_units.max(1)) * RESIDENT_PER_UNIT);
+            let waves = len as f64 / (f64::from(tuning.compute_units.max(1)) * f64::from(tuning.resident_threads_per_unit));
             if waves < MIN_WAVES || !coarsenable(key) {
                 return 1;
             }
@@ -118,10 +118,6 @@ fn plan_scalar(ctx: &Context, key: &FusedKey, len: usize) -> u8 {
         }
     }
 }
-
-/// Invocations a multiprocessor keeps resident (1536 on the NVIDIA GPUs of the Ampere generation,
-/// 2048 and 1024 on others): what a wave of the grid is made of.
-const RESIDENT_PER_UNIT: f64 = 1536.0;
 
 /// Fewest waves of invocations a launch has before it is coarsened at all: with less, the invocations
 /// that remain do not hide the latency of the longer chain each of them runs (a chain of 256

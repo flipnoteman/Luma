@@ -248,7 +248,13 @@ pub(crate) struct Tuning {
     /// Multiprocessors (compute units) of the device, 82 (the RTX 3090 the occupancy-derived plan
     /// constants were measured on) when the backend cannot tell. See [`Tuning::scaled`].
     pub(crate) compute_units: u32,
+    /// Threads a compute unit keeps resident (`DeviceInfo::threads_per_unit`), 1536 (Ampere) when the backend cannot tell: what a wave
+    /// of a launch is made of (`coarsen`, `scan::target_threads`).
+    pub(crate) resident_threads_per_unit: u32,
 }
+
+/// Threads a multiprocessor keeps resident on the RTX 3090 and 3080 Laptop, which the occupancy-derived constants were measured on.
+const REFERENCE_RESIDENT_THREADS: u32 = 1536;
 
 /// Multiprocessors of the RTX 3090, on which the plan constants that depend on how many workgroups
 /// fill the device (`matmul::SPLIT_GROUPS`, `builtin::thomas_plan`)
@@ -348,6 +354,7 @@ impl Tuning {
         native_gemm: 0,
         lookback_scan: false,
         compute_units: REFERENCE_COMPUTE_UNITS,
+        resident_threads_per_unit: REFERENCE_RESIDENT_THREADS,
     };
 
     const NVIDIA: Tuning = Tuning {
@@ -395,6 +402,7 @@ impl Tuning {
         native_gemm: 0,
         lookback_scan: false,
         compute_units: REFERENCE_COMPUTE_UNITS,
+        resident_threads_per_unit: REFERENCE_RESIDENT_THREADS,
     };
 
     const GENERIC: Tuning = Tuning {
@@ -439,6 +447,7 @@ impl Tuning {
         native_gemm: 0,
         lookback_scan: false,
         compute_units: REFERENCE_COMPUTE_UNITS,
+        resident_threads_per_unit: REFERENCE_RESIDENT_THREADS,
     };
 
     /// Software rasterizers: the generic parameters with the smaller elementwise workgroups
@@ -540,6 +549,9 @@ impl Tuning {
         // which the plans were never measured against.
         if let Some(units) = info.compute_units.filter(|_| profile != TuningProfile::Cpu) {
             tuning.compute_units = units.max(1);
+        }
+        if let Some(threads) = info.threads_per_unit.filter(|_| profile != TuningProfile::Cpu) {
+            tuning.resident_threads_per_unit = threads.max(1);
         }
         tuning.coarsen = Coarsen::from_env(tuning.coarsen);
         tuning.vector = match std::env::var(VECTOR_ENV).as_deref().map(str::trim) {

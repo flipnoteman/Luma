@@ -97,16 +97,13 @@ pub(crate) const WARP_MIN_LINES: u32 = 128;
 const SHORT_STRIDED: u32 = 256;
 /// A strided pass with this many lines or more has enough invocations without blocks.
 const WIDE_LINES: u32 = 1 << 16;
-/// Invocations per compute unit a blocked strided pass aims for.
-const THREADS_PER_UNIT: u64 = 1536;
-
-/// The invocations a blocked strided pass aims for: [`THREADS_PER_UNIT`] per compute unit (about the
+/// The invocations a blocked strided pass aims for: `Tuning::resident_threads_per_unit` per compute unit (about the
 /// threads a unit keeps resident). Fewer, longer blocks mean fewer partial results for the second
 /// pass to read back: a strided sum, product or mean of 4096 x 4096 over axis 1 takes 0.101 ms on an
 /// RTX 3090 with a million invocations, 0.094 ms with 262144 (ArrayFire 0.096), and on an RTX 3080
 /// Laptop 0.221 ms with a million, 0.195 ms with 65536 (ArrayFire 0.203).
 pub(crate) fn target_threads(tuning: &crate::tuning::Tuning) -> u64 {
-    u64::from(tuning.compute_units.max(1)) * THREADS_PER_UNIT
+    u64::from(tuning.compute_units.max(1)) * u64::from(tuning.resident_threads_per_unit)
 }
 /// Fewest cells of a line one invocation of a blocked strided pass walks.
 const MIN_BLOCK: u32 = 16;

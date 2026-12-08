@@ -321,6 +321,7 @@ mod imp {
                 },
                 // Metal does not report the GPU core count.
                 compute_units: None,
+                threads_per_unit: None,
             };
             let identity = format!("{name}\n{}\n{apple_silicon}", std::env::consts::ARCH);
             let key = format!("metal-{:016x}", cache::fnv1a(identity.as_bytes()));

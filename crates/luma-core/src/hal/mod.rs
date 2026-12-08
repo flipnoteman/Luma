@@ -1403,6 +1403,9 @@ pub struct DeviceInfo {
     /// worker threads, if the backend can tell. Plan constants that depend on how many workgroups
     /// fill the device scale with it.
     pub compute_units: Option<u32>,
+    /// Threads one compute unit keeps resident (CUDA's `MAX_THREADS_PER_MULTIPROCESSOR`), if the backend can tell: what a wave of a
+    /// grid is made of. Read where `compute_units` is; moves to `DeviceParams` with it.
+    pub threads_per_unit: Option<u32>,
 }
 
 /// How much of a kernel's behaviour a backend may take on trust when it compiles it.
