@@ -4,6 +4,10 @@
 # and the two binaries alternate unit by unit: A B B A, then B A A B for the next chunk, so a GPU power or clock state that
 # drifts over the job hits both sides alike. Sample n of a side (n = 1 .. 2 x rounds) of every unit lands in
 # out/<label>-<backend>-<suite>-<side><n>.jsonl (and .txt), the files benchcmp.py reads.
+# A binary's first calls time differently by the *file* it runs from (a byte-identical copy ran 5-18 % slower on first_ms, with a
+# different count of minor page faults, on one GPU and not on the next, whatever its name, position or cache dir), which would be a bias of one side. So neither side owns a file:
+# the two binaries run from two tmpfs slot files, x and y, and the slot alternates along the four runs of a step (A in x, B in y, B in
+# x, A in y; B A A B likewise), so each side runs from each file once per step (SLOTS=off: from bin/a and bin/b as shipped).
 # Rounds are adaptive: every unit runs MIN_ROUNDS rounds (default 2: four samples a side), then `benchcmp.py --open` says which rows
 # are not settled (flagged beyond their spread, or inside half of the band a change must leave to be flagged) and only the units with
 # such a row run another round, up to ROUNDS. BUDGET (seconds of job time, 0 = none) caps the extra rounds: a backend gets its share
@@ -32,11 +36,28 @@ total_units=0 ran=0 failed=0
 ROUNDS=${ROUNDS:-5} MIN_ROUNDS=${MIN_ROUNDS:-2} BUDGET=${BUDGET:-0} WARM=${WARM:-auto}
 [ "$MIN_ROUNDS" -le "$ROUNDS" ] || MIN_ROUNDS=$ROUNDS
 
+ms() { local t=$EPOCHREALTIME; echo $(( ${t/./} / 1000 )); }
 bin_of() { [ "$1" = a ] && echo "$A" || echo "$B"; }
 lab_of() { [ "$1" = a ] && echo "$LA" || echo "$LB"; }
 cache_of() { [ "$1" = a ] && echo "$CA" || echo "$CB"; }
 in_time() { [ "$SECONDS" -lt "$DEADLINE" ]; }
-ms() { local t=$EPOCHREALTIME; echo $(( ${t/./} / 1000 )); }
+
+# Slot files (tmpfs when there is one: no disk or compression state of its own). place SIDE SLOT sets RUN_BIN to the slot file holding
+# the side's binary, copying it in when the slot holds the other side's.
+SLOTS_DIR=""; held_x="" held_y="" T_place=0
+if [ "${SLOTS:-on}" != off ]; then
+  SLOTS_DIR=$(mktemp -d /dev/shm/benchab.XXXXXX 2>/dev/null || mktemp -d)
+  trap 'rm -rf "$SLOTS_DIR"' EXIT
+fi
+place() {
+  local side=$1 slot=$2 var=held_$2 t0
+  if [ -z "$SLOTS_DIR" ]; then RUN_BIN=$(bin_of "$side"); return; fi
+  RUN_BIN=$SLOTS_DIR/$slot
+  if [ "${!var}" != "$side" ]; then
+    t0=$(ms); cat "$(bin_of "$side")" > "$RUN_BIN" && chmod +x "$RUN_BIN"; printf -v "$var" %s "$side"
+    T_place=$((T_place + $(ms) - t0))
+  fi
+}
 # where the job's time goes (ms): the calibration of a backend, listing the units, the luma-bench processes (count N_run), judging the rows
 T_cal=0 T_list=0 T_run=0 T_settle=0 N_run=0
 last_end=0         # ms clock at the end of the last luma-bench process (WARM=auto)
@@ -51,26 +72,28 @@ list_units() {
   grep -E '^[a-z0-9_]+/' <<<"$out" || true
 }
 
-# sample_run SIDE BACKEND SUITE N UNITS(comma list or "" = whole suite) CHUNK: one process, appended to sample N of the side. The
+# sample_run SIDE BACKEND SUITE N UNITS(comma list or "" = whole suite) CHUNK SLOT(x|y): one process, appended to sample N of the side. The
 # (suite, case, size) of the rows it measured are kept per chunk (rows-<backend>-<suite>-<chunk>.tsv) for the stop rule.
 sample_run() {
-  local side=$1 be=$2 suite=$3 n=$4 units=$5 ci=${6:-0} lab f tmp rc t0 sel=() warm=0
+  local side=$1 be=$2 suite=$3 n=$4 units=$5 ci=${6:-0} slot=${7:-x} lab f tmp rc t0 sel=() warm=0
   lab=$(lab_of "$side"); f=out/$lab-$be-$suite-$side$n
   in_time || { echo "benchab: $side $be $suite sample $n not started: deadline"; return 0; }
   tmp=$(mktemp -d)
+  place "$side" "$slot"
+  flt=(); [ -x /usr/bin/time ] && flt=(/usr/bin/time -f %R -o "$tmp/flt")   # minor page faults of the run: they follow how the binary's file is cached
   t0=$(ms)
   case $WARM in process) warm=1 ;; off) ;; *) [ $((t0 - last_end)) -gt 1500 ] && warm=1 ;; esac
   [ -n "$units" ] && { sel=(--group "$units"); [ $warm = 1 ] && sel+=(--warm); }
   local cache; cache=$(cache_of "$side")
   # CACHE=fresh: every run starts from an empty cache (cold first calls), with the job's cost model only.
   if [ "${CACHE:-}" = fresh ]; then cache=$tmp/cache; mkdir -p "$cache"; cp "$(cache_of "$side")"/cost-*.bin "$(cache_of "$side")"/fma-*.bin "$cache"/ 2>/dev/null; fi
-  LUMA_BACKEND=$be LUMA_CACHE_DIR=$cache LUMA_BENCH_REF=$lab "${pin[@]}" "$(bin_of "$side")" --suite "$suite" "${extra[@]}" "${sel[@]}" \
+  LUMA_BACKEND=$be LUMA_CACHE_DIR=$cache LUMA_BENCH_REF=$lab "${pin[@]}" "${flt[@]}" "$RUN_BIN" --suite "$suite" "${extra[@]}" "${sel[@]}" \
     --json "$tmp/j" > "$tmp/t" 2>> out/stderr-"$side".log
   rc=$?
   last_end=$(ms)
   local wall=$((last_end - t0))
   T_run=$((T_run + wall)); N_run=$((N_run + 1))
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$be" "$suite" "$side" "$n" "$wall" "$rc" "${units:-whole suite}" >> out/runs.tsv
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$be" "$suite" "$side" "$n" "$wall" "$rc" "${units:-whole suite}" "$(cat "$tmp/flt" 2>/dev/null | tail -1)" "$slot" >> out/runs.tsv
   # no case in this unit on this side (the other side may have it; a unit that neither side ran fails the job at the end)
   if [ $rc -eq 3 ]; then rm -rf "$tmp"; echo "$side $units" >> out/empty-units.txt; return 0; fi
   [ $rc -eq 0 ] || [ $rc -eq 1 ] || { echo "benchab: $side $be $suite sample $n exit $rc (${units:-whole suite})"; failed=$((failed + 1)); }
@@ -107,15 +130,16 @@ calibrate_once() {
 
 # run_round BACKEND SUITE R: round R (samples 2R-1, 2R of both sides) of every active chunk of the suite.
 run_round() {
-  local be=$1 suite=$2 r=$3 ci c o side k_a k_b n
+  local be=$1 suite=$2 r=$3 ci c o side k_a k_b n p
   for ((ci = 0; ci < ${NCH[$suite]}; ci++)); do
     [ -n "${ACT[$suite,$ci]:-}" ] || continue
     c=${CH[$suite,$ci]}
     if [ $(((r + ci) % 2)) = 1 ]; then o='a b b a'; else o='b a a b'; fi
-    k_a=0 k_b=0
+    k_a=0 k_b=0 p=0
     for side in $o; do
       if [ "$side" = a ]; then k_a=$((k_a + 1)); n=$((2 * (r - 1) + k_a)); else k_b=$((k_b + 1)); n=$((2 * (r - 1) + k_b)); fi
-      sample_run "$side" "$be" "$suite" "$n" "$c" "$ci"
+      sample_run "$side" "$be" "$suite" "$n" "$c" "$ci" "$([ $((p % 2)) = 0 ] && echo x || echo y)"
+      p=$((p + 1))
     done
   done
 }
@@ -160,10 +184,11 @@ for be in "${bes[@]}"; do
       [ "${LEGACY:-0}" = 1 ] || echo "benchab: $suite: a binary lacks --list-groups, whole-suite A/B (drift-prone)"
       for r in $(seq 1 "$MIN_ROUNDS"); do
         if [ $((r % 2)) = 1 ]; then o='a b b a'; else o='b a a b'; fi
-        k_a=0 k_b=0
+        k_a=0 k_b=0 p=0
         for side in $o; do
           if [ "$side" = a ]; then k_a=$((k_a + 1)); n=$((2 * (r - 1) + k_a)); else k_b=$((k_b + 1)); n=$((2 * (r - 1) + k_b)); fi
-          sample_run "$side" "$be" "$suite" "$n" ""
+          sample_run "$side" "$be" "$suite" "$n" "" 0 "$([ $((p % 2)) = 0 ] && echo x || echo y)"
+          p=$((p + 1))
         done
         echo "$(date +%T) $be $suite round $r done (whole suite)"
       done
@@ -212,7 +237,7 @@ for be in "${bes[@]}"; do
     && echo "$(date +%T) $be GPU at the end: $(nvidia-smi --query-gpu=pstate,clocks.sm,clocks.max.sm,temperature.gpu,clocks_throttle_reasons.active --format=csv,noheader 2>&1 | head -1)"
   echo "$(date +%T) $be: ${SECONDS}s into the job ($((SECONDS - be_start))s on this backend)"
 done
-echo "benchab: job time ${SECONDS}s = calibration $((T_cal / 1000))s + listing units $((T_list / 1000))s + $N_run luma-bench runs $((T_run / 1000))s (mean $((T_run / (N_run > 0 ? N_run : 1))) ms) + judging rows $((T_settle / 1000))s + other $((SECONDS - (T_cal + T_list + T_run + T_settle) / 1000))s"
+echo "benchab: job time ${SECONDS}s = calibration $((T_cal / 1000))s + listing units $((T_list / 1000))s + $N_run luma-bench runs $((T_run / 1000))s (mean $((T_run / (N_run > 0 ? N_run : 1))) ms) + judging rows $((T_settle / 1000))s + copying binaries to the slots ${T_place}ms + other $((SECONDS - (T_cal + T_list + T_run + T_settle) / 1000))s"
 [ -s out/runs.tsv ] && awk -F'\t' '{k = $1 FS $2 FS $3 FS $7; if (k in seen) {w++; wt += $5} else {seen[k] = 1; c++; ct += $5}}
   END {printf "benchab: runs (out/runs.tsv): %d first runs of a side and unit (empty kernel cache) %.0f s, %d later runs %.0f s (mean %.0f ms)\n", c, ct / 1000, w, wt / 1000, w ? wt / w : 0}' out/runs.tsv
 echo "benchab: SKIPPED / FAILED cases, runs per side-backend-suite:"
