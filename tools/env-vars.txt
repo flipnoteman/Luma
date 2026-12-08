@@ -32,6 +32,7 @@ LUMA_EXIT_ORDER_CHILD	test	W0	never	unset
 LUMA_EXIT_WAIT	user	W0	never	on
 LUMA_EXPLORE	tuning	W4-U7	never	off (off|<m>|<m>,cross: one execution in m runs a rival until it has samples, verified by a shadow trial first; cross also tries other bit classes, shadow only)
 LUMA_FACTOR_ENV_OP	test	W2-U3b	never	unset (the operation a factor_env child process runs)
+LUMA_FORCE	diagnostic	W5-P1b	never	unset (class:alternative[,..] forces an alternative of a decision: stage:staged|direct, coarsen:off|auto|1|2|4|8, vector:off|auto|4)
 LUMA_FUSION_	internal	W0	never	prefix wildcard in docs (LUMA_FUSION_*)
 LUMA_FUSION_MAX_INLINED	tuning	W0	never	built-in limit
 LUMA_FUSION_MAX_INPUTS	tuning	W0	never	built-in limit

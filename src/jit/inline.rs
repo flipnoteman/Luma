@@ -1028,6 +1028,8 @@ struct Plans {
     repeated: (f64, f64),
     /// What the program that does not fit costs (see [`Plans::run_ns`]).
     unfit_ns: f64,
+    /// `LUMA_FORCE=stage:staged`: the staged kernel runs whenever it exists.
+    forced_stage: bool,
 }
 
 /// Bytes per element `program` loads from inputs: one load per input and context it is read at (a stencil reads an input at every
@@ -1116,9 +1118,9 @@ impl Plans {
                     (Some(staged), Some(_)) if env.compute_units.is_none_or(|units| staged.0.tiles() >= MIN_WAVES * units) => repeated_load_bytes(key, &inlined, staged, elements),
                     _ => (0.0, 0.0),
                 };
-                Plans { inlined: Ok(inlined), inline_ns, staged, staged_ns, repeated, unfit_ns: 0.0 }
+                Plans { inlined: Ok(inlined), inline_ns, staged, staged_ns, repeated, unfit_ns: 0.0, forced_stage: env.tuning.force_stage == Some(true) }
             }
-            Verdict::TooBig { sub, instructions } => Plans { inlined: Err((sub, instructions)), inline_ns: f64::INFINITY, staged, staged_ns, repeated: (0.0, 0.0), unfit_ns: UNFIT_NS + written_out_ns(key, len, env.cost) },
+            Verdict::TooBig { sub, instructions } => Plans { inlined: Err((sub, instructions)), inline_ns: f64::INFINITY, staged, staged_ns, repeated: (0.0, 0.0), unfit_ns: UNFIT_NS + written_out_ns(key, len, env.cost), forced_stage: env.tuning.force_stage == Some(true) },
         }
     }
 
@@ -1135,6 +1137,9 @@ impl Plans {
     /// the staged kernel saves the neighbour reads (`cfd/muscl/2d_iterate` 700x512: 14 % faster staged on the RTX 3080 Laptop, which
     /// the model chose only where the measured f32 rate happened to make the direct kernel compute-bound).
     fn stages(&self, l2_gbs: Option<f64>) -> bool {
+        if self.forced_stage {
+            return self.staged_ns.is_some();
+        }
         let repeated = |bytes: f64| l2_gbs.filter(|&gbs| gbs > 0.0).map_or(0.0, |gbs| bytes / (L1_PER_L2 * gbs));
         match self.staged_ns {
             Some(t) => t + repeated(self.repeated.1) < STAGE_MARGIN * (self.inline_ns + repeated(self.repeated.0)),

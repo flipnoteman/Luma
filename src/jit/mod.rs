@@ -3408,6 +3408,10 @@ pub(crate) struct JitState {
     /// Kernels being built on the compile pool for a call that runs another route meanwhile (see [`JitState::kernel_ahead`]), by
     /// the fast hash of their key.
     ahead: Mutex<FxMap<u64, Ahead>>,
+    /// `ContextOptions::synchronous_builds`: a kernel asked for ahead is built (and waited for) at the first ask.
+    synchronous_builds: std::sync::atomic::AtomicBool,
+    /// A persona's context measures no host time: loop tuning and speculation use fixed numbers (see `ContextOptions::persona`).
+    pub(crate) timers_pinned: std::sync::atomic::AtomicBool,
     /// The plans of the lazy joins that are written part by part when evaluated on their own (see [`stack::defer_concat`]).
     pub(crate) concats: Mutex<Vec<stack::ConcatPlan>>,
     /// Plans in [`JitState::concats`] at which the dead ones are dropped next (so the scan is amortised: [`stack::defer_concat`]).
@@ -3632,6 +3636,8 @@ impl JitState {
             kernels: BuildCache::default(),
             fast_kernels: Mutex::new(FxMap::default()),
             ahead: Mutex::new(FxMap::default()),
+            synchronous_builds: std::sync::atomic::AtomicBool::new(false),
+            timers_pinned: std::sync::atomic::AtomicBool::new(false),
             concats: Mutex::new(Vec::new()),
             concats_prune_at: AtomicUsize::new(stack::CONCATS_PRUNE_MIN),
             concat_sites: stack::ConcatSites::default(),
@@ -4613,6 +4619,15 @@ impl JitState {
         self.kernel_gated(ctx, key, scalars, None).map(|core| core.expect("a kernel that is not gated is built"))
     }
 
+    /// Whether kernels asked for ahead are built at the first ask (`ContextOptions::synchronous_builds`).
+    pub(crate) fn synchronous_builds(&self) -> bool {
+        self.synchronous_builds.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_synchronous_builds(&self, on: bool) {
+        self.synchronous_builds.store(on, Ordering::Relaxed);
+    }
+
     /// [`JitState::kernel`] for a call that has another route to take while the kernel is not built (W4): a kernel that is not
     /// known is built on the compile pool (source generation, parse and compile) and `None` is returned, with `key` and `scalars`
     /// untouched; the call that finds it built gets it, and every call after it. Sites switch once and never back: the kernel is
@@ -4665,9 +4680,13 @@ impl JitState {
             ahead.clear();
         }
         let job = spawn();
-        // The unit tests want a kernel built at the first call (see `WAIT_FOR_AHEAD_BUILDS`).
+        // The unit tests want a kernel built at the first call (see `WAIT_FOR_AHEAD_BUILDS`), and so does a context opened with
+        // `ContextOptions::synchronous_builds`.
         #[cfg(test)]
-        if WAIT_FOR_AHEAD_BUILDS.with(std::cell::Cell::get) {
+        let wait = WAIT_FOR_AHEAD_BUILDS.with(std::cell::Cell::get) || self.synchronous_builds();
+        #[cfg(not(test))]
+        let wait = self.synchronous_builds();
+        if wait {
             while !job.is_done() {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
@@ -4683,7 +4702,7 @@ impl JitState {
         self.ahead_done(hash, || {
             let (ctx, mut key, mut scalars) = (ctx.clone(), key.clone(), scalars.to_vec());
             luma_core::PoolJob::spawn(move || {
-                if !delay.is_zero() {
+                if !delay.is_zero() && !ctx.jit().synchronous_builds() {
                     std::thread::sleep(delay);
                 }
                 // Done means usable: the backend's own compile may still run behind the core.
@@ -4711,7 +4730,9 @@ impl JitState {
         let done = self.ahead_done(hash, || {
             let ctx = ctx.clone();
             luma_core::PoolJob::spawn(move || {
-                std::thread::sleep(SMALL_TILE_BUILD_DELAY);
+                if !ctx.jit().synchronous_builds() {
+                    std::thread::sleep(SMALL_TILE_BUILD_DELAY);
+                }
                 if let Ok(core) = ctx.builtin(op(), "f32")
                     && core.raw.resolve_any().is_ok()
                 {

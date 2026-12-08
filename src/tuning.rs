@@ -202,6 +202,8 @@ pub(crate) struct Tuning {
     /// Whether sub-programs read through translation views at several offsets may be computed once
     /// per workgroup tile in workgroup memory (see `jit::staging`); `LUMA_STAGING=off` clears it.
     pub(crate) staging: bool,
+    /// `LUMA_FORCE=stage:staged` (`Some(true)`): the staged kernel runs wherever one can be built, whatever its estimate says (see [`Tuning::force`]).
+    pub(crate) force_stage: Option<bool>,
     /// Whether the device's `fma` is a fused multiply-add (one rounding), so that the library's
     /// `Df32` products take the exact error of a product from it instead of splitting the
     /// factors. Measured when the device opens (see `gpu::fma`) or forced with
@@ -254,6 +256,38 @@ pub(crate) struct Tuning {
 pub(crate) const REFERENCE_COMPUTE_UNITS: u32 = 82;
 
 impl Tuning {
+    /// Applies the forced alternatives of `LUMA_FORCE` (`class:alternative[,class:alternative...]`) to these parameters, to measure each
+    /// alternative of a decision with the same binary. The classes:
+    /// - `stage:staged` | `stage:direct`: the staged workgroup-memory kernel of a stencil-like program runs wherever one can be built,
+    ///   or never (`LUMA_STAGING=off`);
+    /// - `coarsen:off` | `coarsen:auto` | `coarsen:<n>`: the elements per invocation (`LUMA_COARSEN`);
+    /// - `vector:off` | `vector:auto` | `vector:4`: the `vec4` kernels (`LUMA_VECTOR`).
+    ///
+    /// An alternative that does not fit a launch is not forced on it (the default selection runs).
+    pub(crate) fn force(&mut self, text: &str) -> Result<(), String> {
+        for item in text.split(',').map(str::trim).filter(|item| !item.is_empty()) {
+            let (class, alternative) = item.split_once(':').ok_or_else(|| format!("LUMA_FORCE: `{item}` is not `class:alternative`"))?;
+            match (class.trim(), alternative.trim()) {
+                ("stage", "staged") => {
+                    self.staging = true;
+                    self.force_stage = Some(true);
+                }
+                ("stage", "direct") => {
+                    self.staging = false;
+                    self.force_stage = Some(false);
+                }
+                ("coarsen", "off" | "0") => self.coarsen = Coarsen::Off,
+                ("coarsen", "auto") => self.coarsen = Coarsen::Auto,
+                ("coarsen", n) if n.parse::<u8>().is_ok_and(|n| matches!(n, 1 | 2 | 4 | 8)) => self.coarsen = Coarsen::Fixed(n.parse().unwrap_or(1)),
+                ("vector", "off") => self.vector = VectorMode::Off,
+                ("vector", "auto") => self.vector = VectorMode::Auto,
+                ("vector", "4") => self.vector = VectorMode::Force,
+                (class, alternative) => return Err(format!("LUMA_FORCE: unknown alternative `{class}:{alternative}` (stage:staged|direct, coarsen:off|auto|1|2|4|8, vector:off|auto|4)")),
+            }
+        }
+        Ok(())
+    }
+
     /// [`scaled`](Self::scaled), but never below `reference`: for counts of workgroups that keep a
     /// device busy, where more than enough cost almost nothing (a K-split matmul on an RTX 3080
     /// Laptop was 2.7 % slower with the 599 workgroups of its 48 multiprocessors than with 1024).
@@ -301,6 +335,7 @@ impl Tuning {
         max_live: 64,
         max_inlined: 1024,
         staging: true,
+        force_stage: None,
         df_fma: false,
         df_sloppy_add: false,
         line_bytes: 32 * 1024,
@@ -345,6 +380,7 @@ impl Tuning {
         max_live: 96,
         max_inlined: 1536,
         staging: true,
+        force_stage: None,
         df_fma: false,
         df_sloppy_add: false,
         // All of the 48 KiB a workgroup may have: the rows of a line that fit it need no global
@@ -391,6 +427,7 @@ impl Tuning {
         max_live: 96,
         max_inlined: 1024,
         staging: true,
+        force_stage: None,
         df_fma: false,
         df_sloppy_add: false,
         line_bytes: 16 * 1024,

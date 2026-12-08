@@ -115,6 +115,8 @@ struct Inner {
     host_exec: OnceLock<Option<crate::jit::hostexec::HostExec>>,
     /// Whether the cost model was calibrated (`ContextOptions::calibrate`): the host executor's CPU context follows it.
     calibrated: bool,
+    /// The device persona the context plans for (`ContextOptions::persona`).
+    persona: Option<luma_core::hal::Persona>,
     /// Report the GPU as busy regardless of the queue (see `Context::set_assume_busy`).
     assume_busy: std::sync::atomic::AtomicBool,
     /// Report the GPU as idle regardless of the queue (see `Context::set_assume_idle`).
@@ -337,6 +339,20 @@ pub struct ContextOptions {
     /// planner or cache bug; for tests and investigations (a diagnostic option: hidden, not covered by semver).
     #[doc(hidden)]
     pub safe: bool,
+    /// Opens the plan-only null backend of a device persona instead of a device (see [`luma_core::hal::Persona`]): every launch is
+    /// recorded and none runs, and the context plans with the persona's facts (its cost and memory models, limits and capabilities)
+    /// where it would use a device's. Measured selection (exploration, the tuning file, launch timing) is off, and calibration is
+    /// replaced by the persona's numbers. For the counter snapshots of `tools/perfsnap` (a diagnostic option: hidden, not covered by semver).
+    #[doc(hidden)]
+    pub persona: Option<luma_core::hal::Persona>,
+    /// Kernels the context builds in the background for a call that has another route are built and waited for at the first ask, so
+    /// that a first call does not depend on the timing of the compile pool (a diagnostic option: hidden, not covered by semver).
+    #[doc(hidden)]
+    pub synchronous_builds: bool,
+    /// Forces the alternative of a decision class (`LUMA_FORCE`): `class:alternative[,class:alternative...]`, see [`Tuning::force`]. For
+    /// measuring each alternative of a decision with the same binary (a diagnostic option: hidden, not covered by semver).
+    #[doc(hidden)]
+    pub force: Option<&'static str>,
 }
 
 impl Default for ContextOptions {
@@ -356,6 +372,9 @@ impl Default for ContextOptions {
             explore: None,
             tune_cache: None,
             safe: false,
+            persona: None,
+            synchronous_builds: false,
+            force: None,
         }
     }
 }
@@ -511,7 +530,31 @@ impl ContextOptions {
             explore: None,
             tune_cache: None,
             safe: false,
+            persona: None,
+            synchronous_builds: false,
+            force: std::env::var("LUMA_FORCE").ok().filter(|text| !text.trim().is_empty()).map(intern),
         }
+    }
+
+    /// Sets [`ContextOptions::persona`].
+    #[doc(hidden)]
+    pub fn persona(mut self, persona: luma_core::hal::Persona) -> Self {
+        self.persona = Some(persona);
+        self
+    }
+
+    /// Sets [`ContextOptions::synchronous_builds`].
+    #[doc(hidden)]
+    pub fn synchronous_builds(mut self, on: bool) -> Self {
+        self.synchronous_builds = on;
+        self
+    }
+
+    /// Sets [`ContextOptions::force`].
+    #[doc(hidden)]
+    pub fn force(mut self, forced: &'static str) -> Self {
+        self.force = Some(forced);
+        self
     }
 }
 
@@ -687,7 +730,9 @@ impl Context {
 
     /// [`Context::cpu`] for the host executor: calibrated as `gpu` was, so a context with a pinned (fixed) cost model prices the host with the CPU preset.
     pub(crate) fn cpu_beside(gpu: &Context) -> Result<Context> {
-        Context::with_options(ContextOptions { backend: BackendKind::Cpu, device: DeviceKind::Cpu, calibrate: gpu.inner.calibrated, ..ContextOptions::from_env() })
+        // A persona's host is the calibrated 16-thread CPU persona: the host executor prices and plans against fixed numbers, and runs nothing.
+        let persona = gpu.inner.persona.map(|_| luma_core::hal::Persona::Cpu16t);
+        Context::with_options(ContextOptions { backend: BackendKind::Cpu, device: DeviceKind::Cpu, calibrate: gpu.inner.calibrated, persona, ..ContextOptions::from_env() })
     }
 
     /// Opens a device of the CUDA backend (NVIDIA GPUs).
@@ -797,12 +842,15 @@ impl Context {
     fn open(options: ContextOptions, tune: impl FnOnce(&mut Tuning), removed: Caps) -> Result<Context> {
         // A CPU context takes no GPU device, so there is nothing to release for it: committing the schedules this thread has open would
         // only cut them in two (the host executor opens one beside a GPU context in the middle of a chain).
-        if options.backend == BackendKind::Cpu {
+        if options.persona.map_or(options.backend, luma_core::hal::Persona::backend) == BackendKind::Cpu {
             crate::file::settle_writes();
         } else {
             release_finished();
         }
-        let backend = open_backend(options.backend, options.device)?;
+        let backend: Box<dyn Backend> = match options.persona {
+            Some(persona) => Box::new(luma_core::hal::NullBackend::new(persona.spec())),
+            None => open_backend(options.backend, options.device)?,
+        };
         let info = backend.info();
         let limits = info.limits;
         let max_buffer_bytes = limits.max_buffer_bytes;
@@ -838,6 +886,9 @@ impl Context {
         tuning.native_solve = Tuning::native_solve_for(backend.native_line_solve());
         tuning.native_gemm = Tuning::native_gemm_for(backend.native_matmul());
         tune(&mut tuning);
+        if let Some(forced) = options.force {
+            tuning.force(forced).map_err(LumaError::InvalidOption)?;
+        }
         if let Some(explore) = options.explore {
             tuning.explore_every = explore.every;
             tuning.explore_cross = explore.cross && explore.every != 0;
@@ -845,8 +896,15 @@ impl Context {
         if let Some(mode) = options.tune_cache {
             tuning.tune_cache = mode;
         }
-        // The conservative path: no exploration of rival strategies, no tuning file.
+        // The conservative path: no exploration of rival strategies, no tuning file. A persona measures nothing either: its numbers
+        // are fixed, and a choice that waited for a timing would depend on the machine the snapshot runs on.
         let safe = options.safe || safe_from_env();
+        if options.persona.is_some() {
+            tuning.telemetry_every = 0;
+            tuning.explore_every = 0;
+            tuning.explore_cross = false;
+            tuning.tune_cache = TuneCache::Off;
+        }
         if safe {
             tuning.explore_every = 0;
             tuning.explore_cross = false;
@@ -899,7 +957,8 @@ impl Context {
                 waits: WaitHistory::new(),
                 stages: Mutex::new(Vec::new()),
                 host_exec: OnceLock::new(),
-                calibrated: options.calibrate,
+                calibrated: options.calibrate && options.persona.is_none(),
+                persona: options.persona,
                 assume_busy: std::sync::atomic::AtomicBool::new(false),
                 assume_idle: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(test)]
@@ -908,8 +967,19 @@ impl Context {
                 backend,
             }),
         };
+        ctx.inner.jit.set_synchronous_builds(options.synchronous_builds);
+        ctx.inner.jit.timers_pinned.store(options.persona.is_some(), std::sync::atomic::Ordering::Relaxed);
         ctx.inner.jit.explorer.configure(ctx.inner.tuning.explore_every, ctx.inner.tuning.explore_cross, ctx.inner.tuning.tune_cache);
         let profile = ctx.inner.tuning.profile;
+        if let Some(persona) = options.persona {
+            // The persona's numbers stand where a device would be measured.
+            let spec = persona.spec();
+            let _ = ctx.inner.cost.set(spec.cost);
+            let _ = ctx.inner.memory.set(spec.memory);
+            let _ = ctx.inner.backend.device_cost().set(spec.cost);
+            ctx.inner.backend.disk_cache().set_memory_model(spec.memory);
+            return Ok(ctx);
+        }
         let model = if options.calibrate {
             *ctx.inner.backend.device_cost().get_or_init(|| {
                 // Measured once per machine: a stored result for this device and driver wins,

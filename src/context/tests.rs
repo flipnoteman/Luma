@@ -776,3 +776,107 @@ mod counters {
         }
     }
 }
+
+mod persona {
+    use super::*;
+    use crate::Counter;
+    use luma_core::hal::Persona;
+
+    type A = Array<f32>;
+
+    fn on(persona: Persona) -> Context {
+        let ctx = Context::with_options(ContextOptions::from_env().persona(persona).synchronous_builds(true)).unwrap();
+        ctx.set_counting(true);
+        ctx
+    }
+
+    fn work(ctx: &Context) -> Vec<f32> {
+        let x = A::from_slice_on(ctx, &(0..4096).map(|i| i as f32).collect::<Vec<_>>(), 4096).unwrap();
+        ((&x * 0.5f32).tanh() + 1.0f32).to_vec().unwrap()
+    }
+
+    #[test]
+    fn a_persona_plans_as_its_device_and_runs_nothing() {
+        let ctx = on(Persona::Rtx3090Cuda);
+        assert_eq!(ctx.backend(), luma_core::BackendKind::Cuda);
+        assert_eq!(ctx.device_name(), "NVIDIA GeForce RTX 3090");
+        assert_eq!(ctx.info().compute_units, Some(82));
+        let got = work(&ctx);
+        assert!(got.iter().all(|&v| v == 0.0), "a device that executes nothing reads zeros");
+        let counts = ctx.counts();
+        assert_eq!(counts.get(Counter::LaunchDirect), 1, "{counts:?}");
+        assert_eq!(counts.get(Counter::Readback), 1);
+        assert_eq!(counts.get(Counter::KernelCompiled), 1, "a kernel the null backend compiles is counted like a device's");
+    }
+
+    #[test]
+    fn a_persona_prices_with_its_calibration_and_measures_nothing() {
+        let ctx = on(Persona::Rtx3080lWgpu);
+        assert_eq!(ctx.cost_model().launch_us, 2.800015625);
+        assert_eq!(ctx.memory_model().map(|memory| memory.l2_bytes), Some(Some(8 << 20)));
+        assert_eq!(ctx.tuning().telemetry_every, 0);
+        assert_eq!(ctx.tuning().explore_every, 0);
+        // Nothing was calibrated, so nothing was written for a later process to find.
+        assert!(ctx.hal().disk_cache().dir().is_none());
+    }
+
+    #[test]
+    fn a_host_persona_keeps_the_data_it_was_given() {
+        let ctx = on(Persona::Cpu16t);
+        assert_eq!(ctx.backend(), luma_core::BackendKind::Cpu);
+        let x = A::from_slice_on(&ctx, &[1.0, 2.0, 3.0, 4.0], 4).unwrap();
+        assert_eq!(x.to_vec().unwrap(), [1.0, 2.0, 3.0, 4.0]);
+        // A result is not computed.
+        assert_eq!((&x + 1.0f32).to_vec().unwrap(), [0.0; 4]);
+    }
+
+    #[test]
+    fn every_persona_opens_and_has_a_name_that_parses() {
+        for persona in Persona::ALL {
+            assert_eq!(Persona::parse(persona.name()), Some(persona));
+            let ctx = on(persona);
+            assert_eq!(ctx.backend(), persona.backend());
+            work(&ctx);
+            assert_eq!(ctx.counts().get(Counter::LaunchDirect), 1, "{}", persona.name());
+        }
+    }
+
+    #[test]
+    fn the_same_persona_counts_the_same_every_time() {
+        let counts = || {
+            let ctx = on(Persona::Rtx3090Wgpu);
+            for _ in 0..3 {
+                work(&ctx);
+            }
+            ctx.counts()
+        };
+        assert_eq!(counts(), counts());
+    }
+}
+
+mod force {
+    use crate::tuning::{Coarsen, Tuning, VectorMode};
+
+    #[test]
+    fn force_sets_the_alternatives_it_names() {
+        let mut tuning = Tuning::for_tests();
+        tuning.force("stage:direct, coarsen:4,vector:4").unwrap();
+        assert!(!tuning.staging);
+        assert_eq!(tuning.force_stage, Some(false));
+        assert_eq!(tuning.coarsen, Coarsen::Fixed(4));
+        assert_eq!(tuning.vector, VectorMode::Force);
+        tuning.force("stage:staged,coarsen:off,vector:auto").unwrap();
+        assert!(tuning.staging);
+        assert_eq!(tuning.force_stage, Some(true));
+        assert_eq!(tuning.coarsen, Coarsen::Off);
+        assert_eq!(tuning.vector, VectorMode::Auto);
+    }
+
+    #[test]
+    fn force_rejects_what_it_does_not_know() {
+        let mut tuning = Tuning::for_tests();
+        for text in ["stage", "stage:maybe", "coarsen:3", "tile:big", "vector:8"] {
+            assert!(tuning.force(text).is_err(), "{text}");
+        }
+    }
+}

@@ -70,6 +70,43 @@ pub enum Counter {
 /// The number of counters.
 pub const COUNTER_COUNT: usize = Counter::KernelCompiled as usize + 1;
 
+impl Counter {
+    /// Every counter, in declaration order.
+    pub const ALL: [Counter; COUNTER_COUNT] = [Counter::LaunchDirect, Counter::LaunchIndirect, Counter::LaunchGraph, Counter::Flush, Counter::Sync, Counter::Readback, Counter::ReadbackBytes, Counter::TransferOut, Counter::Alloc, Counter::PoolHit, Counter::PoolMiss, Counter::KernelBuilt, Counter::KernelMemoryHit, Counter::CodegenRun, Counter::PlanHit, Counter::PlanMiss, Counter::PlanRecord, Counter::FollowRecord, Counter::FollowReplay, Counter::FollowBackoff, Counter::SelcacheHit, Counter::ExploreTrial, Counter::DiskBlobHit, Counter::DiskBlobMiss, Counter::KernelDiskLoaded, Counter::KernelCompiled];
+
+    /// The counter's name in snapshots (snake case).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Counter::LaunchDirect => "launch_direct",
+            Counter::LaunchIndirect => "launch_indirect",
+            Counter::LaunchGraph => "launch_graph",
+            Counter::Flush => "flush",
+            Counter::Sync => "sync",
+            Counter::Readback => "readback",
+            Counter::ReadbackBytes => "readback_bytes",
+            Counter::TransferOut => "transfer_out",
+            Counter::Alloc => "alloc",
+            Counter::PoolHit => "pool_hit",
+            Counter::PoolMiss => "pool_miss",
+            Counter::KernelBuilt => "kernel_built",
+            Counter::KernelMemoryHit => "kernel_memory_hit",
+            Counter::CodegenRun => "codegen_run",
+            Counter::PlanHit => "plan_hit",
+            Counter::PlanMiss => "plan_miss",
+            Counter::PlanRecord => "plan_record",
+            Counter::FollowRecord => "follow_record",
+            Counter::FollowReplay => "follow_replay",
+            Counter::FollowBackoff => "follow_backoff",
+            Counter::SelcacheHit => "selcache_hit",
+            Counter::ExploreTrial => "explore_trial",
+            Counter::DiskBlobHit => "disk_blob_hit",
+            Counter::DiskBlobMiss => "disk_blob_miss",
+            Counter::KernelDiskLoaded => "kernel_disk_loaded",
+            Counter::KernelCompiled => "kernel_compiled",
+        }
+    }
+}
+
 /// The counters of one context.
 #[derive(Debug)]
 pub(crate) struct Counters {

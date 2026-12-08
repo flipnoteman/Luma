@@ -29,6 +29,9 @@ const SPEC_MAX_DEPTH: usize = 16;
 /// Most nodes looked at when looking for the states of a step.
 const WALK_MAX: usize = 1024;
 /// A round trip that is not hidden by speculation, assumed until measured.
+/// The round trip and the step a persona's context assumes (nothing is timed there).
+const ASSUMED_WAIT: Duration = Duration::from_micros(60);
+const ASSUMED_STEP: Duration = Duration::from_micros(10);
 const FLOOR: Duration = Duration::from_micros(1);
 /// Readbacks that go without speculation after three misses in a row.
 const COOLDOWN: u32 = 16;
@@ -159,7 +162,7 @@ impl Tracker {
         let mut scratch = Scratch::new(ctx);
         let buffer = reduce(&mut scratch)?;
         let words = read_words(ctx, &buffer, count)?;
-        let waited = start.elapsed();
+        let waited = if ctx.jit().timers_pinned.load(std::sync::atomic::Ordering::Relaxed) { ASSUMED_WAIT } else { start.elapsed() };
         self.wait = Some(self.wait.map_or(waited, |wait| wait.min(waited)));
         Ok(words)
     }
@@ -231,7 +234,7 @@ impl Tracker {
 
         let steps = ahead.len();
         if steps > 0 {
-            let per_step = start.elapsed().saturating_sub(self.wait.unwrap_or_default()) / steps as u32;
+            let per_step = if ctx.jit().timers_pinned.load(std::sync::atomic::Ordering::Relaxed) { ASSUMED_STEP } else { start.elapsed().saturating_sub(self.wait.unwrap_or_default()) / steps as u32 };
             self.step = Some(self.step.map_or(per_step, |step| step.min(per_step)));
         }
         let generations = fixed

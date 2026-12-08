@@ -473,6 +473,12 @@ impl JitState {
             self.axis_loop.store(site, Ordering::Relaxed);
             return;
         }
+        // Nothing is measured on a persona: the loop stays on the merged route it starts with.
+        if self.timers_pinned.load(Ordering::Relaxed) {
+            lock(&self.axis_iteration).clear();
+            self.axis_loop.store(site, Ordering::Relaxed);
+            return;
+        }
         let sites = std::mem::take(&mut *lock(&self.axis_iteration));
         let read = {
             let mut first = lock(&self.axis_first_read);

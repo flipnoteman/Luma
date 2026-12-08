@@ -15,11 +15,15 @@ pub mod copy;
 mod deferred;
 pub mod hostbytes;
 pub mod kidx;
+pub mod null;
+pub mod persona;
 pub mod texture;
 mod transfer;
 pub mod topology;
 pub mod verify;
 
+pub use null::NullBackend;
+pub use persona::{NullSpec, Persona};
 pub use cache::{DiskCache, DiskCountsSnapshot, TuneRecord};
 pub use copy::{advise_huge_pages, copy_parallel, copy_parallel_host, copy_streaming};
 pub use texture::{TextureCaps, TextureDesc, TextureFilter, TextureFormat};

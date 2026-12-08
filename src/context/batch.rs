@@ -64,7 +64,7 @@ impl Context {
     /// Whether [`Context::set_assume_busy`] or [`Context::set_assume_idle`] is on: the GPU's state
     /// is pinned, so what runs does not depend on timing.
     pub(crate) fn gpu_state_pinned(&self) -> bool {
-        self.inner.assume_busy.load(std::sync::atomic::Ordering::Relaxed) || self.inner.assume_idle.load(std::sync::atomic::Ordering::Relaxed)
+        self.inner.assume_busy.load(std::sync::atomic::Ordering::Relaxed) || self.inner.assume_idle.load(std::sync::atomic::Ordering::Relaxed) || self.inner.persona.is_some()
     }
 
     /// Makes `eval` and the fusion-limit cuts behave as if earlier submissions were still
