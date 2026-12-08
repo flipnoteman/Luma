@@ -706,14 +706,13 @@ fn wide_file() -> (Temp, Array<u8>) {
 #[test]
 #[cfg(unix)]
 fn a_wide_u8_file_sums_ends_and_all() {
-    // Each reduction reads the 4 GiB file once (2 s each on the CPU backend): the default run does the three that cross the
-    // 2^32 boundary in different ways, `..._every_reduction` the rest.
+    // Each reduction reads the 4 GiB file once (2 s each on the CPU backend): the default run does the two that cross the
+    // 2^32 boundary, `..._every_reduction` the rest.
     let (_file, array) = wide_file();
     assert_eq!(array.len(), (1usize << 32) + 1);
     let sum = array.sum().item().unwrap();
     assert_eq!(sum, 2);
     assert_eq!(array.max().item().unwrap(), 1);
-    assert!(!array.to_u32().gt(0u32).all().item().unwrap());
     // The user divides by the count in f64.
     let mean = f64::from(sum) / array.len() as f64;
     assert!(mean > 0.0 && mean < 1e-9);

@@ -1041,9 +1041,9 @@ mod tests {
         sizes
     }
 
-    fn block_systems(full: bool) {
+    fn block_systems(full: bool, blocks: std::ops::RangeInclusive<usize>) {
         let ctx = Context::new().unwrap();
-        for b in 1..=8 {
+        for b in blocks {
             for (n, lines) in block_system_sizes(b, full) {
                 // One line count and axis per size keeps the number of kernels (one per block
                 // size, size, budget and `starts`) small.
@@ -1061,15 +1061,27 @@ mod tests {
         }
     }
 
+    // The default run is one test per group of block sizes: each kernel compiles once per process, and the groups run on
+    // different threads.
     #[test]
     fn block_systems_by_both_solvers() {
-        block_systems(false);
+        block_systems(false, 1..=2);
+    }
+
+    #[test]
+    fn block_systems_by_both_solvers_3_to_5() {
+        block_systems(false, 3..=5);
+    }
+
+    #[test]
+    fn block_systems_by_both_solvers_6_to_8() {
+        block_systems(false, 6..=8);
     }
 
     #[test]
     #[ignore = "release/wave-end tier: every size on every block size (cargo nextest run --run-ignored only)"]
     fn block_systems_by_both_solvers_every_size() {
-        block_systems(true);
+        block_systems(true, 1..=8);
     }
 
     /// The shapes of a line relaxation of a 2-D finite-volume grid: a few hundred lines of 100 to
@@ -1087,9 +1099,9 @@ mod tests {
         }
     }
 
-    fn block_parts(full: bool) {
+    fn block_parts(full: bool, blocks: std::ops::RangeInclusive<usize>) {
         let ctx = Context::new().unwrap();
-        for b in 1..=6 {
+        for b in blocks {
             if !full && b == 4 {
                 continue;
             }
@@ -1125,13 +1137,23 @@ mod tests {
 
     #[test]
     fn block_parts_by_both_solvers() {
-        block_parts(false);
+        block_parts(false, 1..=2);
+    }
+
+    #[test]
+    fn block_parts_by_both_solvers_3_to_4() {
+        block_parts(false, 3..=4);
+    }
+
+    #[test]
+    fn block_parts_by_both_solvers_5_to_6() {
+        block_parts(false, 5..=6);
     }
 
     #[test]
     #[ignore = "release/wave-end tier: every size on every block size (cargo nextest run --run-ignored only)"]
     fn block_parts_by_both_solvers_every_size() {
-        block_parts(true);
+        block_parts(true, 1..=6);
     }
 
     /// `solve_tridiagonal` and `solve_tridiagonal_from` compute their pending operands in the solver
