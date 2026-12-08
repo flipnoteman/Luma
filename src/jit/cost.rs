@@ -958,11 +958,11 @@ mod exit_probe {
         over.map(|(g, spread)| if g > spread { g } else { 1.0 })
     }
 
-    /// The time per launch, nanoseconds, of a kernel over 2^10 .. 2^22 invocations (`k` loop steps); each point is the median of up to 5
+    /// The time per launch, nanoseconds, of a kernel over 2^10 .. 2^23 invocations (`k` loop steps); each point is the median of up to 5
     /// timings of a few dependent launches. `None` when the deadline came before the last point.
     pub(super) fn curve(ctx: &Context, source: String, label: &str, k: u32, deadline: Instant) -> Option<Vec<(u32, f64)>> {
         let cap = u32::try_from(ctx.max_buffer_bytes() / 4).unwrap_or(u32::MAX);
-        let top = (1u32 << 22).min(cap);
+        let top = (1u32 << 23).min(cap);
         let mut rig = Rig::new(ctx, source, label, 1, top).ok()?;
         let mut points = Vec::new();
         let mut n = 1u32 << 10;
@@ -981,11 +981,19 @@ mod exit_probe {
         done.then_some(points)
     }
 
-    /// The knee of a curve's throughput (`work` units per invocation): the smallest size within 90 % of the best.
-    pub(super) fn knee_of(points: &[(u32, f64)], work: f64) -> Option<f64> {
-        let rate = |&(n, ns): &(u32, f64)| work * f64::from(n) / ns;
-        let plateau = points.iter().map(rate).fold(0.0, f64::max);
-        points.iter().find(|point| rate(point) >= 0.9 * plateau).map(|&(n, _)| f64::from(n)).filter(|_| plateau > 0.0)
+    /// The time of a launch that does nothing: the slope of dependent one-element launches (what C1 calls the floor).
+    pub(super) fn floor(ctx: &Context, deadline: Instant) -> Option<f64> {
+        tiny(ctx, deadline, |rig| sample(deadline, MIN_REPS, MAX_REPS, || slope(ctx, rig)))
+    }
+
+    /// The knee of a curve's throughput (`work` units per invocation): the smallest size within 90 % of the best of the sizes from
+    /// `from` on. The time of a launch beyond the fixed `floor` is what the invocations cost (a kernel of 2^12 invocations takes the floor
+    /// and little more, whatever it does: its rate over the whole time says nothing about how many invocations the device needs), so the
+    /// rate is over the time less the floor, but never over less than a quarter of the time.
+    pub(super) fn knee_of(points: &[(u32, f64)], work: f64, floor: f64, from: u32) -> Option<f64> {
+        let rate = |&(n, ns): &(u32, f64)| work * f64::from(n) / (ns - floor).max(0.25 * ns);
+        let plateau = points.iter().filter(|p| p.0 >= from).map(rate).fold(0.0, f64::max);
+        points.iter().filter(|p| p.0 >= from).find(|point| rate(point) >= 0.9 * plateau).map(|&(n, _)| f64::from(n)).filter(|_| plateau > 0.0)
     }
 
     /// The loop steps of the arithmetic kernel for a device whose arithmetic runs `f32_ops_per_ns` and memory `dram_gbs`: at least four
@@ -996,15 +1004,25 @@ mod exit_probe {
         ((16.0 * f32_ops_per_ns / dram_gbs).ceil() as u32).clamp(16, 2048)
     }
 
-    /// D7b: invocations at which the copy kernel reaches 90 % of its plateau bandwidth.
-    pub(super) fn mem_parallelism(ctx: &Context, deadline: Instant) -> Option<f64> {
-        knee_of(&curve(ctx, copy(), "CostCopy", 0, deadline)?, 8.0)
+    /// The smallest size of a copy sweep whose traffic (8 bytes an invocation) is DRAM's: twice the L2, at least 8 MiB. Below it the
+    /// sweep measures the cache (a copy of 4 MB reads 40 % faster than one of 32 MB).
+    pub(super) fn dram_from(l2_bytes: Option<u64>) -> u32 {
+        let bytes = l2_bytes.map_or(8 << 20, |l2| (2 * l2).max(8 << 20));
+        ((bytes / 8) as u32).next_power_of_two()
     }
 
-    /// D7c: invocations at which the arithmetic kernel reaches 90 % of its plateau rate.
+    /// D7b: invocations at which the copy kernel reaches 90 % of its DRAM-bound bandwidth (see [`dram_from`]), net of the launch floor. A
+    /// device that already saturates DRAM at the first size past its L2 gives that size: the knee is no larger.
+    pub(super) fn mem_parallelism(ctx: &Context, l2_bytes: Option<u64>, deadline: Instant) -> Option<f64> {
+        let curve = curve(ctx, copy(), "CostCopy", 0, deadline)?;
+        knee_of(&curve, 8.0, floor(ctx, deadline)?, dram_from(l2_bytes))
+    }
+
+    /// D7c: invocations at which the arithmetic kernel reaches 90 % of its plateau rate, net of the launch floor.
     pub(super) fn alu_parallelism(ctx: &Context, f32_ops_per_ns: f64, dram_gbs: f64, deadline: Instant) -> Option<f64> {
         let k = alu_steps(f32_ops_per_ns, dram_gbs);
-        knee_of(&curve(ctx, alu(), "CostAlu", k, deadline)?, 2.0 * f64::from(k))
+        let curve = curve(ctx, alu(), "CostAlu", k, deadline)?;
+        knee_of(&curve, 2.0 * f64::from(k), floor(ctx, deadline)?, 0)
     }
 }
 
@@ -1034,7 +1052,7 @@ pub(crate) fn measure_at_exit(ctx: &Context, deadline: Instant) -> Option<u16> {
         field::FLUSH_NS => exit_probe::flush(ctx, deadline),
         field::SYNC_NS => exit_probe::sync(ctx, deadline),
         field::GAP_NS => exit_probe::gap(ctx, params.dram_gbs, deadline),
-        field::MEM_PARALLELISM => exit_probe::mem_parallelism(ctx, deadline),
+        field::MEM_PARALLELISM => exit_probe::mem_parallelism(ctx, params.l2_bytes, deadline),
         field::ALU_PARALLELISM => exit_probe::alu_parallelism(ctx, params.f32_ops_per_ns, params.dram_gbs, deadline),
         _ => None,
     }?;
@@ -1356,14 +1374,14 @@ mod tests {
         // The probes alone: nothing is stored, so this does not share the calibration file with the test above.
         let ctx = scratch_context();
         let budget = std::time::Duration::from_millis(4);
-        let (dram, f32) = (ctx.params().dram_gbs, ctx.params().f32_ops_per_ns);
+        let (dram, f32, l2) = (ctx.params().dram_gbs, ctx.params().f32_ops_per_ns, ctx.params().l2_bytes);
         type Probe<'a> = Box<dyn Fn(Instant) -> Option<f64> + 'a>;
         let probes: [(&str, Probe<'_>); 6] = [
             ("submit", Box::new(|d| exit_probe::submit(&ctx, d))),
             ("flush", Box::new(|d| exit_probe::flush(&ctx, d))),
             ("sync", Box::new(|d| exit_probe::sync(&ctx, d))),
             ("gap", Box::new(|d| exit_probe::gap(&ctx, dram, d))),
-            ("mem", Box::new(|d| exit_probe::mem_parallelism(&ctx, d))),
+            ("mem", Box::new(|d| exit_probe::mem_parallelism(&ctx, l2, d))),
             ("alu", Box::new(|d| exit_probe::alu_parallelism(&ctx, f32, dram, d))),
         ];
         for (name, probe) in &probes {
@@ -1389,20 +1407,24 @@ mod tests {
         };
         println!("device f32 {:.0} ops/ns, dram {:.0} GB/s, balance {:.1} ops/B, launch floor {:.0} ns", p.f32_ops_per_ns, p.dram_gbs, p.f32_ops_per_ns / p.dram_gbs, tiny_floor);
         let copy_curve = exit_probe::curve(&ctx, kernel_source("", "f32", "in0[i]", "", "x"), "CostCopy", 0, far).unwrap();
-        let print = |name: &str, points: &[(u32, f64)], work: f64, unit: &str| {
+        let floor = exit_probe::floor(&ctx, far).unwrap();
+        let from = exit_probe::dram_from(p.l2_bytes);
+        println!("floor {floor:.0} ns, DRAM sizes from 2^{} (L2 {:?})", from.ilog2(), p.l2_bytes);
+        let print = |name: &str, points: &[(u32, f64)], work: f64, unit: &str, from: u32| {
             let best = points.iter().map(|&(n, ns)| work * f64::from(n) / ns).fold(0.0, f64::max);
-            println!("{name}: knee {:?}", exit_probe::knee_of(points, work));
+            println!("{name}: knee net of the floor {:?}, over the whole time {:?}", exit_probe::knee_of(points, work, floor, from), exit_probe::knee_of(points, work, 0.0, 0));
             for &(n, ns) in points {
                 let rate = work * f64::from(n) / ns;
-                println!("  n 2^{:<2} {:>9.2} us {:>9.1} {unit} {:>5.1} %", n.ilog2(), ns / 1e3, rate, 100.0 * rate / best);
+                let net = work * f64::from(n) / (ns - floor).max(0.25 * ns);
+                println!("  n 2^{:<2} {:>9.2} us {:>9.1} {unit} {:>5.1} % of the best; net of the floor {:>9.1}", n.ilog2(), ns / 1e3, rate, 100.0 * rate / best, net);
             }
         };
-        print("copy (D7b)", &copy_curve, 8.0, "GB/s");
+        print("copy (D7b)", &copy_curve, 8.0, "GB/s", from);
         let alu = || kernel_source("", "f32", "in0[i]", "x = x * 1.0001 + 0.5;", "x");
         let chosen = exit_probe::alu_steps(p.f32_ops_per_ns, p.dram_gbs);
         for k in [128, chosen, 4 * chosen] {
             let curve = exit_probe::curve(&ctx, alu(), "CostAlu", k, far).unwrap();
-            print(&format!("alu k={k}{} (D7c)", if k == chosen { " (chosen)" } else { "" }), &curve, 2.0 * f64::from(k), "ops/ns");
+            print(&format!("alu k={k}{} (D7c)", if k == chosen { " (chosen)" } else { "" }), &curve, 2.0 * f64::from(k), "ops/ns", 0);
         }
     }
 }
