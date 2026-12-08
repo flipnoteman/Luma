@@ -502,21 +502,8 @@ pub(crate) fn ptx(config: &Config) -> String {
     }
     p!(w, "mov.u32 %r17, 0;");
     p!(w, "mov.u32 %r16, 0;");
-    p!(w, "setp.ge.u32 %p3, %r16, %r15;");
-    p!(w, "@%p3 bra DONE;");
-    w.text.push_str("LOOP:\n");
-    p!(w, "cp.async.wait_group {};", stages - 2);
-    p!(w, "bar.sync 0;");
-    issue(&mut w);
-    p!(w, "cp.async.commit_group;");
-    if staged {
-        load(&mut w);
-    }
-    p!(w, "add.u32 %r21, %r20, %r17;");
-    p!(w, "add.u32 %r22, %r21, %r24;");
-    p!(w, "add.u32 %r21, %r21, %r23;");
-    // Fragment loads of step `kk` into register set `kk % 2`; those of the next step are issued
-    // before the multiply-adds of this one.
+    // Fragment loads of step `kk` into register set `kk % 2`; those of the next step are issued before the multiply-adds of this one,
+    // and the last step of a stage crosses the barrier into the next stage and loads its first step while its own multiply-adds run.
     let frags = |w: &mut Ptx, kk: u32| {
         let set = kk % 2;
         for g in 0..ga {
@@ -530,10 +517,62 @@ pub(crate) fn ptx(config: &Config) -> String {
             p!(w, "ld.shared.v4.f32 {{%fb{set}x{}, %fb{set}x{}, %fb{set}x{}, %fb{set}x{}}}, [%r22+{off}];", r, r + 1, r + 2, r + 3);
         }
     };
-    frags(&mut w, 0);
+    // The fragment bases of the stage at %r17.
+    let bases = |w: &mut Ptx| {
+        p!(w, "add.u32 %r21, %r20, %r17;");
+        p!(w, "add.u32 %r22, %r21, %r24;");
+        p!(w, "add.u32 %r21, %r21, %r23;");
+    };
+    // A workgroup of eight warps (one a multiprocessor) crosses the barrier inside the last step of a stage: the next stage's first
+    // fragments load while the last multiply-adds run, where nothing else is resident to cover the bubble. Workgroups of four warps
+    // (three a multiprocessor) keep it at the top of the stage: the others run through it, and the measured 64 x 128 got slower.
+    let cross = threads >= 256;
+    if cross {
+        p!(w, "cp.async.wait_group {};", stages - 2);
+        p!(w, "bar.sync 0;");
+    }
+    p!(w, "setp.ge.u32 %p3, %r16, %r15;");
+    p!(w, "@%p3 bra DONE;");
+    if cross {
+        bases(&mut w);
+        frags(&mut w, 0);
+    }
+    w.text.push_str("LOOP:\n");
+    if !cross {
+        p!(w, "cp.async.wait_group {};", stages - 2);
+        p!(w, "bar.sync 0;");
+    }
+    issue(&mut w);
+    p!(w, "cp.async.commit_group;");
+    if staged {
+        load(&mut w);
+    }
+    if !cross {
+        bases(&mut w);
+        frags(&mut w, 0);
+    }
+    let store_next = |w: &mut Ptx| {
+        // The next tile goes to the stage after the one being read.
+        p!(w, "add.u32 %r39, %r17, {stage_bytes};");
+        p!(w, "setp.ge.u32 %p2, %r39, {};", stages * stage_bytes);
+        p!(w, "@%p2 mov.u32 %r39, 0;");
+        store(w);
+    };
     for kk in 0..bk {
         if kk + 1 < bk {
             frags(&mut w, kk + 1);
+        } else if cross {
+            if staged {
+                store_next(&mut w);
+            }
+            // The next stage has arrived, and every warp has loaded its last fragments of this one (which the next `issue` fills).
+            p!(w, "cp.async.wait_group {};", stages - 2);
+            p!(w, "bar.sync 0;");
+            p!(w, "add.u32 %r17, %r17, {stage_bytes};");
+            p!(w, "setp.ge.u32 %p2, %r17, {};", stages * stage_bytes);
+            p!(w, "@%p2 mov.u32 %r17, 0;");
+            bases(&mut w);
+            frags(&mut w, 0);
         }
         let set = kk % 2;
         for i in 0..tm {
@@ -542,16 +581,14 @@ pub(crate) fn ptx(config: &Config) -> String {
             }
         }
     }
-    if staged {
-        // The next tile goes to the stage after the one just read.
-        p!(w, "add.u32 %r39, %r17, {stage_bytes};");
-        p!(w, "setp.ge.u32 %p2, %r39, {};", stages * stage_bytes);
-        p!(w, "@%p2 mov.u32 %r39, 0;");
-        store(&mut w);
+    if !cross {
+        if staged {
+            store_next(&mut w);
+        }
+        p!(w, "add.u32 %r17, %r17, {stage_bytes};");
+        p!(w, "setp.ge.u32 %p2, %r17, {};", stages * stage_bytes);
+        p!(w, "@%p2 mov.u32 %r17, 0;");
     }
-    p!(w, "add.u32 %r17, %r17, {stage_bytes};");
-    p!(w, "setp.ge.u32 %p2, %r17, {};", stages * stage_bytes);
-    p!(w, "@%p2 mov.u32 %r17, 0;");
     p!(w, "add.u32 %r16, %r16, 1;");
     p!(w, "setp.lt.u32 %p3, %r16, %r15;");
     p!(w, "@%p3 bra LOOP;");
