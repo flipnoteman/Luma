@@ -1,11 +1,11 @@
-cfd/adi/heat2d||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Inline neg inline @cfd.rs x2 ; LineSolvePlan tridiagonal thomas block=1 @linalg.rs x2 ; LineSolvePlan tridiagonal thomas parts block=1 @linalg.rs x2 ; Staging neg staged tile=32x16 subs=1 @cfd.rs x2
+cfd/adi/heat2d||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Inline neg inline @stencils.rs x2 ; LineSolvePlan tridiagonal thomas block=1 @linalg.rs x2 ; LineSolvePlan tridiagonal thomas parts block=1 @linalg.rs x2 ; Staging neg staged tile=32x16 subs=1 @stencils.rs x2
 cfd/adi/heat2d|156x122:5st|c|ld=20 fl=1 sy=1 al=1 kb=1 kc=1
 cfd/adi/heat2d|156x122:5st|w|ld=20 fl=1 sy=1 al=1
 cfd/adi/heat2d|156x122:5st|s|=
 cfd/adi/heat2d|256x192:5st|c|ld=20 fl=1 sy=1 al=1 kb=1 kc=1
 cfd/adi/heat2d|256x192:5st|w|ld=20 fl=1 sy=1 al=1
 cfd/adi/heat2d|256x192:5st|s|=
-cfd/adi/heat3d||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen neg coarsen 1 @cfd.rs x2 ; Inline neg inline @cfd.rs x2 ; LineSolvePlan tridiagonal thomas block=1 @linalg.rs x4 ; LineSolvePlan tridiagonal thomas parts block=1 @linalg.rs x2 ; Staging neg direct @cfd.rs x2
+cfd/adi/heat3d||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen neg coarsen 1 @stencils.rs x2 ; Inline neg inline @stencils.rs x2 ; LineSolvePlan tridiagonal thomas block=1 @linalg.rs x4 ; LineSolvePlan tridiagonal thomas parts block=1 @linalg.rs x2 ; Staging neg direct @stencils.rs x2
 cfd/adi/heat3d|48x40x12:5st|c|ld=25 fl=1 sy=1 al=1 kb=1 kc=1
 cfd/adi/heat3d|48x40x12:5st|w|ld=25 fl=1 sy=1 al=1
 cfd/adi/heat3d|48x40x12:5st|s|=
@@ -15,8 +15,8 @@ cfd/adi/heat3d|48x40x24:5st|s|=
 cfd/bc/assign_record|4x256x256:x100|c|ld=100 fl=1 sy=1
 cfd/bc/assign_record|4x256x256:x100|w|=
 cfd/bc/assign_record|4x256x256:x100|s|=
-cfd/bc/face_apply||dc|Coarsen add coarsen 1 @cfd.rs x3 ; Inline add inline @cfd.rs x3 ; Staging add direct @cfd.rs x3
-cfd/bc/face_apply||dw|PlanReplay add replay @cfd.rs x3
+cfd/bc/face_apply||dc|Coarsen add coarsen 1 @boundary.rs x3 ; Inline add inline @boundary.rs x3 ; Staging add direct @boundary.rs x3
+cfd/bc/face_apply||dw|PlanReplay add replay @boundary.rs x3
 cfd/bc/face_apply|96x40x16:i|c|ld=2 fl=1 sy=1 al=6 kb=2 kc=2
 cfd/bc/face_apply|96x40x16:i|w|ld=1 fl=1 sy=1
 cfd/bc/face_apply|96x40x16:i|s|=
@@ -40,8 +40,8 @@ cfd/bc/ghost3d|48x40x12|s|=
 cfd/bc/ghost3d|48x40x24|c|ld=8 fl=1 sy=1 kb=1 kc=1
 cfd/bc/ghost3d|48x40x24|w|ld=8 fl=1 sy=1
 cfd/bc/ghost3d|48x40x24|s|=
-cfd/bc/ghost_region||dc|Coarsen assign coarsen 1 @cfd.rs ; Inline assign inline @cfd.rs ; Staging assign direct @cfd.rs
-cfd/bc/ghost_region||dw|PlanReplay assign replay @cfd.rs
+cfd/bc/ghost_region||dc|Coarsen assign coarsen 1 @boundary.rs ; Inline assign inline @boundary.rs ; Staging assign direct @boundary.rs
+cfd/bc/ghost_region||dw|PlanReplay assign replay @boundary.rs
 cfd/bc/ghost_region|96x40x16|c|ld=3 fl=1 sy=1 kb=3 kc=3
 cfd/bc/ghost_region|96x40x16|w|ld=1 fl=1 sy=1
 cfd/bc/ghost_region|96x40x16|s|=
@@ -90,24 +90,24 @@ cfd/converge/points_fresh||dc|Coarsen assign coarsen 1 @euler.rs x4 ; Coarsen el
 cfd/converge/points_fresh|156x122:4x5st|c|ld=20 li=400 fl=1 sy=1 rb=8 rbb=224 al=20
 cfd/converge/points_fresh|156x122:4x5st|w|=
 cfd/converge/points_fresh|156x122:4x5st|s|=
-cfd/heat/2d_per_step||dc|Inline add inline @cfd.rs ; PlanReplay add replay @cfd.rs x24 ; Staging add staged tile=32x16 subs=1 @cfd.rs
-cfd/heat/2d_per_step||dw|PlanReplay add replay @cfd.rs x25
+cfd/heat/2d_per_step||dc|Inline add inline @stencils.rs ; PlanReplay add replay @stencils.rs x24 ; Staging add staged tile=32x16 subs=1 @stencils.rs
+cfd/heat/2d_per_step||dw|PlanReplay add replay @stencils.rs x25
 cfd/heat/2d_per_step|156x122:25st|c|ld=25 fl=1 sy=1
 cfd/heat/2d_per_step|156x122:25st|w|=
 cfd/heat/2d_per_step|156x122:25st|s|=
-cfd/heat/2d_replay||dc|Inline add inline @cfd.rs x2 ; Staging add staged tile=32x16 subs=1 @cfd.rs x2
+cfd/heat/2d_replay||dc|Inline add inline @stencils.rs x2 ; Staging add staged tile=32x16 subs=1 @stencils.rs x2
 cfd/heat/2d_replay|156x122:50st|c|ld=2 lg=24 fl=1 sy=1 al=4 kb=1 kc=1
 cfd/heat/2d_replay|156x122:50st|w|ld=2 lg=24 fl=1 sy=1 al=1
 cfd/heat/2d_replay|156x122:50st|s|=
 cfd/heat/2d_replay|256x192:50st|c|ld=2 lg=24 fl=1 sy=1 al=4 kb=1 kc=1
 cfd/heat/2d_replay|256x192:50st|w|ld=2 lg=24 fl=1 sy=1 al=1
 cfd/heat/2d_replay|256x192:50st|s|=
-cfd/heat/3d_per_step||dc|Coarsen elementwise coarsen 1 @launch.rs ; Inline add inline @cfd.rs ; PlanReplay add replay @cfd.rs x24 ; Staging add direct @cfd.rs
-cfd/heat/3d_per_step||dw|PlanReplay add replay @cfd.rs x25
+cfd/heat/3d_per_step||dc|Coarsen elementwise coarsen 1 @launch.rs ; Inline add inline @stencils.rs ; PlanReplay add replay @stencils.rs x24 ; Staging add direct @stencils.rs
+cfd/heat/3d_per_step||dw|PlanReplay add replay @stencils.rs x25
 cfd/heat/3d_per_step|48x40x12:25st|c|ld=25 fl=1 sy=1
 cfd/heat/3d_per_step|48x40x12:25st|w|=
 cfd/heat/3d_per_step|48x40x12:25st|s|=
-cfd/heat/3d_replay||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Inline add inline @cfd.rs x2 ; Staging add direct @cfd.rs x2
+cfd/heat/3d_replay||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Inline add inline @stencils.rs x2 ; Staging add direct @stencils.rs x2
 cfd/heat/3d_replay|48x40x12:25st|c|ld=1 lg=12 fl=1 sy=1 al=4 kb=1 kc=1
 cfd/heat/3d_replay|48x40x12:25st|w|ld=1 lg=12 fl=1 sy=1 al=1
 cfd/heat/3d_replay|48x40x12:25st|s|=
@@ -217,7 +217,7 @@ cfd/lines/stack_b5|156x122:i|s|=
 cfd/lines/stack_b5|156x122:j|c|ld=1 fl=1 sy=1
 cfd/lines/stack_b5|156x122:j|w|=
 cfd/lines/stack_b5|156x122:j|s|=
-cfd/mg/prolong2d_bilinear||dc|Coarsen elementwise coarsen 1 @launch.rs x10 ; Inline select inline @cfd.rs x2 ; Staging select direct @cfd.rs x2
+cfd/mg/prolong2d_bilinear||dc|Coarsen elementwise coarsen 1 @launch.rs x10 ; Inline select inline @poisson.rs x2 ; Staging select direct @poisson.rs x2
 cfd/mg/prolong2d_bilinear|160x128|c|ld=5 fl=1 sy=1 al=1 kb=5 kc=5
 cfd/mg/prolong2d_bilinear|160x128|w|ld=5 fl=1 sy=1
 cfd/mg/prolong2d_bilinear|160x128|s|=
@@ -225,15 +225,15 @@ cfd/mg/prolong2d_bilinear|256x192|c|ld=5 fl=1 sy=1 al=1
 cfd/mg/prolong2d_bilinear|256x192|w|ld=5 fl=1 sy=1
 cfd/mg/prolong2d_bilinear|256x192|s|=
 cfd/mg/prolong2d_pc||dc|Coarsen elementwise coarsen 1 @launch.rs x2
-cfd/mg/prolong2d_pc||dw|PlanReplay broadcast replay @cfd.rs x2
+cfd/mg/prolong2d_pc||dw|PlanReplay broadcast replay @poisson.rs x2
 cfd/mg/prolong2d_pc|160x128|c|ld=1 fl=1 sy=1 kb=1 kc=1
 cfd/mg/prolong2d_pc|160x128|w|ld=1 fl=1 sy=1
 cfd/mg/prolong2d_pc|160x128|s|=
 cfd/mg/prolong2d_pc|256x192|c|ld=1 fl=1 sy=1
 cfd/mg/prolong2d_pc|256x192|w|=
 cfd/mg/prolong2d_pc|256x192|s|=
-cfd/mg/prolong3d_pc||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Inline broadcast inline @cfd.rs x2 ; Staging broadcast direct @cfd.rs x2
-cfd/mg/prolong3d_pc||dw|PlanReplay broadcast replay @cfd.rs x2
+cfd/mg/prolong3d_pc||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Inline broadcast inline @poisson.rs x2 ; Staging broadcast direct @poisson.rs x2
+cfd/mg/prolong3d_pc||dw|PlanReplay broadcast replay @poisson.rs x2
 cfd/mg/prolong3d_pc|48x40x12|c|ld=1 fl=1 sy=1 kb=1 kc=1
 cfd/mg/prolong3d_pc|48x40x12|w|ld=1 fl=1 sy=1
 cfd/mg/prolong3d_pc|48x40x12|s|=
@@ -241,7 +241,7 @@ cfd/mg/prolong3d_pc|48x40x24|c|ld=1 fl=1 sy=1
 cfd/mg/prolong3d_pc|48x40x24|w|=
 cfd/mg/prolong3d_pc|48x40x24|s|=
 cfd/mg/restrict2d||dc|Coarsen elementwise coarsen 1 @launch.rs x4
-cfd/mg/restrict2d||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; PlanReplay mul replay @cfd.rs x2
+cfd/mg/restrict2d||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; PlanReplay mul replay @poisson.rs x2
 cfd/mg/restrict2d|160x128|c|ld=2 fl=1 sy=1 al=1 kb=1 kc=1
 cfd/mg/restrict2d|160x128|w|ld=2 fl=1 sy=1
 cfd/mg/restrict2d|160x128|s|=
@@ -249,15 +249,15 @@ cfd/mg/restrict2d|256x192|c|ld=2 fl=1 sy=1 al=2
 cfd/mg/restrict2d|256x192|w|ld=2 fl=1 sy=1
 cfd/mg/restrict2d|256x192|s|=
 cfd/mg/restrict3d||dc|Coarsen elementwise coarsen 1 @launch.rs x12
-cfd/mg/restrict3d||dw|Coarsen elementwise coarsen 1 @launch.rs x9 ; PlanReplay add replay @cfd.rs ; PlanReplay mul replay @cfd.rs x2
+cfd/mg/restrict3d||dw|Coarsen elementwise coarsen 1 @launch.rs x9 ; PlanReplay add replay @poisson.rs ; PlanReplay mul replay @poisson.rs x2
 cfd/mg/restrict3d|48x40x12|c|ld=6 fl=1 sy=1 kb=2 kc=2
 cfd/mg/restrict3d|48x40x12|w|ld=6 fl=1 sy=1
 cfd/mg/restrict3d|48x40x12|s|=
 cfd/mg/restrict3d|48x40x24|c|ld=6 fl=1 sy=1 al=1
 cfd/mg/restrict3d|48x40x24|w|ld=6 fl=1 sy=1
 cfd/mg/restrict3d|48x40x24|s|=
-cfd/mg/vcycle2d||dc|Coarsen elementwise coarsen 1 @launch.rs x70 ; Inline add inline @cfd.rs x67 ; PlanReplay add replay @cfd.rs x5 ; Staging add direct @cfd.rs x38 ; Staging add staged tile=32x16 subs=1 @cfd.rs x29
-cfd/mg/vcycle2d||dw|Coarsen elementwise coarsen 1 @launch.rs x52 ; Inline add inline @cfd.rs x47 ; PlanReplay add replay @cfd.rs x27 ; Staging add direct @cfd.rs x22 ; Staging add staged tile=32x16 subs=1 @cfd.rs x25
+cfd/mg/vcycle2d||dc|Coarsen elementwise coarsen 1 @launch.rs x70 ; Inline add inline @poisson.rs x67 ; PlanReplay add replay @poisson.rs x5 ; Staging add direct @poisson.rs x38 ; Staging add staged tile=32x16 subs=1 @poisson.rs x29
+cfd/mg/vcycle2d||dw|Coarsen elementwise coarsen 1 @launch.rs x52 ; Inline add inline @poisson.rs x47 ; PlanReplay add replay @poisson.rs x27 ; Staging add direct @poisson.rs x22 ; Staging add staged tile=32x16 subs=1 @poisson.rs x25
 cfd/mg/vcycle2d|160x128:2cy|c|ld=52 fl=1 sy=1 kb=4 kc=4
 cfd/mg/vcycle2d|160x128:2cy|w|ld=52 fl=1 sy=1
 cfd/mg/vcycle2d|160x128:2cy|s|=
@@ -366,65 +366,65 @@ cfd/parts/b5|96x40x16:j|s|=
 cfd/parts/b5|96x40x16:k|c|ld=1 fl=1 sy=1
 cfd/parts/b5|96x40x16:k|w|=
 cfd/parts/b5|96x40x16:k|s|=
-cfd/poisson/cg2d_device||dc|Coarsen add coarsen 1 @cfd.rs x30 ; Cut(Shared { weight: 62 }) neg shared weight 62 @cfd.rs x28 ; Cut(Shared { weight: 67 }) neg shared weight 67 @cfd.rs x2 ; Inline add inline @cfd.rs x30 ; Inline neg inline @cfd.rs x30 ; Inline sum inline @cfd.rs x30 ; ReducePlan sum merged groups=19 @cfd.rs ; ReducePlan sum merged groups=48 @cfd.rs ; ReducePlan sum two-pass groups=19 @cfd.rs x29 ; ReducePlan sum two-pass groups=48 @cfd.rs x29 ; Staging add direct @cfd.rs x30 ; Staging neg staged tile=32x16 subs=1 @cfd.rs x30 ; Staging sum direct @cfd.rs x30
+cfd/poisson/cg2d_device||dc|Coarsen add coarsen 1 @poisson.rs x30 ; Cut(Shared { weight: 62 }) neg shared weight 62 @poisson.rs x28 ; Cut(Shared { weight: 67 }) neg shared weight 67 @poisson.rs x2 ; Inline add inline @poisson.rs x30 ; Inline neg inline @poisson.rs x30 ; Inline sum inline @poisson.rs x30 ; ReducePlan sum merged groups=19 @poisson.rs ; ReducePlan sum merged groups=48 @poisson.rs ; ReducePlan sum two-pass groups=19 @poisson.rs x29 ; ReducePlan sum two-pass groups=48 @poisson.rs x29 ; Staging add direct @poisson.rs x30 ; Staging neg staged tile=32x16 subs=1 @poisson.rs x30 ; Staging sum direct @poisson.rs x30
 cfd/poisson/cg2d_device|156x122:15it|c|ld=90 fl=1 sy=1 kb=8 kc=9
 cfd/poisson/cg2d_device|156x122:15it|w|ld=90 fl=1 sy=1
 cfd/poisson/cg2d_device|156x122:15it|s|=
 cfd/poisson/cg2d_device|256x192:15it|c|ld=90 fl=1 sy=1 kb=2 kc=2
 cfd/poisson/cg2d_device|256x192:15it|w|ld=90 fl=1 sy=1
 cfd/poisson/cg2d_device|256x192:15it|s|=
-cfd/poisson/cg2d_iterate||dc|Coarsen add coarsen 1 @cfd.rs x2 ; Coarsen elementwise coarsen 1 @launch.rs x6 ; Cut(Shared { weight: 62 }) neg shared weight 62 @cfd.rs x2 ; Inline add inline @cfd.rs x2 ; Inline neg inline @cfd.rs x2 ; Inline sum inline @cfd.rs x2 ; ReducePlan sum two-pass groups=19 @cfd.rs x3 ; ReducePlan sum two-pass groups=48 @cfd.rs x3 ; Staging add direct @cfd.rs x2 ; Staging neg staged tile=32x16 subs=1 @cfd.rs x2 ; Staging sum direct @cfd.rs x2
+cfd/poisson/cg2d_iterate||dc|Coarsen add coarsen 1 @poisson.rs x2 ; Coarsen elementwise coarsen 1 @launch.rs x6 ; Cut(Shared { weight: 62 }) neg shared weight 62 @poisson.rs x2 ; Inline add inline @poisson.rs x2 ; Inline neg inline @poisson.rs x2 ; Inline sum inline @poisson.rs x2 ; ReducePlan sum two-pass groups=19 @poisson.rs x3 ; ReducePlan sum two-pass groups=48 @poisson.rs x3 ; Staging add direct @poisson.rs x2 ; Staging neg staged tile=32x16 subs=1 @poisson.rs x2 ; Staging sum direct @poisson.rs x2
 cfd/poisson/cg2d_iterate|156x122:15it|c|ld=95 fl=1 sy=1 al=4
 cfd/poisson/cg2d_iterate|156x122:15it|w|=
 cfd/poisson/cg2d_iterate|156x122:15it|s|=
 cfd/poisson/cg2d_iterate|256x192:15it|c|ld=95 fl=1 sy=1 al=4
 cfd/poisson/cg2d_iterate|256x192:15it|w|=
 cfd/poisson/cg2d_iterate|256x192:15it|s|=
-cfd/poisson/cg2d_readback||dc|Inline add inline @cfd.rs x4 ; Inline sum inline @cfd.rs x60 ; PlanReplay add replay @cfd.rs x26 ; Staging add staged tile=32x16 subs=1 @cfd.rs x4 ; Staging sum direct @cfd.rs x60
-cfd/poisson/cg2d_readback||dw|Inline sum inline @cfd.rs x60 ; PlanReplay add replay @cfd.rs x30 ; Staging sum direct @cfd.rs x60
+cfd/poisson/cg2d_readback||dc|Inline add inline @poisson.rs x4 ; Inline sum inline @poisson.rs x60 ; PlanReplay add replay @poisson.rs x26 ; Staging add staged tile=32x16 subs=1 @poisson.rs x4 ; Staging sum direct @poisson.rs x60
+cfd/poisson/cg2d_readback||dw|Inline sum inline @poisson.rs x60 ; PlanReplay add replay @poisson.rs x30 ; Staging sum direct @poisson.rs x60
 cfd/poisson/cg2d_readback|156x122:15it|c|ld=77 fl=1 sy=1 rb=31 rbb=124 kb=3 kc=4
 cfd/poisson/cg2d_readback|156x122:15it|w|ld=77 fl=1 sy=1 rb=31 rbb=124
 cfd/poisson/cg2d_readback|156x122:15it|s|=
 cfd/poisson/cg2d_readback|256x192:15it|c|ld=77 fl=1 sy=1 rb=31 rbb=124 kb=6 kc=6
 cfd/poisson/cg2d_readback|256x192:15it|w|ld=77 fl=1 sy=1 rb=31 rbb=124
 cfd/poisson/cg2d_readback|256x192:15it|s|=
-cfd/poisson/cg3d_device||dc|Coarsen add coarsen 1 @cfd.rs x30 ; Coarsen elementwise coarsen 1 @launch.rs x30 ; Cut(Shared { weight: 92 }) neg shared weight 92 @cfd.rs x28 ; Cut(Shared { weight: 99 }) neg shared weight 99 @cfd.rs x2 ; Inline add inline @cfd.rs x30 ; Inline neg inline @cfd.rs x30 ; Inline sum inline @cfd.rs x30 ; ReducePlan sum merged groups=23 @cfd.rs ; ReducePlan sum merged groups=45 @cfd.rs ; ReducePlan sum two-pass groups=23 @cfd.rs x29 ; ReducePlan sum two-pass groups=45 @cfd.rs x29 ; Staging add direct @cfd.rs x30 ; Staging neg direct @cfd.rs x30 ; Staging sum direct @cfd.rs x30
+cfd/poisson/cg3d_device||dc|Coarsen add coarsen 1 @poisson.rs x30 ; Coarsen elementwise coarsen 1 @launch.rs x30 ; Cut(Shared { weight: 92 }) neg shared weight 92 @poisson.rs x28 ; Cut(Shared { weight: 99 }) neg shared weight 99 @poisson.rs x2 ; Inline add inline @poisson.rs x30 ; Inline neg inline @poisson.rs x30 ; Inline sum inline @poisson.rs x30 ; ReducePlan sum merged groups=23 @poisson.rs ; ReducePlan sum merged groups=45 @poisson.rs ; ReducePlan sum two-pass groups=23 @poisson.rs x29 ; ReducePlan sum two-pass groups=45 @poisson.rs x29 ; Staging add direct @poisson.rs x30 ; Staging neg direct @poisson.rs x30 ; Staging sum direct @poisson.rs x30
 cfd/poisson/cg3d_device|48x40x12:15it|c|ld=90 fl=1 sy=1 kb=2 kc=2
 cfd/poisson/cg3d_device|48x40x12:15it|w|ld=90 fl=1 sy=1
 cfd/poisson/cg3d_device|48x40x12:15it|s|=
 cfd/poisson/cg3d_device|48x40x24:15it|c|ld=90 fl=1 sy=1
 cfd/poisson/cg3d_device|48x40x24:15it|w|=
 cfd/poisson/cg3d_device|48x40x24:15it|s|=
-cfd/poisson/cg3d_iterate||dc|Coarsen add coarsen 1 @cfd.rs x2 ; Coarsen elementwise coarsen 1 @launch.rs x8 ; Cut(Shared { weight: 92 }) neg shared weight 92 @cfd.rs x2 ; Inline add inline @cfd.rs x2 ; Inline neg inline @cfd.rs x2 ; Inline sum inline @cfd.rs x2 ; ReducePlan sum two-pass groups=23 @cfd.rs x3 ; ReducePlan sum two-pass groups=45 @cfd.rs x3 ; Staging add direct @cfd.rs x2 ; Staging neg direct @cfd.rs x2 ; Staging sum direct @cfd.rs x2
+cfd/poisson/cg3d_iterate||dc|Coarsen add coarsen 1 @poisson.rs x2 ; Coarsen elementwise coarsen 1 @launch.rs x8 ; Cut(Shared { weight: 92 }) neg shared weight 92 @poisson.rs x2 ; Inline add inline @poisson.rs x2 ; Inline neg inline @poisson.rs x2 ; Inline sum inline @poisson.rs x2 ; ReducePlan sum two-pass groups=23 @poisson.rs x3 ; ReducePlan sum two-pass groups=45 @poisson.rs x3 ; Staging add direct @poisson.rs x2 ; Staging neg direct @poisson.rs x2 ; Staging sum direct @poisson.rs x2
 cfd/poisson/cg3d_iterate|48x40x12:15it|c|ld=95 fl=1 sy=1 al=4
 cfd/poisson/cg3d_iterate|48x40x12:15it|w|=
 cfd/poisson/cg3d_iterate|48x40x12:15it|s|=
 cfd/poisson/cg3d_iterate|48x40x24:15it|c|ld=95 fl=1 sy=1 al=4
 cfd/poisson/cg3d_iterate|48x40x24:15it|w|=
 cfd/poisson/cg3d_iterate|48x40x24:15it|s|=
-cfd/poisson/cg3d_readback||dc|Coarsen add coarsen 1 @cfd.rs x4 ; Inline add inline @cfd.rs x4 ; Inline sum inline @cfd.rs x60 ; PlanReplay add replay @cfd.rs x26 ; Staging add direct @cfd.rs x4 ; Staging sum direct @cfd.rs x60
-cfd/poisson/cg3d_readback||dw|Inline sum inline @cfd.rs x60 ; PlanReplay add replay @cfd.rs x30 ; Staging sum direct @cfd.rs x60
+cfd/poisson/cg3d_readback||dc|Coarsen add coarsen 1 @poisson.rs x4 ; Inline add inline @poisson.rs x4 ; Inline sum inline @poisson.rs x60 ; PlanReplay add replay @poisson.rs x26 ; Staging add direct @poisson.rs x4 ; Staging sum direct @poisson.rs x60
+cfd/poisson/cg3d_readback||dw|Inline sum inline @poisson.rs x60 ; PlanReplay add replay @poisson.rs x30 ; Staging sum direct @poisson.rs x60
 cfd/poisson/cg3d_readback|48x40x12:15it|c|ld=77 fl=1 sy=1 rb=31 rbb=124 kb=6 kc=6
 cfd/poisson/cg3d_readback|48x40x12:15it|w|ld=77 fl=1 sy=1 rb=31 rbb=124
 cfd/poisson/cg3d_readback|48x40x12:15it|s|=
 cfd/poisson/cg3d_readback|48x40x24:15it|c|ld=77 fl=1 sy=1 rb=31 rbb=124
 cfd/poisson/cg3d_readback|48x40x24:15it|w|=
 cfd/poisson/cg3d_readback|48x40x24:15it|s|=
-cfd/poisson/jacobi2d||dc|Inline add inline @cfd.rs x2 ; Staging add staged tile=32x16 subs=1 @cfd.rs x2
+cfd/poisson/jacobi2d||dc|Inline add inline @poisson.rs x2 ; Staging add staged tile=32x16 subs=1 @poisson.rs x2
 cfd/poisson/jacobi2d|156x122:50sw|c|ld=2 lg=24 fl=1 sy=1 kb=1 kc=1
 cfd/poisson/jacobi2d|156x122:50sw|w|ld=2 lg=24 fl=1 sy=1
 cfd/poisson/jacobi2d|156x122:50sw|s|=
 cfd/poisson/jacobi2d|256x192:50sw|c|ld=2 lg=24 fl=1 sy=1 kb=1 kc=1
 cfd/poisson/jacobi2d|256x192:50sw|w|ld=2 lg=24 fl=1 sy=1
 cfd/poisson/jacobi2d|256x192:50sw|s|=
-cfd/poisson/jacobi3d||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Inline add inline @cfd.rs x2 ; Staging add direct @cfd.rs x2
+cfd/poisson/jacobi3d||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Inline add inline @poisson.rs x2 ; Staging add direct @poisson.rs x2
 cfd/poisson/jacobi3d|48x40x12:25sw|c|ld=1 lg=12 fl=1 sy=1 kb=1 kc=1
 cfd/poisson/jacobi3d|48x40x12:25sw|w|ld=1 lg=12 fl=1 sy=1
 cfd/poisson/jacobi3d|48x40x12:25sw|s|=
 cfd/poisson/jacobi3d|48x40x24:25sw|c|ld=1 lg=12 fl=1 sy=1
 cfd/poisson/jacobi3d|48x40x24:25sw|w|=
 cfd/poisson/jacobi3d|48x40x24:25sw|s|=
-cfd/poisson/redblack2d||dc|Inline select inline @cfd.rs x2 ; Staging select staged tile=32x16 subs=1 @cfd.rs x2
+cfd/poisson/redblack2d||dc|Inline select inline @poisson.rs x2 ; Staging select staged tile=32x16 subs=1 @poisson.rs x2
 cfd/poisson/redblack2d|156x122:25it|c|ld=1 lg=12 fl=1 sy=1 kb=1 kc=1
 cfd/poisson/redblack2d|156x122:25it|w|ld=1 lg=12 fl=1 sy=1
 cfd/poisson/redblack2d|156x122:25it|s|=

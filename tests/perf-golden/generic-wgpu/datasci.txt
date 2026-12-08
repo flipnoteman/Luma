@@ -1,60 +1,60 @@
 datasci/factorize||x|factorize and unique: the distinct count is read back and sizes the result
 datasci/filter||x|filter and nonzero: the kept count is read back and sizes the result
-datasci/group/agg4_g1k||dc|ScatterPlan bincount atomic_private @datasci.rs ; ScatterPlan group_max atomic_private @datasci.rs ; ScatterPlan group_min atomic_private @datasci.rs ; ScatterPlan group_sum atomic_private @datasci.rs
+datasci/group/agg4_g1k||dc|ScatterPlan bincount atomic_private @grouping.rs ; ScatterPlan group_max atomic_private @grouping.rs ; ScatterPlan group_min atomic_private @grouping.rs ; ScatterPlan group_sum atomic_private @grouping.rs
 datasci/group/agg4_g1k|10000000|c|ld=6 fl=1 sy=1 al=4
 datasci/group/agg4_g1k|10000000|w|ld=6 fl=1 sy=1
 datasci/group/agg4_g1k|10000000|s|=
-datasci/group/count_g1k||dc|ScatterPlan bincount atomic_private @datasci.rs
+datasci/group/count_g1k||dc|ScatterPlan bincount atomic_private @grouping.rs
 datasci/group/count_g1k|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/group/count_g1k|10000000|w|ld=1 fl=1 sy=1
 datasci/group/count_g1k|10000000|s|=
-datasci/group/max_g1k||dc|ScatterPlan group_max atomic_private @datasci.rs
+datasci/group/max_g1k||dc|ScatterPlan group_max atomic_private @grouping.rs
 datasci/group/max_g1k|10000000|c|ld=2 fl=1 sy=1 al=1
 datasci/group/max_g1k|10000000|w|ld=2 fl=1 sy=1
 datasci/group/max_g1k|10000000|s|=
-datasci/group/mean_g1k||dc|Coarsen elementwise coarsen 1 @launch.rs ; ScatterPlan bincount atomic_private @datasci.rs ; ScatterPlan group_sum atomic_private @datasci.rs
-datasci/group/mean_g1k||dw|PlanReplay div replay @datasci.rs ; ScatterPlan bincount atomic_private @datasci.rs ; ScatterPlan group_sum atomic_private @datasci.rs
+datasci/group/mean_g1k||dc|Coarsen elementwise coarsen 1 @launch.rs ; ScatterPlan bincount atomic_private @grouping.rs ; ScatterPlan group_sum atomic_private @grouping.rs
+datasci/group/mean_g1k||dw|PlanReplay div replay @grouping.rs ; ScatterPlan bincount atomic_private @grouping.rs ; ScatterPlan group_sum atomic_private @grouping.rs
 datasci/group/mean_g1k|10000000|c|ld=3 fl=1 sy=1 al=3 kb=1 kc=1
 datasci/group/mean_g1k|10000000|w|ld=3 fl=1 sy=1
 datasci/group/mean_g1k|10000000|s|=
-datasci/group/min_g1k||dc|ScatterPlan group_min atomic_private @datasci.rs
+datasci/group/min_g1k||dc|ScatterPlan group_min atomic_private @grouping.rs
 datasci/group/min_g1k|10000000|c|ld=2 fl=1 sy=1 al=1
 datasci/group/min_g1k|10000000|w|ld=2 fl=1 sy=1
 datasci/group/min_g1k|10000000|s|=
 datasci/group/multikey_sum_mean||x|factorize: the distinct count is read back and sizes the group table
-datasci/group/sum_g16||dc|ScatterPlan group_sum atomic_private @datasci.rs
+datasci/group/sum_g16||dc|ScatterPlan group_sum atomic_private @grouping.rs
 datasci/group/sum_g16|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/group/sum_g16|10000000|w|ld=1 fl=1 sy=1
 datasci/group/sum_g16|10000000|s|=
-datasci/group/sum_g1k||dc|ScatterPlan group_sum atomic_private @datasci.rs
+datasci/group/sum_g1k||dc|ScatterPlan group_sum atomic_private @grouping.rs
 datasci/group/sum_g1k|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/group/sum_g1k|10000000|w|ld=1 fl=1 sy=1
 datasci/group/sum_g1k|10000000|s|=
-datasci/group/sum_g1m||dc|ScatterPlan group_sum atomic_global @datasci.rs
+datasci/group/sum_g1m||dc|ScatterPlan group_sum atomic_global @grouping.rs
 datasci/group/sum_g1m|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/group/sum_g1m|10000000|w|ld=1 fl=1 sy=1
 datasci/group/sum_g1m|10000000|s|=
-datasci/group/sum_hot16||dc|ScatterPlan group_sum atomic_private @datasci.rs
+datasci/group/sum_hot16||dc|ScatterPlan group_sum atomic_private @grouping.rs
 datasci/group/sum_hot16|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/group/sum_hot16|10000000|w|ld=1 fl=1 sy=1
 datasci/group/sum_hot16|10000000|s|=
-datasci/group/sum_i32_g1k||dc|ScatterPlan group_sum atomic_private @datasci.rs
+datasci/group/sum_i32_g1k||dc|ScatterPlan group_sum atomic_private @grouping.rs
 datasci/group/sum_i32_g1k|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/group/sum_i32_g1k|10000000|w|ld=1 fl=1 sy=1
 datasci/group/sum_i32_g1k|10000000|s|=
-datasci/group/sum_skew1k||dc|ScatterPlan group_sum atomic_private @datasci.rs
+datasci/group/sum_skew1k||dc|ScatterPlan group_sum atomic_private @grouping.rs
 datasci/group/sum_skew1k|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/group/sum_skew1k|10000000|w|ld=1 fl=1 sy=1
 datasci/group/sum_skew1k|10000000|s|=
-datasci/group/sum_sorted_g16||dc|ScatterPlan group_sum atomic_private @datasci.rs
+datasci/group/sum_sorted_g16||dc|ScatterPlan group_sum atomic_private @grouping.rs
 datasci/group/sum_sorted_g16|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/group/sum_sorted_g16|10000000|w|ld=1 fl=1 sy=1
 datasci/group/sum_sorted_g16|10000000|s|=
-datasci/group/sum_sorted_g1k||dc|ScatterPlan group_sum atomic_private @datasci.rs
+datasci/group/sum_sorted_g1k||dc|ScatterPlan group_sum atomic_private @grouping.rs
 datasci/group/sum_sorted_g1k|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/group/sum_sorted_g1k|10000000|w|ld=1 fl=1 sy=1
 datasci/group/sum_sorted_g1k|10000000|s|=
-datasci/group/sum_sorted_g1m||dc|ScatterPlan group_sum atomic_global @datasci.rs
+datasci/group/sum_sorted_g1m||dc|ScatterPlan group_sum atomic_global @grouping.rs
 datasci/group/sum_sorted_g1m|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/group/sum_sorted_g1m|10000000|w|ld=1 fl=1 sy=1
 datasci/group/sum_sorted_g1m|10000000|s|=
@@ -90,55 +90,55 @@ datasci/half/sum_f16|67108864|s|=
 datasci/half/sum_f32|67108864|c|ld=2 fl=1 sy=1 rb=1 rbb=4 al=2
 datasci/half/sum_f32|67108864|w|ld=2 fl=1 sy=1 rb=1 rbb=4
 datasci/half/sum_f32|67108864|s|=
-datasci/hist/bincount_1m||dc|ScatterPlan bincount atomic_global @datasci.rs
+datasci/hist/bincount_1m||dc|ScatterPlan bincount atomic_global @grouping.rs
 datasci/hist/bincount_1m|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/hist/bincount_1m|10000000|w|ld=1 fl=1 sy=1
 datasci/hist/bincount_1m|10000000|s|=
-datasci/hist/bincount_64||dc|ScatterPlan bincount atomic_private @datasci.rs
+datasci/hist/bincount_64||dc|ScatterPlan bincount atomic_private @grouping.rs
 datasci/hist/bincount_64|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/hist/bincount_64|10000000|w|ld=1 fl=1 sy=1
 datasci/hist/bincount_64|10000000|s|=
-datasci/hist/f32_256bins||dc|ScatterPlan bincount atomic_private @datasci.rs
+datasci/hist/f32_256bins||dc|ScatterPlan bincount atomic_private @grouping.rs
 datasci/hist/f32_256bins|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/hist/f32_256bins|10000000|w|ld=1 fl=1 sy=1
 datasci/hist/f32_256bins|10000000|s|=
-datasci/hist/f32_4096bins||dc|ScatterPlan bincount atomic_private @datasci.rs
+datasci/hist/f32_4096bins||dc|ScatterPlan bincount atomic_private @grouping.rs
 datasci/hist/f32_4096bins|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/hist/f32_4096bins|10000000|w|ld=1 fl=1 sy=1
 datasci/hist/f32_4096bins|10000000|s|=
-datasci/hist/f32_64bins||dc|ScatterPlan bincount atomic_private @datasci.rs
+datasci/hist/f32_64bins||dc|ScatterPlan bincount atomic_private @grouping.rs
 datasci/hist/f32_64bins|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/hist/f32_64bins|10000000|w|ld=1 fl=1 sy=1
 datasci/hist/f32_64bins|10000000|s|=
-datasci/hist/f32_peaked_256bins||dc|ScatterPlan bincount atomic_private @datasci.rs
+datasci/hist/f32_peaked_256bins||dc|ScatterPlan bincount atomic_private @grouping.rs
 datasci/hist/f32_peaked_256bins|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/hist/f32_peaked_256bins|10000000|w|ld=1 fl=1 sy=1
 datasci/hist/f32_peaked_256bins|10000000|s|=
 datasci/pipeline||x|the pipelines filter and factorize: output sizes come from the device
-datasci/pivot/mean_100x10||dc|Coarsen elementwise coarsen 1 @launch.rs ; ScatterPlan put_add atomic_private @datasci.rs x2
-datasci/pivot/mean_100x10||dw|PlanReplay div replay @datasci.rs ; ScatterPlan put_add atomic_private @datasci.rs x2
+datasci/pivot/mean_100x10||dc|Coarsen elementwise coarsen 1 @launch.rs ; ScatterPlan put_add atomic_private @tables.rs x2
+datasci/pivot/mean_100x10||dw|PlanReplay div replay @tables.rs ; ScatterPlan put_add atomic_private @tables.rs x2
 datasci/pivot/mean_100x10|10000000|c|ld=3 fl=1 sy=1 al=3
 datasci/pivot/mean_100x10|10000000|w|ld=3 fl=1 sy=1
 datasci/pivot/mean_100x10|10000000|s|=
 datasci/pivot/onehot_10||dc|Coarsen elementwise coarsen 1 @launch.rs
-datasci/pivot/onehot_10||dw|PlanReplay cast replay @datasci.rs
+datasci/pivot/onehot_10||dw|PlanReplay cast replay @tables.rs
 datasci/pivot/onehot_10|1000000x10|c|ld=1 fl=1 sy=1 al=1
 datasci/pivot/onehot_10|1000000x10|w|ld=1 fl=1 sy=1
 datasci/pivot/onehot_10|1000000x10|s|=
 datasci/pivot/onehot_100||dc|Coarsen elementwise coarsen 1 @launch.rs
-datasci/pivot/onehot_100||dw|PlanReplay cast replay @datasci.rs
+datasci/pivot/onehot_100||dw|PlanReplay cast replay @tables.rs
 datasci/pivot/onehot_100|100000x100|c|ld=1 fl=1 sy=1 al=1
 datasci/pivot/onehot_100|100000x100|w|ld=1 fl=1 sy=1
 datasci/pivot/onehot_100|100000x100|s|=
-datasci/pivot/onehot_matmul||dc|MatmulPlan matmul tiled 128x32 split=1 @datasci.rs
+datasci/pivot/onehot_matmul||dc|MatmulPlan matmul tiled 128x32 split=1 @tables.rs
 datasci/pivot/onehot_matmul|100000x100x64|c|ld=1 fl=1 sy=1 al=1
 datasci/pivot/onehot_matmul|100000x100x64|w|ld=1 fl=1 sy=1
 datasci/pivot/onehot_matmul|100000x100x64|s|=
-datasci/pivot/sum_1000x100||dc|ScatterPlan put_add atomic_global @datasci.rs
+datasci/pivot/sum_1000x100||dc|ScatterPlan put_add atomic_global @tables.rs
 datasci/pivot/sum_1000x100|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/pivot/sum_1000x100|10000000|w|ld=1 fl=1 sy=1
 datasci/pivot/sum_1000x100|10000000|s|=
-datasci/pivot/sum_24x7||dc|ScatterPlan put_add atomic_private @datasci.rs
+datasci/pivot/sum_24x7||dc|ScatterPlan put_add atomic_private @tables.rs
 datasci/pivot/sum_24x7|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/pivot/sum_24x7|10000000|w|ld=1 fl=1 sy=1
 datasci/pivot/sum_24x7|10000000|s|=
@@ -161,7 +161,7 @@ datasci/reduce/any_axis1_bool|4096x4096|s|=
 datasci/reduce/argmax_f32|10000000|c|ld=2 fl=1 sy=1 rb=1 rbb=4 al=2
 datasci/reduce/argmax_f32|10000000|w|ld=2 fl=1 sy=1 rb=1 rbb=4
 datasci/reduce/argmax_f32|10000000|s|=
-datasci/reduce/batch8||dc|ReducePlan sum merged groups=98 @datasci.rs
+datasci/reduce/batch8||dc|ReducePlan sum merged groups=98 @reducing.rs
 datasci/reduce/batch8|8x100000|c|ld=2 fl=1 sy=1 al=2
 datasci/reduce/batch8|8x100000|w|ld=2 fl=1 sy=1
 datasci/reduce/batch8|8x100000|s|=
@@ -265,11 +265,11 @@ datasci/reduce/std_population_f32||dw|PlanReplay sqrt replay @stats.rs ; ReduceP
 datasci/reduce/std_population_f32|10000000|c|ld=3 fl=1 sy=1 al=3
 datasci/reduce/std_population_f32|10000000|w|ld=3 fl=1 sy=1
 datasci/reduce/std_population_f32|10000000|s|=
-datasci/reduce/sum_axis0_4xM||dc|ReducePlan sum_axis axis @datasci.rs
+datasci/reduce/sum_axis0_4xM||dc|ReducePlan sum_axis axis @reducing.rs
 datasci/reduce/sum_axis0_4xM|4x2500000|c|ld=1 fl=1 sy=1 al=1
 datasci/reduce/sum_axis0_4xM|4x2500000|w|ld=1 fl=1 sy=1
 datasci/reduce/sum_axis0_4xM|4x2500000|s|=
-datasci/reduce/sum_axis1_32xM||dc|ReducePlan sum_axis axis @datasci.rs
+datasci/reduce/sum_axis1_32xM||dc|ReducePlan sum_axis axis @reducing.rs
 datasci/reduce/sum_axis1_32xM|32x312500|c|ld=2 fl=1 sy=1 al=2
 datasci/reduce/sum_axis1_32xM|32x312500|w|ld=2 fl=1 sy=1
 datasci/reduce/sum_axis1_32xM|32x312500|s|=
@@ -318,32 +318,32 @@ datasci/reduce/var_sample_f32|10000000|c|ld=3 fl=1 sy=1 al=3
 datasci/reduce/var_sample_f32|10000000|w|ld=3 fl=1 sy=1
 datasci/reduce/var_sample_f32|10000000|s|=
 datasci/rolling/diff2||dc|Coarsen elementwise coarsen 1 @launch.rs
-datasci/rolling/diff2||dw|PlanReplay add replay @datasci.rs
+datasci/rolling/diff2||dw|PlanReplay add replay @selection.rs
 datasci/rolling/diff2|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/rolling/diff2|10000000|w|ld=1 fl=1 sy=1
 datasci/rolling/diff2|10000000|s|=
 datasci/rolling/mean_cumsum_w16||dc|Coarsen elementwise coarsen 1 @launch.rs ; ScanPlan scan chunk_single @scan.rs ; ScanPlan scan chunk_three_pass @scan.rs
-datasci/rolling/mean_cumsum_w16||dw|PlanReplay div replay @datasci.rs ; ScanPlan scan chunk_single @scan.rs ; ScanPlan scan chunk_three_pass @scan.rs
+datasci/rolling/mean_cumsum_w16||dw|PlanReplay div replay @selection.rs ; ScanPlan scan chunk_single @scan.rs ; ScanPlan scan chunk_three_pass @scan.rs
 datasci/rolling/mean_cumsum_w16|1000000|c|ld=4 fl=1 sy=1 al=4
 datasci/rolling/mean_cumsum_w16|1000000|w|ld=4 fl=1 sy=1
 datasci/rolling/mean_cumsum_w16|1000000|s|=
 datasci/rolling/mean_table_w16||dc|Coarsen elementwise coarsen 1 @launch.rs
-datasci/rolling/mean_table_w16||dw|PlanReplay div replay @datasci.rs
+datasci/rolling/mean_table_w16||dw|PlanReplay div replay @selection.rs
 datasci/rolling/mean_table_w16|312500x32|c|ld=1 fl=1 sy=1 al=1
 datasci/rolling/mean_table_w16|312500x32|w|ld=1 fl=1 sy=1
 datasci/rolling/mean_table_w16|312500x32|s|=
 datasci/rolling/mean_w128||dc|Coarsen elementwise coarsen 1 @launch.rs
-datasci/rolling/mean_w128||dw|PlanReplay div replay @datasci.rs
+datasci/rolling/mean_w128||dw|PlanReplay div replay @selection.rs
 datasci/rolling/mean_w128|1000000|c|ld=1 fl=1 sy=1 al=1
 datasci/rolling/mean_w128|1000000|w|ld=1 fl=1 sy=1
 datasci/rolling/mean_w128|1000000|s|=
 datasci/rolling/mean_w16||dc|Coarsen elementwise coarsen 1 @launch.rs
-datasci/rolling/mean_w16||dw|PlanReplay div replay @datasci.rs
+datasci/rolling/mean_w16||dw|PlanReplay div replay @selection.rs
 datasci/rolling/mean_w16|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/rolling/mean_w16|10000000|w|ld=1 fl=1 sy=1
 datasci/rolling/mean_w16|10000000|s|=
-datasci/rolling/std_w32||dc|Coarsen elementwise coarsen 1 @launch.rs ; Inline sqrt inline @datasci.rs ; Staging sqrt direct @datasci.rs
-datasci/rolling/std_w32||dw|PlanReplay sqrt replay @datasci.rs
+datasci/rolling/std_w32||dc|Coarsen elementwise coarsen 1 @launch.rs ; Inline sqrt inline @selection.rs ; Staging sqrt direct @selection.rs
+datasci/rolling/std_w32||dw|PlanReplay sqrt replay @selection.rs
 datasci/rolling/std_w32|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/rolling/std_w32|10000000|w|ld=1 fl=1 sy=1
 datasci/rolling/std_w32|10000000|s|=
@@ -384,11 +384,11 @@ datasci/scan/cumsum_u32|10000000|c|ld=5 fl=1 sy=1 al=5
 datasci/scan/cumsum_u32|10000000|w|ld=5 fl=1 sy=1
 datasci/scan/cumsum_u32|10000000|s|=
 datasci/scan/diff_f32||dc|Coarsen elementwise coarsen 1 @launch.rs
-datasci/scan/diff_f32||dw|PlanReplay sub replay @datasci.rs
+datasci/scan/diff_f32||dw|PlanReplay sub replay @reducing.rs
 datasci/scan/diff_f32|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/scan/diff_f32|10000000|w|ld=1 fl=1 sy=1
 datasci/scan/diff_f32|10000000|s|=
-datasci/small/corr_1kx16||dc|Epilogue epilogue absorbed 1 ops @datasci.rs ; Epilogue epilogue chain of 1 steps became the value of its product @datasci.rs ; Epilogue epilogue tiled: slices 1, program applied true @datasci.rs ; Inline div inline @datasci.rs ; MatmulPlan matmul tiled 32x32 split=1 @datasci.rs ; Staging div direct @datasci.rs
+datasci/small/corr_1kx16||dc|Epilogue epilogue absorbed 1 ops @small.rs ; Epilogue epilogue chain of 1 steps became the value of its product @small.rs ; Epilogue epilogue tiled: slices 1, program applied true @small.rs ; Inline div inline @small.rs ; MatmulPlan matmul tiled 32x32 split=1 @small.rs ; Staging div direct @small.rs
 datasci/small/corr_1kx16|1000x16|c|ld=3 fl=1 sy=1 al=4
 datasci/small/corr_1kx16|1000x16|w|ld=3 fl=1 sy=1
 datasci/small/corr_1kx16|1000x16|s|=
@@ -396,21 +396,21 @@ datasci/small/cumsum_10k||dc|ScanPlan scan chunk_three_pass @scan.rs ; ScanPlan 
 datasci/small/cumsum_10k|10000|c|ld=3 fl=1 sy=1 al=3
 datasci/small/cumsum_10k|10000|w|ld=3 fl=1 sy=1
 datasci/small/cumsum_10k|10000|s|=
-datasci/small/describe_1kx16||dc|Coarsen div coarsen 1 @datasci.rs
-datasci/small/describe_1kx16||dw|PlanReplay div replay @datasci.rs
+datasci/small/describe_1kx16||dc|Coarsen div coarsen 1 @small.rs
+datasci/small/describe_1kx16||dw|PlanReplay div replay @small.rs
 datasci/small/describe_1kx16|1000x16|c|ld=5 fl=1 sy=1 al=7
 datasci/small/describe_1kx16|1000x16|w|ld=5 fl=1 sy=1
 datasci/small/describe_1kx16|1000x16|s|=
 datasci/small/filter_10k||x|filter: the kept count is read back and sizes the result
-datasci/small/group_sum_10k_g16||dc|ScatterPlan group_sum atomic_private @datasci.rs
+datasci/small/group_sum_10k_g16||dc|ScatterPlan group_sum atomic_private @small.rs
 datasci/small/group_sum_10k_g16|10000|c|ld=1 fl=1 sy=1 al=1
 datasci/small/group_sum_10k_g16|10000|w|ld=1 fl=1 sy=1
 datasci/small/group_sum_10k_g16|10000|s|=
-datasci/small/hist_10k||dc|ScatterPlan bincount atomic_private @datasci.rs
+datasci/small/hist_10k||dc|ScatterPlan bincount atomic_private @small.rs
 datasci/small/hist_10k|10000|c|ld=1 fl=1 sy=1 al=1
 datasci/small/hist_10k|10000|w|ld=1 fl=1 sy=1
 datasci/small/hist_10k|10000|s|=
-datasci/small/median_1k||dc|Coarsen elementwise coarsen 1 @launch.rs ; ScanPlan scan chunk_single @sort.rs x4 ; SortPlan sort radix ballot @sort.rs
+datasci/small/median_1k||dc|Coarsen elementwise coarsen 1 @launch.rs ; ScanPlan scan chunk_single @radix.rs x4 ; SortPlan sort radix ballot @radix.rs
 datasci/small/median_1k|1000|c|ld=13 fl=1 sy=1 rb=1 rbb=4 al=6
 datasci/small/median_1k|1000|w|ld=13 fl=1 sy=1 rb=1 rbb=4
 datasci/small/median_1k|1000|s|=
@@ -419,12 +419,12 @@ datasci/small/searchsorted_10k_in_100||dw|PlanReplay add replay @search.rs ; Sea
 datasci/small/searchsorted_10k_in_100|10000|c|ld=1 fl=1 sy=1 al=1
 datasci/small/searchsorted_10k_in_100|10000|w|ld=1 fl=1 sy=1
 datasci/small/searchsorted_10k_in_100|10000|s|=
-datasci/small/sort_10k||dc|ScanPlan scan chunk_single @sort.rs x4 ; SortPlan sort radix ballot @sort.rs
+datasci/small/sort_10k||dc|ScanPlan scan chunk_single @radix.rs x4 ; SortPlan sort radix ballot @radix.rs
 datasci/small/sort_10k|10000|c|ld=12 fl=1 sy=1 al=5
 datasci/small/sort_10k|10000|w|ld=12 fl=1 sy=1
 datasci/small/sort_10k|10000|s|=
-datasci/small/topk10_10k||dc|Coarsen elementwise coarsen 1 @launch.rs ; ScanPlan scan chunk_single @sort.rs x4 ; SortPlan sort radix ballot @sort.rs
-datasci/small/topk10_10k||dw|PlanReplay take replay @filter.rs ; ScanPlan scan chunk_single @sort.rs x4 ; SortPlan sort radix ballot @sort.rs
+datasci/small/topk10_10k||dc|Coarsen elementwise coarsen 1 @launch.rs ; ScanPlan scan chunk_single @radix.rs x4 ; SortPlan sort radix ballot @radix.rs
+datasci/small/topk10_10k||dw|PlanReplay take replay @filter.rs ; ScanPlan scan chunk_single @radix.rs x4 ; SortPlan sort radix ballot @radix.rs
 datasci/small/topk10_10k|10000|c|ld=13 fl=1 sy=1 al=8
 datasci/small/topk10_10k|10000|w|ld=13 fl=1 sy=1
 datasci/small/topk10_10k|10000|s|=
@@ -434,58 +434,58 @@ datasci/spill/column_sweep|12x4194304|s|=
 datasci/spill/recompute_sweep|12x4194304|c|fl=1 sy=1
 datasci/spill/recompute_sweep|12x4194304|w|=
 datasci/spill/recompute_sweep|12x4194304|s|=
-datasci/table/corr||dc|Epilogue epilogue absorbed 1 ops @datasci.rs ; Epilogue epilogue chain of 1 steps became the value of its product @datasci.rs ; Epilogue epilogue epilogue kernel ready true (slices 962, sides ready false) @contraction.rs ; Epilogue epilogue tiled: slices 962, program applied true @datasci.rs ; Epilogue reduce_axis separate: merge @datasci.rs x2 ; Epilogue sum_axis absorbed 1 ops @datasci.rs ; Epilogue sum_axis separate: operand shape @datasci.rs ; Inline div inline @datasci.rs ; MatmulPlan matmul tiled 32x32 split=962 aligned @datasci.rs ; ReducePlan sum_axis axis-merged @datasci.rs ; Staging div direct @datasci.rs
+datasci/table/corr||dc|Epilogue epilogue absorbed 1 ops @tables.rs ; Epilogue epilogue chain of 1 steps became the value of its product @tables.rs ; Epilogue epilogue epilogue kernel ready true (slices 962, sides ready false) @contraction.rs ; Epilogue epilogue tiled: slices 962, program applied true @tables.rs ; Epilogue reduce_axis separate: merge @tables.rs x2 ; Epilogue sum_axis absorbed 1 ops @tables.rs ; Epilogue sum_axis separate: operand shape @tables.rs ; Inline div inline @tables.rs ; MatmulPlan matmul tiled 32x32 split=962 aligned @tables.rs ; ReducePlan sum_axis axis-merged @tables.rs ; Staging div direct @tables.rs
 datasci/table/corr|1000000x32|c|ld=4 fl=1 sy=1 al=6
 datasci/table/corr|1000000x32|w|ld=4 fl=1 sy=1
 datasci/table/corr|1000000x32|s|=
-datasci/table/cov_wide||dc|Epilogue epilogue absorbed 1 ops @datasci.rs ; Epilogue epilogue chain of 1 steps became the value of its product @datasci.rs ; Epilogue epilogue epilogue kernel ready true (slices 97, sides ready false) @contraction.rs ; Epilogue epilogue tiled: slices 97, program applied true @datasci.rs ; Epilogue sum_axis absorbed 1 ops @datasci.rs ; Epilogue sum_axis separate: operand shape @datasci.rs ; Inline sub inline @datasci.rs ; MatmulPlan matmul tiled 128x128 split=97 aligned @datasci.rs ; ReducePlan sum_axis axis @datasci.rs ; Staging sub direct @datasci.rs
+datasci/table/cov_wide||dc|Epilogue epilogue absorbed 1 ops @tables.rs ; Epilogue epilogue chain of 1 steps became the value of its product @tables.rs ; Epilogue epilogue epilogue kernel ready true (slices 97, sides ready false) @contraction.rs ; Epilogue epilogue tiled: slices 97, program applied true @tables.rs ; Epilogue sum_axis absorbed 1 ops @tables.rs ; Epilogue sum_axis separate: operand shape @tables.rs ; Inline sub inline @tables.rs ; MatmulPlan matmul tiled 128x128 split=97 aligned @tables.rs ; ReducePlan sum_axis axis @tables.rs ; Staging sub direct @tables.rs
 datasci/table/cov_wide|100000x256|c|ld=4 fl=1 sy=1 al=4
 datasci/table/cov_wide|100000x256|w|ld=4 fl=1 sy=1
 datasci/table/cov_wide|100000x256|s|=
-datasci/table/describe_1pass||dc|ReducePlan reduce_axis axis-merged @datasci.rs
+datasci/table/describe_1pass||dc|ReducePlan reduce_axis axis-merged @tables.rs
 datasci/table/describe_1pass|1000000x32|c|ld=2 fl=1 sy=1 al=5
 datasci/table/describe_1pass|1000000x32|w|ld=2 fl=1 sy=1
 datasci/table/describe_1pass|1000000x32|s|=
-datasci/table/describe_4ops||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue reduce_axis separate: merge @datasci.rs x2 ; Epilogue sum_axis absorbed 1 ops @datasci.rs ; ReducePlan sum_axis axis-merged @datasci.rs
-datasci/table/describe_4ops||dw|Epilogue reduce_axis separate: merge @datasci.rs x2 ; Epilogue sum_axis absorbed 1 ops @datasci.rs ; PlanReplay sqrt replay @datasci.rs ; ReducePlan sum_axis axis-merged @datasci.rs
+datasci/table/describe_4ops||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue reduce_axis separate: merge @tables.rs x2 ; Epilogue sum_axis absorbed 1 ops @tables.rs ; ReducePlan sum_axis axis-merged @tables.rs
+datasci/table/describe_4ops||dw|Epilogue reduce_axis separate: merge @tables.rs x2 ; Epilogue sum_axis absorbed 1 ops @tables.rs ; PlanReplay sqrt replay @tables.rs ; ReducePlan sum_axis axis-merged @tables.rs
 datasci/table/describe_4ops|1000000x32|c|ld=3 fl=1 sy=1 al=7
 datasci/table/describe_4ops|1000000x32|w|ld=3 fl=1 sy=1
 datasci/table/describe_4ops|1000000x32|s|=
-datasci/table/describe_nan||dc|Coarsen div coarsen 1 @datasci.rs ; Cut(Shared { weight: 2 }) is_nan shared weight 2 @datasci.rs x3 ; Epilogue sum_axis separate: operand shape @datasci.rs ; ReducePlan sum_axis axis-merged @datasci.rs
+datasci/table/describe_nan||dc|Coarsen div coarsen 1 @tables.rs ; Cut(Shared { weight: 2 }) is_nan shared weight 2 @tables.rs x3 ; Epilogue sum_axis separate: operand shape @tables.rs ; ReducePlan sum_axis axis-merged @tables.rs
 datasci/table/describe_nan|1000000x16|c|ld=12 fl=1 sy=1 al=14
 datasci/table/describe_nan|1000000x16|w|ld=12 fl=1 sy=1
 datasci/table/describe_nan|1000000x16|s|=
-datasci/table/standardize||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue reduce_axis separate: merge @datasci.rs x2 ; Epilogue sum_axis absorbed 1 ops @datasci.rs ; Epilogue sum_axis separate: operand shape @datasci.rs ; Inline div inline @datasci.rs ; ReducePlan sum_axis axis-merged @datasci.rs ; Staging div direct @datasci.rs
+datasci/table/standardize||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue reduce_axis separate: merge @tables.rs x2 ; Epilogue sum_axis absorbed 1 ops @tables.rs ; Epilogue sum_axis separate: operand shape @tables.rs ; Inline div inline @tables.rs ; ReducePlan sum_axis axis-merged @tables.rs ; Staging div direct @tables.rs
 datasci/table/standardize|1000000x32|c|ld=3 fl=1 sy=1 al=5
 datasci/table/standardize|1000000x32|w|ld=3 fl=1 sy=1
 datasci/table/standardize|1000000x32|s|=
 datasci/take/random||dc|Coarsen elementwise coarsen 1 @launch.rs
-datasci/take/random||dw|PlanReplay take replay @datasci.rs
+datasci/take/random||dw|PlanReplay take replay @selection.rs
 datasci/take/random|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/take/random|10000000|w|ld=1 fl=1 sy=1
 datasci/take/random|10000000|s|=
 datasci/take/random_100k||dc|Coarsen elementwise coarsen 1 @launch.rs
-datasci/take/random_100k||dw|PlanReplay take replay @datasci.rs
+datasci/take/random_100k||dw|PlanReplay take replay @selection.rs
 datasci/take/random_100k|100000|c|ld=1 fl=1 sy=1 al=1
 datasci/take/random_100k|100000|w|ld=1 fl=1 sy=1
 datasci/take/random_100k|100000|s|=
 datasci/take/sorted_idx||dc|Coarsen elementwise coarsen 1 @launch.rs
-datasci/take/sorted_idx||dw|PlanReplay take replay @datasci.rs
+datasci/take/sorted_idx||dw|PlanReplay take replay @selection.rs
 datasci/take/sorted_idx|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/take/sorted_idx|10000000|w|ld=1 fl=1 sy=1
 datasci/take/sorted_idx|10000000|s|=
-datasci/topk/bottom10_1m||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; ScanPlan scan chunk_three_pass @sort.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix ballot @sort.rs
-datasci/topk/bottom10_1m||dw|PlanReplay slice replay @filter.rs ; PlanReplay take replay @filter.rs ; ScanPlan scan chunk_three_pass @sort.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix ballot @sort.rs
+datasci/topk/bottom10_1m||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; ScanPlan scan chunk_three_pass @radix.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix ballot @radix.rs
+datasci/topk/bottom10_1m||dw|PlanReplay slice replay @filter.rs ; PlanReplay take replay @filter.rs ; ScanPlan scan chunk_three_pass @radix.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix ballot @radix.rs
 datasci/topk/bottom10_1m|1000000|c|ld=22 fl=1 sy=1 al=17
 datasci/topk/bottom10_1m|1000000|w|ld=22 fl=1 sy=1
 datasci/topk/bottom10_1m|1000000|s|=
-datasci/topk/top10_10m||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; ScanPlan scan chunk_single @scan.rs x4 ; ScanPlan scan chunk_three_pass @sort.rs x4 ; SortPlan sort radix ballot @sort.rs
-datasci/topk/top10_10m||dw|PlanReplay slice replay @filter.rs ; PlanReplay take replay @filter.rs ; ScanPlan scan chunk_single @scan.rs x4 ; ScanPlan scan chunk_three_pass @sort.rs x4 ; SortPlan sort radix ballot @sort.rs
+datasci/topk/top10_10m||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; ScanPlan scan chunk_single @scan.rs x4 ; ScanPlan scan chunk_three_pass @radix.rs x4 ; SortPlan sort radix ballot @radix.rs
+datasci/topk/top10_10m||dw|PlanReplay slice replay @filter.rs ; PlanReplay take replay @filter.rs ; ScanPlan scan chunk_single @scan.rs x4 ; ScanPlan scan chunk_three_pass @radix.rs x4 ; SortPlan sort radix ballot @radix.rs
 datasci/topk/top10_10m|10000000|c|ld=22 fl=1 sy=1 al=17
 datasci/topk/top10_10m|10000000|w|ld=22 fl=1 sy=1
 datasci/topk/top10_10m|10000000|s|=
-datasci/topk/top10_1m||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; ScanPlan scan chunk_three_pass @sort.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix ballot @sort.rs
-datasci/topk/top10_1m||dw|PlanReplay slice replay @filter.rs ; PlanReplay take replay @filter.rs ; ScanPlan scan chunk_three_pass @sort.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix ballot @sort.rs
+datasci/topk/top10_1m||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; ScanPlan scan chunk_three_pass @radix.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix ballot @radix.rs
+datasci/topk/top10_1m||dw|PlanReplay slice replay @filter.rs ; PlanReplay take replay @filter.rs ; ScanPlan scan chunk_three_pass @radix.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix ballot @radix.rs
 datasci/topk/top10_1m|1000000|c|ld=22 fl=1 sy=1 al=17
 datasci/topk/top10_1m|1000000|w|ld=22 fl=1 sy=1
 datasci/topk/top10_1m|1000000|s|=

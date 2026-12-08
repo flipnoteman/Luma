@@ -21,12 +21,12 @@ accum/cov/push_4096f|32x4096x256|c|ld=40 fl=1 sy=1 kb=4 kc=4
 accum/cov/push_4096f|32x4096x256|w|ld=40 fl=1 sy=1
 accum/cov/push_4096f|32x4096x256|s|=
 accum/group/masked_meanvar_push||dc|Coarsen add coarsen 1 @wide.rs x3 ; Coarsen elementwise coarsen 1 @launch.rs x7 ; PlanReplay cast replay @wide.rs
-accum/group/masked_meanvar_push||dw|Coarsen add coarsen 1 @wide.rs x3 ; Coarsen elementwise coarsen 1 @launch.rs ; PlanReplay cast replay @wide.rs x3 ; PlanReplay div replay @wide.rs ; PlanReplay select replay @moments.rs ; PlanReplay select replay @wide.rs x2
+accum/group/masked_meanvar_push||dw|Coarsen add coarsen 1 @wide.rs x3 ; Coarsen elementwise coarsen 1 @launch.rs ; PlanReplay cast replay @wide.rs x3 ; PlanReplay div replay @wide.rs ; PlanReplay select replay @state.rs ; PlanReplay select replay @wide.rs x2
 accum/group/masked_meanvar_push|32x64x4096|c|ld=347 fl=1 sy=1 al=82 kb=11 kc=11
 accum/group/masked_meanvar_push|32x64x4096|w|ld=347 fl=1 sy=1
 accum/group/masked_meanvar_push|32x64x4096|s|=
-accum/group/meanvar_push||dc|Coarsen add coarsen 1 @wide.rs x3 ; Coarsen elementwise coarsen 1 @launch.rs x7 ; Inline put_add inline @moments.rs x96 ; Inline select inline @wide.rs x3 ; PlanReplay cast replay @wide.rs ; ScatterPlan put_add atomic_private @moments.rs x96 ; Staging put_add direct @moments.rs x96 ; Staging select direct @wide.rs x3
-accum/group/meanvar_push||dw|Coarsen add coarsen 1 @wide.rs x3 ; Coarsen elementwise coarsen 1 @launch.rs ; Inline put_add inline @moments.rs x96 ; Inline select inline @wide.rs ; PlanReplay cast replay @wide.rs x3 ; PlanReplay div replay @wide.rs ; PlanReplay select replay @moments.rs ; PlanReplay select replay @wide.rs x2 ; ScatterPlan put_add atomic_private @moments.rs x96 ; Staging put_add direct @moments.rs x96 ; Staging select direct @wide.rs
+accum/group/meanvar_push||dc|Coarsen add coarsen 1 @wide.rs x3 ; Coarsen elementwise coarsen 1 @launch.rs x7 ; Inline put_add inline @state.rs x96 ; Inline select inline @wide.rs x3 ; PlanReplay cast replay @wide.rs ; ScatterPlan put_add atomic_private @state.rs x96 ; Staging put_add direct @state.rs x96 ; Staging select direct @wide.rs x3
+accum/group/meanvar_push||dw|Coarsen add coarsen 1 @wide.rs x3 ; Coarsen elementwise coarsen 1 @launch.rs ; Inline put_add inline @state.rs x96 ; Inline select inline @wide.rs ; PlanReplay cast replay @wide.rs x3 ; PlanReplay div replay @wide.rs ; PlanReplay select replay @state.rs ; PlanReplay select replay @wide.rs x2 ; ScatterPlan put_add atomic_private @state.rs x96 ; Staging put_add direct @state.rs x96 ; Staging select direct @wide.rs
 accum/group/meanvar_push|32x64x4096|c|ld=121 fl=1 sy=1 al=41 kb=2 kc=2
 accum/group/meanvar_push|32x64x4096|w|ld=121 fl=1 sy=1
 accum/group/meanvar_push|32x64x4096|s|=
@@ -66,37 +66,37 @@ accum/meanvar/feat_concat_build|64x4096x256|c|ld=8 fl=1 sy=1 al=1
 accum/meanvar/feat_concat_build|64x4096x256|w|ld=8 fl=1 sy=1
 accum/meanvar/feat_concat_build|64x4096x256|s|=
 accum/meanvar/feat_moments4_minmax_push||dc|Coarsen add coarsen 1 @wide.rs x5 ; Coarsen elementwise coarsen 1 @launch.rs x8 ; Inline add inline @wide.rs x5 ; PlanReplay cast replay @wide.rs x3 ; PlanReplay select replay @wide.rs ; ReducePlan reduce_axis axis-merged @wide.rs x49 ; Staging add direct @wide.rs x5
-accum/meanvar/feat_moments4_minmax_push||dw|Coarsen add coarsen 1 @wide.rs x5 ; Coarsen elementwise coarsen 1 @launch.rs ; Inline add inline @wide.rs x5 ; PlanReplay cast replay @wide.rs x5 ; PlanReplay select replay @moments.rs ; PlanReplay select replay @wide.rs x5 ; ReducePlan reduce_axis axis-merged @wide.rs x49 ; Staging add direct @wide.rs x5
+accum/meanvar/feat_moments4_minmax_push||dw|Coarsen add coarsen 1 @wide.rs x5 ; Coarsen elementwise coarsen 1 @launch.rs ; Inline add inline @wide.rs x5 ; PlanReplay cast replay @wide.rs x5 ; PlanReplay select replay @state.rs ; PlanReplay select replay @wide.rs x5 ; ReducePlan reduce_axis axis-merged @wide.rs x49 ; Staging add direct @wide.rs x5
 accum/meanvar/feat_moments4_minmax_push|64x4096x256|c|ld=162 fl=1 sy=1 al=95 kb=9 kc=9
 accum/meanvar/feat_moments4_minmax_push|64x4096x256|w|ld=162 fl=1 sy=1
 accum/meanvar/feat_moments4_minmax_push|64x4096x256|s|=
 accum/meanvar/feat_push||dc|Coarsen add coarsen 1 @wide.rs x5 ; Coarsen elementwise coarsen 1 @launch.rs x8 ; Inline add inline @wide.rs x5 ; PlanReplay cast replay @wide.rs x3 ; PlanReplay select replay @wide.rs ; ReducePlan reduce_axis axis-merged @wide.rs x17 ; Staging add direct @wide.rs x5
-accum/meanvar/feat_push||dw|Coarsen add coarsen 1 @wide.rs x5 ; Inline add inline @wide.rs x5 ; PlanReplay cast replay @wide.rs x5 ; PlanReplay div replay @wide.rs ; PlanReplay select replay @moments.rs ; PlanReplay select replay @wide.rs x5 ; ReducePlan reduce_axis axis-merged @wide.rs x17 ; Staging add direct @wide.rs x5
+accum/meanvar/feat_push||dw|Coarsen add coarsen 1 @wide.rs x5 ; Inline add inline @wide.rs x5 ; PlanReplay cast replay @wide.rs x5 ; PlanReplay div replay @wide.rs ; PlanReplay select replay @state.rs ; PlanReplay select replay @wide.rs x5 ; ReducePlan reduce_axis axis-merged @wide.rs x17 ; Staging add direct @wide.rs x5
 accum/meanvar/feat_push|64x4096x256|c|ld=61 fl=1 sy=1 al=28 kb=4 kc=4
 accum/meanvar/feat_push|64x4096x256|w|ld=61 fl=1 sy=1
 accum/meanvar/feat_push|64x4096x256|s|=
 accum/meanvar/feat_push_10k||dc|Coarsen add coarsen 1 @wide.rs x626 ; Coarsen elementwise coarsen 1 @launch.rs x8 ; Inline add inline @wide.rs x626 ; PlanReplay cast replay @wide.rs x624 ; PlanReplay select replay @wide.rs x622 ; ReducePlan reduce_axis axis-merged @wide.rs x2501 ; Staging add direct @wide.rs x626
-accum/meanvar/feat_push_10k||dw|Coarsen add coarsen 1 @wide.rs x626 ; Inline add inline @wide.rs x626 ; PlanReplay cast replay @wide.rs x626 ; PlanReplay div replay @wide.rs ; PlanReplay select replay @moments.rs ; PlanReplay select replay @wide.rs x626 ; ReducePlan reduce_axis axis-merged @wide.rs x2501 ; Staging add direct @wide.rs x626
+accum/meanvar/feat_push_10k||dw|Coarsen add coarsen 1 @wide.rs x626 ; Inline add inline @wide.rs x626 ; PlanReplay cast replay @wide.rs x626 ; PlanReplay div replay @wide.rs ; PlanReplay select replay @state.rs ; PlanReplay select replay @wide.rs x626 ; ReducePlan reduce_axis axis-merged @wide.rs x2501 ; Staging add direct @wide.rs x626
 accum/meanvar/feat_push_10k|10000x4096x256|c|ld=7513 fl=1 sy=1
 accum/meanvar/feat_push_10k|10000x4096x256|w|=
 accum/meanvar/feat_push_10k|10000x4096x256|s|=
 accum/meanvar/small_push||dc|Coarsen add coarsen 1 @wide.rs x3 ; Coarsen elementwise coarsen 1 @launch.rs x8 ; Inline add inline @wide.rs x3 ; PlanReplay add replay @wide.rs x61 ; PlanReplay cast replay @wide.rs x62 ; PlanReplay select replay @wide.rs x60 ; Staging add direct @wide.rs x3
-accum/meanvar/small_push||dw|PlanReplay add replay @wide.rs x64 ; PlanReplay cast replay @wide.rs x64 ; PlanReplay div replay @wide.rs ; PlanReplay select replay @moments.rs ; PlanReplay select replay @wide.rs x64
+accum/meanvar/small_push||dw|PlanReplay add replay @wide.rs x64 ; PlanReplay cast replay @wide.rs x64 ; PlanReplay div replay @wide.rs ; PlanReplay select replay @state.rs ; PlanReplay select replay @wide.rs x64
 accum/meanvar/small_push|1000x256x64|c|ld=1516 fl=1 sy=1 al=41 kb=2 kc=2
 accum/meanvar/small_push|1000x256x64|w|ld=1516 fl=1 sy=1
 accum/meanvar/small_push|1000x256x64|s|=
 accum/meanvar/whole_push||dc|Coarsen add coarsen 1 @wide.rs x3 ; Coarsen elementwise coarsen 1 @launch.rs x8 ; PlanReplay add replay @wide.rs x2 ; PlanReplay cast replay @wide.rs x3 ; PlanReplay select replay @wide.rs ; ReducePlan reduce two-pass groups=512 @wide.rs x64
-accum/meanvar/whole_push||dw|PlanReplay add replay @wide.rs x5 ; PlanReplay cast replay @wide.rs x5 ; PlanReplay div replay @wide.rs ; PlanReplay select replay @moments.rs ; PlanReplay select replay @wide.rs x5 ; ReducePlan reduce two-pass groups=512 @wide.rs x64
+accum/meanvar/whole_push||dw|PlanReplay add replay @wide.rs x5 ; PlanReplay cast replay @wide.rs x5 ; PlanReplay div replay @wide.rs ; PlanReplay select replay @state.rs ; PlanReplay select replay @wide.rs x5 ; ReducePlan reduce two-pass groups=512 @wide.rs x64
 accum/meanvar/whole_push|64x4096x256|c|ld=173 fl=1 sy=1 al=12 kb=7 kc=8
 accum/meanvar/whole_push|64x4096x256|w|ld=173 fl=1 sy=1
 accum/meanvar/whole_push|64x4096x256|s|=
-accum/topk/k100_concat||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; ScanPlan scan chunk_three_pass @scan.rs x4 ; ScanPlan scan chunk_three_pass @sort.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix ballot @sort.rs
-accum/topk/k100_concat||dw|PlanReplay slice replay @filter.rs ; PlanReplay take replay @filter.rs ; ScanPlan scan chunk_three_pass @scan.rs x4 ; ScanPlan scan chunk_three_pass @sort.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix ballot @sort.rs
+accum/topk/k100_concat||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; ScanPlan scan chunk_three_pass @radix.rs x4 ; ScanPlan scan chunk_three_pass @scan.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix ballot @radix.rs
+accum/topk/k100_concat||dw|PlanReplay slice replay @filter.rs ; PlanReplay take replay @filter.rs ; ScanPlan scan chunk_three_pass @radix.rs x4 ; ScanPlan scan chunk_three_pass @scan.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix ballot @radix.rs
 accum/topk/k100_concat|32x1048576|c|ld=30 fl=1 sy=1 al=12 kb=1 kc=1
 accum/topk/k100_concat|32x1048576|w|ld=30 fl=1 sy=1
 accum/topk/k100_concat|32x1048576|s|=
-accum/topk/k100_push||dc|Coarsen elementwise coarsen 1 @launch.rs x8 ; Inline select inline @topk.rs x4 ; Inline take inline @topk.rs x2 ; ScanPlan scan chunk_single @scan.rs x8 ; ScanPlan scan chunk_single @sort.rs x8 ; ScanPlan scan chunk_three_pass @sort.rs x8 ; SortPlan sort radix ballot @sort.rs x4 ; Staging select direct @topk.rs x4 ; Staging take direct @topk.rs x2
-accum/topk/k100_push||dw|Coarsen elementwise coarsen 1 @launch.rs x6 ; Inline select inline @topk.rs x4 ; Inline take inline @topk.rs x2 ; PlanReplay take replay @filter.rs x2 ; ScanPlan scan chunk_single @scan.rs x8 ; ScanPlan scan chunk_single @sort.rs x8 ; ScanPlan scan chunk_three_pass @sort.rs x8 ; SortPlan sort radix ballot @sort.rs x4 ; Staging select direct @topk.rs x4 ; Staging take direct @topk.rs x2
+accum/topk/k100_push||dc|Coarsen elementwise coarsen 1 @launch.rs x8 ; Inline select inline @topk.rs x4 ; Inline take inline @topk.rs x2 ; ScanPlan scan chunk_single @radix.rs x8 ; ScanPlan scan chunk_single @scan.rs x8 ; ScanPlan scan chunk_three_pass @radix.rs x8 ; SortPlan sort radix ballot @radix.rs x4 ; Staging select direct @topk.rs x4 ; Staging take direct @topk.rs x2
+accum/topk/k100_push||dw|Coarsen elementwise coarsen 1 @launch.rs x6 ; Inline select inline @topk.rs x4 ; Inline take inline @topk.rs x2 ; PlanReplay take replay @filter.rs x2 ; ScanPlan scan chunk_single @radix.rs x8 ; ScanPlan scan chunk_single @scan.rs x8 ; ScanPlan scan chunk_three_pass @radix.rs x8 ; SortPlan sort radix ballot @radix.rs x4 ; Staging select direct @topk.rs x4 ; Staging take direct @topk.rs x2
 accum/topk/k100_push|32x1048576|c|ld=108 fl=1 sy=1 al=7 kb=3 kc=3
 accum/topk/k100_push|32x1048576|w|ld=108 fl=1 sy=1
 accum/topk/k100_push|32x1048576|s|=

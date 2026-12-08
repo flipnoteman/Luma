@@ -61,7 +61,7 @@ compute/boundary/solve_tridiag_small||dc|LineSolvePlan tridiagonal thomas block=
 compute/boundary/solve_tridiag_small|64 lines of 64|c|ld=1 fl=1 sy=1 al=1
 compute/boundary/solve_tridiag_small|64 lines of 64|w|ld=1 fl=1 sy=1
 compute/boundary/solve_tridiag_small|64 lines of 64|s|=
-compute/boundary/sort_small||dc|ScanPlan scan chunk_single @sort.rs x4 ; SortPlan sort radix @sort.rs
+compute/boundary/sort_small||dc|ScanPlan scan chunk_single @radix.rs x4 ; SortPlan sort radix @radix.rs
 compute/boundary/sort_small|n=1024|c|ld=12 fl=1 sy=1
 compute/boundary/sort_small|n=1024|w|=
 compute/boundary/sort_small|n=1024|s|=
@@ -460,7 +460,7 @@ compute/imageops/minfilt_3x3|480x270|c|ld=1 fl=1 sy=1
 compute/imageops/minfilt_3x3|480x270|w|=
 compute/imageops/minfilt_3x3|480x270|s|=
 compute/imageops/moments||dc|Coarsen elementwise coarsen 1 @launch.rs ; OpaquePlan moments opaque::image_moments @imageops.rs
-compute/imageops/moments||dw|OpaquePlan moments opaque::image_moments @imageops.rs ; PlanReplay select replay @mod.rs
+compute/imageops/moments||dw|OpaquePlan moments opaque::image_moments @imageops.rs ; PlanReplay select replay @bilateral.rs
 compute/imageops/moments|480x270|c|ld=9 fl=1 sy=1 al=3 kb=5 kc=5
 compute/imageops/moments|480x270|w|ld=9 fl=1 sy=1
 compute/imageops/moments|480x270|s|=

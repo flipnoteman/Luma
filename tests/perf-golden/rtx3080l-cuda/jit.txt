@@ -48,7 +48,7 @@ jit/compile/warm_stencil||dw|Coarsen elementwise coarsen 1 @launch.rs ; Inline a
 jit/compile/warm_stencil|6x8op+pad 64x64|c|ld=6 fl=7 sy=7 kb=6 kc=6
 jit/compile/warm_stencil|6x8op+pad 64x64|w|ld=6 fl=7 sy=7
 jit/compile/warm_stencil|6x8op+pad 64x64|s|=
-jit/explore/argsort||dc|SortPlan sort sweep @sort.rs
+jit/explore/argsort||dc|SortPlan sort sweep @radix.rs
 jit/explore/argsort|n=1048576|c|ld=6 fl=2 sy=2 al=3 kc=4
 jit/explore/argsort|n=1048576|w|ld=6 fl=2 sy=2
 jit/explore/argsort|n=1048576|s|=
@@ -85,7 +85,7 @@ jit/explore/matmul_square|1001x1001x1001 f32|s|=
 jit/explore/matmul_square|1001x1001x1001 tf32|c|ld=1 fl=2 sy=2 al=1 kc=1
 jit/explore/matmul_square|1001x1001x1001 tf32|w|ld=1 fl=2 sy=2
 jit/explore/matmul_square|1001x1001x1001 tf32|s|=
-jit/explore/sort||dc|SortPlan sort sweep @sort.rs
+jit/explore/sort||dc|SortPlan sort sweep @radix.rs
 jit/explore/sort|n=1048576|c|ld=6 fl=2 sy=2 al=2 kc=6
 jit/explore/sort|n=1048576|w|ld=6 fl=2 sy=2
 jit/explore/sort|n=1048576|s|=

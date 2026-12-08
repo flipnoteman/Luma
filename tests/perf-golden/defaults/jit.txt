@@ -48,7 +48,7 @@ jit/compile/warm_stencil||dw|Inline add inline @compile.rs ; PlanReplay add repl
 jit/compile/warm_stencil|6x8op+pad 64x64|c|ld=6 fl=7 sy=7 kb=6 kc=6
 jit/compile/warm_stencil|6x8op+pad 64x64|w|ld=6 fl=7 sy=7
 jit/compile/warm_stencil|6x8op+pad 64x64|s|=
-jit/explore/argsort||dc|ScanPlan scan chunk_three_pass @sort.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix @sort.rs
+jit/explore/argsort||dc|ScanPlan scan chunk_three_pass @radix.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix @radix.rs
 jit/explore/argsort|n=65536|c|ld=20 fl=2 sy=2 kc=4
 jit/explore/argsort|n=65536|w|ld=20 fl=2 sy=2
 jit/explore/argsort|n=65536|s|=
@@ -77,7 +77,7 @@ jit/explore/matmul_square|256x256x256 f32|s|=
 jit/explore/matmul_square|256x256x256 tf32|c|ld=1 fl=2 sy=2
 jit/explore/matmul_square|256x256x256 tf32|w|=
 jit/explore/matmul_square|256x256x256 tf32|s|=
-jit/explore/sort||dc|ScanPlan scan chunk_three_pass @sort.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix @sort.rs
+jit/explore/sort||dc|ScanPlan scan chunk_three_pass @radix.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix @radix.rs
 jit/explore/sort|n=65536|c|ld=20 fl=2 sy=2 al=9 kb=3 kc=11
 jit/explore/sort|n=65536|w|ld=20 fl=2 sy=2
 jit/explore/sort|n=65536|s|=
