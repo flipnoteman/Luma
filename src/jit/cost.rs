@@ -149,25 +149,57 @@ fn efficiency(invocations: f64, knee: f64) -> f64 {
 
 /// The arithmetic efficiency of `invocations` invocations: with D7c at its default of `2 * f32_ops_per_ns` it is the `busy` of
 /// the saturation term `kernel_ns_on` had before the model (`SATURATION_PER_OP_RATE` of 2 invocations per operation per nanosecond).
+#[allow(dead_code)] // read by the decision classes that move onto the model (wave 5a-6 on); today's estimates use `kernel_ns`
 pub(crate) fn alu_eff(p: &DeviceParams, invocations: f64) -> f64 {
     efficiency(invocations, p.alu_parallelism())
 }
 
+/// The numbers [`device_ns`] reads, small enough to build for every estimate (`kernel_ns` runs per node in the planner).
+#[derive(Clone, Copy)]
+struct Rates {
+    dram_gbs: f64,
+    f32_ops_per_ns: f64,
+    alu_parallelism: f64,
+    mem_parallelism: Option<f64>,
+    onchip_gbs: f64,
+    units: Option<u32>,
+}
+
+impl Rates {
+    #[inline(always)]
+    #[allow(dead_code)] // read by the decision classes that move onto the model (wave 5a-6 on); today's estimates use `kernel_ns`
+    fn of(p: &DeviceParams) -> Rates {
+        Rates { dram_gbs: p.dram_gbs, f32_ops_per_ns: p.f32_ops_per_ns, alu_parallelism: p.alu_parallelism(), mem_parallelism: p.mem_parallelism, onchip_gbs: p.onchip_gbs(), units: p.units }
+    }
+
+    /// A device of a cost model's numbers with every other parameter at its default: [`DeviceParams::from_cost`]'s rates.
+    #[inline(always)]
+    fn of_cost(cost: &CostModel) -> Rates {
+        Rates { dram_gbs: cost.bandwidth_gbs, f32_ops_per_ns: cost.f32_ops_per_ns, alu_parallelism: 2.0 * cost.f32_ops_per_ns, mem_parallelism: None, onchip_gbs: cost.bandwidth_gbs, units: None }
+    }
+}
+
 /// Device nanoseconds of one kernel (COST-MODEL §3.1): memory and arithmetic time, each derated where too few invocations run to
 /// saturate it, the slower of the two, and for kernels of uniform groups no less than the busiest unit's share of the arithmetic.
+#[allow(dead_code)] // read by the decision classes that move onto the model (wave 5a-6 on); today's estimates use `kernel_ns`
 pub(crate) fn device_ns(p: &DeviceParams, k: &Kernel) -> f64 {
-    let mem_eff = p.mem_parallelism.map_or(1.0, |knee| efficiency(k.invocations, knee));
-    let alu_eff = alu_eff(p, k.invocations);
-    let mut t_mem = k.bytes_dram / (p.dram_gbs * mem_eff);
+    device_core(&Rates::of(p), k)
+}
+
+#[inline(always)]
+fn device_core(r: &Rates, k: &Kernel) -> f64 {
+    let mem_eff = r.mem_parallelism.map_or(1.0, |knee| efficiency(k.invocations, knee));
+    let alu_eff = efficiency(k.invocations, r.alu_parallelism);
+    let mut t_mem = k.bytes_dram / (r.dram_gbs * mem_eff);
     if k.bytes_onchip != 0.0 {
-        t_mem += k.bytes_onchip / p.onchip_gbs();
+        t_mem += k.bytes_onchip / r.onchip_gbs;
     }
-    let t_alu = k.ops / (p.f32_ops_per_ns * alu_eff);
+    let t_alu = k.ops / (r.f32_ops_per_ns * alu_eff);
     let fluid = t_mem.max(t_alu);
-    match p.units.filter(|_| k.uniform_groups && k.groups > 0) {
+    match r.units.filter(|_| k.uniform_groups && k.groups > 0) {
         Some(units) => {
             let per_unit_groups = (k.groups as f64 / f64::from(units)).ceil();
-            let t_alu_q = per_unit_groups * (k.ops / k.groups as f64) / (p.f32_ops_per_ns / f64::from(units));
+            let t_alu_q = per_unit_groups * (k.ops / k.groups as f64) / (r.f32_ops_per_ns / f64::from(units));
             fluid.max(t_alu_q)
         }
         None => fluid,
@@ -187,6 +219,7 @@ pub(crate) struct BatchState {
     after: f64,
 }
 
+#[allow(dead_code)] // read by the decision classes that move onto the model (wave 5a-6 on); `kernel_ns` is the batch of one
 impl BatchState {
     /// A batch starting at 0 on a device busy until `busy_until`.
     pub(crate) fn new(busy_until: f64) -> BatchState {
@@ -234,21 +267,20 @@ impl BatchState {
     }
 }
 
-/// Estimated nanoseconds of one launch of `kernel`: the critical path of a batch of one, neither flushed nor waited for.
-fn launch_ns(p: &DeviceParams, kernel: &Kernel) -> f64 {
-    BatchState::new(0.0).push(p, kernel, 0.0)
-}
-
-/// Estimated nanoseconds of one kernel moving `bytes` and doing `ops` f32-operation units of work.
+/// Estimated nanoseconds of one kernel moving `bytes` and doing `ops` f32-operation units of work: a launch call and the kernel, which
+/// is what [`BatchState`] gives for a batch of one on a device at its defaults (`launch_us` of host, no gap, no flush, no wait), without
+/// building the batch: the planner asks per node.
+#[inline]
 pub(crate) fn kernel_ns(cost: &CostModel, bytes: f64, ops: f64) -> f64 {
-    launch_ns(&DeviceParams::from_cost(cost), &Kernel::flat(bytes, ops, f64::INFINITY))
+    cost.launch_us * 1e3 + device_core(&Rates::of_cost(cost), &Kernel::flat(bytes, ops, f64::INFINITY))
 }
 
 /// [`kernel_ns`] for a kernel that runs `invocations` invocations: one that runs fewer than the arithmetic units need to be saturated
 /// leaves them idle (a kernel of 20 000 cells does not run at the throughput calibration measures over a million, and a kernel that staged
 /// a region in workgroup tiles of 512 cells has half the invocations of one of 256; see [`alu_eff`]).
+#[inline]
 pub(crate) fn kernel_ns_on(cost: &CostModel, bytes: f64, ops: f64, invocations: f64) -> f64 {
-    launch_ns(&DeviceParams::from_cost(cost), &Kernel::flat(bytes, ops, invocations))
+    cost.launch_us * 1e3 + device_core(&Rates::of_cost(cost), &Kernel::flat(bytes, ops, invocations))
 }
 
 /// The 2-D reads of a kernel that could go through the texture units, as the decision of
@@ -1182,6 +1214,10 @@ mod tests {
             let invocations = if rng.next() < 0.1 { 0.0 } else { rng.log(1.0, 1e9) };
             let params = DeviceParams::from_cost(&cost);
             assert_eq!(kernel_ns(&cost, bytes, ops).to_bits(), old_kernel_ns(&cost, bytes, ops).to_bits(), "{cost:?} {bytes} {ops}");
+            // ... and what a batch of one gives through the recurrence.
+            let batch = |inv: f64| BatchState::new(0.0).push(&params, &Kernel::flat(bytes, ops, inv), 0.0);
+            assert_eq!(batch(f64::INFINITY).to_bits(), kernel_ns(&cost, bytes, ops).to_bits());
+            assert_eq!(batch(invocations).to_bits(), kernel_ns_on(&cost, bytes, ops, invocations).to_bits());
             assert_eq!(kernel_ns_on(&cost, bytes, ops, invocations).to_bits(), old_kernel_ns_on(&cost, bytes, ops, invocations).to_bits(), "{cost:?} {bytes} {ops} {invocations}");
             // D7c at its default of 2 f32 rates: the efficiency is today's `busy`.
             assert_eq!(alu_eff(&params, invocations).to_bits(), old_busy(&cost, invocations).to_bits(), "{cost:?} {invocations}");
