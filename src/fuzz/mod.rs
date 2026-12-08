@@ -19,7 +19,6 @@
 //! * An operation that fails on luma with `Chunked` or `Unsupported` (documented limits of
 //!   arrays split over several buffers, of 8-byte element types; a step whose one slab exceeds the memory budget) ends the program early.
 
-#[path = "gen.rs"]
 mod generator;
 mod einsum;
 mod oracle;
