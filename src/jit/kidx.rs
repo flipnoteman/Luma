@@ -133,10 +133,30 @@ impl JitState {
         let backend = ctx.hal();
         let (Some(was), Some(now)) = (backend.index_record(&loaded.raw), backend.index_record(&fresh.raw)) else { return Ok(()) };
         let (was, now) = (luma_core::hal::kidx::IndexedKernel::encode(loaded, &was), luma_core::hal::kidx::IndexedKernel::encode(&fresh, &now));
-        assert!(
-            was == now,
-            "LUMA_KIDX_VERIFY: the structural index holds a stale kernel `{label}` (marker {stem}): generating it again gives another kernel than the marker names. A source that generates kernels is missing from the revision (`build.rs` of luma or luma-core), or the generator is not deterministic.\n marker: {was:02x?}\n  fresh: {now:02x?}"
-        );
+        if was != now {
+            // What differs, field by field (the backend's record names the binary: its text shows which two kernels these are).
+            let fields = |bytes: &[u8]| luma_core::hal::kidx::IndexedKernel::decode(bytes);
+            let differs = match (fields(&was), fields(&now)) {
+                (Some(was), Some(now)) => {
+                    let mut out = String::new();
+                    let mut note = |name: &str, same: bool, was: String, now: String| {
+                        if !same {
+                            out += &format!("\n  {name}: marker {was}, fresh {now}");
+                        }
+                    };
+                    note("bindings", was.bindings == now.bindings, format!("{:?}", was.bindings), format!("{:?}", now.bindings));
+                    note("declared", was.declared == now.declared, format!("{}", was.declared), format!("{}", now.declared));
+                    note("used", was.used == now.used, format!("{:?}", was.used), format!("{:?}", now.used));
+                    note("workgroup", was.workgroup == now.workgroup, format!("{:?}", was.workgroup), format!("{:?}", now.workgroup));
+                    note("backend record", was.backend == now.backend, String::from_utf8_lossy(&was.backend).into_owned(), String::from_utf8_lossy(&now.backend).into_owned());
+                    out
+                }
+                _ => String::from(" (a payload that does not decode)"),
+            };
+            panic!(
+                "LUMA_KIDX_VERIFY: the structural index holds a stale kernel `{label}` (marker {stem}): generating it again gives another kernel than the marker names. A source that generates kernels is missing from the revision (`build.rs` of luma or luma-core), the key of the kernel leaves out something its source depends on, or the generator is not deterministic.{differs}"
+            );
+        }
         Ok(())
     }
 
