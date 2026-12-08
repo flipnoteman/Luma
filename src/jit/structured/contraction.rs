@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::emit::Emit;
 use super::epilogue::{EpiMap, EpiProgram};
-use super::gemm_hook;
+use super::{gemm_force, gemm_hook};
 use super::strategy::{BitClass, Estimate, FamilyTag, FitsInputs, Lowered, NumClass, Output, Params, Residencies, SplitClass, Strategy, StrategyId, Subject, Warm};
 use crate::array::{Array, Failure, Storage};
 use crate::builtin::Builtin;
@@ -27,7 +27,7 @@ use crate::matmul::{MatmulTile, Plan, SLICE};
 use crate::numerics::Reduced;
 use crate::ops::{fold_grid, Outcome};
 use crate::shape::Shape;
-use crate::tuning::Tuning;
+use crate::tuning::{GemmRoute, Tuning};
 use crate::view::PadMode;
 use luma_core::{CostModel, GemmLanes, GemmUnit};
 
@@ -295,7 +295,7 @@ fn params(by: StrategyId, geom: Geometry) -> Params {
     Params::Contraction(ContractionParams { by, geom })
 }
 
-fn view<'a>(subject: &Subject<'a>) -> Option<&'a ContractionView<'a>> {
+pub(super) fn view<'a>(subject: &Subject<'a>) -> Option<&'a ContractionView<'a>> {
     match subject {
         Subject::Contraction(view) => Some(view),
         _ => None,
@@ -327,7 +327,7 @@ pub(crate) fn operand_bits(view: &ContractionView<'_>, ctx: &Context) -> Option<
 }
 
 /// Whether the product runs on tensor cores where the device has them: the numerics ask for TF32 and the device can.
-fn tf32_here(view: &ContractionView<'_>, ctx: &Context) -> bool {
+pub(super) fn tf32_here(view: &ContractionView<'_>, ctx: &Context) -> bool {
     view.wants_tf32(ctx) && ctx.caps().contains(Caps::TF32)
 }
 
@@ -622,9 +622,9 @@ fn lower_host(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> Re
 // -- the backend's own kernels --
 
 /// The aligned tensor-core kernels: the shapes of [`aligned_shape`] with operands the 16-byte copies can read.
-fn fits_gemm_tf32(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
+pub(super) fn fits_gemm_tf32(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let view = view(subject)?;
-    if tensor_tiles(view, ctx).is_empty() || !aligned_operands(view) {
+    if tensor_tiles(view, ctx).is_empty() || !aligned_operands(view) || gemm_force::route_elsewhere(subject, ctx, GemmRoute::Aligned) {
         return None;
     }
     Some(params(StrategyId::GEMM_TF32, view.geometry()?))
@@ -632,9 +632,9 @@ fn fits_gemm_tf32(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Opti
 
 /// The default product runs on the backend's own `f32` kernels when it reads its operands as they are stored and is not one of
 /// the skinny shapes (see [`skinny_plan`]).
-fn fits_gemm_f32(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
+pub(super) fn fits_gemm_f32(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let view = view(subject)?;
-    if ctx.tuning().native_gemm != 0 || *OWN_F32_KERNELS_OFF {
+    if ctx.tuning().native_gemm != 0 || *OWN_F32_KERNELS_OFF || gemm_force::route_elsewhere(subject, ctx, GemmRoute::Aligned) {
         return None;
     }
     let geom = view.geometry()?;
@@ -669,11 +669,11 @@ const RAGGED_LANE_FACTOR_F32: f64 = 0.97;
 /// The products of any shape (and leading dimension and offset) that the backend's own kernels take: `exact` in `f32`, else TF32.
 /// Not the skinny shapes (their shader kernels read the operands once), the products below [`GEMM_MIN_EXTENT`] on a side (a tile
 /// would be mostly padding: the same bounds as the aligned kernels, see [`aligned_shape`]), nor those below [`RAGGED_MIN_FMAS`].
-fn ragged_fits(subject: &Subject<'_>, ctx: &Context, by: StrategyId) -> Option<Params> {
+pub(super) fn ragged_fits(subject: &Subject<'_>, ctx: &Context, by: StrategyId) -> Option<Params> {
     let view = view(subject)?;
     let unit = gemm_unit(by);
     let exact = unit == GemmUnit::Fma;
-    if !ctx.hal().gemm_ragged() || ctx.tuning().native_gemm != 0 || *OWN_F32_KERNELS_OFF || tf32_here(view, ctx) == exact {
+    if gemm_force::route_elsewhere(subject, ctx, if is_padded(by) { GemmRoute::Padded } else { GemmRoute::Ragged }) || !ctx.hal().gemm_ragged() || ctx.tuning().native_gemm != 0 || *OWN_F32_KERNELS_OFF || tf32_here(view, ctx) == exact {
         return None;
     }
     let geom = view.geometry()?;
@@ -2139,7 +2139,7 @@ fn tf32_tiles<'t>(m: u32, n: u32, k: u32, tuning: &Tuning, tiles: &'t [(u32, u32
     let (Some(&(rows, cols)), Some(last)) = (tiles.first(), tiles.len().checked_sub(1)) else { return tiles };
     let count = m.div_ceil(rows).saturating_mul(n.div_ceil(cols));
     let rounds = tuning.compute_units.max(1).saturating_mul(2).saturating_mul(TF32_SHORT_WAVES);
-    if k <= TF32_SHORT_K && count < rounds { &tiles[last..] } else { tiles }
+    if k <= TF32_SHORT_K && count < rounds && gemm_force::tile(tuning, tiles).is_none() { &tiles[last..] } else { tiles }
 }
 
 /// The factor of the predicted rate of `tile` over a K of `k` with which a plan compares it (see [`f32_tile_rate`]). The eight-warp
@@ -2201,10 +2201,10 @@ pub(crate) fn gemm_plan(m: u32, n: u32, k: u32, tuning: &Tuning, half_per_sm: u3
             })
             .map(|(tile, _)| tile)
     };
-    let (rows, cols) = pick().unwrap_or((128, 128));
+    let (rows, cols) = gemm_force::tile(tuning, tiles).or_else(pick).unwrap_or((128, 128));
     let (columns, row_tiles) = (n.div_ceil(cols), m.div_ceil(rows));
     let tile_count = columns.saturating_mul(row_tiles);
-    let split = if exact {
+    let split = if let Some(forced) = gemm_force::split(tuning, k, out_bytes, max_bytes) { forced } else if exact {
         f32_split(tuning, tile_count, k, out_bytes, max_bytes)
     } else {
         let few = tile_count <= tuning.scaled_up(GEMM_SPLIT_FEW_TILES);

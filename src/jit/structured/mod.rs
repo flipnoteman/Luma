@@ -18,6 +18,7 @@ pub(crate) mod contraction;
 pub(crate) mod emit;
 pub(crate) mod explore;
 pub(crate) mod epilogue;
+pub(crate) mod gemm_force;
 pub(crate) mod gemm_hook;
 pub(crate) mod families;
 pub(crate) mod lazy;

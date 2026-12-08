@@ -885,9 +885,20 @@ mod force {
     }
 
     #[test]
+    fn force_names_the_gemm_plan_alternatives() {
+        use crate::tuning::{GemmForce, GemmRoute};
+        let mut tuning = Tuning::for_tests();
+        assert_eq!(tuning.force_gemm, GemmForce::NONE);
+        tuning.force("gemm-tile:128x64, gemm-split:8,gemm-route:padded").unwrap();
+        assert_eq!(tuning.force_gemm, GemmForce { tile: Some((128, 64)), split: Some(8), route: Some(GemmRoute::Padded) });
+        tuning.force("gemm-tile:auto,gemm-split:auto,gemm-route:auto").unwrap();
+        assert_eq!(tuning.force_gemm, GemmForce::NONE);
+    }
+
+    #[test]
     fn force_rejects_what_it_does_not_know() {
         let mut tuning = Tuning::for_tests();
-        for text in ["stage", "stage:maybe", "coarsen:3", "tile:big", "vector:8"] {
+        for text in ["stage", "stage:maybe", "coarsen:3", "tile:big", "vector:8", "gemm-tile:big", "gemm-tile:0x64", "gemm-split:0", "gemm-route:skinny"] {
             assert!(tuning.force(text).is_err(), "{text}");
         }
     }

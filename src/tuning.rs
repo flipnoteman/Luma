@@ -204,6 +204,8 @@ pub(crate) struct Tuning {
     pub(crate) staging: bool,
     /// `LUMA_FORCE=stage:staged` (`Some(true)`): the staged kernel runs wherever one can be built, whatever its estimate says (see [`Tuning::force`]).
     pub(crate) force_stage: Option<bool>,
+    /// `LUMA_FORCE=gemm-tile:..|gemm-split:..|gemm-route:..`: the plan alternatives of the backend's own matrix-product kernels (see [`GemmForce`]).
+    pub(crate) force_gemm: GemmForce,
     /// Whether the device's `fma` is a fused multiply-add (one rounding), so that the library's
     /// `Df32` products take the exact error of a product from it instead of splitting the
     /// factors. Measured when the device opens (see `gpu::fma`) or forced with
@@ -253,6 +255,33 @@ pub(crate) struct Tuning {
     pub(crate) resident_threads_per_unit: u32,
 }
 
+/// The kernel family of a product on the backend's own tiles (`LUMA_FORCE=gemm-route:..`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub(crate) enum GemmRoute {
+    /// Operands whose leading dimensions are multiples of 4, read by 16-byte lanes.
+    Aligned,
+    /// Any shape, 4-byte lanes.
+    Ragged,
+    /// 16-byte lanes over copies of the operands that are not aligned.
+    Padded,
+}
+
+/// The plan alternatives `LUMA_FORCE` names for the backend's own matrix products: `None` is the plan's own choice. A tile that is not
+/// in the backend's menu for the product's unit, a split that does not fit the buffer cap and a route that does not fit the product are
+/// not forced on it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub(crate) struct GemmForce {
+    /// Output tile `(rows, cols)`.
+    pub(crate) tile: Option<(u32, u32)>,
+    /// Slices of K (1: none).
+    pub(crate) split: Option<u32>,
+    pub(crate) route: Option<GemmRoute>,
+}
+
+impl GemmForce {
+    pub(crate) const NONE: GemmForce = GemmForce { tile: None, split: None, route: None };
+}
+
 /// Threads a multiprocessor keeps resident on the RTX 3090 and 3080 Laptop, which the occupancy-derived constants were measured on.
 const REFERENCE_RESIDENT_THREADS: u32 = 1536;
 
@@ -267,7 +296,9 @@ impl Tuning {
     /// - `stage:staged` | `stage:direct`: the staged workgroup-memory kernel of a stencil-like program runs wherever one can be built,
     ///   or never (`LUMA_STAGING=off`);
     /// - `coarsen:off` | `coarsen:auto` | `coarsen:<n>`: the elements per invocation (`LUMA_COARSEN`);
-    /// - `vector:off` | `vector:auto` | `vector:4`: the `vec4` kernels (`LUMA_VECTOR`).
+    /// - `vector:off` | `vector:auto` | `vector:4`: the `vec4` kernels (`LUMA_VECTOR`);
+    /// - `gemm-tile:<rows>x<cols>`, `gemm-split:<slices>` and `gemm-route:aligned|ragged|padded`: the tile, the number of K slices (1: none)
+    ///   and the kernel family (aligned, ragged 4-byte lanes, padded copies) of the backend's own matrix products (`auto` for each: the plan).
     ///
     /// An alternative that does not fit a launch is not forced on it (the default selection runs).
     pub(crate) fn force(&mut self, text: &str) -> Result<(), String> {
@@ -288,7 +319,24 @@ impl Tuning {
                 ("vector", "off") => self.vector = VectorMode::Off,
                 ("vector", "auto") => self.vector = VectorMode::Auto,
                 ("vector", "4") => self.vector = VectorMode::Force,
-                (class, alternative) => return Err(format!("LUMA_FORCE: unknown alternative `{class}:{alternative}` (stage:staged|direct, coarsen:off|auto|1|2|4|8, vector:off|auto|4)")),
+                ("gemm-tile", "auto") => self.force_gemm.tile = None,
+                ("gemm-tile", text) => {
+                    let tile = text.split_once('x').and_then(|(rows, cols)| Some((rows.parse::<u32>().ok()?, cols.parse::<u32>().ok()?)));
+                    self.force_gemm.tile = Some(tile.filter(|&(rows, cols)| rows > 0 && cols > 0).ok_or_else(|| format!("LUMA_FORCE: `gemm-tile:{text}` is not `auto` or `<rows>x<cols>`"))?);
+                }
+                ("gemm-split", "auto") => self.force_gemm.split = None,
+                ("gemm-split", text) => {
+                    self.force_gemm.split = Some(text.parse::<u32>().ok().filter(|&slices| slices > 0).ok_or_else(|| format!("LUMA_FORCE: `gemm-split:{text}` is not `auto` or a number of K slices (1: unsplit)"))?);
+                }
+                ("gemm-route", "auto") => self.force_gemm.route = None,
+                ("gemm-route", "aligned") => self.force_gemm.route = Some(GemmRoute::Aligned),
+                ("gemm-route", "ragged") => self.force_gemm.route = Some(GemmRoute::Ragged),
+                ("gemm-route", "padded") => self.force_gemm.route = Some(GemmRoute::Padded),
+                (class, alternative) => {
+                    return Err(format!(
+                        "LUMA_FORCE: unknown alternative `{class}:{alternative}` (stage:staged|direct, coarsen:off|auto|1|2|4|8, vector:off|auto|4, gemm-tile:auto|<rows>x<cols>, gemm-split:auto|<slices>, gemm-route:auto|aligned|ragged|padded)"
+                    ));
+                }
             }
         }
         Ok(())
@@ -342,6 +390,7 @@ impl Tuning {
         max_inlined: 1024,
         staging: true,
         force_stage: None,
+        force_gemm: GemmForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         line_bytes: 32 * 1024,
@@ -388,6 +437,7 @@ impl Tuning {
         max_inlined: 1536,
         staging: true,
         force_stage: None,
+        force_gemm: GemmForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         // All of the 48 KiB a workgroup may have: the rows of a line that fit it need no global
@@ -436,6 +486,7 @@ impl Tuning {
         max_inlined: 1024,
         staging: true,
         force_stage: None,
+        force_gemm: GemmForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         line_bytes: 16 * 1024,
