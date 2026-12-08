@@ -1,0 +1,216 @@
+sparse/bfs/dense_fixed||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Inline put_min inline @graph.rs ; ScatterPlan put_min atomic_global @graph.rs ; Staging put_min direct @graph.rs
+sparse/bfs/dense_fixed|262144 nodes 2097152 edges depth 7|c|ld=21 fl=1 sy=1 al=8
+sparse/bfs/dense_fixed|262144 nodes 2097152 edges depth 7|w|ld=21 fl=1 sy=1 al=2
+sparse/bfs/dense_fixed|262144 nodes 2097152 edges depth 7|s|=
+sparse/bfs/dense_sync||x|the number of fresh nodes is read back per level and ends the loop at once
+sparse/bfs/frontier||x|the edge count and the next frontier are read back per level and set the shapes of the next level
+sparse/cc/grid_jump||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen take coarsen 1 @graph.rs ; ReducePlan sum two-pass groups=64 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
+sparse/cc/grid_jump||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen take coarsen 1 @graph.rs ; PlanReplay range replay @graph.rs ; ReducePlan sum two-pass groups=64 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
+sparse/cc/grid_jump|65536 nodes 130560 edges 1 comps x8192|c|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=146
+sparse/cc/grid_jump|65536 nodes 130560 edges 1 comps x8192|w|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=1
+sparse/cc/grid_jump|65536 nodes 130560 edges 1 comps x8192|s|=
+sparse/cc/grid_plain||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; ReducePlan sum two-pass groups=64 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
+sparse/cc/grid_plain||dw|Coarsen elementwise coarsen 1 @launch.rs x3 ; PlanReplay range replay @graph.rs ; ReducePlan sum two-pass groups=64 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
+sparse/cc/grid_plain|65536 nodes 130560 edges 1 comps x8192|c|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=145
+sparse/cc/grid_plain|65536 nodes 130560 edges 1 comps x8192|w|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=1
+sparse/cc/grid_plain|65536 nodes 130560 edges 1 comps x8192|s|=
+sparse/cc/powerlaw_jump||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen take coarsen 1 @graph.rs ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
+sparse/cc/powerlaw_jump||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen take coarsen 1 @graph.rs ; PlanReplay range replay @graph.rs ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
+sparse/cc/powerlaw_jump|262144 nodes 2097152 edges 1 comps x8192|c|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=146
+sparse/cc/powerlaw_jump|262144 nodes 2097152 edges 1 comps x8192|w|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=1
+sparse/cc/powerlaw_jump|262144 nodes 2097152 edges 1 comps x8192|s|=
+sparse/cc/powerlaw_plain||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
+sparse/cc/powerlaw_plain||dw|Coarsen elementwise coarsen 1 @launch.rs x3 ; PlanReplay range replay @graph.rs ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
+sparse/cc/powerlaw_plain|262144 nodes 2097152 edges 1 comps x8192|c|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=145
+sparse/cc/powerlaw_plain|262144 nodes 2097152 edges 1 comps x8192|w|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=1
+sparse/cc/powerlaw_plain|262144 nodes 2097152 edges 1 comps x8192|s|=
+sparse/cc/sparse_jump||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen take coarsen 1 @graph.rs ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
+sparse/cc/sparse_jump||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen take coarsen 1 @graph.rs ; PlanReplay range replay @graph.rs ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
+sparse/cc/sparse_jump|262144 nodes 314572 edges 26949 comps x8192|c|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=146
+sparse/cc/sparse_jump|262144 nodes 314572 edges 26949 comps x8192|w|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=1
+sparse/cc/sparse_jump|262144 nodes 314572 edges 26949 comps x8192|s|=
+sparse/cc/sparse_plain||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
+sparse/cc/sparse_plain||dw|Coarsen elementwise coarsen 1 @launch.rs x3 ; PlanReplay range replay @graph.rs ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs x2
+sparse/cc/sparse_plain|262144 nodes 314572 edges 26949 comps x8192|c|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=145
+sparse/cc/sparse_plain|262144 nodes 314572 edges 26949 comps x8192|w|ld=129 li=896 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=1
+sparse/cc/sparse_plain|262144 nodes 314572 edges 26949 comps x8192|s|=
+sparse/degree/count||dc|ScatterPlan bincount atomic_global @graph.rs x2
+sparse/degree/count|262144 users 65536 items 2097152 edges|c|ld=2 fl=1 sy=1 al=2
+sparse/degree/count|262144 users 65536 items 2097152 edges|w|ld=2 fl=1 sy=1
+sparse/degree/count|262144 users 65536 items 2097152 edges|s|=
+sparse/degree/stats||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; ReducePlan sum two-pass groups=256 @graph.rs ; ReducePlan sum two-pass groups=64 @graph.rs ; ScatterPlan bincount atomic_global @graph.rs x2 ; ScatterPlan bincount atomic_private @graph.rs x2 ; ScatterPlan group_sum atomic_global @graph.rs
+sparse/degree/stats||dw|PlanReplay cast replay @graph.rs ; PlanReplay div replay @graph.rs ; ReducePlan sum two-pass groups=256 @graph.rs ; ReducePlan sum two-pass groups=64 @graph.rs ; ScatterPlan bincount atomic_global @graph.rs x2 ; ScatterPlan bincount atomic_private @graph.rs x2 ; ScatterPlan group_sum atomic_global @graph.rs
+sparse/degree/stats|262144 users 65536 items 2097152 edges|c|ld=13 fl=1 sy=1 al=12 kb=1 kc=1
+sparse/degree/stats|262144 users 65536 items 2097152 edges|w|ld=13 fl=1 sy=1
+sparse/degree/stats|262144 users 65536 items 2097152 edges|s|=
+sparse/khop/multi_seed||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; ScatterPlan put_add atomic_global @graph.rs
+sparse/khop/multi_seed|65536 nodes 524288 edges 16 seeds x3 hops|c|ld=9 fl=1 sy=1 al=5
+sparse/khop/multi_seed|65536 nodes 524288 edges 16 seeds x3 hops|w|ld=9 fl=1 sy=1 al=1
+sparse/khop/multi_seed|65536 nodes 524288 edges 16 seeds x3 hops|s|=
+sparse/spmm/csr_c16||dc|ScatterPlan group_sum atomic_global @spmm.rs
+sparse/spmm/csr_c16|65536 rows 1050518 nnz, 16 columns|c|ld=1 fl=1 sy=1 al=1
+sparse/spmm/csr_c16|65536 rows 1050518 nnz, 16 columns|w|ld=1 fl=1 sy=1
+sparse/spmm/csr_c16|65536 rows 1050518 nnz, 16 columns|s|=
+sparse/spmm/csr_c4||dc|ScatterPlan group_sum atomic_global @spmm.rs
+sparse/spmm/csr_c4|65536 rows 1050518 nnz, 4 columns|c|ld=1 fl=1 sy=1 al=1
+sparse/spmm/csr_c4|65536 rows 1050518 nnz, 4 columns|w|ld=1 fl=1 sy=1
+sparse/spmm/csr_c4|65536 rows 1050518 nnz, 4 columns|s|=
+sparse/spmm/csr_c64||dc|ScatterPlan group_sum atomic_global @spmm.rs
+sparse/spmm/csr_c64|65536 rows 1050518 nnz, 64 columns|c|ld=1 fl=1 sy=1 al=1
+sparse/spmm/csr_c64|65536 rows 1050518 nnz, 64 columns|w|ld=1 fl=1 sy=1
+sparse/spmm/csr_c64|65536 rows 1050518 nnz, 64 columns|s|=
+sparse/spmm/dense_matmul||dc|MatmulPlan matmul native 128 split=1 @spmm.rs
+sparse/spmm/dense_matmul|2048 rows 131140 nnz (3.1% dense), 64 columns|c|ld=1 fl=1 sy=1 al=1
+sparse/spmm/dense_matmul|2048 rows 131140 nnz (3.1% dense), 64 columns|w|ld=1 fl=1 sy=1
+sparse/spmm/dense_matmul|2048 rows 131140 nnz (3.1% dense), 64 columns|s|=
+sparse/spmm/ell_c16||dc|ReducePlan sum_axis axis @spmm.rs
+sparse/spmm/ell_c16|65536 rows 1050518 nnz, 16 columns|c|ld=1 fl=1 sy=1 al=1
+sparse/spmm/ell_c16|65536 rows 1050518 nnz, 16 columns|w|ld=1 fl=1 sy=1
+sparse/spmm/ell_c16|65536 rows 1050518 nnz, 16 columns|s|=
+sparse/spmm/ell_c4||dc|ReducePlan sum_axis axis @spmm.rs
+sparse/spmm/ell_c4|65536 rows 1050518 nnz, 4 columns|c|ld=1 fl=1 sy=1 al=1
+sparse/spmm/ell_c4|65536 rows 1050518 nnz, 4 columns|w|ld=1 fl=1 sy=1
+sparse/spmm/ell_c4|65536 rows 1050518 nnz, 4 columns|s|=
+sparse/spmm/ell_c64||dc|ReducePlan sum_axis axis @spmm.rs
+sparse/spmm/ell_c64|65536 rows 1050518 nnz, 64 columns|c|ld=1 fl=1 sy=1 al=1
+sparse/spmm/ell_c64|65536 rows 1050518 nnz, 64 columns|w|ld=1 fl=1 sy=1
+sparse/spmm/ell_c64|65536 rows 1050518 nnz, 64 columns|s|=
+sparse/spmm/gcn_layer||dc|Coarsen elementwise coarsen 1 @launch.rs ; MatmulPlan matmul native 128 split=1 @spmm.rs ; ScatterPlan group_sum atomic_global @spmm.rs
+sparse/spmm/gcn_layer||dw|MatmulPlan matmul native 128 split=1 @spmm.rs ; PlanReplay maximum replay @spmm.rs ; ScatterPlan group_sum atomic_global @spmm.rs
+sparse/spmm/gcn_layer|65536 nodes 1047831 nnz, 64 -> 16 features|c|ld=3 fl=1 sy=1 al=2 kb=1 kc=1
+sparse/spmm/gcn_layer|65536 nodes 1047831 nnz, 64 -> 16 features|w|ld=3 fl=1 sy=1
+sparse/spmm/gcn_layer|65536 nodes 1047831 nnz, 64 -> 16 features|s|=
+sparse/spmm/sparse_same||dc|ScatterPlan group_sum atomic_global @spmm.rs
+sparse/spmm/sparse_same|2048 rows 131140 nnz (3.1% dense), 64 columns|c|ld=1 fl=1 sy=1 al=1
+sparse/spmm/sparse_same|2048 rows 131140 nnz (3.1% dense), 64 columns|w|ld=1 fl=1 sy=1
+sparse/spmm/sparse_same|2048 rows 131140 nnz (3.1% dense), 64 columns|s|=
+sparse/spmv/banded_atomic||dc|ScatterPlan group_sum atomic_global @spmv.rs x2
+sparse/spmv/banded_atomic|16384 rows 81914 nnz|c|ld=1 fl=1 sy=1 al=1
+sparse/spmv/banded_atomic|16384 rows 81914 nnz|w|ld=1 fl=1 sy=1
+sparse/spmv/banded_atomic|16384 rows 81914 nnz|s|=
+sparse/spmv/banded_atomic|262144 rows 1310714 nnz|c|ld=1 fl=1 sy=1 al=1
+sparse/spmv/banded_atomic|262144 rows 1310714 nnz|w|ld=1 fl=1 sy=1
+sparse/spmv/banded_atomic|262144 rows 1310714 nnz|s|=
+sparse/spmv/banded_ell|16384 rows 81914 nnz|c|ld=1 fl=1 sy=1 al=1
+sparse/spmv/banded_ell|16384 rows 81914 nnz|w|ld=1 fl=1 sy=1
+sparse/spmv/banded_ell|16384 rows 81914 nnz|s|=
+sparse/spmv/banded_ell|262144 rows 1310714 nnz|c|ld=1 fl=1 sy=1 al=1
+sparse/spmv/banded_ell|262144 rows 1310714 nnz|w|ld=1 fl=1 sy=1
+sparse/spmv/banded_ell|262144 rows 1310714 nnz|s|=
+sparse/spmv/banded_floor||dc|ReducePlan sum two-pass groups=1024 @spmv.rs ; ReducePlan sum two-pass groups=80 @spmv.rs
+sparse/spmv/banded_floor|16384 rows 81914 nnz|c|ld=2 fl=1 sy=1 al=2 kb=1 kc=2
+sparse/spmv/banded_floor|16384 rows 81914 nnz|w|ld=2 fl=1 sy=1
+sparse/spmv/banded_floor|16384 rows 81914 nnz|s|=
+sparse/spmv/banded_floor|262144 rows 1310714 nnz|c|ld=2 fl=1 sy=1 al=2
+sparse/spmv/banded_floor|262144 rows 1310714 nnz|w|ld=2 fl=1 sy=1
+sparse/spmv/banded_floor|262144 rows 1310714 nnz|s|=
+sparse/spmv/banded_running||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; ScanPlan scan chunk_three_pass @scan.rs x3 ; ScanPlan scan rows @scan.rs x2
+sparse/spmv/banded_running||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; PlanReplay sub replay @spmv.rs x2 ; ScanPlan scan chunk_three_pass @scan.rs x3 ; ScanPlan scan rows @scan.rs x2
+sparse/spmv/banded_running|16384 rows 81914 nnz|c|ld=5 fl=1 sy=1 al=5
+sparse/spmv/banded_running|16384 rows 81914 nnz|w|ld=5 fl=1 sy=1
+sparse/spmv/banded_running|16384 rows 81914 nnz|s|=
+sparse/spmv/banded_running|262144 rows 1310714 nnz|c|ld=7 fl=1 sy=1 al=7
+sparse/spmv/banded_running|262144 rows 1310714 nnz|w|ld=7 fl=1 sy=1
+sparse/spmv/banded_running|262144 rows 1310714 nnz|s|=
+sparse/spmv/banded_segments|16384 rows 81914 nnz|c|ld=2 fl=1 sy=1 al=2
+sparse/spmv/banded_segments|16384 rows 81914 nnz|w|ld=2 fl=1 sy=1
+sparse/spmv/banded_segments|16384 rows 81914 nnz|s|=
+sparse/spmv/banded_segments|262144 rows 1310714 nnz|c|ld=2 fl=1 sy=1 al=2
+sparse/spmv/banded_segments|262144 rows 1310714 nnz|w|ld=2 fl=1 sy=1
+sparse/spmv/banded_segments|262144 rows 1310714 nnz|s|=
+sparse/spmv/emptyrows_atomic||dc|ScatterPlan group_sum atomic_global @spmv.rs
+sparse/spmv/emptyrows_atomic|16384 rows 104.3K nnz|c|ld=1 fl=1 sy=1 al=1
+sparse/spmv/emptyrows_atomic|16384 rows 104.3K nnz|w|ld=1 fl=1 sy=1
+sparse/spmv/emptyrows_atomic|16384 rows 104.3K nnz|s|=
+sparse/spmv/emptyrows_ell|16384 rows 104.3K nnz|c|ld=1 fl=1 sy=1 al=1
+sparse/spmv/emptyrows_ell|16384 rows 104.3K nnz|w|ld=1 fl=1 sy=1
+sparse/spmv/emptyrows_ell|16384 rows 104.3K nnz|s|=
+sparse/spmv/emptyrows_running||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; ScanPlan scan chunk_three_pass @scan.rs ; ScanPlan scan rows @scan.rs
+sparse/spmv/emptyrows_running||dw|PlanReplay mul replay @spmv.rs ; PlanReplay sub replay @spmv.rs ; ScanPlan scan chunk_three_pass @scan.rs ; ScanPlan scan rows @scan.rs
+sparse/spmv/emptyrows_running|16384 rows 104.3K nnz|c|ld=5 fl=1 sy=1 al=5
+sparse/spmv/emptyrows_running|16384 rows 104.3K nnz|w|ld=5 fl=1 sy=1
+sparse/spmv/emptyrows_running|16384 rows 104.3K nnz|s|=
+sparse/spmv/emptyrows_segments|16384 rows 104.3K nnz|c|ld=2 fl=1 sy=1 al=2
+sparse/spmv/emptyrows_segments|16384 rows 104.3K nnz|w|ld=2 fl=1 sy=1
+sparse/spmv/emptyrows_segments|16384 rows 104.3K nnz|s|=
+sparse/spmv/emptyrows_split||dc|ScatterPlan group_sum atomic_global @spmv.rs
+sparse/spmv/emptyrows_split|16384 rows 104.3K nnz|c|ld=2 fl=1 sy=1 al=2
+sparse/spmv/emptyrows_split|16384 rows 104.3K nnz|w|ld=2 fl=1 sy=1
+sparse/spmv/emptyrows_split|16384 rows 104.3K nnz|s|=
+sparse/spmv/powerlaw_atomic||dc|ScatterPlan group_sum atomic_global @spmv.rs x2
+sparse/spmv/powerlaw_atomic|16384 rows 179340 nnz (longest row 2212)|c|ld=1 fl=1 sy=1 al=1
+sparse/spmv/powerlaw_atomic|16384 rows 179340 nnz (longest row 2212)|w|ld=1 fl=1 sy=1
+sparse/spmv/powerlaw_atomic|16384 rows 179340 nnz (longest row 2212)|s|=
+sparse/spmv/powerlaw_atomic|262144 rows 2930767 nnz (longest row 5594)|c|ld=1 fl=1 sy=1 al=1
+sparse/spmv/powerlaw_atomic|262144 rows 2930767 nnz (longest row 5594)|w|ld=1 fl=1 sy=1
+sparse/spmv/powerlaw_atomic|262144 rows 2930767 nnz (longest row 5594)|s|=
+sparse/spmv/powerlaw_floor||dc|ReducePlan sum two-pass groups=1024 @spmv.rs ; ReducePlan sum two-pass groups=176 @spmv.rs
+sparse/spmv/powerlaw_floor|16384 rows 179340 nnz (longest row 2212)|c|ld=2 fl=1 sy=1 al=2
+sparse/spmv/powerlaw_floor|16384 rows 179340 nnz (longest row 2212)|w|ld=2 fl=1 sy=1
+sparse/spmv/powerlaw_floor|16384 rows 179340 nnz (longest row 2212)|s|=
+sparse/spmv/powerlaw_floor|262144 rows 2930767 nnz (longest row 5594)|c|ld=2 fl=1 sy=1 al=2
+sparse/spmv/powerlaw_floor|262144 rows 2930767 nnz (longest row 5594)|w|ld=2 fl=1 sy=1
+sparse/spmv/powerlaw_floor|262144 rows 2930767 nnz (longest row 5594)|s|=
+sparse/spmv/powerlaw_running||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; ScanPlan scan chunk_three_pass @scan.rs x3 ; ScanPlan scan rows @scan.rs x2
+sparse/spmv/powerlaw_running||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; PlanReplay sub replay @spmv.rs x2 ; ScanPlan scan chunk_three_pass @scan.rs x3 ; ScanPlan scan rows @scan.rs x2
+sparse/spmv/powerlaw_running|16384 rows 179340 nnz (longest row 2212)|c|ld=5 fl=1 sy=1 al=5
+sparse/spmv/powerlaw_running|16384 rows 179340 nnz (longest row 2212)|w|ld=5 fl=1 sy=1
+sparse/spmv/powerlaw_running|16384 rows 179340 nnz (longest row 2212)|s|=
+sparse/spmv/powerlaw_running|262144 rows 2930767 nnz (longest row 5594)|c|ld=7 fl=1 sy=1 al=7
+sparse/spmv/powerlaw_running|262144 rows 2930767 nnz (longest row 5594)|w|ld=7 fl=1 sy=1
+sparse/spmv/powerlaw_running|262144 rows 2930767 nnz (longest row 5594)|s|=
+sparse/spmv/powerlaw_segments|16384 rows 179340 nnz (longest row 2212)|c|ld=2 fl=1 sy=1 al=2
+sparse/spmv/powerlaw_segments|16384 rows 179340 nnz (longest row 2212)|w|ld=2 fl=1 sy=1
+sparse/spmv/powerlaw_segments|16384 rows 179340 nnz (longest row 2212)|s|=
+sparse/spmv/powerlaw_segments|262144 rows 2930767 nnz (longest row 5594)|c|ld=2 fl=1 sy=1 al=2
+sparse/spmv/powerlaw_segments|262144 rows 2930767 nnz (longest row 5594)|w|ld=2 fl=1 sy=1
+sparse/spmv/powerlaw_segments|262144 rows 2930767 nnz (longest row 5594)|s|=
+sparse/spmv/powerlaw_split||dc|ScatterPlan group_sum atomic_global @spmv.rs x2
+sparse/spmv/powerlaw_split|16384 rows 179340 nnz (longest row 2212)|c|ld=2 fl=1 sy=1 al=2
+sparse/spmv/powerlaw_split|16384 rows 179340 nnz (longest row 2212)|w|ld=2 fl=1 sy=1
+sparse/spmv/powerlaw_split|16384 rows 179340 nnz (longest row 2212)|s|=
+sparse/spmv/powerlaw_split|262144 rows 2930767 nnz (longest row 5594)|c|ld=2 fl=1 sy=1 al=2
+sparse/spmv/powerlaw_split|262144 rows 2930767 nnz (longest row 5594)|w|ld=2 fl=1 sy=1
+sparse/spmv/powerlaw_split|262144 rows 2930767 nnz (longest row 5594)|s|=
+sparse/spmv/uniform_atomic||dc|ScatterPlan group_sum atomic_global @spmv.rs x2
+sparse/spmv/uniform_atomic|16384 rows 262711 nnz|c|ld=1 fl=1 sy=1 al=1
+sparse/spmv/uniform_atomic|16384 rows 262711 nnz|w|ld=1 fl=1 sy=1
+sparse/spmv/uniform_atomic|16384 rows 262711 nnz|s|=
+sparse/spmv/uniform_atomic|262144 rows 4195152 nnz|c|ld=1 fl=1 sy=1 al=1
+sparse/spmv/uniform_atomic|262144 rows 4195152 nnz|w|ld=1 fl=1 sy=1
+sparse/spmv/uniform_atomic|262144 rows 4195152 nnz|s|=
+sparse/spmv/uniform_ell|16384 rows 262711 nnz|c|ld=1 fl=1 sy=1 al=1
+sparse/spmv/uniform_ell|16384 rows 262711 nnz|w|ld=1 fl=1 sy=1
+sparse/spmv/uniform_ell|16384 rows 262711 nnz|s|=
+sparse/spmv/uniform_ell|262144 rows 4195152 nnz|c|ld=1 fl=1 sy=1 al=1
+sparse/spmv/uniform_ell|262144 rows 4195152 nnz|w|ld=1 fl=1 sy=1
+sparse/spmv/uniform_ell|262144 rows 4195152 nnz|s|=
+sparse/spmv/uniform_floor||dc|ReducePlan sum two-pass groups=1024 @spmv.rs ; ReducePlan sum two-pass groups=257 @spmv.rs
+sparse/spmv/uniform_floor|16384 rows 262711 nnz|c|ld=2 fl=1 sy=1 al=2
+sparse/spmv/uniform_floor|16384 rows 262711 nnz|w|ld=2 fl=1 sy=1
+sparse/spmv/uniform_floor|16384 rows 262711 nnz|s|=
+sparse/spmv/uniform_floor|262144 rows 4195152 nnz|c|ld=2 fl=1 sy=1 al=2
+sparse/spmv/uniform_floor|262144 rows 4195152 nnz|w|ld=2 fl=1 sy=1
+sparse/spmv/uniform_floor|262144 rows 4195152 nnz|s|=
+sparse/spmv/uniform_running||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; ScanPlan scan chunk_single @scan.rs ; ScanPlan scan chunk_three_pass @scan.rs x3 ; ScanPlan scan rows @scan.rs
+sparse/spmv/uniform_running||dw|PlanReplay mul replay @spmv.rs x2 ; PlanReplay sub replay @spmv.rs x2 ; ScanPlan scan chunk_single @scan.rs ; ScanPlan scan chunk_three_pass @scan.rs x3 ; ScanPlan scan rows @scan.rs
+sparse/spmv/uniform_running|16384 rows 262711 nnz|c|ld=5 fl=1 sy=1 al=5
+sparse/spmv/uniform_running|16384 rows 262711 nnz|w|ld=5 fl=1 sy=1
+sparse/spmv/uniform_running|16384 rows 262711 nnz|s|=
+sparse/spmv/uniform_running|262144 rows 4195152 nnz|c|ld=7 fl=1 sy=1 al=7
+sparse/spmv/uniform_running|262144 rows 4195152 nnz|w|ld=7 fl=1 sy=1
+sparse/spmv/uniform_running|262144 rows 4195152 nnz|s|=
+sparse/spmv/uniform_segments|16384 rows 262711 nnz|c|ld=2 fl=1 sy=1 al=2
+sparse/spmv/uniform_segments|16384 rows 262711 nnz|w|ld=2 fl=1 sy=1
+sparse/spmv/uniform_segments|16384 rows 262711 nnz|s|=
+sparse/spmv/uniform_segments|262144 rows 4195152 nnz|c|ld=2 fl=1 sy=1 al=2
+sparse/spmv/uniform_segments|262144 rows 4195152 nnz|w|ld=2 fl=1 sy=1
+sparse/spmv/uniform_segments|262144 rows 4195152 nnz|s|=
+sparse/sssp/grid_bellman_ford||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; ReducePlan sum two-pass groups=64 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs
+sparse/sssp/grid_bellman_ford|65536 nodes 261120 edges x8192|c|ld=128 li=768 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=144
+sparse/sssp/grid_bellman_ford|65536 nodes 261120 edges x8192|w|ld=128 li=768 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=1
+sparse/sssp/grid_bellman_ford|65536 nodes 261120 edges x8192|s|=
+sparse/sssp/powerlaw_bellman_ford||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; ReducePlan sum two-pass groups=256 @graph.rs ; ScatterPlan put_min atomic_global @graph.rs
+sparse/sssp/powerlaw_bellman_ford|262144 nodes 2097152 edges x8192|c|ld=128 li=768 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=144
+sparse/sssp/powerlaw_bellman_ford|262144 nodes 2097152 edges x8192|w|ld=128 li=768 lg=1008 fl=1 sy=1 rb=68 rbb=35180 al=1
+sparse/sssp/powerlaw_bellman_ford|262144 nodes 2097152 edges x8192|s|=

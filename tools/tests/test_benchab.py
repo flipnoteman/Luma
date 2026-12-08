@@ -58,6 +58,8 @@ def test_pick():
         "ml/attention/single T128 d64 [rtx3090-cuda, decisions] decisions (warm):",
         "cfd/poisson/redblack2d [cpu-16t, warm]: sync 1 -> 0",
         "perfsnap: FAILED",
+        "internal counters that changed (not stored in the golden, not a failure):",
+        "  jit/fusion/chain 1024 [rtx3090-cuda, cold]: selcache_hit 3 -> 9",
     ])
     run = lambda t: subprocess.run([sys.executable, os.path.join(TOOLS, "benchab-pick.py"), "-"], input=t, capture_output=True, text=True)
     out = run(text)

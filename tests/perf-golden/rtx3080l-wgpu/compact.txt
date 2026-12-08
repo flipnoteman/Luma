@@ -1,0 +1,91 @@
+compact/cast/f32_to_i16_store||dw|PlanReplay cast replay @compact.rs
+compact/cast/f32_to_i16_store|67108864|c|ld=1 fl=1 sy=1 al=1 kb=1 kc=1
+compact/cast/f32_to_i16_store|67108864|w|ld=1 fl=1 sy=1
+compact/cast/f32_to_i16_store|67108864|s|=
+compact/cast/i16_to_f32_store||dc|Coarsen elementwise coarsen 1 @launch.rs
+compact/cast/i16_to_f32_store||dw|PlanReplay cast replay @compact.rs
+compact/cast/i16_to_f32_store|67108864|c|ld=1 fl=1 sy=1 al=1 kb=1 kc=1
+compact/cast/i16_to_f32_store|67108864|w|ld=1 fl=1 sy=1
+compact/cast/i16_to_f32_store|67108864|s|=
+compact/cast/sum_f32|67108864|c|ld=2 fl=1 sy=1 rb=1 rbb=4 al=2 kb=1 kc=1
+compact/cast/sum_f32|67108864|w|ld=2 fl=1 sy=1 rb=1 rbb=4
+compact/cast/sum_f32|67108864|s|=
+compact/cast/sum_i16|67108864|c|ld=2 fl=1 sy=1 rb=1 rbb=4 al=2
+compact/cast/sum_i16|67108864|w|ld=2 fl=1 sy=1 rb=1 rbb=4
+compact/cast/sum_i16|67108864|s|=
+compact/cast/sum_i16_as_f32|67108864|c|ld=2 fl=1 sy=1 rb=1 rbb=4 al=2
+compact/cast/sum_i16_as_f32|67108864|w|ld=2 fl=1 sy=1 rb=1 rbb=4
+compact/cast/sum_i16_as_f32|67108864|s|=
+compact/colstats/mean_f32||dc|Epilogue sum_axis absorbed 1 ops @compact.rs ; ReducePlan sum_axis axis @compact.rs
+compact/colstats/mean_f32|1024x65536|c|ld=2 fl=1 sy=1 al=2 kb=1 kc=1
+compact/colstats/mean_f32|1024x65536|w|ld=2 fl=1 sy=1
+compact/colstats/mean_f32|1024x65536|s|=
+compact/colstats/mean_i16||dc|Epilogue sum_axis absorbed 1 ops @compact.rs ; ReducePlan sum_axis axis @compact.rs
+compact/colstats/mean_i16|1024x65536|c|ld=2 fl=1 sy=1 al=2
+compact/colstats/mean_i16|1024x65536|w|ld=2 fl=1 sy=1
+compact/colstats/mean_i16|1024x65536|s|=
+compact/colstats/mean_var_f32||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue reduce_axis separate: merge @compact.rs x2 ; Epilogue sum_axis absorbed 1 ops @compact.rs ; ReducePlan sum_axis axis-merged @compact.rs
+compact/colstats/mean_var_f32||dw|Epilogue reduce_axis separate: merge @compact.rs x2 ; Epilogue sum_axis absorbed 1 ops @compact.rs ; PlanReplay add replay @compact.rs ; ReducePlan sum_axis axis-merged @compact.rs
+compact/colstats/mean_var_f32|1024x65536|c|ld=3 fl=1 sy=1 al=5 kb=1 kc=1
+compact/colstats/mean_var_f32|1024x65536|w|ld=3 fl=1 sy=1
+compact/colstats/mean_var_f32|1024x65536|s|=
+compact/colstats/mean_var_i16||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue reduce_axis separate: merge @compact.rs x2 ; Epilogue sum_axis absorbed 1 ops @compact.rs ; Inline sum_axis inline @compact.rs ; ReducePlan sum_axis axis-merged @compact.rs ; Staging sum_axis direct @compact.rs
+compact/colstats/mean_var_i16||dw|Epilogue reduce_axis separate: merge @compact.rs x2 ; Epilogue sum_axis absorbed 1 ops @compact.rs ; Inline sum_axis inline @compact.rs ; PlanReplay add replay @compact.rs ; ReducePlan sum_axis axis-merged @compact.rs ; Staging sum_axis direct @compact.rs
+compact/colstats/mean_var_i16|1024x65536|c|ld=3 fl=1 sy=1 al=5 kb=3 kc=3
+compact/colstats/mean_var_i16|1024x65536|w|ld=3 fl=1 sy=1
+compact/colstats/mean_var_i16|1024x65536|s|=
+compact/colstats/rowmean_f32||dc|Epilogue sum_axis absorbed 1 ops @compact.rs ; ReducePlan sum_axis axis @compact.rs
+compact/colstats/rowmean_f32|1024x65536|c|ld=1 fl=1 sy=1 al=1 kb=1 kc=1
+compact/colstats/rowmean_f32|1024x65536|w|ld=1 fl=1 sy=1
+compact/colstats/rowmean_f32|1024x65536|s|=
+compact/colstats/rowmean_i16||dc|Epilogue sum_axis absorbed 1 ops @compact.rs ; ReducePlan sum_axis axis @compact.rs
+compact/colstats/rowmean_i16|1024x65536|c|ld=1 fl=1 sy=1 al=1 kb=1 kc=1
+compact/colstats/rowmean_i16|1024x65536|w|ld=1 fl=1 sy=1
+compact/colstats/rowmean_i16|1024x65536|s|=
+compact/colstats/sum_f32||dc|ReducePlan sum_axis axis @compact.rs
+compact/colstats/sum_f32|1024x65536|c|ld=2 fl=1 sy=1 al=2 kb=1 kc=1
+compact/colstats/sum_f32|1024x65536|w|ld=2 fl=1 sy=1
+compact/colstats/sum_f32|1024x65536|s|=
+compact/colstats/sum_i16|1024x65536|c|ld=2 fl=1 sy=1 al=2 kb=2 kc=2
+compact/colstats/sum_i16|1024x65536|w|ld=2 fl=1 sy=1
+compact/colstats/sum_i16|1024x65536|s|=
+compact/colstats/ttest_f32||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue reduce_axis absorbed 1 ops @compact.rs x2 ; Epilogue reduce_axis separate: merge @compact.rs x5 ; ReducePlan reduce_axis axis-merged @compact.rs
+compact/colstats/ttest_f32|1024x65536|c|ld=3 fl=1 sy=1 al=8 kb=1 kc=1
+compact/colstats/ttest_f32|1024x65536|w|ld=3 fl=1 sy=1
+compact/colstats/ttest_f32|1024x65536|s|=
+compact/colstats/ttest_i16||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue reduce_axis absorbed 1 ops @compact.rs x2 ; Epilogue reduce_axis separate: merge @compact.rs x5 ; ReducePlan reduce_axis axis-merged @compact.rs
+compact/colstats/ttest_i16|1024x65536|c|ld=3 fl=1 sy=1 al=8 kb=1 kc=1
+compact/colstats/ttest_i16|1024x65536|w|ld=3 fl=1 sy=1
+compact/colstats/ttest_i16|1024x65536|s|=
+compact/colstats/var_f32||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue reduce_axis separate: operand shape @compact.rs x2 ; ReducePlan reduce_axis axis-merged @compact.rs
+compact/colstats/var_f32|1024x65536|c|ld=3 fl=1 sy=1 al=4 kb=1 kc=1
+compact/colstats/var_f32|1024x65536|w|ld=3 fl=1 sy=1
+compact/colstats/var_f32|1024x65536|s|=
+compact/colstats/var_i16||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue reduce_axis separate: operand shape @compact.rs x2 ; Inline reduce_axis inline @compact.rs ; ReducePlan reduce_axis axis-merged @compact.rs ; Staging reduce_axis direct @compact.rs
+compact/colstats/var_i16|1024x65536|c|ld=3 fl=1 sy=1 al=4
+compact/colstats/var_i16|1024x65536|w|ld=3 fl=1 sy=1
+compact/colstats/var_i16|1024x65536|s|=
+compact/hist/u16_16384||dc|ScatterPlan bincount atomic_global @compact.rs
+compact/hist/u16_16384|67108864|c|ld=1 fl=1 sy=1 al=1
+compact/hist/u16_16384|67108864|w|ld=1 fl=1 sy=1
+compact/hist/u16_16384|67108864|s|=
+compact/hist/u32_256||dc|ScatterPlan bincount atomic_private @compact.rs
+compact/hist/u32_256|67108864|c|ld=1 fl=1 sy=1 al=1
+compact/hist/u32_256|67108864|w|ld=1 fl=1 sy=1
+compact/hist/u32_256|67108864|s|=
+compact/hist/u8_256||dc|ScatterPlan bincount atomic_private @compact.rs
+compact/hist/u8_256|67108864|c|ld=1 fl=1 sy=1 al=1
+compact/hist/u8_256|67108864|w|ld=1 fl=1 sy=1
+compact/hist/u8_256|67108864|s|=
+compact/transfer/download_f32|67108864|c|fl=1 sy=1 rb=1 rbb=268435456
+compact/transfer/download_f32|67108864|w|=
+compact/transfer/download_f32|67108864|s|=
+compact/transfer/download_i16|67108864|c|fl=1 sy=1 rb=1 rbb=134217728
+compact/transfer/download_i16|67108864|w|=
+compact/transfer/download_i16|67108864|s|=
+compact/transfer/upload_f32|67108864|c|fl=1 sy=1 al=1
+compact/transfer/upload_f32|67108864|w|fl=1 sy=1
+compact/transfer/upload_f32|67108864|s|=
+compact/transfer/upload_i16|67108864|c|fl=1 sy=1
+compact/transfer/upload_i16|67108864|w|=
+compact/transfer/upload_i16|67108864|s|=

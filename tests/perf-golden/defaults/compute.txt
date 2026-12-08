@@ -1,0 +1,1095 @@
+compute/approx/approx1_cubic||dc|SamplePlan approx1 sample::buffer @resample.rs
+compute/approx/approx1_cubic|1048576 samples|c|ld=1 fl=1 sy=1
+compute/approx/approx1_cubic|1048576 samples|w|=
+compute/approx/approx1_cubic|1048576 samples|s|=
+compute/approx/approx1_linear||dc|SamplePlan approx1 sample::buffer @resample.rs
+compute/approx/approx1_linear|1048576 samples|c|ld=1 fl=1 sy=1
+compute/approx/approx1_linear|1048576 samples|w|=
+compute/approx/approx1_linear|1048576 samples|s|=
+compute/approx/approx1_nearest||dc|SamplePlan approx1 sample::buffer @resample.rs
+compute/approx/approx1_nearest|1048576 samples|c|ld=1 fl=1 sy=1
+compute/approx/approx1_nearest|1048576 samples|w|=
+compute/approx/approx1_nearest|1048576 samples|s|=
+compute/approx/approx2_bicubic||dc|SamplePlan approx2 sample::buffer @resample.rs
+compute/approx/approx2_bicubic|1024x1024|c|ld=1 fl=1 sy=1 kc=1
+compute/approx/approx2_bicubic|1024x1024|w|ld=1 fl=1 sy=1
+compute/approx/approx2_bicubic|1024x1024|s|=
+compute/approx/approx2_bilinear||dc|SamplePlan approx2 sample::buffer @resample.rs
+compute/approx/approx2_bilinear|1024x1024|c|ld=1 fl=1 sy=1
+compute/approx/approx2_bilinear|1024x1024|w|=
+compute/approx/approx2_bilinear|1024x1024|s|=
+compute/boundary/approx1_small||dc|SamplePlan approx1 sample::buffer @boundary_conv.rs
+compute/boundary/approx1_small|n=1024|c|ld=1 fl=1 sy=1
+compute/boundary/approx1_small|n=1024|w|=
+compute/boundary/approx1_small|n=1024|s|=
+compute/boundary/chol_small||dc|FactorPlan cholesky chol_small @boundary.rs
+compute/boundary/chol_small|n=16|c|ld=1 fl=1 sy=1 kc=1
+compute/boundary/chol_small|n=16|w|ld=1 fl=1 sy=1
+compute/boundary/chol_small|n=16|s|=
+compute/boundary/cumsum_small||dc|ScanPlan scan chunk_single @scan.rs
+compute/boundary/cumsum_small|n=1024|c|ld=1 fl=1 sy=1
+compute/boundary/cumsum_small|n=1024|w|=
+compute/boundary/cumsum_small|n=1024|s|=
+compute/boundary/fft_small||dc|SpectralPlan fft spectral::stockham @boundary_conv.rs
+compute/boundary/fft_small|n=1024|c|ld=1 fl=1 sy=1
+compute/boundary/fft_small|n=1024|w|=
+compute/boundary/fft_small|n=1024|s|=
+compute/boundary/filter_small||x|filter: the kept count is read back and sizes the result
+compute/boundary/fir_small||dc|ConvPlan fir fir_direct @boundary_conv.rs
+compute/boundary/fir_small|n=1024|c|ld=1 fl=1 sy=1
+compute/boundary/fir_small|n=1024|w|=
+compute/boundary/fir_small|n=1024|s|=
+compute/boundary/lu_small||dc|FactorPlan lu lu_small @boundary.rs
+compute/boundary/lu_small|n=16|c|ld=1 fl=1 sy=1 kc=1
+compute/boundary/lu_small|n=16|w|ld=1 fl=1 sy=1 al=1
+compute/boundary/lu_small|n=16|s|ld=1 fl=1 sy=1
+compute/boundary/medfilt_small||dc|WindowPlan medfilt2 median_registers @boundary_conv.rs
+compute/boundary/medfilt_small|32x32|c|ld=1 fl=1 sy=1
+compute/boundary/medfilt_small|32x32|w|=
+compute/boundary/medfilt_small|32x32|s|=
+compute/boundary/merge_small||x|set_union: the merged length is read back and sizes the result
+compute/boundary/put_add_small||dc|ScatterPlan put_add atomic_private @boundary.rs
+compute/boundary/put_add_small|n=1024|c|ld=1 fl=1 sy=1 al=1
+compute/boundary/put_add_small|n=1024|w|ld=1 fl=1 sy=1
+compute/boundary/put_add_small|n=1024|s|=
+compute/boundary/searchsorted_small||dc|Coarsen elementwise coarsen 1 @launch.rs ; SearchPlan search search::unrolled @search.rs
+compute/boundary/searchsorted_small||dw|PlanReplay add replay @search.rs ; SearchPlan search search::unrolled @search.rs
+compute/boundary/searchsorted_small|n=1024|c|ld=1 fl=1 sy=1
+compute/boundary/searchsorted_small|n=1024|w|=
+compute/boundary/searchsorted_small|n=1024|s|=
+compute/boundary/solve_tridiag_small||dc|LineSolvePlan tridiagonal thomas block=1 @linalg.rs
+compute/boundary/solve_tridiag_small|64 lines of 64|c|ld=1 fl=1 sy=1 al=1
+compute/boundary/solve_tridiag_small|64 lines of 64|w|ld=1 fl=1 sy=1
+compute/boundary/solve_tridiag_small|64 lines of 64|s|=
+compute/boundary/sort_small||dc|ScanPlan scan chunk_single @sort.rs x4 ; SortPlan sort radix @sort.rs
+compute/boundary/sort_small|n=1024|c|ld=12 fl=1 sy=1
+compute/boundary/sort_small|n=1024|w|=
+compute/boundary/sort_small|n=1024|s|=
+compute/boundary/spmv_small||x|the strategy follows the entry count of a matrix built from device data
+compute/boundary/tri_small||dc|FactorPlan solve_triangular tri_substitute @boundary.rs
+compute/boundary/tri_small|n=16|c|ld=1 fl=1 sy=1 kc=1
+compute/boundary/tri_small|n=16|w|ld=1 fl=1 sy=1
+compute/boundary/tri_small|n=16|s|=
+compute/comprehension/ab,cd->abcd/einsum||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Comprehension comprehension generic-reduce @comprehension.rs x2 ; TransposeFusion elementwise generic @launch.rs x2
+compute/comprehension/ab,cd->abcd/einsum|32^4|c|ld=1 fl=1 sy=1
+compute/comprehension/ab,cd->abcd/einsum|32^4|w|=
+compute/comprehension/ab,cd->abcd/einsum|32^4|s|=
+compute/comprehension/ab,cd->abcd/einsum|64^4|c|ld=1 fl=1 sy=1
+compute/comprehension/ab,cd->abcd/einsum|64^4|w|=
+compute/comprehension/ab,cd->abcd/einsum|64^4|s|=
+compute/comprehension/ab,cd->abcd/hand||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Rewrite comprehension contract_k1 @index.rs x2
+compute/comprehension/ab,cd->abcd/hand|32^4|c|ld=1 fl=1 sy=1
+compute/comprehension/ab,cd->abcd/hand|32^4|w|=
+compute/comprehension/ab,cd->abcd/hand|32^4|s|=
+compute/comprehension/ab,cd->abcd/hand|64^4|c|ld=1 fl=1 sy=1
+compute/comprehension/ab,cd->abcd/hand|64^4|w|=
+compute/comprehension/ab,cd->abcd/hand|64^4|s|=
+compute/comprehension/abcd,cd->ab/einsum||dc|MatmulPlan matmul native 128 split=1 @comprehension.rs ; MatmulPlan matmul native 32 split=1 @comprehension.rs
+compute/comprehension/abcd,cd->ab/einsum|32^4|c|ld=1 fl=1 sy=1
+compute/comprehension/abcd,cd->ab/einsum|32^4|w|=
+compute/comprehension/abcd,cd->ab/einsum|32^4|s|=
+compute/comprehension/abcd,cd->ab/einsum|64^4|c|ld=1 fl=1 sy=1
+compute/comprehension/abcd,cd->ab/einsum|64^4|w|=
+compute/comprehension/abcd,cd->ab/einsum|64^4|s|=
+compute/comprehension/abcd,cd->ab/hand||dc|MatmulPlan matmul native 128 split=1 @comprehension.rs ; MatmulPlan matmul native 32 split=1 @comprehension.rs
+compute/comprehension/abcd,cd->ab/hand|32^4|c|ld=1 fl=1 sy=1
+compute/comprehension/abcd,cd->ab/hand|32^4|w|=
+compute/comprehension/abcd,cd->ab/hand|32^4|s|=
+compute/comprehension/abcd,cd->ab/hand|64^4|c|ld=1 fl=1 sy=1
+compute/comprehension/abcd,cd->ab/hand|64^4|w|=
+compute/comprehension/abcd,cd->ab/hand|64^4|s|=
+compute/comprehension/bhqd,bhkd->bhqk/einsum|q=k=128|c|ld=2 fl=1 sy=1
+compute/comprehension/bhqd,bhkd->bhqk/einsum|q=k=128|w|=
+compute/comprehension/bhqd,bhkd->bhqk/einsum|q=k=128|s|=
+compute/comprehension/bhqd,bhkd->bhqk/einsum|q=k=256|c|ld=2 fl=1 sy=1
+compute/comprehension/bhqd,bhkd->bhqk/einsum|q=k=256|w|=
+compute/comprehension/bhqd,bhkd->bhqk/einsum|q=k=256|s|=
+compute/comprehension/bhqd,bhkd->bhqk/hand|q=k=128|c|ld=2 fl=1 sy=1
+compute/comprehension/bhqd,bhkd->bhqk/hand|q=k=128|w|=
+compute/comprehension/bhqd,bhkd->bhqk/hand|q=k=128|s|=
+compute/comprehension/bhqd,bhkd->bhqk/hand|q=k=256|c|ld=2 fl=1 sy=1
+compute/comprehension/bhqd,bhkd->bhqk/hand|q=k=256|w|=
+compute/comprehension/bhqd,bhkd->bhqk/hand|q=k=256|s|=
+compute/comprehension/bi,bj,bij->b/einsum||dc|Inline sum_axis inline @comprehension.rs x2 ; ReducePlan sum_axis axis @comprehension.rs x2 ; Staging sum_axis direct @comprehension.rs x2
+compute/comprehension/bi,bj,bij->b/einsum|b=1024 n=256|c|ld=2 fl=1 sy=1
+compute/comprehension/bi,bj,bij->b/einsum|b=1024 n=256|w|=
+compute/comprehension/bi,bj,bij->b/einsum|b=1024 n=256|s|=
+compute/comprehension/bi,bj,bij->b/einsum|b=256 n=128|c|ld=2 fl=1 sy=1
+compute/comprehension/bi,bj,bij->b/einsum|b=256 n=128|w|=
+compute/comprehension/bi,bj,bij->b/einsum|b=256 n=128|s|=
+compute/comprehension/bi,bj,bij->b/hand||dc|ReducePlan sum_axis axis @comprehension.rs x2
+compute/comprehension/bi,bj,bij->b/hand|b=1024 n=256|c|ld=2 fl=1 sy=1
+compute/comprehension/bi,bj,bij->b/hand|b=1024 n=256|w|=
+compute/comprehension/bi,bj,bij->b/hand|b=1024 n=256|s|=
+compute/comprehension/bi,bj,bij->b/hand|b=256 n=128|c|ld=2 fl=1 sy=1
+compute/comprehension/bi,bj,bij->b/hand|b=256 n=128|w|=
+compute/comprehension/bi,bj,bij->b/hand|b=256 n=128|s|=
+compute/comprehension/ij,ij->/einsum|1024x1024|c|ld=2 fl=1 sy=1
+compute/comprehension/ij,ij->/einsum|1024x1024|w|=
+compute/comprehension/ij,ij->/einsum|1024x1024|s|=
+compute/comprehension/ij,ij->/einsum|4096x4096|c|ld=2 fl=1 sy=1
+compute/comprehension/ij,ij->/einsum|4096x4096|w|=
+compute/comprehension/ij,ij->/einsum|4096x4096|s|=
+compute/comprehension/ij,ij->/hand||dc|ReducePlan sum two-pass groups=1024 @comprehension.rs x2
+compute/comprehension/ij,ij->/hand|1024x1024|c|ld=2 fl=1 sy=1
+compute/comprehension/ij,ij->/hand|1024x1024|w|=
+compute/comprehension/ij,ij->/hand|1024x1024|s|=
+compute/comprehension/ij,ij->/hand|4096x4096|c|ld=2 fl=1 sy=1
+compute/comprehension/ij,ij->/hand|4096x4096|w|=
+compute/comprehension/ij,ij->/hand|4096x4096|s|=
+compute/comprehension/ijk,jkl->il/einsum||dc|MatmulPlan matmul native 32 split=1 @comprehension.rs
+compute/comprehension/ijk,jkl->il/einsum|i=l=256 j=k=32|c|ld=1 fl=1 sy=1
+compute/comprehension/ijk,jkl->il/einsum|i=l=256 j=k=32|w|=
+compute/comprehension/ijk,jkl->il/einsum|i=l=256 j=k=32|s|=
+compute/comprehension/ijk,jkl->il/hand||dc|MatmulPlan matmul native 32 split=1 @comprehension.rs
+compute/comprehension/ijk,jkl->il/hand|i=l=256 j=k=32|c|ld=1 fl=1 sy=1
+compute/comprehension/ijk,jkl->il/hand|i=l=256 j=k=32|w|=
+compute/comprehension/ijk,jkl->il/hand|i=l=256 j=k=32|s|=
+compute/comprehension/ijk,kl->ijl/einsum||dc|MatmulPlan matmul native 64 split=1 @comprehension.rs
+compute/comprehension/ijk,kl->ijl/einsum|i=j=32 k=l=128|c|ld=1 fl=1 sy=1
+compute/comprehension/ijk,kl->ijl/einsum|i=j=32 k=l=128|w|=
+compute/comprehension/ijk,kl->ijl/einsum|i=j=32 k=l=128|s|=
+compute/comprehension/ijk,kl->ijl/hand||dc|MatmulPlan matmul native 64 split=1 @comprehension.rs
+compute/comprehension/ijk,kl->ijl/hand|i=j=32 k=l=128|c|ld=1 fl=1 sy=1
+compute/comprehension/ijk,kl->ijl/hand|i=j=32 k=l=128|w|=
+compute/comprehension/ijk,kl->ijl/hand|i=j=32 k=l=128|s|=
+compute/comprehension/ijk,lj->ikl/einsum||dc|MatmulPlan matmul native 32 split=1 @comprehension.rs x2
+compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=1024|c|ld=2 fl=1 sy=1
+compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=1024|w|=
+compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=1024|s|=
+compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=64|c|ld=2 fl=1 sy=1
+compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=64|w|=
+compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=64|s|=
+compute/comprehension/ijk,lj->ikl/hand||dc|MatmulPlan matmul native 32 split=1 @comprehension.rs x2
+compute/comprehension/ijk,lj->ikl/hand||dw|MatmulPlan matmul native 32 split=1 @comprehension.rs x2 ; PlanReplay permute_axes replay @comprehension.rs x2
+compute/comprehension/ijk,lj->ikl/hand|i=k=32 j=1024|c|ld=2 fl=1 sy=1
+compute/comprehension/ijk,lj->ikl/hand|i=k=32 j=1024|w|=
+compute/comprehension/ijk,lj->ikl/hand|i=k=32 j=1024|s|=
+compute/comprehension/ijk,lj->ikl/hand|i=k=32 j=64|c|ld=2 fl=1 sy=1
+compute/comprehension/ijk,lj->ikl/hand|i=k=32 j=64|w|=
+compute/comprehension/ijk,lj->ikl/hand|i=k=32 j=64|s|=
+compute/comprehension/ijl,ljk->ik/einsum||dc|Coarsen elementwise coarsen 1 @launch.rs ; MatmulPlan matmul native 32 split=1 @comprehension.rs
+compute/comprehension/ijl,ljk->ik/einsum|i=k=256 j=l=32|c|ld=2 fl=1 sy=1
+compute/comprehension/ijl,ljk->ik/einsum|i=k=256 j=l=32|w|=
+compute/comprehension/ijl,ljk->ik/einsum|i=k=256 j=l=32|s|=
+compute/comprehension/ijl,ljk->ik/hand||dc|Coarsen elementwise coarsen 1 @launch.rs ; MatmulPlan matmul native 32 split=1 @comprehension.rs
+compute/comprehension/ijl,ljk->ik/hand||dw|MatmulPlan matmul native 32 split=1 @comprehension.rs ; PlanReplay permute_axes replay @comprehension.rs
+compute/comprehension/ijl,ljk->ik/hand|i=k=256 j=l=32|c|ld=2 fl=1 sy=1
+compute/comprehension/ijl,ljk->ik/hand|i=k=256 j=l=32|w|=
+compute/comprehension/ijl,ljk->ik/hand|i=k=256 j=l=32|s|=
+compute/dense/svd||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; FactorPlan svd svd_block_jacobi @dense_svd.rs ; FactorPlan svd svd_small @dense_svd.rs x2 ; Inline transpose inline @svd.rs ; ReducePlan max two-pass groups=16 @svd.rs ; Staging transpose direct @svd.rs
+compute/dense/svd|128x128|c|ld=178 fl=1 sy=1 rb=2 rbb=756 al=1
+compute/dense/svd|128x128|w|ld=178 fl=1 sy=1 rb=2 rbb=756
+compute/dense/svd|128x128|s|=
+compute/dense/svd|32x32|c|ld=1 fl=1 sy=1 al=1
+compute/dense/svd|32x32|w|ld=1 fl=1 sy=1
+compute/dense/svd|32x32|s|=
+compute/dense/svd|64x64|c|ld=1 fl=1 sy=1 al=1
+compute/dense/svd|64x64|w|ld=1 fl=1 sy=1
+compute/dense/svd|64x64|s|=
+compute/dense/svd_batched||dc|FactorPlan svd svd_small @dense_svd.rs x3
+compute/dense/svd_batched|4096 x 16x16|c|ld=1 fl=1 sy=1
+compute/dense/svd_batched|4096 x 16x16|w|=
+compute/dense/svd_batched|4096 x 16x16|s|=
+compute/dense/svd_batched|4096 x 32x32|c|ld=1 fl=1 sy=1 al=2
+compute/dense/svd_batched|4096 x 32x32|w|ld=1 fl=1 sy=1
+compute/dense/svd_batched|4096 x 32x32|s|=
+compute/dense/svd_batched|4096 x 8x8|c|ld=1 fl=1 sy=1
+compute/dense/svd_batched|4096 x 8x8|w|=
+compute/dense/svd_batched|4096 x 8x8|s|=
+compute/dense/svd_eigh||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; FactorPlan eigh eigh_block_jacobi @dense_svd.rs ; FactorPlan eigh eigh_small @dense_svd.rs x2 ; Inline transpose inline @svd.rs ; ReducePlan max two-pass groups=16 @svd.rs ; ReducePlan sum merged groups=16 @svd.rs ; Staging transpose direct @svd.rs
+compute/dense/svd_eigh|128x128|c|ld=179 fl=1 sy=1 rb=1 rbb=244 al=1
+compute/dense/svd_eigh|128x128|w|ld=179 fl=1 sy=1 rb=1 rbb=244
+compute/dense/svd_eigh|128x128|s|=
+compute/dense/svd_eigh|32x32|c|ld=1 fl=1 sy=1 al=1
+compute/dense/svd_eigh|32x32|w|ld=1 fl=1 sy=1
+compute/dense/svd_eigh|32x32|s|=
+compute/dense/svd_eigh|64x64|c|ld=1 fl=1 sy=1 al=1
+compute/dense/svd_eigh|64x64|w|ld=1 fl=1 sy=1
+compute/dense/svd_eigh|64x64|s|=
+compute/dense/svd_eigh_batched||dc|FactorPlan eigh eigh_small @dense_svd.rs x3
+compute/dense/svd_eigh_batched|4096 x 16x16|c|ld=1 fl=1 sy=1
+compute/dense/svd_eigh_batched|4096 x 16x16|w|=
+compute/dense/svd_eigh_batched|4096 x 16x16|s|=
+compute/dense/svd_eigh_batched|4096 x 32x32|c|ld=1 fl=1 sy=1
+compute/dense/svd_eigh_batched|4096 x 32x32|w|=
+compute/dense/svd_eigh_batched|4096 x 32x32|s|=
+compute/dense/svd_eigh_batched|4096 x 8x8|c|ld=1 fl=1 sy=1
+compute/dense/svd_eigh_batched|4096 x 8x8|w|=
+compute/dense/svd_eigh_batched|4096 x 8x8|s|=
+compute/dense/svd_values||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; FactorPlan singular_values svd_block_jacobi @dense_svd.rs ; FactorPlan singular_values svd_small @dense_svd.rs x2 ; Inline transpose inline @svd.rs ; ReducePlan max two-pass groups=16 @svd.rs ; Staging transpose direct @svd.rs
+compute/dense/svd_values|128x128|c|ld=175 fl=1 sy=1 rb=1 rbb=244
+compute/dense/svd_values|128x128|w|=
+compute/dense/svd_values|128x128|s|=
+compute/dense/svd_values|32x32|c|ld=1 fl=1 sy=1
+compute/dense/svd_values|32x32|w|=
+compute/dense/svd_values|32x32|s|=
+compute/dense/svd_values|64x64|c|ld=1 fl=1 sy=1
+compute/dense/svd_values|64x64|w|=
+compute/dense/svd_values|64x64|s|=
+compute/dense/svd_values_batched||dc|FactorPlan singular_values svd_small @dense_svd.rs x3
+compute/dense/svd_values_batched|4096 x 16x16|c|ld=1 fl=1 sy=1 kc=1
+compute/dense/svd_values_batched|4096 x 16x16|w|ld=1 fl=1 sy=1
+compute/dense/svd_values_batched|4096 x 16x16|s|=
+compute/dense/svd_values_batched|4096 x 32x32|c|ld=1 fl=1 sy=1
+compute/dense/svd_values_batched|4096 x 32x32|w|=
+compute/dense/svd_values_batched|4096 x 32x32|s|=
+compute/dense/svd_values_batched|4096 x 8x8|c|ld=1 fl=1 sy=1 kc=1
+compute/dense/svd_values_batched|4096 x 8x8|w|ld=1 fl=1 sy=1
+compute/dense/svd_values_batched|4096 x 8x8|s|=
+compute/edges/anisotropic_exp_x5||dc|OpaquePlan anisotropic_diffusion opaque::vision_diffusion @edges.rs
+compute/edges/anisotropic_exp_x5|480x270|c|ld=15 fl=1 sy=1
+compute/edges/anisotropic_exp_x5|480x270|w|=
+compute/edges/anisotropic_exp_x5|480x270|s|=
+compute/edges/anisotropic_mcde_x5||dc|OpaquePlan anisotropic_diffusion opaque::vision_diffusion @edges.rs
+compute/edges/anisotropic_mcde_x5|480x270|c|ld=15 fl=1 sy=1
+compute/edges/anisotropic_mcde_x5|480x270|w|=
+compute/edges/anisotropic_mcde_x5|480x270|s|=
+compute/edges/canny_manual||dc|OpaquePlan canny opaque::vision_canny @edges.rs
+compute/edges/canny_manual|480x270|c|ld=6 fl=1 sy=1
+compute/edges/canny_manual|480x270|w|=
+compute/edges/canny_manual|480x270|s|=
+compute/edges/canny_manual_fast||dc|OpaquePlan canny opaque::vision_canny @edges.rs
+compute/edges/canny_manual_fast|480x270|c|ld=6 fl=1 sy=1
+compute/edges/canny_manual_fast|480x270|w|=
+compute/edges/canny_manual_fast|480x270|s|=
+compute/edges/canny_otsu||dc|OpaquePlan canny opaque::vision_canny @edges.rs
+compute/edges/canny_otsu|480x270|c|ld=7 fl=1 sy=1
+compute/edges/canny_otsu|480x270|w|=
+compute/edges/canny_otsu|480x270|s|=
+compute/edges/mean_shift_rgb_s2_x5||dc|OpaquePlan mean_shift opaque::vision_mean_shift @edges.rs
+compute/edges/mean_shift_rgb_s2_x5|480x270|c|ld=1 fl=1 sy=1
+compute/edges/mean_shift_rgb_s2_x5|480x270|w|=
+compute/edges/mean_shift_rgb_s2_x5|480x270|s|=
+compute/edges/mean_shift_s2_x5||dc|OpaquePlan mean_shift opaque::vision_mean_shift @edges.rs
+compute/edges/mean_shift_s2_x5|480x270|c|ld=1 fl=1 sy=1
+compute/edges/mean_shift_s2_x5|480x270|w|=
+compute/edges/mean_shift_s2_x5|480x270|s|=
+compute/einsum/chain4||dc|MatmulPlan matmul native 32 split=1 @dense.rs x4 ; MatmulPlan matmul native 64 split=1 @dense.rs x2
+compute/einsum/chain4|ij,jk,kl,lm->im 256x32|c|ld=3 fl=1 sy=1
+compute/einsum/chain4|ij,jk,kl,lm->im 256x32|w|=
+compute/einsum/chain4|ij,jk,kl,lm->im 256x32|s|=
+compute/einsum/chain4|ij,jk,kl,lm->im 512x64|c|ld=3 fl=1 sy=1
+compute/einsum/chain4|ij,jk,kl,lm->im 512x64|w|=
+compute/einsum/chain4|ij,jk,kl,lm->im 512x64|s|=
+compute/einsum/pair||dc|MatmulPlan matmul native 32 split=1 @dense.rs ; MatmulPlan matmul native 64 split=1 @dense.rs
+compute/einsum/pair|ij,jk->ik 256x256|c|ld=1 fl=1 sy=1
+compute/einsum/pair|ij,jk->ik 256x256|w|=
+compute/einsum/pair|ij,jk->ik 256x256|s|=
+compute/einsum/pair|ij,jk->ik 512x512|c|ld=1 fl=1 sy=1
+compute/einsum/pair|ij,jk->ik 512x512|w|=
+compute/einsum/pair|ij,jk->ik 512x512|s|=
+compute/fft/conv1d_direct||dc|ConvPlan conv1d direct_tiled @signal.rs x3
+compute/fft/conv1d_direct|1048576 * 1024|c|ld=1 fl=1 sy=1
+compute/fft/conv1d_direct|1048576 * 1024|w|=
+compute/fft/conv1d_direct|1048576 * 1024|s|=
+compute/fft/conv1d_direct|1048576 * 64|c|ld=1 fl=1 sy=1
+compute/fft/conv1d_direct|1048576 * 64|w|=
+compute/fft/conv1d_direct|1048576 * 64|s|=
+compute/fft/conv1d_direct|65536 * 64|c|ld=1 fl=1 sy=1
+compute/fft/conv1d_direct|65536 * 64|w|=
+compute/fft/conv1d_direct|65536 * 64|s|=
+compute/fft/conv1d_fft||dc|ConvPlan conv1d_fft fft_blocked @signal.rs x6
+compute/fft/conv1d_fft|100003 * 777|c|ld=2 fl=1 sy=1
+compute/fft/conv1d_fft|100003 * 777|w|=
+compute/fft/conv1d_fft|100003 * 777|s|=
+compute/fft/conv1d_fft|1048576 * 4096|c|ld=5 fl=1 sy=1
+compute/fft/conv1d_fft|1048576 * 4096|w|=
+compute/fft/conv1d_fft|1048576 * 4096|s|=
+compute/fft/conv1d_fft|1572864 * 2000|c|ld=2 fl=1 sy=1
+compute/fft/conv1d_fft|1572864 * 2000|w|=
+compute/fft/conv1d_fft|1572864 * 2000|s|=
+compute/fft/conv1d_fft|4096 * 64|c|ld=2 fl=1 sy=1
+compute/fft/conv1d_fft|4096 * 64|w|=
+compute/fft/conv1d_fft|4096 * 64|s|=
+compute/fft/conv1d_fft|4194304 * 16384|c|ld=5 fl=1 sy=1
+compute/fft/conv1d_fft|4194304 * 16384|w|=
+compute/fft/conv1d_fft|4194304 * 16384|s|=
+compute/fft/conv1d_fft|65536 * 1024|c|ld=2 fl=1 sy=1
+compute/fft/conv1d_fft|65536 * 1024|w|=
+compute/fft/conv1d_fft|65536 * 1024|s|=
+compute/filters/fir||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; ConvPlan conv1d_fft fft_blocked @signal.rs x2 ; ConvPlan fir fir_direct @resample.rs x4 ; ConvPlan fir fir_fft @resample.rs x2
+compute/filters/fir||dw|ConvPlan conv1d_fft fft_blocked @signal.rs x2 ; ConvPlan fir fir_direct @resample.rs x4 ; ConvPlan fir fir_fft @resample.rs x2 ; PlanReplay slice replay @signal.rs x2
+compute/filters/fir|1048576 samples, 1024 taps|c|ld=3 fl=1 sy=1
+compute/filters/fir|1048576 samples, 1024 taps|w|=
+compute/filters/fir|1048576 samples, 1024 taps|s|=
+compute/filters/fir|1048576 samples, 128 taps|c|ld=1 fl=1 sy=1
+compute/filters/fir|1048576 samples, 128 taps|w|=
+compute/filters/fir|1048576 samples, 128 taps|s|=
+compute/filters/fir|1048576 samples, 256 taps|c|ld=1 fl=1 sy=1
+compute/filters/fir|1048576 samples, 256 taps|w|=
+compute/filters/fir|1048576 samples, 256 taps|s|=
+compute/filters/fir|1048576 samples, 512 taps|c|ld=3 fl=1 sy=1
+compute/filters/fir|1048576 samples, 512 taps|w|=
+compute/filters/fir|1048576 samples, 512 taps|s|=
+compute/filters/fir|1048576 samples, 64 taps|c|ld=1 fl=1 sy=1
+compute/filters/fir|1048576 samples, 64 taps|w|=
+compute/filters/fir|1048576 samples, 64 taps|s|=
+compute/filters/fir|1048576 samples, 8 taps|c|ld=1 fl=1 sy=1
+compute/filters/fir|1048576 samples, 8 taps|w|=
+compute/filters/fir|1048576 samples, 8 taps|s|=
+compute/filters/fir_fft||dc|ConvPlan conv1d_fft fft_blocked @resample.rs x6
+compute/filters/fir_fft|1048576 samples, 1024 taps|c|ld=2 fl=1 sy=1
+compute/filters/fir_fft|1048576 samples, 1024 taps|w|=
+compute/filters/fir_fft|1048576 samples, 1024 taps|s|=
+compute/filters/fir_fft|1048576 samples, 128 taps|c|ld=2 fl=1 sy=1
+compute/filters/fir_fft|1048576 samples, 128 taps|w|=
+compute/filters/fir_fft|1048576 samples, 128 taps|s|=
+compute/filters/fir_fft|1048576 samples, 256 taps|c|ld=2 fl=1 sy=1
+compute/filters/fir_fft|1048576 samples, 256 taps|w|=
+compute/filters/fir_fft|1048576 samples, 256 taps|s|=
+compute/filters/fir_fft|1048576 samples, 512 taps|c|ld=2 fl=1 sy=1
+compute/filters/fir_fft|1048576 samples, 512 taps|w|=
+compute/filters/fir_fft|1048576 samples, 512 taps|s|=
+compute/filters/fir_fft|1048576 samples, 64 taps|c|ld=2 fl=1 sy=1
+compute/filters/fir_fft|1048576 samples, 64 taps|w|=
+compute/filters/fir_fft|1048576 samples, 64 taps|s|=
+compute/filters/fir_fft|1048576 samples, 8 taps|c|ld=2 fl=1 sy=1
+compute/filters/fir_fft|1048576 samples, 8 taps|w|=
+compute/filters/fir_fft|1048576 samples, 8 taps|s|=
+compute/filters/iir_biquad||dc|Coarsen elementwise coarsen 1 @launch.rs ; OpaquePlan iir opaque::signal_iir @resample.rs
+compute/filters/iir_biquad|1048576 samples|c|ld=4 fl=1 sy=1
+compute/filters/iir_biquad|1048576 samples|w|=
+compute/filters/iir_biquad|1048576 samples|s|=
+compute/filters/iir_biquad_batched||dc|Coarsen elementwise coarsen 1 @launch.rs ; OpaquePlan iir opaque::signal_iir @resample.rs
+compute/filters/iir_biquad_batched|1024 x 4096|c|ld=4 fl=1 sy=1 kb=1 kc=1
+compute/filters/iir_biquad_batched|1024 x 4096|w|ld=4 fl=1 sy=1
+compute/filters/iir_biquad_batched|1024 x 4096|s|=
+compute/fractal/julia|1024x1024 x 256 iterations|c|ld=3 fl=1 sy=1
+compute/fractal/julia|1024x1024 x 256 iterations|w|=
+compute/fractal/julia|1024x1024 x 256 iterations|s|=
+compute/fractal/mandelbrot|1024x1024 x 256 iterations|c|ld=3 fl=1 sy=1
+compute/fractal/mandelbrot|1024x1024 x 256 iterations|w|=
+compute/fractal/mandelbrot|1024x1024 x 256 iterations|s|=
+compute/fractal/mandelbrot_df32||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen select coarsen 1 @physics.rs
+compute/fractal/mandelbrot_df32||dw|Coarsen select coarsen 1 @physics.rs ; PlanReplay cast replay @physics.rs
+compute/fractal/mandelbrot_df32|256x256 x 48 iterations|c|ld=3 lg=23 fl=1 sy=1 al=3
+compute/fractal/mandelbrot_df32|256x256 x 48 iterations|w|=
+compute/fractal/mandelbrot_df32|256x256 x 48 iterations|s|=
+compute/fractal/mandelbrot_unrolled||dc|Coarsen elementwise coarsen 1 @launch.rs ; Cut(Shared { weight: 1961 }) le shared weight 1961 @physics.rs ; Cut(Shared { weight: 1992 }) select shared weight 1992 @physics.rs ; Cut(Shared { weight: 2000 }) mul shared weight 2000 @physics.rs ; Cut(Shared { weight: 2000 }) select shared weight 2000 @physics.rs ; Cut(Shared { weight: 2008 }) mul shared weight 2008 @physics.rs ; Cut(Shared { weight: 2049 }) le shared weight 2049 @physics.rs
+compute/fractal/mandelbrot_unrolled||dw|PlanReplay add replay @physics.rs
+compute/fractal/mandelbrot_unrolled|1024x1024 x 24 iterations|c|ld=3 fl=1 sy=1 al=1
+compute/fractal/mandelbrot_unrolled|1024x1024 x 24 iterations|w|ld=3 fl=1 sy=1
+compute/fractal/mandelbrot_unrolled|1024x1024 x 24 iterations|s|=
+compute/imageops/bilateral_s2||dc|WindowPlan bilateral tiled @imageops.rs
+compute/imageops/bilateral_s2|480x270|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/bilateral_s2|480x270|w|ld=1 fl=1 sy=1
+compute/imageops/bilateral_s2|480x270|s|=
+compute/imageops/conv2_15x15||dc|WindowPlan conv2 tiled @imageops.rs
+compute/imageops/conv2_15x15|480x270|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/conv2_15x15|480x270|w|ld=1 fl=1 sy=1
+compute/imageops/conv2_15x15|480x270|s|=
+compute/imageops/conv2_3x3||dc|WindowPlan conv2 tiled @imageops.rs
+compute/imageops/conv2_3x3|480x270|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/conv2_3x3|480x270|w|ld=1 fl=1 sy=1
+compute/imageops/conv2_3x3|480x270|s|=
+compute/imageops/conv2_7x7||dc|WindowPlan conv2 tiled @imageops.rs
+compute/imageops/conv2_7x7|480x270|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/conv2_7x7|480x270|w|ld=1 fl=1 sy=1
+compute/imageops/conv2_7x7|480x270|s|=
+compute/imageops/conv2_sep_15||dc|WindowPlan conv2_sep tiled @imageops.rs x2
+compute/imageops/conv2_sep_15|480x270|c|ld=2 fl=1 sy=1 kc=2
+compute/imageops/conv2_sep_15|480x270|w|ld=2 fl=1 sy=1
+compute/imageops/conv2_sep_15|480x270|s|=
+compute/imageops/conv2_sep_5||dc|WindowPlan conv2_sep tiled @imageops.rs x2
+compute/imageops/conv2_sep_5|480x270|c|ld=2 fl=1 sy=1 kc=2
+compute/imageops/conv2_sep_5|480x270|w|ld=2 fl=1 sy=1
+compute/imageops/conv2_sep_5|480x270|s|=
+compute/imageops/conv3_3x3x3||dc|WindowPlan conv3 tiled @imageops.rs
+compute/imageops/conv3_3x3x3|48^3|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/conv3_3x3x3|48^3|w|ld=1 fl=1 sy=1
+compute/imageops/conv3_3x3x3|48^3|s|=
+compute/imageops/conv3_5x5x5||dc|WindowPlan conv3 tiled @imageops.rs
+compute/imageops/conv3_5x5x5|48^3|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/conv3_5x5x5|48^3|w|ld=1 fl=1 sy=1
+compute/imageops/conv3_5x5x5|48^3|s|=
+compute/imageops/dilate3_3x3x3||dc|WindowPlan dilate3 tiled @imageops.rs
+compute/imageops/dilate3_3x3x3|48^3|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/dilate3_3x3x3|48^3|w|ld=1 fl=1 sy=1
+compute/imageops/dilate3_3x3x3|48^3|s|=
+compute/imageops/dilate_3x3||dc|WindowPlan dilate tiled @imageops.rs
+compute/imageops/dilate_3x3|480x270|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/dilate_3x3|480x270|w|ld=1 fl=1 sy=1
+compute/imageops/dilate_3x3|480x270|s|=
+compute/imageops/erode3_3x3x3||dc|WindowPlan erode3 tiled @imageops.rs
+compute/imageops/erode3_3x3x3|48^3|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/erode3_3x3x3|48^3|w|ld=1 fl=1 sy=1
+compute/imageops/erode3_3x3x3|48^3|s|=
+compute/imageops/erode_3x3||dc|WindowPlan erode tiled @imageops.rs
+compute/imageops/erode_3x3|480x270|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/erode_3x3|480x270|w|ld=1 fl=1 sy=1
+compute/imageops/erode_3x3|480x270|s|=
+compute/imageops/grad||dc|WindowPlan grad tiled @imageops.rs
+compute/imageops/grad|480x270|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/grad|480x270|w|ld=1 fl=1 sy=1
+compute/imageops/grad|480x270|s|=
+compute/imageops/hist_equal||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Inline take inline @imageops.rs ; OpaquePlan hist_equal opaque::image_hist_equal @imageops.rs ; ReducePlan min merged @imageops.rs ; ScanPlan scan chunk_single @scan.rs ; Staging take direct @imageops.rs
+compute/imageops/hist_equal|480x270|c|ld=4 fl=1 sy=1 al=2 kb=4 kc=4
+compute/imageops/hist_equal|480x270|w|ld=4 fl=1 sy=1
+compute/imageops/hist_equal|480x270|s|=
+compute/imageops/hsv2rgb||dc|OpaquePlan hsv2rgb opaque::image_pointwise @imageops.rs
+compute/imageops/hsv2rgb|480x270|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/hsv2rgb|480x270|w|ld=1 fl=1 sy=1
+compute/imageops/hsv2rgb|480x270|s|=
+compute/imageops/maxfilt_15x15||dc|WindowPlan maxfilt separable_extremum @imageops.rs ; WindowPlan maxfilt tiled @imageops.rs x2
+compute/imageops/maxfilt_15x15|480x270|c|ld=2 fl=1 sy=1 kc=2
+compute/imageops/maxfilt_15x15|480x270|w|ld=2 fl=1 sy=1
+compute/imageops/maxfilt_15x15|480x270|s|=
+compute/imageops/maxfilt_3x3||dc|WindowPlan maxfilt tiled @imageops.rs
+compute/imageops/maxfilt_3x3|480x270|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/maxfilt_3x3|480x270|w|ld=1 fl=1 sy=1
+compute/imageops/maxfilt_3x3|480x270|s|=
+compute/imageops/medfilt2_3x3||dc|WindowPlan medfilt2 median_registers @imageops.rs
+compute/imageops/medfilt2_3x3|480x270|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/medfilt2_3x3|480x270|w|ld=1 fl=1 sy=1
+compute/imageops/medfilt2_3x3|480x270|s|=
+compute/imageops/medfilt2_5x5||dc|WindowPlan medfilt2 median_registers @imageops.rs
+compute/imageops/medfilt2_5x5|480x270|c|ld=1 fl=1 sy=1
+compute/imageops/medfilt2_5x5|480x270|w|=
+compute/imageops/medfilt2_5x5|480x270|s|=
+compute/imageops/medfilt2_7x7||dc|WindowPlan medfilt2 median_registers @imageops.rs
+compute/imageops/medfilt2_7x7|480x270|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/medfilt2_7x7|480x270|w|ld=1 fl=1 sy=1
+compute/imageops/medfilt2_7x7|480x270|s|=
+compute/imageops/minfilt_15x15||dc|WindowPlan minfilt separable_extremum @imageops.rs ; WindowPlan minfilt tiled @imageops.rs x2
+compute/imageops/minfilt_15x15|480x270|c|ld=2 fl=1 sy=1 kc=2
+compute/imageops/minfilt_15x15|480x270|w|ld=2 fl=1 sy=1
+compute/imageops/minfilt_15x15|480x270|s|=
+compute/imageops/minfilt_3x3||dc|WindowPlan minfilt tiled @imageops.rs
+compute/imageops/minfilt_3x3|480x270|c|ld=1 fl=1 sy=1
+compute/imageops/minfilt_3x3|480x270|w|=
+compute/imageops/minfilt_3x3|480x270|s|=
+compute/imageops/moments||dc|Coarsen elementwise coarsen 1 @launch.rs ; OpaquePlan moments opaque::image_moments @imageops.rs
+compute/imageops/moments||dw|OpaquePlan moments opaque::image_moments @imageops.rs ; PlanReplay select replay @mod.rs
+compute/imageops/moments|480x270|c|ld=9 fl=1 sy=1 al=3 kb=5 kc=5
+compute/imageops/moments|480x270|w|ld=9 fl=1 sy=1
+compute/imageops/moments|480x270|s|=
+compute/imageops/rgb2gray||dc|OpaquePlan rgb2gray opaque::image_pointwise @imageops.rs
+compute/imageops/rgb2gray|480x270|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/rgb2gray|480x270|w|ld=1 fl=1 sy=1
+compute/imageops/rgb2gray|480x270|s|=
+compute/imageops/rgb2hsv||dc|OpaquePlan rgb2hsv opaque::image_pointwise @imageops.rs
+compute/imageops/rgb2hsv|480x270|c|ld=1 fl=1 sy=1 al=1 kc=1
+compute/imageops/rgb2hsv|480x270|w|ld=1 fl=1 sy=1
+compute/imageops/rgb2hsv|480x270|s|=
+compute/imageops/rgb2ycbcr||dc|OpaquePlan rgb2ycbcr opaque::image_pointwise @imageops.rs
+compute/imageops/rgb2ycbcr|480x270|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/rgb2ycbcr|480x270|w|ld=1 fl=1 sy=1
+compute/imageops/rgb2ycbcr|480x270|s|=
+compute/imageops/sat||dc|OpaquePlan sat opaque::image_sat @imageops.rs
+compute/imageops/sat|480x270|c|ld=3 fl=1 sy=1 kc=3
+compute/imageops/sat|480x270|w|ld=3 fl=1 sy=1
+compute/imageops/sat|480x270|s|=
+compute/imageops/sobel||dc|WindowPlan sobel tiled @imageops.rs
+compute/imageops/sobel|480x270|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/sobel|480x270|w|ld=1 fl=1 sy=1
+compute/imageops/sobel|480x270|s|=
+compute/imageops/sobel_magnitude||dc|WindowPlan sobel_magnitude tiled @imageops.rs
+compute/imageops/sobel_magnitude|480x270|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/sobel_magnitude|480x270|w|ld=1 fl=1 sy=1
+compute/imageops/sobel_magnitude|480x270|s|=
+compute/imageops/unwrap_3x3||dc|OpaquePlan unwrap opaque::image_unwrap @imageops.rs
+compute/imageops/unwrap_3x3|480x270|c|ld=1 fl=1 sy=1 kc=1
+compute/imageops/unwrap_3x3|480x270|w|ld=1 fl=1 sy=1
+compute/imageops/unwrap_3x3|480x270|s|=
+compute/matching/hamming_matcher_256bit_k1||dc|OpaquePlan hamming_matcher opaque::vision_hamming @matching.rs
+compute/matching/hamming_matcher_256bit_k1|300x300|c|ld=2 fl=1 sy=1 kc=1
+compute/matching/hamming_matcher_256bit_k1|300x300|w|ld=2 fl=1 sy=1
+compute/matching/hamming_matcher_256bit_k1|300x300|s|=
+compute/matching/hamming_matcher_256bit_k2||dc|OpaquePlan hamming_matcher opaque::vision_hamming @matching.rs
+compute/matching/hamming_matcher_256bit_k2|300x300|c|ld=2 fl=1 sy=1
+compute/matching/hamming_matcher_256bit_k2|300x300|w|=
+compute/matching/hamming_matcher_256bit_k2|300x300|s|=
+compute/matching/match_template_lssd_16x16||dc|Coarsen elementwise coarsen 1 @launch.rs ; OpaquePlan match_template opaque::vision_match_template @matching.rs ; ReducePlan sum two-pass @template.rs
+compute/matching/match_template_lssd_16x16|480x270|c|ld=3 fl=1 sy=1
+compute/matching/match_template_lssd_16x16|480x270|w|=
+compute/matching/match_template_lssd_16x16|480x270|s|=
+compute/matching/match_template_sad_16x16||dc|OpaquePlan match_template opaque::vision_match_template @matching.rs
+compute/matching/match_template_sad_16x16|480x270|c|ld=1 fl=1 sy=1
+compute/matching/match_template_sad_16x16|480x270|w|=
+compute/matching/match_template_sad_16x16|480x270|s|=
+compute/matching/match_template_sad_32x32||dc|OpaquePlan match_template opaque::vision_match_template @matching.rs
+compute/matching/match_template_sad_32x32|480x270|c|ld=1 fl=1 sy=1
+compute/matching/match_template_sad_32x32|480x270|w|=
+compute/matching/match_template_sad_32x32|480x270|s|=
+compute/matching/match_template_sad_3x3||dc|OpaquePlan match_template opaque::vision_match_template @matching.rs
+compute/matching/match_template_sad_3x3|480x270|c|ld=1 fl=1 sy=1
+compute/matching/match_template_sad_3x3|480x270|w|=
+compute/matching/match_template_sad_3x3|480x270|s|=
+compute/matching/match_template_sad_7x7||dc|OpaquePlan match_template opaque::vision_match_template @matching.rs
+compute/matching/match_template_sad_7x7|480x270|c|ld=1 fl=1 sy=1
+compute/matching/match_template_sad_7x7|480x270|w|=
+compute/matching/match_template_sad_7x7|480x270|s|=
+compute/matching/match_template_ssd_16x16||dc|OpaquePlan match_template opaque::vision_match_template @matching.rs
+compute/matching/match_template_ssd_16x16|480x270|c|ld=1 fl=1 sy=1
+compute/matching/match_template_ssd_16x16|480x270|w|=
+compute/matching/match_template_ssd_16x16|480x270|s|=
+compute/matching/match_template_ssd_32x32||dc|OpaquePlan match_template opaque::vision_match_template @matching.rs
+compute/matching/match_template_ssd_32x32|480x270|c|ld=1 fl=1 sy=1
+compute/matching/match_template_ssd_32x32|480x270|w|=
+compute/matching/match_template_ssd_32x32|480x270|s|=
+compute/matching/match_template_ssd_3x3||dc|OpaquePlan match_template opaque::vision_match_template @matching.rs
+compute/matching/match_template_ssd_3x3|480x270|c|ld=1 fl=1 sy=1
+compute/matching/match_template_ssd_3x3|480x270|w|=
+compute/matching/match_template_ssd_3x3|480x270|s|=
+compute/matching/match_template_ssd_7x7||dc|OpaquePlan match_template opaque::vision_match_template @matching.rs
+compute/matching/match_template_ssd_7x7|480x270|c|ld=1 fl=1 sy=1
+compute/matching/match_template_ssd_7x7|480x270|w|=
+compute/matching/match_template_ssd_7x7|480x270|s|=
+compute/matching/match_template_zncc_16x16||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; OpaquePlan match_template opaque::vision_match_template @matching.rs ; ReducePlan sum two-pass @template.rs x2
+compute/matching/match_template_zncc_16x16|480x270|c|ld=5 fl=1 sy=1 kb=2 kc=3
+compute/matching/match_template_zncc_16x16|480x270|w|ld=5 fl=1 sy=1
+compute/matching/match_template_zncc_16x16|480x270|s|=
+compute/matching/match_template_zsad_16x16||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; OpaquePlan match_template opaque::vision_match_template @matching.rs ; ReducePlan sum two-pass @template.rs
+compute/matching/match_template_zsad_16x16|480x270|c|ld=4 fl=1 sy=1
+compute/matching/match_template_zsad_16x16|480x270|w|=
+compute/matching/match_template_zsad_16x16|480x270|s|=
+compute/matching/nearest_neighbour_sad_k1_len128||dc|OpaquePlan nearest_neighbour opaque::vision_nearest_neighbour @matching.rs
+compute/matching/nearest_neighbour_sad_k1_len128|300x300|c|ld=2 fl=1 sy=1
+compute/matching/nearest_neighbour_sad_k1_len128|300x300|w|=
+compute/matching/nearest_neighbour_sad_k1_len128|300x300|s|=
+compute/matching/nearest_neighbour_sad_k1_len64||dc|OpaquePlan nearest_neighbour opaque::vision_nearest_neighbour @matching.rs
+compute/matching/nearest_neighbour_sad_k1_len64|300x300|c|ld=2 fl=1 sy=1 kc=1
+compute/matching/nearest_neighbour_sad_k1_len64|300x300|w|ld=2 fl=1 sy=1
+compute/matching/nearest_neighbour_sad_k1_len64|300x300|s|=
+compute/matching/nearest_neighbour_ssd_k16_len64||dc|OpaquePlan nearest_neighbour opaque::vision_nearest_neighbour @matching.rs
+compute/matching/nearest_neighbour_ssd_k16_len64|300x300|c|ld=2 fl=1 sy=1 al=1 kc=1
+compute/matching/nearest_neighbour_ssd_k16_len64|300x300|w|ld=2 fl=1 sy=1
+compute/matching/nearest_neighbour_ssd_k16_len64|300x300|s|=
+compute/matching/nearest_neighbour_ssd_k1_len128||dc|OpaquePlan nearest_neighbour opaque::vision_nearest_neighbour @matching.rs
+compute/matching/nearest_neighbour_ssd_k1_len128|300x300|c|ld=2 fl=1 sy=1
+compute/matching/nearest_neighbour_ssd_k1_len128|300x300|w|=
+compute/matching/nearest_neighbour_ssd_k1_len128|300x300|s|=
+compute/matching/nearest_neighbour_ssd_k1_len64||dc|OpaquePlan nearest_neighbour opaque::vision_nearest_neighbour @matching.rs
+compute/matching/nearest_neighbour_ssd_k1_len64|300x300|c|ld=2 fl=1 sy=1 kc=1
+compute/matching/nearest_neighbour_ssd_k1_len64|300x300|w|ld=2 fl=1 sy=1
+compute/matching/nearest_neighbour_ssd_k1_len64|300x300|s|=
+compute/matching/nearest_neighbour_ssd_k2_len128||dc|OpaquePlan nearest_neighbour opaque::vision_nearest_neighbour @matching.rs
+compute/matching/nearest_neighbour_ssd_k2_len128|300x300|c|ld=2 fl=1 sy=1
+compute/matching/nearest_neighbour_ssd_k2_len128|300x300|w|=
+compute/matching/nearest_neighbour_ssd_k2_len128|300x300|s|=
+compute/matching/nearest_neighbour_ssd_k2_len64||dc|OpaquePlan nearest_neighbour opaque::vision_nearest_neighbour @matching.rs
+compute/matching/nearest_neighbour_ssd_k2_len64|300x300|c|ld=2 fl=1 sy=1 kc=1
+compute/matching/nearest_neighbour_ssd_k2_len64|300x300|w|ld=2 fl=1 sy=1
+compute/matching/nearest_neighbour_ssd_k2_len64|300x300|s|=
+compute/matching/nearest_neighbour_ssd_k64_len64||dc|OpaquePlan nearest_neighbour opaque::vision_nearest_neighbour @matching.rs
+compute/matching/nearest_neighbour_ssd_k64_len64|300x300|c|ld=2 fl=1 sy=1 kc=2
+compute/matching/nearest_neighbour_ssd_k64_len64|300x300|w|ld=2 fl=1 sy=1
+compute/matching/nearest_neighbour_ssd_k64_len64|300x300|s|=
+compute/matching/nearest_neighbour_ssd_k8_len128||dc|OpaquePlan nearest_neighbour opaque::vision_nearest_neighbour @matching.rs
+compute/matching/nearest_neighbour_ssd_k8_len128|300x300|c|ld=2 fl=1 sy=1
+compute/matching/nearest_neighbour_ssd_k8_len128|300x300|w|=
+compute/matching/nearest_neighbour_ssd_k8_len128|300x300|s|=
+compute/matching/nearest_neighbour_ssd_k8_len64||dc|OpaquePlan nearest_neighbour opaque::vision_nearest_neighbour @matching.rs
+compute/matching/nearest_neighbour_ssd_k8_len64|300x300|c|ld=2 fl=1 sy=1 kc=1
+compute/matching/nearest_neighbour_ssd_k8_len64|300x300|w|ld=2 fl=1 sy=1
+compute/matching/nearest_neighbour_ssd_k8_len64|300x300|s|=
+compute/math/acos||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/acos||dw|PlanReplay acos replay @special.rs
+compute/math/acos|4194304|c|ld=1 fl=1 sy=1
+compute/math/acos|4194304|w|=
+compute/math/acos|4194304|s|=
+compute/math/acosh||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/acosh||dw|PlanReplay acosh replay @special.rs
+compute/math/acosh|4194304|c|ld=1 fl=1 sy=1
+compute/math/acosh|4194304|w|=
+compute/math/acosh|4194304|s|=
+compute/math/asin||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/asin||dw|PlanReplay asin replay @special.rs
+compute/math/asin|4194304|c|ld=1 fl=1 sy=1
+compute/math/asin|4194304|w|=
+compute/math/asin|4194304|s|=
+compute/math/asinh||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/asinh||dw|PlanReplay asinh replay @special.rs
+compute/math/asinh|4194304|c|ld=1 fl=1 sy=1
+compute/math/asinh|4194304|w|=
+compute/math/asinh|4194304|s|=
+compute/math/atan||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/atan||dw|PlanReplay atan replay @special.rs
+compute/math/atan|4194304|c|ld=1 fl=1 sy=1
+compute/math/atan|4194304|w|=
+compute/math/atan|4194304|s|=
+compute/math/atanh||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/atanh||dw|PlanReplay atanh replay @special.rs
+compute/math/atanh|4194304|c|ld=1 fl=1 sy=1
+compute/math/atanh|4194304|w|=
+compute/math/atanh|4194304|s|=
+compute/math/cbrt||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/cbrt||dw|PlanReplay cbrt replay @special.rs
+compute/math/cbrt|4194304|c|ld=1 fl=1 sy=1
+compute/math/cbrt|4194304|w|=
+compute/math/cbrt|4194304|s|=
+compute/math/chain_erf_asinh_sigmoid||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/chain_erf_asinh_sigmoid||dw|PlanReplay add replay @special.rs
+compute/math/chain_erf_asinh_sigmoid|4194304|c|ld=1 fl=1 sy=1
+compute/math/chain_erf_asinh_sigmoid|4194304|w|=
+compute/math/chain_erf_asinh_sigmoid|4194304|s|=
+compute/math/clamp_arrays||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/clamp_arrays||dw|PlanReplay clamp replay @special.rs
+compute/math/clamp_arrays|4194304|c|ld=1 fl=1 sy=1
+compute/math/clamp_arrays|4194304|w|=
+compute/math/clamp_arrays|4194304|s|=
+compute/math/cosh||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/cosh||dw|PlanReplay cosh replay @special.rs
+compute/math/cosh|4194304|c|ld=1 fl=1 sy=1
+compute/math/cosh|4194304|w|=
+compute/math/cosh|4194304|s|=
+compute/math/erf||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/erf||dw|PlanReplay erf replay @special.rs
+compute/math/erf|4194304|c|ld=1 fl=1 sy=1
+compute/math/erf|4194304|w|=
+compute/math/erf|4194304|s|=
+compute/math/erfc||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/erfc||dw|PlanReplay erfc replay @special.rs
+compute/math/erfc|4194304|c|ld=1 fl=1 sy=1
+compute/math/erfc|4194304|w|=
+compute/math/erfc|4194304|s|=
+compute/math/lgamma||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/lgamma||dw|PlanReplay lgamma replay @special.rs
+compute/math/lgamma|4194304|c|ld=1 fl=1 sy=1
+compute/math/lgamma|4194304|w|=
+compute/math/lgamma|4194304|s|=
+compute/math/log10||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/log10||dw|PlanReplay log10 replay @special.rs
+compute/math/log10|4194304|c|ld=1 fl=1 sy=1
+compute/math/log10|4194304|w|=
+compute/math/log10|4194304|s|=
+compute/math/log2||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/log2||dw|PlanReplay log2 replay @special.rs
+compute/math/log2|4194304|c|ld=1 fl=1 sy=1
+compute/math/log2|4194304|w|=
+compute/math/log2|4194304|s|=
+compute/math/modulo||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/modulo||dw|PlanReplay modulo replay @special.rs
+compute/math/modulo|4194304|c|ld=1 fl=1 sy=1
+compute/math/modulo|4194304|w|=
+compute/math/modulo|4194304|s|=
+compute/math/pow2||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/pow2||dw|PlanReplay exp2 replay @special.rs
+compute/math/pow2|4194304|c|ld=1 fl=1 sy=1
+compute/math/pow2|4194304|w|=
+compute/math/pow2|4194304|s|=
+compute/math/pow_array||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/pow_array||dw|PlanReplay pow replay @special.rs
+compute/math/pow_array|4194304|c|ld=1 fl=1 sy=1
+compute/math/pow_array|4194304|w|=
+compute/math/pow_array|4194304|s|=
+compute/math/pow_scalar||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/pow_scalar||dw|PlanReplay pow replay @special.rs
+compute/math/pow_scalar|4194304|c|ld=1 fl=1 sy=1 kb=1 kc=1
+compute/math/pow_scalar|4194304|w|ld=1 fl=1 sy=1
+compute/math/pow_scalar|4194304|s|=
+compute/math/rsqrt||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/rsqrt||dw|PlanReplay rsqrt replay @special.rs
+compute/math/rsqrt|4194304|c|ld=1 fl=1 sy=1
+compute/math/rsqrt|4194304|w|=
+compute/math/rsqrt|4194304|s|=
+compute/math/sigmoid||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/sigmoid||dw|PlanReplay sigmoid replay @special.rs
+compute/math/sigmoid|4194304|c|ld=1 fl=1 sy=1
+compute/math/sigmoid|4194304|w|=
+compute/math/sigmoid|4194304|s|=
+compute/math/sinh||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/sinh||dw|PlanReplay sinh replay @special.rs
+compute/math/sinh|4194304|c|ld=1 fl=1 sy=1
+compute/math/sinh|4194304|w|=
+compute/math/sinh|4194304|s|=
+compute/math/tgamma||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/math/tgamma||dw|PlanReplay tgamma replay @special.rs
+compute/math/tgamma|4194304|c|ld=1 fl=1 sy=1
+compute/math/tgamma|4194304|w|=
+compute/math/tgamma|4194304|s|=
+compute/nbody/forces||dc|ReducePlan sum_axis axis-merged @physics.rs x3
+compute/nbody/forces|2048 bodies|c|ld=1 fl=1 sy=1
+compute/nbody/forces|2048 bodies|w|=
+compute/nbody/forces|2048 bodies|s|=
+compute/nbody/forces|4096 bodies|c|ld=1 fl=1 sy=1
+compute/nbody/forces|4096 bodies|w|=
+compute/nbody/forces|4096 bodies|s|=
+compute/nbody/forces|512 bodies|c|ld=1 fl=1 sy=1
+compute/nbody/forces|512 bodies|w|=
+compute/nbody/forces|512 bodies|s|=
+compute/nbody/forces_stacked||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen sub coarsen 1 @physics.rs ; Cut(Shared { weight: 13 }) sub shared weight 13 @physics.rs x3
+compute/nbody/forces_stacked|1024 bodies|c|ld=4 fl=1 sy=1
+compute/nbody/forces_stacked|1024 bodies|w|=
+compute/nbody/forces_stacked|1024 bodies|s|=
+compute/props/band_matmul_w3||dc|Coarsen elementwise coarsen 1 @launch.rs ; Inline add inline @route.rs ; Rewrite matmul banded-shifts @props.rs ; Staging add direct @route.rs
+compute/props/band_matmul_w3||dw|PlanReplay add replay @route.rs ; Rewrite matmul banded-shifts @props.rs
+compute/props/band_matmul_w3|[1024,1024] x [64,1024]|c|ld=1 fl=1 sy=1
+compute/props/band_matmul_w3|[1024,1024] x [64,1024]|w|=
+compute/props/band_matmul_w3|[1024,1024] x [64,1024]|s|=
+compute/props/band_matmul_w33||dc|MatmulPlan matmul native 32 split=1 @props.rs
+compute/props/band_matmul_w33|[1024,1024] x [64,1024]|c|ld=1 fl=1 sy=1
+compute/props/band_matmul_w33|[1024,1024] x [64,1024]|w|=
+compute/props/band_matmul_w33|[1024,1024] x [64,1024]|s|=
+compute/props/band_matmul_w33_dense||dc|MatmulPlan matmul native 32 split=1 @props.rs
+compute/props/band_matmul_w33_dense|[1024,1024] x [64,1024]|c|ld=1 fl=1 sy=1
+compute/props/band_matmul_w33_dense|[1024,1024] x [64,1024]|w|=
+compute/props/band_matmul_w33_dense|[1024,1024] x [64,1024]|s|=
+compute/props/band_matmul_w3_dense||dc|MatmulPlan matmul native 32 split=1 @props.rs
+compute/props/band_matmul_w3_dense|[1024,1024] x [64,1024]|c|ld=1 fl=1 sy=1
+compute/props/band_matmul_w3_dense|[1024,1024] x [64,1024]|w|=
+compute/props/band_matmul_w3_dense|[1024,1024] x [64,1024]|s|=
+compute/props/band_matmul_w9||dc|Coarsen elementwise coarsen 1 @launch.rs ; Inline add inline @route.rs ; MatmulPlan matmul native 32 split=1 @props.rs ; Rewrite matmul banded-shifts @props.rs ; Staging add direct @route.rs
+compute/props/band_matmul_w9||dw|MatmulPlan matmul native 32 split=1 @props.rs ; PlanReplay add replay @route.rs ; Rewrite matmul banded-shifts @props.rs
+compute/props/band_matmul_w9|[1024,1024] x [64,1024]|c|ld=1 fl=1 sy=1
+compute/props/band_matmul_w9|[1024,1024] x [64,1024]|w|=
+compute/props/band_matmul_w9|[1024,1024] x [64,1024]|s|=
+compute/props/band_matmul_w9|[512,512] x [64,512]|c|ld=1 fl=1 sy=1
+compute/props/band_matmul_w9|[512,512] x [64,512]|w|=
+compute/props/band_matmul_w9|[512,512] x [64,512]|s|=
+compute/props/band_matmul_w9_dense||dc|MatmulPlan matmul native 32 split=1 @props.rs x2
+compute/props/band_matmul_w9_dense|[1024,1024] x [64,1024]|c|ld=1 fl=1 sy=1
+compute/props/band_matmul_w9_dense|[1024,1024] x [64,1024]|w|=
+compute/props/band_matmul_w9_dense|[1024,1024] x [64,1024]|s|=
+compute/props/band_matmul_w9_dense|[512,512] x [64,512]|c|ld=1 fl=1 sy=1
+compute/props/band_matmul_w9_dense|[512,512] x [64,512]|w|=
+compute/props/band_matmul_w9_dense|[512,512] x [64,512]|s|=
+compute/props/band_solve_block4||dc|Coarsen elementwise coarsen 1 @launch.rs x6 ; Cut(Shared { weight: 230 }) select shared weight 230 @route.rs ; Inline broadcast inline @route.rs x3 ; Inline select inline @route.rs ; LineSolvePlan tridiagonal thomas block=4 @linalg.rs ; Rewrite solve_banded block-tridiagonal @props.rs ; Staging broadcast direct @route.rs x3 ; Staging select direct @route.rs
+compute/props/band_solve_block4||dw|Coarsen elementwise coarsen 1 @launch.rs x5 ; Cut(Shared { weight: 230 }) select shared weight 230 @route.rs ; Inline broadcast inline @route.rs x3 ; Inline select inline @route.rs ; LineSolvePlan tridiagonal thomas block=4 @linalg.rs ; PlanReplay transpose replay @route.rs ; Rewrite solve_banded block-tridiagonal @props.rs ; Staging broadcast direct @route.rs x3 ; Staging select direct @route.rs
+compute/props/band_solve_block4|n=8192 band=(4,4)|c|ld=8 fl=1 sy=1 al=3 kb=4 kc=4
+compute/props/band_solve_block4|n=8192 band=(4,4)|w|ld=7 fl=1 sy=1
+compute/props/band_solve_block4|n=8192 band=(4,4)|s|=
+compute/props/band_solve_tridiagonal||dc|Coarsen broadcast coarsen 1 @route.rs x2 ; Inline broadcast inline @route.rs x2 ; LineSolvePlan tridiagonal thomas parts block=1 @linalg.rs x2 ; Rewrite solve_banded tridiagonal @props.rs x2 ; Staging broadcast direct @route.rs x2
+compute/props/band_solve_tridiagonal||dw|LineSolvePlan tridiagonal thomas parts block=1 @linalg.rs x2 ; PlanReplay broadcast replay @route.rs x2 ; Rewrite solve_banded tridiagonal @props.rs x2
+compute/props/band_solve_tridiagonal|n=32768 rhs=1|c|ld=18 fl=1 sy=1 al=2 kb=1 kc=1
+compute/props/band_solve_tridiagonal|n=32768 rhs=1|w|ld=2 fl=1 sy=1
+compute/props/band_solve_tridiagonal|n=32768 rhs=1|s|=
+compute/props/band_solve_tridiagonal|n=32768 rhs=8|c|ld=2 fl=1 sy=1
+compute/props/band_solve_tridiagonal|n=32768 rhs=8|w|=
+compute/props/band_solve_tridiagonal|n=32768 rhs=8|s|=
+compute/props/band_solve_tridiagonal_direct||dc|Coarsen broadcast coarsen 1 @props.rs x2 ; Inline broadcast inline @props.rs x2 ; LineSolvePlan tridiagonal thomas parts block=1 @linalg.rs x2 ; Staging broadcast direct @props.rs x2
+compute/props/band_solve_tridiagonal_direct||dw|LineSolvePlan tridiagonal thomas parts block=1 @linalg.rs x2 ; PlanReplay broadcast replay @props.rs x2
+compute/props/band_solve_tridiagonal_direct|n=32768 rhs=1|c|ld=2 fl=1 sy=1
+compute/props/band_solve_tridiagonal_direct|n=32768 rhs=1|w|=
+compute/props/band_solve_tridiagonal_direct|n=32768 rhs=1|s|=
+compute/props/band_solve_tridiagonal_direct|n=32768 rhs=8|c|ld=2 fl=1 sy=1
+compute/props/band_solve_tridiagonal_direct|n=32768 rhs=8|w|=
+compute/props/band_solve_tridiagonal_direct|n=32768 rhs=8|s|=
+compute/props/syrk||dc|MatmulPlan matmul syrk native 128 split=1 @props.rs ; MatmulPlan matmul syrk native 64 split=1 @props.rs
+compute/props/syrk|x [1024,512]|c|ld=1 fl=1 sy=1
+compute/props/syrk|x [1024,512]|w|=
+compute/props/syrk|x [1024,512]|s|=
+compute/props/syrk|x [512,1024]|c|ld=1 fl=1 sy=1
+compute/props/syrk|x [512,1024]|w|=
+compute/props/syrk|x [512,1024]|s|=
+compute/props/syrk_full||dc|MatmulPlan matmul native 128 split=1 @props.rs ; MatmulPlan matmul native 64 split=1 @props.rs
+compute/props/syrk_full|x [1024,512]|c|ld=1 fl=1 sy=1
+compute/props/syrk_full|x [1024,512]|w|=
+compute/props/syrk_full|x [1024,512]|s|=
+compute/props/syrk_full|x [512,1024]|c|ld=1 fl=1 sy=1
+compute/props/syrk_full|x [512,1024]|w|=
+compute/props/syrk_full|x [512,1024]|s|=
+compute/props/syrk_tf32||dc|MatmulPlan matmul syrk native 128 split=1 @props.rs ; MatmulPlan matmul syrk native 64 split=1 @props.rs
+compute/props/syrk_tf32|x [1024,512]|c|ld=1 fl=1 sy=1
+compute/props/syrk_tf32|x [1024,512]|w|=
+compute/props/syrk_tf32|x [1024,512]|s|=
+compute/props/syrk_tf32|x [512,1024]|c|ld=1 fl=1 sy=1
+compute/props/syrk_tf32|x [512,1024]|w|=
+compute/props/syrk_tf32|x [512,1024]|s|=
+compute/props/syrk_tf32_full||dc|MatmulPlan matmul native 128 split=1 @props.rs ; MatmulPlan matmul native 64 split=1 @props.rs
+compute/props/syrk_tf32_full|x [1024,512]|c|ld=1 fl=1 sy=1
+compute/props/syrk_tf32_full|x [1024,512]|w|=
+compute/props/syrk_tf32_full|x [1024,512]|s|=
+compute/props/syrk_tf32_full|x [512,1024]|c|ld=1 fl=1 sy=1
+compute/props/syrk_tf32_full|x [512,1024]|w|=
+compute/props/syrk_tf32_full|x [512,1024]|s|=
+compute/props/trimm||dc|Coarsen elementwise coarsen 1 @launch.rs ; MatmulPlan matmul native 128 split=1 @props.rs
+compute/props/trimm||dw|MatmulPlan matmul native 128 split=1 @props.rs ; PlanReplay select replay @props.rs
+compute/props/trimm|lower(a) [1024,1024] x b|c|ld=2 fl=1 sy=1
+compute/props/trimm|lower(a) [1024,1024] x b|w|=
+compute/props/trimm|lower(a) [1024,1024] x b|s|=
+compute/props/trimm_full||dc|MatmulPlan matmul native 128 split=1 @props.rs
+compute/props/trimm_full|lower(a) [1024,1024] x b|c|ld=1 fl=1 sy=1
+compute/props/trimm_full|lower(a) [1024,1024] x b|w|=
+compute/props/trimm_full|lower(a) [1024,1024] x b|s|=
+compute/props/trimm_tf32||dc|Coarsen elementwise coarsen 1 @launch.rs ; MatmulPlan matmul native 128 split=1 @props.rs
+compute/props/trimm_tf32||dw|MatmulPlan matmul native 128 split=1 @props.rs ; PlanReplay select replay @props.rs
+compute/props/trimm_tf32|lower(a) [1024,1024] x b|c|ld=2 fl=1 sy=1
+compute/props/trimm_tf32|lower(a) [1024,1024] x b|w|=
+compute/props/trimm_tf32|lower(a) [1024,1024] x b|s|=
+compute/props/trimm_tf32_full||dc|MatmulPlan matmul native 128 split=1 @props.rs
+compute/props/trimm_tf32_full|lower(a) [1024,1024] x b|c|ld=1 fl=1 sy=1
+compute/props/trimm_tf32_full|lower(a) [1024,1024] x b|w|=
+compute/props/trimm_tf32_full|lower(a) [1024,1024] x b|s|=
+compute/red/argmax|16777216|c|ld=2 fl=1 sy=1 rb=1 rbb=4
+compute/red/argmax|16777216|w|=
+compute/red/argmax|16777216|s|=
+compute/red/count_gt|16777216|c|ld=2 fl=1 sy=1 rb=1 rbb=4
+compute/red/count_gt|16777216|w|=
+compute/red/count_gt|16777216|s|=
+compute/red/dot|1024|c|ld=1 fl=1 sy=1 rb=1 rbb=4
+compute/red/dot|1024|w|=
+compute/red/dot|1024|s|=
+compute/red/dot|4194304|c|ld=2 fl=1 sy=1 rb=1 rbb=4
+compute/red/dot|4194304|w|=
+compute/red/dot|4194304|s|=
+compute/red/max|16777216|c|ld=2 fl=1 sy=1 rb=1 rbb=4
+compute/red/max|16777216|w|=
+compute/red/max|16777216|s|=
+compute/red/multi4|16777216|c|ld=2 fl=1 sy=1 rb=1 rbb=16
+compute/red/multi4|16777216|w|=
+compute/red/multi4|16777216|s|=
+compute/red/norm|16777216|c|ld=2 fl=1 sy=1 rb=1 rbb=4
+compute/red/norm|16777216|w|=
+compute/red/norm|16777216|s|=
+compute/red/sum|1024|c|ld=1 fl=1 sy=1 rb=1 rbb=4
+compute/red/sum|1024|w|=
+compute/red/sum|1024|s|=
+compute/red/sum|16384|c|ld=2 fl=1 sy=1 rb=1 rbb=4
+compute/red/sum|16384|w|=
+compute/red/sum|16384|s|=
+compute/red/sum|262144|c|ld=2 fl=1 sy=1 rb=1 rbb=4
+compute/red/sum|262144|w|=
+compute/red/sum|262144|s|=
+compute/red/sum|4194304|c|ld=2 fl=1 sy=1 rb=1 rbb=4
+compute/red/sum|4194304|w|=
+compute/red/sum|4194304|s|=
+compute/red/sum_compensated||dc|Coarsen elementwise coarsen 1 @launch.rs ; ReducePlan sum two-pass groups=1024 @bandwidth.rs
+compute/red/sum_compensated|16777216|c|ld=3 fl=1 sy=1 rb=1 rbb=4
+compute/red/sum_compensated|16777216|w|=
+compute/red/sum_compensated|16777216|s|=
+compute/red/sum_where|16777216|c|ld=2 fl=1 sy=1 rb=1 rbb=4
+compute/red/sum_where|16777216|w|=
+compute/red/sum_where|16777216|s|=
+compute/regions/blobs_4||dc|OpaquePlan regions opaque::vision_regions @regions.rs
+compute/regions/blobs_4|480x270|c|ld=5 fl=1 sy=1
+compute/regions/blobs_4|480x270|w|=
+compute/regions/blobs_4|480x270|s|=
+compute/regions/blobs_8||dc|OpaquePlan regions opaque::vision_regions @regions.rs
+compute/regions/blobs_8|480x270|c|ld=5 fl=1 sy=1
+compute/regions/blobs_8|480x270|w|=
+compute/regions/blobs_8|480x270|s|=
+compute/regions/checker_4||dc|OpaquePlan regions opaque::vision_regions @regions.rs
+compute/regions/checker_4|480x270|c|ld=5 fl=1 sy=1
+compute/regions/checker_4|480x270|w|=
+compute/regions/checker_4|480x270|s|=
+compute/regions/confidence_cc_1seed_0it||dc|Coarsen elementwise coarsen 1 @launch.rs ; OpaquePlan confidence_cc opaque::vision_confidence_cc @regions.rs
+compute/regions/confidence_cc_1seed_0it||dw|OpaquePlan confidence_cc opaque::vision_confidence_cc @regions.rs ; PlanReplay mul replay @regions.rs
+compute/regions/confidence_cc_1seed_0it|480x270|c|ld=7 fl=1 sy=1
+compute/regions/confidence_cc_1seed_0it|480x270|w|=
+compute/regions/confidence_cc_1seed_0it|480x270|s|=
+compute/regions/confidence_cc_1seed_3it||dc|Coarsen elementwise coarsen 1 @launch.rs ; OpaquePlan confidence_cc opaque::vision_confidence_cc @regions.rs
+compute/regions/confidence_cc_1seed_3it||dw|OpaquePlan confidence_cc opaque::vision_confidence_cc @regions.rs ; PlanReplay mul replay @regions.rs
+compute/regions/confidence_cc_1seed_3it|480x270|c|ld=25 fl=1 sy=1
+compute/regions/confidence_cc_1seed_3it|480x270|w|=
+compute/regions/confidence_cc_1seed_3it|480x270|s|=
+compute/regions/confidence_cc_8seeds_3it||dc|Coarsen elementwise coarsen 1 @launch.rs ; OpaquePlan confidence_cc opaque::vision_confidence_cc @regions.rs
+compute/regions/confidence_cc_8seeds_3it||dw|OpaquePlan confidence_cc opaque::vision_confidence_cc @regions.rs ; PlanReplay mul replay @regions.rs
+compute/regions/confidence_cc_8seeds_3it|480x270|c|ld=25 fl=1 sy=1
+compute/regions/confidence_cc_8seeds_3it|480x270|w|=
+compute/regions/confidence_cc_8seeds_3it|480x270|s|=
+compute/regions/deconv_landweber_10it||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; OpaquePlan iterative_deconv opaque::vision_deconv @regions.rs ; SpectralPlan irfft spectral::real_inv_fused @deconv.rs ; SpectralPlan irfft spectral::stockham @deconv.rs ; SpectralPlan rfft spectral::real_fwd_staged @deconv.rs ; SpectralPlan rfft spectral::stockham @deconv.rs
+compute/regions/deconv_landweber_10it||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; OpaquePlan iterative_deconv opaque::vision_deconv @regions.rs ; PlanReplay slice replay @deconv.rs ; SpectralPlan irfft spectral::real_inv_fused @deconv.rs ; SpectralPlan irfft spectral::stockham @deconv.rs ; SpectralPlan rfft spectral::real_fwd_staged @deconv.rs ; SpectralPlan rfft spectral::stockham @deconv.rs
+compute/regions/deconv_landweber_10it|480x270|c|ld=10 fl=1 sy=1 al=4 kb=1 kc=4
+compute/regions/deconv_landweber_10it|480x270|w|ld=10 fl=1 sy=1
+compute/regions/deconv_landweber_10it|480x270|s|=
+compute/regions/deconv_richardson_lucy_5it||dc|Coarsen elementwise coarsen 1 @launch.rs x15 ; Inline slice inline @deconv.rs ; OpaquePlan iterative_deconv opaque::vision_deconv @regions.rs ; PlanReplay mul replay @deconv.rs x3 ; PlanReplay select replay @deconv.rs x3 ; SpectralPlan irfft spectral::real_inv_fused @deconv.rs x10 ; SpectralPlan irfft spectral::stockham @deconv.rs x10 ; SpectralPlan rfft spectral::real_fwd_staged @deconv.rs x10 ; SpectralPlan rfft spectral::stockham @deconv.rs x10 ; Staging slice direct @deconv.rs
+compute/regions/deconv_richardson_lucy_5it||dw|Coarsen elementwise coarsen 1 @launch.rs x10 ; OpaquePlan iterative_deconv opaque::vision_deconv @regions.rs ; PlanReplay mul replay @deconv.rs x5 ; PlanReplay select replay @deconv.rs x5 ; PlanReplay slice replay @deconv.rs ; SpectralPlan irfft spectral::real_inv_fused @deconv.rs x10 ; SpectralPlan irfft spectral::stockham @deconv.rs x10 ; SpectralPlan rfft spectral::real_fwd_staged @deconv.rs x10 ; SpectralPlan rfft spectral::stockham @deconv.rs x10
+compute/regions/deconv_richardson_lucy_5it|480x270|c|ld=73 fl=1 sy=1 al=3
+compute/regions/deconv_richardson_lucy_5it|480x270|w|ld=73 fl=1 sy=1
+compute/regions/deconv_richardson_lucy_5it|480x270|s|=
+compute/regions/deconv_tikhonov||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; OpaquePlan inverse_deconv opaque::vision_deconv @regions.rs ; SpectralPlan irfft spectral::real_inv_fused @deconv.rs ; SpectralPlan irfft spectral::stockham @deconv.rs ; SpectralPlan rfft spectral::real_fwd_staged @deconv.rs ; SpectralPlan rfft spectral::stockham @deconv.rs
+compute/regions/deconv_tikhonov||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; OpaquePlan inverse_deconv opaque::vision_deconv @regions.rs ; PlanReplay slice replay @deconv.rs ; SpectralPlan irfft spectral::real_inv_fused @deconv.rs ; SpectralPlan irfft spectral::stockham @deconv.rs ; SpectralPlan rfft spectral::real_fwd_staged @deconv.rs ; SpectralPlan rfft spectral::stockham @deconv.rs
+compute/regions/deconv_tikhonov|480x270|c|ld=10 fl=1 sy=1
+compute/regions/deconv_tikhonov|480x270|w|=
+compute/regions/deconv_tikhonov|480x270|s|=
+compute/regions/holes_8||dc|OpaquePlan regions opaque::vision_regions @regions.rs
+compute/regions/holes_8|480x270|c|ld=5 fl=1 sy=1
+compute/regions/holes_8|480x270|w|=
+compute/regions/holes_8|480x270|s|=
+compute/regions/noise30_4||dc|OpaquePlan regions opaque::vision_regions @regions.rs
+compute/regions/noise30_4|480x270|c|ld=5 fl=1 sy=1
+compute/regions/noise30_4|480x270|w|=
+compute/regions/noise30_4|480x270|s|=
+compute/regions/noise30_8||dc|OpaquePlan regions opaque::vision_regions @regions.rs
+compute/regions/noise30_8|480x270|c|ld=5 fl=1 sy=1
+compute/regions/noise30_8|480x270|w|=
+compute/regions/noise30_8|480x270|s|=
+compute/regions/noise45_4||dc|OpaquePlan regions opaque::vision_regions @regions.rs
+compute/regions/noise45_4|480x270|c|ld=5 fl=1 sy=1
+compute/regions/noise45_4|480x270|w|=
+compute/regions/noise45_4|480x270|s|=
+compute/regions/noise45_8||dc|OpaquePlan regions opaque::vision_regions @regions.rs
+compute/regions/noise45_8|480x270|c|ld=5 fl=1 sy=1
+compute/regions/noise45_8|480x270|w|=
+compute/regions/noise45_8|480x270|s|=
+compute/regions/noise60_8||dc|OpaquePlan regions opaque::vision_regions @regions.rs
+compute/regions/noise60_8|480x270|c|ld=5 fl=1 sy=1
+compute/regions/noise60_8|480x270|w|=
+compute/regions/noise60_8|480x270|s|=
+compute/regions/snake_8||dc|OpaquePlan regions opaque::vision_regions @regions.rs
+compute/regions/snake_8|480x270|c|ld=5 fl=1 sy=1
+compute/regions/snake_8|480x270|w|=
+compute/regions/snake_8|480x270|s|=
+compute/rules/chain3||dc|MatmulPlan matmul native 32 split=1 @dense.rs x4
+compute/rules/chain3|128x128|c|ld=2 fl=1 sy=1 al=1
+compute/rules/chain3|128x128|w|ld=2 fl=1 sy=1
+compute/rules/chain3|128x128|s|=
+compute/rules/chain3|256x256|c|ld=2 fl=1 sy=1
+compute/rules/chain3|256x256|w|=
+compute/rules/chain3|256x256|s|=
+compute/rules/diag_product||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; MatmulPlan matmul native 32 split=1 @dense.rs x2
+compute/rules/diag_product||dw|MatmulPlan matmul native 32 split=1 @dense.rs x2 ; PlanReplay diag replay @dense.rs x2
+compute/rules/diag_product|128x128|c|ld=2 fl=1 sy=1 kb=2 kc=2
+compute/rules/diag_product|128x128|w|ld=2 fl=1 sy=1
+compute/rules/diag_product|128x128|s|=
+compute/rules/diag_product|256x256|c|ld=2 fl=1 sy=1
+compute/rules/diag_product|256x256|w|=
+compute/rules/diag_product|256x256|s|=
+compute/rules/diag_scale||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; MatmulPlan matmul native 32 split=1 @dense.rs x2
+compute/rules/diag_scale||dw|MatmulPlan matmul native 32 split=1 @dense.rs x2 ; PlanReplay select replay @dense.rs x2
+compute/rules/diag_scale|128x128|c|ld=2 fl=1 sy=1 al=1
+compute/rules/diag_scale|128x128|w|ld=2 fl=1 sy=1
+compute/rules/diag_scale|128x128|s|=
+compute/rules/diag_scale|256x256|c|ld=2 fl=1 sy=1
+compute/rules/diag_scale|256x256|w|=
+compute/rules/diag_scale|256x256|s|=
+compute/rules/scaled_t_sum|128x128|c|ld=1 fl=1 sy=1 kb=1 kc=1
+compute/rules/scaled_t_sum|128x128|w|ld=1 fl=1 sy=1
+compute/rules/scaled_t_sum|128x128|s|=
+compute/rules/scaled_t_sum|256x256|c|ld=1 fl=1 sy=1 kb=1 kc=1
+compute/rules/scaled_t_sum|256x256|w|ld=1 fl=1 sy=1
+compute/rules/scaled_t_sum|256x256|s|=
+compute/rules/shared_operand||dc|MatmulPlan matmul native 32 split=1 @dense.rs x4
+compute/rules/shared_operand|128x128|c|ld=2 fl=1 sy=1
+compute/rules/shared_operand|128x128|w|=
+compute/rules/shared_operand|128x128|s|=
+compute/rules/shared_operand|256x256|c|ld=2 fl=1 sy=1
+compute/rules/shared_operand|256x256|w|=
+compute/rules/shared_operand|256x256|s|=
+compute/rules/sum_of_product||dc|MatmulPlan matmul native 32 split=1 @dense.rs x2
+compute/rules/sum_of_product|128x128|c|ld=3 fl=1 sy=1 rb=1 rbb=4 al=1 kc=1
+compute/rules/sum_of_product|128x128|w|ld=3 fl=1 sy=1 rb=1 rbb=4
+compute/rules/sum_of_product|128x128|s|=
+compute/rules/sum_of_product|256x256|c|ld=3 fl=1 sy=1 rb=1 rbb=4 al=1
+compute/rules/sum_of_product|256x256|w|ld=3 fl=1 sy=1 rb=1 rbb=4
+compute/rules/sum_of_product|256x256|s|=
+compute/rules/trace_product||dc|MatmulPlan matmul native 32 split=1 @dense.rs x2
+compute/rules/trace_product|128x128|c|ld=3 fl=1 sy=1 rb=1 rbb=4
+compute/rules/trace_product|128x128|w|ld=2 fl=1 sy=1 rb=1 rbb=4 kb=1 kc=1
+compute/rules/trace_product|128x128|s|ld=2 fl=1 sy=1 rb=1 rbb=4
+compute/rules/trace_product|256x256|c|ld=2 fl=1 sy=1 rb=1 rbb=4
+compute/rules/trace_product|256x256|w|=
+compute/rules/trace_product|256x256|s|=
+compute/structure/diag_create||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/structure/diag_create||dw|PlanReplay select replay @structure.rs
+compute/structure/diag_create|2048 -> [2048,2048]|c|ld=1 fl=1 sy=1
+compute/structure/diag_create|2048 -> [2048,2048]|w|=
+compute/structure/diag_create|2048 -> [2048,2048]|s|=
+compute/structure/diag_extract||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/structure/diag_extract||dw|PlanReplay diag replay @structure.rs
+compute/structure/diag_extract|[2048,2048] k=1|c|ld=1 fl=1 sy=1
+compute/structure/diag_extract|[2048,2048] k=1|w|=
+compute/structure/diag_extract|[2048,2048] k=1|s|=
+compute/structure/diff1||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/structure/diff1||dw|PlanReplay diff1 replay @structure.rs
+compute/structure/diff1|4194304|c|ld=1 fl=1 sy=1
+compute/structure/diff1|4194304|w|=
+compute/structure/diff1|4194304|s|=
+compute/structure/diff1_axis1||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/structure/diff1_axis1||dw|PlanReplay diff1 replay @structure.rs
+compute/structure/diff1_axis1|[2048,2048]|c|ld=1 fl=1 sy=1
+compute/structure/diff1_axis1|[2048,2048]|w|=
+compute/structure/diff1_axis1|[2048,2048]|s|=
+compute/structure/diff2||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/structure/diff2||dw|PlanReplay diff2 replay @structure.rs
+compute/structure/diff2|4194304|c|ld=1 fl=1 sy=1
+compute/structure/diff2|4194304|w|=
+compute/structure/diff2|4194304|s|=
+compute/structure/identity||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/structure/identity||dw|PlanReplay select replay @structure.rs
+compute/structure/identity|[2048,2048]|c|ld=1 fl=1 sy=1
+compute/structure/identity|[2048,2048]|w|=
+compute/structure/identity|[2048,2048]|s|=
+compute/structure/iota||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/structure/iota||dw|PlanReplay cast replay @structure.rs
+compute/structure/iota|[512,512] x 4x4|c|ld=1 fl=1 sy=1
+compute/structure/iota|[512,512] x 4x4|w|=
+compute/structure/iota|[512,512] x 4x4|s|=
+compute/structure/iota_flat||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/structure/iota_flat||dw|PlanReplay cast replay @structure.rs
+compute/structure/iota_flat|4194304|c|ld=1 fl=1 sy=1
+compute/structure/iota_flat|4194304|w|=
+compute/structure/iota_flat|4194304|s|=
+compute/structure/lower||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/structure/lower||dw|PlanReplay select replay @structure.rs
+compute/structure/lower|[2048,2048]|c|ld=1 fl=1 sy=1
+compute/structure/lower|[2048,2048]|w|=
+compute/structure/lower|[2048,2048]|s|=
+compute/structure/replace||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/structure/replace||dw|PlanReplay select replay @structure.rs
+compute/structure/replace|4194304|c|ld=1 fl=1 sy=1
+compute/structure/replace|4194304|w|=
+compute/structure/replace|4194304|s|=
+compute/structure/replace_scalar||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/structure/replace_scalar||dw|PlanReplay select replay @structure.rs
+compute/structure/replace_scalar|4194304|c|ld=1 fl=1 sy=1
+compute/structure/replace_scalar|4194304|w|=
+compute/structure/replace_scalar|4194304|s|=
+compute/structure/tile||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/structure/tile||dw|PlanReplay tile replay @structure.rs
+compute/structure/tile|[512,512] x 4x4|c|ld=1 fl=1 sy=1
+compute/structure/tile|[512,512] x 4x4|w|=
+compute/structure/tile|[512,512] x 4x4|s|=
+compute/structure/tile_vector||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/structure/tile_vector||dw|PlanReplay tile replay @structure.rs
+compute/structure/tile_vector|1000 x 4194|c|ld=1 fl=1 sy=1
+compute/structure/tile_vector|1000 x 4194|w|=
+compute/structure/tile_vector|1000 x 4194|s|=
+compute/structure/upper_unit||dc|Coarsen elementwise coarsen 1 @launch.rs
+compute/structure/upper_unit||dw|PlanReplay select replay @structure.rs
+compute/structure/upper_unit|[2048,2048]|c|ld=1 fl=1 sy=1
+compute/structure/upper_unit|[2048,2048]|w|=
+compute/structure/upper_unit|[2048,2048]|s|=
+compute/visionops/corners||x|harris and susan: the number of corners is read back and sizes the result
+compute/visionops/descriptors||x|orb and sift: the number of keypoints is read back and sizes the descriptors
+compute/visionops/fast||x|fast: the number of corners is read back and sizes the result
+compute/visionops/homography_lmeds||dc|OpaquePlan homography opaque::vision_homography @homography.rs
+compute/visionops/homography_lmeds|500 points|c|ld=2 fl=1 sy=1
+compute/visionops/homography_lmeds|500 points|w|=
+compute/visionops/homography_lmeds|500 points|s|=
+compute/visionops/homography_ransac||dc|OpaquePlan homography opaque::vision_homography @homography.rs
+compute/visionops/homography_ransac|500 points|c|ld=2 fl=1 sy=1
+compute/visionops/homography_ransac|500 points|w|=
+compute/visionops/homography_ransac|500 points|s|=
+compute/warp/resize_bicubic||dc|SamplePlan resize sample::buffer @resample.rs
+compute/warp/resize_bicubic|1024x1024 -> 769x685|c|ld=1 fl=1 sy=1 kc=1
+compute/warp/resize_bicubic|1024x1024 -> 769x685|w|ld=1 fl=1 sy=1
+compute/warp/resize_bicubic|1024x1024 -> 769x685|s|=
+compute/warp/resize_bilinear||dc|SamplePlan resize sample::buffer @resample.rs
+compute/warp/resize_bilinear|1024x1024 -> 769x685|c|ld=1 fl=1 sy=1
+compute/warp/resize_bilinear|1024x1024 -> 769x685|w|=
+compute/warp/resize_bilinear|1024x1024 -> 769x685|s|=
+compute/warp/resize_bilinear_rgb||dc|SamplePlan resize sample::buffer @resample.rs
+compute/warp/resize_bilinear_rgb|1024x1024x3 -> 769x685x3|c|ld=1 fl=1 sy=1
+compute/warp/resize_bilinear_rgb|1024x1024x3 -> 769x685x3|w|=
+compute/warp/resize_bilinear_rgb|1024x1024x3 -> 769x685x3|s|=
+compute/warp/resize_down_bicubic||dc|SamplePlan resize sample::buffer @resample.rs
+compute/warp/resize_down_bicubic|1024x1024 -> 512x512|c|ld=1 fl=1 sy=1
+compute/warp/resize_down_bicubic|1024x1024 -> 512x512|w|=
+compute/warp/resize_down_bicubic|1024x1024 -> 512x512|s|=
+compute/warp/resize_down_bilinear||dc|SamplePlan resize sample::buffer @resample.rs
+compute/warp/resize_down_bilinear|1024x1024 -> 512x512|c|ld=1 fl=1 sy=1
+compute/warp/resize_down_bilinear|1024x1024 -> 512x512|w|=
+compute/warp/resize_down_bilinear|1024x1024 -> 512x512|s|=
+compute/warp/resize_down_nearest||dc|SamplePlan resize sample::buffer @resample.rs
+compute/warp/resize_down_nearest|1024x1024 -> 512x512|c|ld=1 fl=1 sy=1
+compute/warp/resize_down_nearest|1024x1024 -> 512x512|w|=
+compute/warp/resize_down_nearest|1024x1024 -> 512x512|s|=
+compute/warp/resize_nearest||dc|SamplePlan resize sample::buffer @resample.rs
+compute/warp/resize_nearest|1024x1024 -> 769x685|c|ld=1 fl=1 sy=1 kc=1
+compute/warp/resize_nearest|1024x1024 -> 769x685|w|ld=1 fl=1 sy=1
+compute/warp/resize_nearest|1024x1024 -> 769x685|s|=
+compute/warp/rotate_bilinear||dc|SamplePlan rotate sample::buffer @resample.rs
+compute/warp/rotate_bilinear|1024x1024|c|ld=1 fl=1 sy=1
+compute/warp/rotate_bilinear|1024x1024|w|=
+compute/warp/rotate_bilinear|1024x1024|s|=
+compute/warp/rotate_nearest||dc|SamplePlan rotate sample::buffer @resample.rs
+compute/warp/rotate_nearest|1024x1024|c|ld=1 fl=1 sy=1 kc=1
+compute/warp/rotate_nearest|1024x1024|w|ld=1 fl=1 sy=1
+compute/warp/rotate_nearest|1024x1024|s|=
+compute/warp/transform_bilinear||dc|SamplePlan transform sample::buffer @resample.rs
+compute/warp/transform_bilinear|1024x1024|c|ld=1 fl=1 sy=1
+compute/warp/transform_bilinear|1024x1024|w|=
+compute/warp/transform_bilinear|1024x1024|s|=

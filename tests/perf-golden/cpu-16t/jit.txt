@@ -1,0 +1,354 @@
+jit/compile/cold_chain12||dc|Coarsen elementwise coarsen 1 @launch.rs x6
+jit/compile/cold_chain12|6x12op n=4096|c|ld=6 fl=7 sy=7 kb=6 kc=6
+jit/compile/cold_chain12|6x12op n=4096|w|=
+jit/compile/cold_chain12|6x12op n=4096|s|=
+jit/compile/cold_chain64||dc|Coarsen elementwise coarsen 1 @launch.rs x2
+jit/compile/cold_chain64|2x64op n=4096|c|ld=2 fl=3 sy=3 kb=2 kc=2
+jit/compile/cold_chain64|2x64op n=4096|w|=
+jit/compile/cold_chain64|2x64op n=4096|s|=
+jit/compile/cold_df32||dc|Coarsen elementwise coarsen 1 @launch.rs x4
+jit/compile/cold_df32|4x8op df32 n=4096|c|ld=4 fl=5 sy=5 kb=4 kc=4
+jit/compile/cold_df32|4x8op df32 n=4096|w|=
+jit/compile/cold_df32|4x8op df32 n=4096|s|=
+jit/compile/cold_multiout||dc|Coarsen minimum coarsen 1 @common.rs ; Coarsen tanh coarsen 1 @common.rs
+jit/compile/cold_multiout||dw|Coarsen sin coarsen 1 @common.rs ; Coarsen tanh coarsen 1 @common.rs
+jit/compile/cold_multiout|2x8outx8op n=4096|c|ld=2 fl=3 sy=3 kb=2 kc=2
+jit/compile/cold_multiout|2x8outx8op n=4096|w|=
+jit/compile/cold_multiout|2x8outx8op n=4096|s|=
+jit/compile/cold_reduce||dc|ReducePlan sum two-pass groups=4 @compile.rs x6
+jit/compile/cold_reduce|6x12op sum n=4096|c|ld=12 fl=7 sy=7 kb=6 kc=6
+jit/compile/cold_reduce|6x12op sum n=4096|w|=
+jit/compile/cold_reduce|6x12op sum n=4096|s|=
+jit/compile/cold_stencil||dc|Inline add inline @compile.rs x6 ; Staging add staged tile=32x16 subs=1 @compile.rs x6
+jit/compile/cold_stencil|6x8op+pad 64x64|c|ld=6 fl=7 sy=7 kb=6 kc=6
+jit/compile/cold_stencil|6x8op+pad 64x64|w|=
+jit/compile/cold_stencil|6x8op+pad 64x64|s|=
+jit/compile/newctx_empty|open + 1 op|c|fl=1 sy=1
+jit/compile/newctx_empty|open + 1 op|w|=
+jit/compile/newctx_empty|open + 1 op|s|=
+jit/compile/newctx_kernels|open + 6x12op n=4096|c|fl=1 sy=1
+jit/compile/newctx_kernels|open + 6x12op n=4096|w|=
+jit/compile/newctx_kernels|open + 6x12op n=4096|s|=
+jit/compile/scalar_variants||dc|Coarsen elementwise coarsen 1 @launch.rs ; PlanReplay abs replay @common.rs x5
+jit/compile/scalar_variants||dw|PlanReplay abs replay @common.rs x6
+jit/compile/scalar_variants|6x12op n=4096|c|ld=6 fl=7 sy=7
+jit/compile/scalar_variants|6x12op n=4096|w|=
+jit/compile/scalar_variants|6x12op n=4096|s|=
+jit/compile/shape_variants||dc|Coarsen elementwise coarsen 1 @launch.rs x6
+jit/compile/shape_variants|6x12op n=4096|c|ld=6 fl=7 sy=7 al=1 kb=1 kc=1
+jit/compile/shape_variants|6x12op n=4096|w|ld=6 fl=7 sy=7
+jit/compile/shape_variants|6x12op n=4096|s|=
+jit/compile/warm_chain12||dc|Coarsen elementwise coarsen 1 @launch.rs x6
+jit/compile/warm_chain12||dw|Coarsen elementwise coarsen 1 @launch.rs ; PlanReplay abs replay @common.rs x2 ; PlanReplay add replay @common.rs ; PlanReplay minimum replay @common.rs x2
+jit/compile/warm_chain12|6x12op n=4096|c|ld=6 fl=7 sy=7 kb=6 kc=6
+jit/compile/warm_chain12|6x12op n=4096|w|ld=6 fl=7 sy=7
+jit/compile/warm_chain12|6x12op n=4096|s|=
+jit/compile/warm_stencil||dc|Inline add inline @compile.rs x6 ; Staging add staged tile=32x16 subs=1 @compile.rs x6
+jit/compile/warm_stencil||dw|Inline add inline @compile.rs ; PlanReplay add replay @compile.rs x5 ; Staging add staged tile=32x16 subs=1 @compile.rs
+jit/compile/warm_stencil|6x8op+pad 64x64|c|ld=6 fl=7 sy=7 kb=6 kc=6
+jit/compile/warm_stencil|6x8op+pad 64x64|w|ld=6 fl=7 sy=7
+jit/compile/warm_stencil|6x8op+pad 64x64|s|=
+jit/explore/argsort||dc|ScanPlan scan chunk_three_pass @sort.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix @sort.rs
+jit/explore/argsort|n=65536|c|ld=20 fl=2 sy=2 kc=4
+jit/explore/argsort|n=65536|w|ld=20 fl=2 sy=2
+jit/explore/argsort|n=65536|s|=
+jit/explore/cumsum||dc|ScanPlan scan chunk_three_pass @scan.rs ; ScanPlan scan rows @scan.rs
+jit/explore/cumsum|n=65536|c|ld=3 fl=2 sy=2 al=1 kb=3 kc=3
+jit/explore/cumsum|n=65536|w|ld=3 fl=2 sy=2
+jit/explore/cumsum|n=65536|s|=
+jit/explore/matmul_ragged||dc|MatmulPlan matmul native 32 split=1 @explore.rs x2
+jit/explore/matmul_ragged|193x193x193 f32|c|ld=1 fl=2 sy=2
+jit/explore/matmul_ragged|193x193x193 f32|w|=
+jit/explore/matmul_ragged|193x193x193 f32|s|=
+jit/explore/matmul_ragged|193x193x193 tf32|c|ld=1 fl=2 sy=2
+jit/explore/matmul_ragged|193x193x193 tf32|w|=
+jit/explore/matmul_ragged|193x193x193 tf32|s|=
+jit/explore/matmul_skinny||dc|MatmulPlan matmul native 32 split=1 @explore.rs x2
+jit/explore/matmul_skinny|512x32x512 f32|c|ld=1 fl=2 sy=2
+jit/explore/matmul_skinny|512x32x512 f32|w|=
+jit/explore/matmul_skinny|512x32x512 f32|s|=
+jit/explore/matmul_skinny|512x32x512 tf32|c|ld=1 fl=2 sy=2
+jit/explore/matmul_skinny|512x32x512 tf32|w|=
+jit/explore/matmul_skinny|512x32x512 tf32|s|=
+jit/explore/matmul_square||dc|MatmulPlan matmul native 32 split=1 @explore.rs x2
+jit/explore/matmul_square|256x256x256 f32|c|ld=1 fl=2 sy=2
+jit/explore/matmul_square|256x256x256 f32|w|=
+jit/explore/matmul_square|256x256x256 f32|s|=
+jit/explore/matmul_square|256x256x256 tf32|c|ld=1 fl=2 sy=2
+jit/explore/matmul_square|256x256x256 tf32|w|=
+jit/explore/matmul_square|256x256x256 tf32|s|=
+jit/explore/sort||dc|ScanPlan scan chunk_three_pass @sort.rs x4 ; ScanPlan scan rows @scan.rs x4 ; SortPlan sort radix @sort.rs
+jit/explore/sort|n=65536|c|ld=20 fl=2 sy=2 al=9 kb=3 kc=11
+jit/explore/sort|n=65536|w|ld=20 fl=2 sy=2
+jit/explore/sort|n=65536|s|=
+jit/ext/fn_chain||dc|Coarsen elementwise coarsen 1 @launch.rs
+jit/ext/fn_chain||dw|PlanReplay add replay @ext.rs
+jit/ext/fn_chain|n=262144|c|ld=1 fl=2 sy=2
+jit/ext/fn_chain|n=262144|w|=
+jit/ext/fn_chain|n=262144|s|=
+jit/ext/fn_chain_builtin||dc|Coarsen elementwise coarsen 1 @launch.rs
+jit/ext/fn_chain_builtin||dw|PlanReplay add replay @ext.rs
+jit/ext/fn_chain_builtin|n=262144|c|ld=1 fl=2 sy=2
+jit/ext/fn_chain_builtin|n=262144|w|=
+jit/ext/fn_chain_builtin|n=262144|s|=
+jit/ext/kernel_launch|n=1024|c|ld=64 fl=2 sy=2
+jit/ext/kernel_launch|n=1024|w|=
+jit/ext/kernel_launch|n=1024|s|=
+jit/ext/op_apply||dc|Extension bench_scale plain @ext.rs x64
+jit/ext/op_apply|n=1024|c|ld=64 fl=2 sy=2
+jit/ext/op_apply|n=1024|w|=
+jit/ext/op_apply|n=1024|s|=
+jit/fuse/bias_relu_1024||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; MatmulPlan matmul native 128 split=1 @fuse.rs
+jit/fuse/bias_relu_1024|1024x1024x1024|c|ld=1 fl=1 sy=1
+jit/fuse/bias_relu_1024|1024x1024x1024|w|=
+jit/fuse/bias_relu_1024|1024x1024x1024|s|=
+jit/fuse/bias_relu_256||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; MatmulPlan matmul native 32 split=1 @fuse.rs
+jit/fuse/bias_relu_256|256x256x256|c|ld=1 fl=1 sy=1
+jit/fuse/bias_relu_256|256x256x256|w|=
+jit/fuse/bias_relu_256|256x256x256|s|=
+jit/fuse/bias_relu_4096||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; MatmulPlan matmul native 128 split=1 @fuse.rs
+jit/fuse/bias_relu_4096|4096x4096x4096|c|ld=1 fl=1 sy=1
+jit/fuse/bias_relu_4096|4096x4096x4096|w|=
+jit/fuse/bias_relu_4096|4096x4096x4096|s|=
+jit/hoststep/chain10||dc|Coarsen elementwise coarsen 1 @launch.rs ; PlanReplay add replay @hoststep.rs x99
+jit/hoststep/chain10||dw|PlanReplay add replay @hoststep.rs x100
+jit/hoststep/chain10|n=4096|c|ld=100 fl=2 sy=2
+jit/hoststep/chain10|n=4096|w|=
+jit/hoststep/chain10|n=4096|s|=
+jit/hoststep/chain100||dc|Coarsen elementwise coarsen 1 @launch.rs ; PlanReplay sub replay @hoststep.rs x9
+jit/hoststep/chain100||dw|PlanReplay sub replay @hoststep.rs x10
+jit/hoststep/chain100|n=4096|c|ld=10 fl=2 sy=2
+jit/hoststep/chain100|n=4096|w|=
+jit/hoststep/chain100|n=4096|s|=
+jit/hoststep/chain1000||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Cut(Depth { limit: 512 }) add depth >512 @hoststep.rs
+jit/hoststep/chain1000||dw|Coarsen elementwise coarsen 1 @launch.rs ; Cut(Depth { limit: 512 }) add depth >512 @hoststep.rs ; PlanReplay sub replay @hoststep.rs
+jit/hoststep/chain1000|n=4096|c|ld=2 fl=2 sy=2 kb=1 kc=1
+jit/hoststep/chain1000|n=4096|w|ld=2 fl=2 sy=2
+jit/hoststep/chain1000|n=4096|s|=
+jit/hoststep/chain1000_planoff||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Cut(Depth { limit: 512 }) add depth >512 @hoststep.rs
+jit/hoststep/chain1000_planoff||dw|Coarsen elementwise coarsen 1 @launch.rs ; Cut(Depth { limit: 512 }) add depth >512 @hoststep.rs ; PlanReplay sub replay @hoststep.rs
+jit/hoststep/chain1000_planoff|n=4096|c|ld=2 fl=2 sy=2
+jit/hoststep/chain1000_planoff|n=4096|w|=
+jit/hoststep/chain1000_planoff|n=4096|s|=
+jit/hoststep/chain100_planoff||dc|Coarsen elementwise coarsen 1 @launch.rs ; PlanReplay sub replay @hoststep.rs x9
+jit/hoststep/chain100_planoff||dw|PlanReplay sub replay @hoststep.rs x10
+jit/hoststep/chain100_planoff|n=4096|c|ld=10 fl=2 sy=2
+jit/hoststep/chain100_planoff|n=4096|w|=
+jit/hoststep/chain100_planoff|n=4096|s|=
+jit/hoststep/chain10_planoff||dc|Coarsen elementwise coarsen 1 @launch.rs ; PlanReplay add replay @hoststep.rs x99
+jit/hoststep/chain10_planoff||dw|PlanReplay add replay @hoststep.rs x100
+jit/hoststep/chain10_planoff|n=4096|c|ld=100 fl=2 sy=2
+jit/hoststep/chain10_planoff|n=4096|w|=
+jit/hoststep/chain10_planoff|n=4096|s|=
+jit/hoststep/wide10||dc|Coarsen elementwise coarsen 1 @launch.rs ; PlanReplay add replay @hoststep.rs x99
+jit/hoststep/wide10||dw|PlanReplay add replay @hoststep.rs x100
+jit/hoststep/wide10|n=4096|c|ld=100 fl=2 sy=2
+jit/hoststep/wide10|n=4096|w|=
+jit/hoststep/wide10|n=4096|s|=
+jit/hoststep/wide100||dc|Coarsen elementwise coarsen 1 @launch.rs ; PlanReplay add replay @hoststep.rs x9
+jit/hoststep/wide100||dw|PlanReplay add replay @hoststep.rs x10
+jit/hoststep/wide100|n=4096|c|ld=10 fl=2 sy=2
+jit/hoststep/wide100|n=4096|w|=
+jit/hoststep/wide100|n=4096|s|=
+jit/hoststep/wide1000||dc|Coarsen elementwise coarsen 1 @launch.rs
+jit/hoststep/wide1000||dw|PlanReplay add replay @hoststep.rs
+jit/hoststep/wide1000|n=4096|c|ld=1 fl=2 sy=2
+jit/hoststep/wide1000|n=4096|w|=
+jit/hoststep/wide1000|n=4096|s|=
+jit/launch/batch100_n1||dc|Coarsen elementwise coarsen 1 @launch.rs x100
+jit/launch/batch100_n1|100x2op n=1|c|ld=100 fl=2 sy=2
+jit/launch/batch100_n1|100x2op n=1|w|=
+jit/launch/batch100_n1|100x2op n=1|s|=
+jit/launch/batch100_n4096||dc|Coarsen elementwise coarsen 1 @launch.rs x100
+jit/launch/batch100_n4096|100x2op n=4096|c|ld=100 fl=2 sy=2
+jit/launch/batch100_n4096|100x2op n=4096|w|=
+jit/launch/batch100_n4096|100x2op n=4096|s|=
+jit/launch/chain10_n4096||dc|Coarsen elementwise coarsen 1 @launch.rs
+jit/launch/chain10_n4096||dw|PlanReplay abs replay @common.rs
+jit/launch/chain10_n4096|10op n=4096|c|ld=1 fl=2 sy=2
+jit/launch/chain10_n4096|10op n=4096|w|=
+jit/launch/chain10_n4096|10op n=4096|s|=
+jit/launch/indep100_n1||dc|Coarsen elementwise coarsen 1 @launch.rs x100
+jit/launch/indep100_n1|100x2op n=1..|c|ld=100 fl=2 sy=2
+jit/launch/indep100_n1|100x2op n=1..|w|=
+jit/launch/indep100_n1|100x2op n=1..|s|=
+jit/launch/indep100_n4096||dc|Coarsen elementwise coarsen 1 @launch.rs x100
+jit/launch/indep100_n4096|100x2op n=4096..|c|ld=100 fl=2 sy=2
+jit/launch/indep100_n4096|100x2op n=4096..|w|=
+jit/launch/indep100_n4096|100x2op n=4096..|s|=
+jit/launch/op1_n1||dc|Coarsen elementwise coarsen 1 @launch.rs
+jit/launch/op1_n1||dw|PlanReplay add replay @launch.rs
+jit/launch/op1_n1|n=1|c|ld=1 fl=2 sy=2
+jit/launch/op1_n1|n=1|w|=
+jit/launch/op1_n1|n=1|s|=
+jit/launch/op1_n4096||dc|Coarsen elementwise coarsen 1 @launch.rs
+jit/launch/op1_n4096||dw|PlanReplay add replay @launch.rs
+jit/launch/op1_n4096|n=4096|c|ld=1 fl=2 sy=2
+jit/launch/op1_n4096|n=4096|w|=
+jit/launch/op1_n4096|n=4096|s|=
+jit/launchcost/custom64|n=1024|c|ld=64 fl=2 sy=2
+jit/launchcost/custom64|n=1024|w|=
+jit/launchcost/custom64|n=1024|s|=
+jit/launchcost/ew_chain64||dc|Coarsen elementwise coarsen 1 @launch.rs ; PlanReplay add replay @launchcost.rs x63
+jit/launchcost/ew_chain64||dw|PlanReplay add replay @launchcost.rs x64
+jit/launchcost/ew_chain64|n=1024|c|ld=64 fl=2 sy=2
+jit/launchcost/ew_chain64|n=1024|w|=
+jit/launchcost/ew_chain64|n=1024|s|=
+jit/launchcost/matmul32||dc|MatmulPlan matmul native 32 split=1 @launchcost.rs x32
+jit/launchcost/matmul32|32x32|c|ld=32 fl=2 sy=2
+jit/launchcost/matmul32|32x32|w|=
+jit/launchcost/matmul32|32x32|s|=
+jit/launchcost/readback16|n=1024|c|ld=16 fl=1 sy=1 rb=16 rbb=64
+jit/launchcost/readback16|n=1024|w|=
+jit/launchcost/readback16|n=1024|s|=
+jit/launchcost/sum64||dc|ReducePlan sum merged @launchcost.rs x4
+jit/launchcost/sum64|n=1024|c|ld=4 fl=2 sy=2
+jit/launchcost/sum64|n=1024|w|=
+jit/launchcost/sum64|n=1024|s|=
+jit/loop/compiled_stencil||dc|Coarsen elementwise coarsen 1 @launch.rs
+jit/loop/compiled_stencil|n=4096 x1000|c|ld=1 li=2 lg=10 fl=2 sy=2 rb=11 rbb=4360
+jit/loop/compiled_stencil|n=4096 x1000|w|=
+jit/loop/compiled_stencil|n=4096 x1000|s|=
+jit/loop/eval_elem||dc|Coarsen elementwise coarsen 1 @launch.rs ; PlanReplay add replay @loops.rs
+jit/loop/eval_elem||dw|Coarsen elementwise coarsen 1 @launch.rs x2
+jit/loop/eval_elem|n=4096 x1000|c|ld=1000 fl=2 sy=2
+jit/loop/eval_elem|n=4096 x1000|w|=
+jit/loop/eval_elem|n=4096 x1000|s|=
+jit/loop/eval_stencil||dc|Coarsen elementwise coarsen 1 @launch.rs x999 ; PlanReplay add replay @loops.rs
+jit/loop/eval_stencil||dw|Coarsen elementwise coarsen 1 @launch.rs x1000
+jit/loop/eval_stencil|n=4096 x1000|c|ld=1000 fl=2 sy=2
+jit/loop/eval_stencil|n=4096 x1000|w|=
+jit/loop/eval_stencil|n=4096 x1000|s|=
+jit/loop/eval_stencil_big||dc|Coarsen elementwise coarsen 1 @launch.rs x49 ; PlanReplay add replay @loops.rs
+jit/loop/eval_stencil_big||dw|Coarsen elementwise coarsen 1 @launch.rs x50
+jit/loop/eval_stencil_big|n=1048576 x50|c|ld=50 fl=2 sy=2
+jit/loop/eval_stencil_big|n=1048576 x50|w|=
+jit/loop/eval_stencil_big|n=1048576 x50|s|=
+jit/loop/eval_stencil_read16||dc|Coarsen elementwise coarsen 1 @launch.rs x999 ; PlanReplay add replay @loops.rs
+jit/loop/eval_stencil_read16||dw|Coarsen elementwise coarsen 1 @launch.rs x1000
+jit/loop/eval_stencil_read16|n=4096 x1000|c|ld=1124 fl=2 sy=2 rb=62 rbb=248 kb=1 kc=2
+jit/loop/eval_stencil_read16|n=4096 x1000|w|ld=1124 fl=2 sy=2 rb=62 rbb=248
+jit/loop/eval_stencil_read16|n=4096 x1000|s|=
+jit/loop/iterate_elem|n=4096 x1000|c|ld=1 fl=2 sy=2
+jit/loop/iterate_elem|n=4096 x1000|w|=
+jit/loop/iterate_elem|n=4096 x1000|s|=
+jit/loop/iterate_elem_big|n=1048576 x200|c|ld=1 fl=2 sy=2
+jit/loop/iterate_elem_big|n=1048576 x200|w|=
+jit/loop/iterate_elem_big|n=1048576 x200|s|=
+jit/loop/iterate_stencil||dc|Coarsen elementwise coarsen 1 @launch.rs
+jit/loop/iterate_stencil|n=4096 x1000|c|ld=2 lg=499 fl=2 sy=2
+jit/loop/iterate_stencil|n=4096 x1000|w|=
+jit/loop/iterate_stencil|n=4096 x1000|s|=
+jit/loop/iterate_stencil_big||dc|Coarsen elementwise coarsen 1 @launch.rs
+jit/loop/iterate_stencil_big|n=1048576 x50|c|ld=2 lg=24 fl=2 sy=2 al=1
+jit/loop/iterate_stencil_big|n=1048576 x50|w|ld=2 lg=24 fl=2 sy=2
+jit/loop/iterate_stencil_big|n=1048576 x50|s|=
+jit/loop/until_stencil|n=4096 x1000|c|li=466 lg=48 fl=2 sy=2 rb=11 rbb=4360 al=113
+jit/loop/until_stencil|n=4096 x1000|w|li=466 lg=48 fl=2 sy=2 rb=11 rbb=4360
+jit/loop/until_stencil|n=4096 x1000|s|=
+jit/matmul_build||dc|MatmulPlan matmul native 32 split=1 @matmul_build.rs x9961
+jit/matmul_build|32x32 x10000|c|ld=9960 fl=1 sy=1 al=9955
+jit/matmul_build|32x32 x10000|w|ld=9961 fl=1 sy=1 al=1
+jit/matmul_build|32x32 x10000|s|ld=9961 fl=1 sy=1
+jit/memory/step3d_compiled||dc|Coarsen copy coarsen 1 @function.rs
+jit/memory/step3d_compiled|64^3x5 st 5M held 25M+0M pool x10|c|ld=2 li=12 lg=1 fl=1 sy=1 rb=2 rbb=72 al=41
+jit/memory/step3d_compiled|64^3x5 st 5M held 25M+0M pool x10|w|ld=2 li=12 lg=1 fl=1 sy=1 rb=2 rbb=72
+jit/memory/step3d_compiled|64^3x5 st 5M held 25M+0M pool x10|s|=
+jit/memory/step3d_eager||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; Inline sub inline @memory.rs x2 ; PlanReplay add replay @memory.rs x48 ; PlanReplay sub replay @memory.rs x48 ; Staging sub direct @memory.rs x2
+jit/memory/step3d_eager||dw|PlanReplay add replay @memory.rs x50 ; PlanReplay sub replay @memory.rs x50
+jit/memory/step3d_eager|64^3x5 st 5M held 10M+10M pool x10|c|ld=100 fl=1 sy=1 al=15
+jit/memory/step3d_eager|64^3x5 st 5M held 10M+10M pool x10|w|ld=100 fl=1 sy=1
+jit/memory/step3d_eager|64^3x5 st 5M held 10M+10M pool x10|s|=
+jit/memory/step3d_iterate_all||dc|Coarsen elementwise coarsen 1 @launch.rs x10 ; Inline sub inline @memory.rs x5 ; Staging sub direct @memory.rs x5
+jit/memory/step3d_iterate_all|64^3x5 st 5M held 10M+15M pool x10|c|ld=100 fl=1 sy=1 al=25
+jit/memory/step3d_iterate_all|64^3x5 st 5M held 10M+15M pool x10|w|ld=100 fl=1 sy=1 al=5
+jit/memory/step3d_iterate_all|64^3x5 st 5M held 10M+15M pool x10|s|=
+jit/memory/step3d_until||dc|Coarsen elementwise coarsen 1 @launch.rs x10 ; Inline sub inline @memory.rs x5 ; ReducePlan max two-pass groups=256 @memory.rs ; Staging sub direct @memory.rs x5
+jit/memory/step3d_until|64^3x5 st 5M held 10M+15M pool x10|c|ld=10 li=120 fl=1 sy=1 rb=2 rbb=72 al=41
+jit/memory/step3d_until|64^3x5 st 5M held 10M+15M pool x10|w|ld=10 li=120 fl=1 sy=1 rb=2 rbb=72 al=4
+jit/memory/step3d_until|64^3x5 st 5M held 10M+15M pool x10|s|=
+jit/readback/item_max_big|n=1048576 x20|c|ld=40 fl=1 sy=1 rb=20 rbb=80
+jit/readback/item_max_big|n=1048576 x20|w|=
+jit/readback/item_max_big|n=1048576 x20|s|=
+jit/readback/item_sum|n=65536 x50|c|ld=100 fl=1 sy=1 rb=50 rbb=200
+jit/readback/item_sum|n=65536 x50|w|=
+jit/readback/item_sum|n=65536 x50|s|=
+jit/readback/to_vec_big|n=4194304|c|fl=1 sy=1
+jit/readback/to_vec_big|n=4194304|w|=
+jit/readback/to_vec_big|n=4194304|s|=
+jit/readback/to_vec_evald_16|n=16 x50|c|fl=1 sy=1
+jit/readback/to_vec_evald_16|n=16 x50|w|=
+jit/readback/to_vec_evald_16|n=16 x50|s|=
+jit/readback/to_vec_evald_4096|n=4096 x50|c|fl=1 sy=1
+jit/readback/to_vec_evald_4096|n=4096 x50|w|=
+jit/readback/to_vec_evald_4096|n=4096 x50|s|=
+jit/readback/to_vec_expr_4096||dc|Coarsen elementwise coarsen 1 @launch.rs x50
+jit/readback/to_vec_expr_4096|n=4096 x50|c|ld=50 fl=1 sy=1 rb=50 rbb=819200
+jit/readback/to_vec_expr_4096|n=4096 x50|w|=
+jit/readback/to_vec_expr_4096|n=4096 x50|s|=
+jit/readback/upload_256|n=256 x50|c|fl=51 sy=51
+jit/readback/upload_256|n=256 x50|w|=
+jit/readback/upload_256|n=256 x50|s|=
+jit/readback/upload_big|n=4194304|c|fl=2 sy=2
+jit/readback/upload_big|n=4194304|w|=
+jit/readback/upload_big|n=4194304|s|=
+jit/reduce_build|n=1024 x10000|c|fl=1 sy=1
+jit/reduce_build|n=1024 x10000|w|=
+jit/reduce_build|n=1024 x10000|s|=
+jit/reduce_force||dc|ReducePlan sum merged @reduce_force.rs x16 ; ReducePlan sum two-pass @reduce_force.rs x744
+jit/reduce_force|n=256 x1000|c|ld=760 fl=2 sy=2 al=639
+jit/reduce_force|n=256 x1000|w|ld=760 fl=2 sy=2
+jit/reduce_force|n=256 x1000|s|=
+jit/threads/alone||dc|Coarsen elementwise coarsen 1 @launch.rs ; Cut(Materialised { instances: 5 }) add materialised x5 @threads.rs ; Inline add materialise subs=1 @threads.rs ; Inline pad inline @common.rs ; Staging pad direct @common.rs
+jit/threads/alone|1 thr 64x64 x32|c|li=99 fl=1 sy=1 rb=4 rbb=224
+jit/threads/alone|1 thr 64x64 x32|w|=
+jit/threads/alone|1 thr 64x64 x32|s|=
+jit/threads/private4|4 thr 64x64 x32|c|fl=1 sy=1
+jit/threads/private4|4 thr 64x64 x32|w|=
+jit/threads/private4|4 thr 64x64 x32|s|=
+jit/threads/shared4||x|four threads share one context: which of them records, follows or allocates first is the scheduler's, and the counters follow it
+jit/trace/chunked_compiled||x|a compiled until-loop that reads the history of its residual maxima back (zeros here): the run takes a different plan than the real one
+jit/trace/chunked_until||dc|Coarsen elementwise coarsen 1 @launch.rs x150 ; ReducePlan max two-pass groups=4 @trace.rs x5
+jit/trace/chunked_until|30k 64x64 5x10|c|ld=50 li=1600 fl=2 sy=2 rb=10 rbb=380
+jit/trace/chunked_until|30k 64x64 5x10|w|=
+jit/trace/chunked_until|30k 64x64 5x10|s|=
+jit/trace/compiled30||dc|Coarsen elementwise coarsen 1 @launch.rs
+jit/trace/compiled30|30k 64x64 x200|c|ld=2 li=32 lg=4 fl=2 sy=2 rb=5 rbb=944
+jit/trace/compiled30|30k 64x64 x200|w|=
+jit/trace/compiled30|30k 64x64 x200|s|=
+jit/trace/fresh_until||dc|ReducePlan max two-pass groups=4 @trace.rs
+jit/trace/fresh_until|5k new 64x64 x20|c|ld=20 li=140 fl=2 sy=2 rb=3 rbb=152 kb=5 kc=5
+jit/trace/fresh_until|5k new 64x64 x20|w|=
+jit/trace/fresh_until|5k new 64x64 x20|s|=
+jit/trace/step30_pass6_replay||dc|Coarsen elementwise coarsen 1 @launch.rs x30
+jit/trace/step30_pass6_replay|30k+6 64x64 x200|c|ld=60 lg=99 fl=2 sy=2
+jit/trace/step30_pass6_replay|30k+6 64x64 x200|w|=
+jit/trace/step30_pass6_replay|30k+6 64x64 x200|s|=
+jit/trace/step30_replay||dc|Coarsen elementwise coarsen 1 @launch.rs x30
+jit/trace/step30_replay|30k 64x64 x200|c|ld=60 lg=99 fl=2 sy=2
+jit/trace/step30_replay|30k 64x64 x200|w|=
+jit/trace/step30_replay|30k 64x64 x200|s|=
+jit/trace/step30_replay_big||dc|Coarsen elementwise coarsen 1 @launch.rs x30
+jit/trace/step30_replay_big|30k 256x256 x10|c|ld=300 fl=2 sy=2 al=2
+jit/trace/step30_replay_big|30k 256x256 x10|w|ld=300 fl=2 sy=2
+jit/trace/step30_replay_big|30k 256x256 x10|s|=
+jit/trace/step30_x1||dc|Coarsen elementwise coarsen 1 @launch.rs x30
+jit/trace/step30_x1|30k 64x64 x1|c|ld=30 fl=2 sy=2
+jit/trace/step30_x1|30k 64x64 x1|w|=
+jit/trace/step30_x1|30k 64x64 x1|s|=
+jit/trace/until30_big||dc|Coarsen elementwise coarsen 1 @launch.rs x30 ; ReducePlan max two-pass groups=64 @trace.rs
+jit/trace/until30_big|30k 256x256 x10|c|ld=10 li=320 fl=2 sy=2 rb=2 rbb=76
+jit/trace/until30_big|30k 256x256 x10|w|=
+jit/trace/until30_big|30k 256x256 x10|s|=
+jit/trace/until30_rec1||dc|Coarsen elementwise coarsen 1 @launch.rs x30 ; ReducePlan max two-pass groups=4 @trace.rs
+jit/trace/until30_rec1|30k 64x64 x200|c|ld=112 li=3584 lg=44 fl=2 sy=2 rb=5 rbb=944
+jit/trace/until30_rec1|30k 64x64 x200|w|=
+jit/trace/until30_rec1|30k 64x64 x200|s|=
+jit/trace/until30_rec2||dc|Coarsen elementwise coarsen 1 @launch.rs x30 ; ReducePlan max two-pass groups=4 @trace.rs ; ReducePlan reduce two-pass groups=4 @trace.rs
+jit/trace/until30_rec2|30k 64x64 x200|c|ld=112 li=3808 lg=44 fl=2 sy=2 rb=5 rbb=1744 al=87
+jit/trace/until30_rec2|30k 64x64 x200|w|ld=112 li=3808 lg=44 fl=2 sy=2 rb=5 rbb=1744
+jit/trace/until30_rec2|30k 64x64 x200|s|=
+jit/trace/wide16_replay||dc|Coarsen elementwise coarsen 1 @launch.rs x16
+jit/trace/wide16_replay|16k 64x64 x200|c|ld=32 lg=99 fl=2 sy=2
+jit/trace/wide16_replay|16k 64x64 x200|w|=
+jit/trace/wide16_replay|16k 64x64 x200|s|=

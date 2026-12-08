@@ -7,6 +7,7 @@ All notable changes to Luma are listed here. The format follows
 ## [Unreleased]
 
 - Repository tools: `tools/benchab.sh` is a targeted A/B that fits in about ten GPU-minutes a host. `--from-perfsnap FILE` takes the changed cases and the backends of the changed personas from `tools/perfsnap check` (nothing changed: no job); rounds are adaptive (`--min-rounds` 2, then only the units with a row `benchcmp.py --open` does not call settled, up to `--rounds` 5, inside a `--budget` of 540 s); a run is warmed only when the GPU has idled; the builds run off the pinned cores; a full-suite A/B needs `--full`; the job log ends with where its time went.
+- `tools/perfsnap`: the stored golden is one compact text line per case and pass (`tests/perf-golden/<persona>/<suite>.txt`) holding the decisions and the counters a user can read (launches by kind, flush, sync, readback, transfers, allocations, kernel builds, compiles and disk loads); cache-internal counters (`selcache_hit`, `kernel_lowered`, pool and plan hits, ...) are no longer stored and only show as `internal` notes in relative mode. The full set has no golden: `check --set full --base REV` builds REV and diffs it against the current tree.
 
 ## [0.6.0] - <date>
 

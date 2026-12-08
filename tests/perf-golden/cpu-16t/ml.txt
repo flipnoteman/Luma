@@ -1,0 +1,403 @@
+ml/attention/block||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Epilogue epilogue absorbed 1 ops @attention.rs x2 ; Epilogue epilogue chain of 1 steps became the value of its product @attention.rs x2 ; Epilogue sum_axis separate: operand shape @attention.rs x20 ; MatmulPlan matmul native 128 split=1 @attention.rs x16 ; MatmulPlan matmul native 32 split=1 @attention.rs x28 ; MatmulPlan matmul native 64 split=1 @attention.rs x4 ; PlanReplay div replay @attention.rs x18 ; ReducePlan sum_axis axis @attention.rs x20
+ml/attention/block||dw|Epilogue epilogue absorbed 1 ops @attention.rs x2 ; Epilogue epilogue chain of 1 steps became the value of its product @attention.rs x2 ; Epilogue sum_axis separate: operand shape @attention.rs x20 ; MatmulPlan matmul native 128 split=1 @attention.rs x16 ; MatmulPlan matmul native 32 split=1 @attention.rs x28 ; MatmulPlan matmul native 64 split=1 @attention.rs x4 ; PlanReplay div replay @attention.rs x20 ; ReducePlan sum_axis axis @attention.rs x20
+ml/attention/block|T1024 dm768 H12|c|ld=65 fl=1 sy=1
+ml/attention/block|T1024 dm768 H12|w|=
+ml/attention/block|T1024 dm768 H12|s|=
+ml/attention/block|T256 dm512 H8|c|ld=45 fl=1 sy=1
+ml/attention/block|T256 dm512 H8|w|=
+ml/attention/block|T256 dm512 H8|s|=
+ml/attention/causal||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Epilogue epilogue absorbed 1 ops @attention.rs x2 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @attention.rs x2 ; Epilogue sum_axis separate: operand shape @attention.rs x2 ; MatmulPlan matmul native 128 split=1 @attention.rs ; MatmulPlan matmul native 32 split=1 @attention.rs ; MatmulPlan matmul native 64 split=1 @attention.rs x2 ; ReducePlan sum_axis axis @attention.rs x2
+ml/attention/causal||dw|Epilogue epilogue absorbed 1 ops @attention.rs x2 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @attention.rs x2 ; Epilogue sum_axis separate: operand shape @attention.rs x2 ; MatmulPlan matmul native 128 split=1 @attention.rs ; MatmulPlan matmul native 32 split=1 @attention.rs ; MatmulPlan matmul native 64 split=1 @attention.rs x2 ; PlanReplay div replay @attention.rs x2 ; ReducePlan sum_axis axis @attention.rs x2
+ml/attention/causal|T2048 d64|c|ld=5 fl=1 sy=1
+ml/attention/causal|T2048 d64|w|=
+ml/attention/causal|T2048 d64|s|=
+ml/attention/causal|T512 d64|c|ld=5 fl=1 sy=1
+ml/attention/causal|T512 d64|w|=
+ml/attention/causal|T512 d64|s|=
+ml/attention/heads||dc|Coarsen elementwise coarsen 1 @launch.rs x48 ; Coarsen slice coarsen 1 @attention.rs x24 ; Epilogue sum_axis separate: operand shape @attention.rs x24 ; MatmulPlan matmul native 32 split=1 @attention.rs x40 ; MatmulPlan matmul native 64 split=1 @attention.rs x8 ; ReducePlan sum_axis axis @attention.rs x24
+ml/attention/heads|H16 T128 d64|c|ld=112 fl=1 sy=1 al=16
+ml/attention/heads|H16 T128 d64|w|ld=112 fl=1 sy=1
+ml/attention/heads|H16 T128 d64|s|=
+ml/attention/heads|H8 T512 d64|c|ld=56 fl=1 sy=1 al=8
+ml/attention/heads|H8 T512 d64|w|ld=56 fl=1 sy=1
+ml/attention/heads|H8 T512 d64|s|=
+ml/attention/single||dc|Coarsen elementwise coarsen 1 @launch.rs x5 ; Epilogue epilogue absorbed 1 ops @attention.rs x5 ; Epilogue epilogue chain of 1 steps became the value of its product @attention.rs x2 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @attention.rs x3 ; Epilogue sum_axis separate: operand shape @attention.rs x5 ; MatmulPlan matmul native 128 split=1 @attention.rs x4 ; MatmulPlan matmul native 32 split=1 @attention.rs x3 ; MatmulPlan matmul native 64 split=1 @attention.rs x3 ; ReducePlan sum_axis axis @attention.rs x5
+ml/attention/single||dw|Epilogue epilogue absorbed 1 ops @attention.rs x5 ; Epilogue epilogue chain of 1 steps became the value of its product @attention.rs x2 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @attention.rs x3 ; Epilogue sum_axis separate: operand shape @attention.rs x5 ; MatmulPlan matmul native 128 split=1 @attention.rs x4 ; MatmulPlan matmul native 32 split=1 @attention.rs x3 ; MatmulPlan matmul native 64 split=1 @attention.rs x3 ; PlanReplay div replay @attention.rs x5 ; ReducePlan sum_axis axis @attention.rs x5
+ml/attention/single|T1024 d128|c|ld=5 fl=1 sy=1
+ml/attention/single|T1024 d128|w|=
+ml/attention/single|T1024 d128|s|=
+ml/attention/single|T128 d64|c|ld=5 fl=1 sy=1
+ml/attention/single|T128 d64|w|=
+ml/attention/single|T128 d64|s|=
+ml/attention/single|T2048 d64|c|ld=5 fl=1 sy=1
+ml/attention/single|T2048 d64|w|=
+ml/attention/single|T2048 d64|s|=
+ml/attention/single|T4096 d64|c|ld=5 fl=1 sy=1
+ml/attention/single|T4096 d64|w|=
+ml/attention/single|T4096 d64|s|=
+ml/attention/single|T512 d64|c|ld=5 fl=1 sy=1
+ml/attention/single|T512 d64|w|=
+ml/attention/single|T512 d64|s|=
+ml/batched/broadcast_reduce||dc|ReducePlan sum_axis axis @batched.rs x3
+ml/batched/broadcast_reduce|1024x32x32x32|c|ld=1 fl=1 sy=1
+ml/batched/broadcast_reduce|1024x32x32x32|w|=
+ml/batched/broadcast_reduce|1024x32x32x32|s|=
+ml/batched/broadcast_reduce|256x64x64x64|c|ld=1 fl=1 sy=1
+ml/batched/broadcast_reduce|256x64x64x64|w|=
+ml/batched/broadcast_reduce|256x64x64x64|s|=
+ml/batched/broadcast_reduce|4096x16x16x16|c|ld=1 fl=1 sy=1
+ml/batched/broadcast_reduce|4096x16x16x16|w|=
+ml/batched/broadcast_reduce|4096x16x16x16|s|=
+ml/batched/matmul_batched|1024x32x32x32|c|ld=1 fl=1 sy=1
+ml/batched/matmul_batched|1024x32x32x32|w|=
+ml/batched/matmul_batched|1024x32x32x32|s|=
+ml/batched/matmul_batched|16x64x64x64|c|ld=1 fl=1 sy=1
+ml/batched/matmul_batched|16x64x64x64|w|=
+ml/batched/matmul_batched|16x64x64x64|s|=
+ml/batched/matmul_batched|256x64x64x64|c|ld=1 fl=1 sy=1
+ml/batched/matmul_batched|256x64x64x64|w|=
+ml/batched/matmul_batched|256x64x64x64|s|=
+ml/batched/matmul_batched|4096x16x16x16|c|ld=1 fl=1 sy=1
+ml/batched/matmul_batched|4096x16x16x16|w|=
+ml/batched/matmul_batched|4096x16x16x16|s|=
+ml/batched/matmul_batched|64x128x128x128|c|ld=1 fl=1 sy=1
+ml/batched/matmul_batched|64x128x128x128|w|=
+ml/batched/matmul_batched|64x128x128x128|s|=
+ml/batched/matmul_batched|64x32x32x32|c|ld=1 fl=1 sy=1
+ml/batched/matmul_batched|64x32x32x32|w|=
+ml/batched/matmul_batched|64x32x32x32|s|=
+ml/batched/matmul_batched_shared|1024x32x32x32|c|ld=1 fl=1 sy=1
+ml/batched/matmul_batched_shared|1024x32x32x32|w|=
+ml/batched/matmul_batched_shared|1024x32x32x32|s|=
+ml/batched/matmul_batched_shared|256x64x64x64|c|ld=1 fl=1 sy=1
+ml/batched/matmul_batched_shared|256x64x64x64|w|=
+ml/batched/matmul_batched_shared|256x64x64x64|s|=
+ml/batched/matmul_loop||dc|MatmulPlan matmul native 32 split=1 @batched.rs x160
+ml/batched/matmul_loop|128x32x32x32|c|ld=128 fl=1 sy=1 al=128
+ml/batched/matmul_loop|128x32x32x32|w|ld=128 fl=1 sy=1
+ml/batched/matmul_loop|128x32x32x32|s|=
+ml/batched/matmul_loop|32x64x64x64|c|ld=32 fl=1 sy=1 al=32
+ml/batched/matmul_loop|32x64x64x64|w|ld=32 fl=1 sy=1
+ml/batched/matmul_loop|32x64x64x64|s|=
+ml/classic/kmeans_group_sum||dc|Coarsen elementwise coarsen 1 @launch.rs ; Inline div inline @classic.rs ; MatmulPlan matmul native 128 split=1 @classic.rs x5 ; PlanReplay div replay @classic.rs x4 ; ScatterPlan bincount atomic_private @classic.rs x5 ; ScatterPlan group_sum atomic_private @classic.rs x5 ; Staging div direct @classic.rs
+ml/classic/kmeans_group_sum||dw|MatmulPlan matmul native 128 split=1 @classic.rs x5 ; PlanReplay div replay @classic.rs x5 ; ScatterPlan bincount atomic_private @classic.rs x5 ; ScatterPlan group_sum atomic_private @classic.rs x5
+ml/classic/kmeans_group_sum|N65536 D16 K64 x5|c|ld=32 fl=1 sy=1 kb=2 kc=2
+ml/classic/kmeans_group_sum|N65536 D16 K64 x5|w|ld=30 fl=1 sy=1
+ml/classic/kmeans_group_sum|N65536 D16 K64 x5|s|=
+ml/classic/kmeans_matmul||dc|Coarsen elementwise coarsen 1 @launch.rs x5 ; Epilogue epilogue absorbed 1 ops @classic.rs x5 ; Epilogue sum_axis separate: operand shape @classic.rs x4 ; Inline div inline @classic.rs x3 ; Inline sum_axis inline @classic.rs x4 ; MatmulPlan matmul native 128 split=1 @classic.rs x10 ; MatmulPlan matmul native 32 split=16 @classic.rs x5 ; MatmulPlan matmul native 32 split=32 @classic.rs x5 ; PlanReplay div replay @classic.rs x7 ; PlanReplay select replay @classic.rs x8 ; ReducePlan sum_axis axis @classic.rs x4 ; Staging div direct @classic.rs x3 ; Staging sum_axis direct @classic.rs x4
+ml/classic/kmeans_matmul||dw|MatmulPlan matmul native 128 split=1 @classic.rs x10 ; MatmulPlan matmul native 32 split=16 @classic.rs x5 ; MatmulPlan matmul native 32 split=32 @classic.rs x5 ; PlanReplay div replay @classic.rs x10 ; PlanReplay select replay @classic.rs x10
+ml/classic/kmeans_matmul|N262144 D8 K16 x5|c|ld=46 fl=1 sy=1
+ml/classic/kmeans_matmul|N262144 D8 K16 x5|w|ld=45 fl=1 sy=1
+ml/classic/kmeans_matmul|N262144 D8 K16 x5|s|=
+ml/classic/kmeans_matmul|N65536 D16 K64 x5|c|ld=46 fl=1 sy=1 kb=3 kc=3
+ml/classic/kmeans_matmul|N65536 D16 K64 x5|w|ld=45 fl=1 sy=1
+ml/classic/kmeans_matmul|N65536 D16 K64 x5|s|=
+ml/classic/logreg||dc|Coarsen elementwise coarsen 1 @launch.rs x40 ; Epilogue epilogue absorbed 1 ops @classic.rs x80 ; Epilogue epilogue absorbed 2 ops @classic.rs x40 ; Epilogue epilogue absorbed 3 ops @classic.rs x40 ; Epilogue epilogue absorbed 4 ops @classic.rs x40 ; Epilogue epilogue absorbed 5 ops @classic.rs x40 ; Epilogue epilogue chain of 5 steps became the value of its product @classic.rs x40 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable true") @classic.rs x80 ; Epilogue epilogue chain runs plain: fused Some("2 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable true") @classic.rs x40 ; Epilogue epilogue chain runs plain: fused Some("3 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable true") @classic.rs x40 ; Epilogue epilogue chain runs plain: fused Some("4 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable true") @classic.rs x40 ; Epilogue epilogue chain runs plain: fused Some("5 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable true") @classic.rs x40 ; MatmulPlan matmul native 128 split=1 @classic.rs x40 ; MatmulPlan matmul native 32 split=32 @classic.rs x40
+ml/classic/logreg||dw|Coarsen elementwise coarsen 1 @launch.rs x40 ; Epilogue epilogue absorbed 1 ops @classic.rs x80 ; Epilogue epilogue absorbed 2 ops @classic.rs x40 ; Epilogue epilogue absorbed 3 ops @classic.rs x40 ; Epilogue epilogue absorbed 4 ops @classic.rs x40 ; Epilogue epilogue absorbed 5 ops @classic.rs x40 ; Epilogue epilogue chain of 5 steps became the value of its product @classic.rs x40 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable false") @classic.rs x6 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable true") @classic.rs x80 ; Epilogue epilogue chain runs plain: fused Some("2 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable true") @classic.rs x40 ; Epilogue epilogue chain runs plain: fused Some("3 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable true") @classic.rs x40 ; Epilogue epilogue chain runs plain: fused Some("4 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable true") @classic.rs x40 ; Epilogue epilogue chain runs plain: fused Some("5 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable true") @classic.rs x40 ; MatmulPlan matmul native 128 split=1 @classic.rs x40 ; MatmulPlan matmul native 32 split=32 @classic.rs x40
+ml/classic/logreg|N262144 D16 x20|c|ld=81 fl=1 sy=1 al=28
+ml/classic/logreg|N262144 D16 x20|w|ld=80 fl=1 sy=1
+ml/classic/logreg|N262144 D16 x20|s|=
+ml/classic/logreg|N65536 D32 x20|c|ld=81 fl=1 sy=1 al=30 kb=1 kc=2
+ml/classic/logreg|N65536 D32 x20|w|ld=80 fl=1 sy=1
+ml/classic/logreg|N65536 D32 x20|s|=
+ml/classic/logreg_iterate||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; MatmulPlan matmul native 128 split=1 @classic.rs ; MatmulPlan matmul native 32 split=32 @classic.rs
+ml/classic/logreg_iterate|N65536 D32 x20|c|ld=10 lg=9 fl=1 sy=1
+ml/classic/logreg_iterate|N65536 D32 x20|w|=
+ml/classic/logreg_iterate|N65536 D32 x20|s|=
+ml/classic/pca||dc|Coarsen elementwise coarsen 1 @launch.rs x6 ; Epilogue epilogue absorbed 1 ops @classic.rs x3 ; Epilogue epilogue chain of 1 steps became the value of its product @classic.rs x3 ; Epilogue epilogue epilogue kernel ready true (slices 2, sides ready true) @contraction.rs ; Epilogue epilogue epilogue kernel ready true (slices 32, sides ready true) @contraction.rs ; Inline div inline @classic.rs x3 ; Inline sub inline @classic.rs x3 ; MatmulPlan matmul native 32 split=1 @classic.rs x93 ; MatmulPlan matmul native 32 split=2 @classic.rs ; MatmulPlan matmul native 32 split=32 @classic.rs ; MatmulPlan matmul native 64 split=1 @classic.rs ; PlanReplay div replay @classic.rs x87 ; Staging div direct @classic.rs x3 ; Staging sub direct @classic.rs x3
+ml/classic/pca||dw|Epilogue epilogue absorbed 1 ops @classic.rs x3 ; Epilogue epilogue chain of 1 steps became the value of its product @classic.rs x3 ; Epilogue epilogue epilogue kernel ready true (slices 2, sides ready true) @contraction.rs ; Epilogue epilogue epilogue kernel ready true (slices 32, sides ready true) @contraction.rs ; MatmulPlan matmul native 32 split=1 @classic.rs x93 ; MatmulPlan matmul native 32 split=2 @classic.rs ; MatmulPlan matmul native 32 split=32 @classic.rs ; MatmulPlan matmul native 64 split=1 @classic.rs ; PlanReplay div replay @classic.rs x90 ; PlanReplay sub replay @classic.rs x3
+ml/classic/pca|N262144 D32|c|ld=97 fl=1 sy=1
+ml/classic/pca|N262144 D32|w|=
+ml/classic/pca|N262144 D32|s|=
+ml/classic/pca|N65536 D128|c|ld=97 fl=1 sy=1
+ml/classic/pca|N65536 D128|w|=
+ml/classic/pca|N65536 D128|s|=
+ml/classic/pca|N8192 D512|c|ld=96 fl=1 sy=1
+ml/classic/pca|N8192 D512|w|=
+ml/classic/pca|N8192 D512|s|=
+ml/classic/softmax||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; Epilogue sum_axis separate: operand shape @classic.rs x30 ; MatmulPlan matmul native 128 split=1 @classic.rs x30 ; MatmulPlan matmul native 32 split=16 @classic.rs x20 ; MatmulPlan matmul native 32 split=8 @classic.rs x10 ; PlanReplay sub replay @classic.rs x56 ; ReducePlan sum_axis axis @classic.rs x30
+ml/classic/softmax||dw|Epilogue sum_axis separate: operand shape @classic.rs x30 ; MatmulPlan matmul native 128 split=1 @classic.rs x30 ; MatmulPlan matmul native 32 split=16 @classic.rs x20 ; MatmulPlan matmul native 32 split=8 @classic.rs x10 ; PlanReplay sub replay @classic.rs x60 ; ReducePlan sum_axis axis @classic.rs x30
+ml/classic/softmax|N250000 D128 C20 x10|c|ld=70 fl=1 sy=1 al=2
+ml/classic/softmax|N250000 D128 C20 x10|w|ld=70 fl=1 sy=1
+ml/classic/softmax|N250000 D128 C20 x10|s|=
+ml/classic/softmax|N50000 D64 C10 x20|c|ld=140 fl=1 sy=1
+ml/classic/softmax|N50000 D64 C10 x20|w|=
+ml/classic/softmax|N50000 D64 C10 x20|s|=
+ml/conv/conv1d||dc|ConvPlan conv1d direct_tiled @conv.rs x5
+ml/conv/conv1d|L262144 k1023 s1|c|ld=1 fl=1 sy=1
+ml/conv/conv1d|L262144 k1023 s1|w|=
+ml/conv/conv1d|L262144 k1023 s1|s|=
+ml/conv/conv1d|L262144 k15 s1|c|ld=1 fl=1 sy=1
+ml/conv/conv1d|L262144 k15 s1|w|=
+ml/conv/conv1d|L262144 k15 s1|s|=
+ml/conv/conv1d|L262144 k3 s1|c|ld=1 fl=1 sy=1
+ml/conv/conv1d|L262144 k3 s1|w|=
+ml/conv/conv1d|L262144 k3 s1|s|=
+ml/conv/conv1d|L262144 k63 s1|c|ld=1 fl=1 sy=1
+ml/conv/conv1d|L262144 k63 s1|w|=
+ml/conv/conv1d|L262144 k63 s1|s|=
+ml/conv/conv1d|L262144 k7 s2|c|ld=1 fl=1 sy=1
+ml/conv/conv1d|L262144 k7 s2|w|=
+ml/conv/conv1d|L262144 k7 s2|s|=
+ml/conv/conv1d_fft||dc|ConvPlan conv1d_fft fft_blocked @conv.rs x3
+ml/conv/conv1d_fft|L262144 k1023|c|ld=2 fl=1 sy=1
+ml/conv/conv1d_fft|L262144 k1023|w|=
+ml/conv/conv1d_fft|L262144 k1023|s|=
+ml/conv/conv1d_fft|L262144 k4095|c|ld=5 fl=1 sy=1
+ml/conv/conv1d_fft|L262144 k4095|w|=
+ml/conv/conv1d_fft|L262144 k4095|s|=
+ml/conv/conv1d_fft|L262144 k63|c|ld=2 fl=1 sy=1
+ml/conv/conv1d_fft|L262144 k63|w|=
+ml/conv/conv1d_fft|L262144 k63|s|=
+ml/conv/conv2d_im2col||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Epilogue epilogue absorbed 1 ops @conv.rs x3 ; Epilogue epilogue absorbed 2 ops @conv.rs x3 ; Epilogue epilogue chain of 2 steps became the value of its product @conv.rs x3 ; Inline select inline @conv.rs x3 ; MatmulPlan matmul native 128 split=1 @conv.rs x2 ; MatmulPlan matmul native 64 split=1 @conv.rs ; Staging select direct @conv.rs x3
+ml/conv/conv2d_im2col|N1 3->32 224x224|c|ld=2 fl=1 sy=1
+ml/conv/conv2d_im2col|N1 3->32 224x224|w|=
+ml/conv/conv2d_im2col|N1 3->32 224x224|s|=
+ml/conv/conv2d_im2col|N2 64->64 56x56|c|ld=2 fl=1 sy=1
+ml/conv/conv2d_im2col|N2 64->64 56x56|w|=
+ml/conv/conv2d_im2col|N2 64->64 56x56|s|=
+ml/conv/conv2d_im2col|N8 128->128 14x14|c|ld=2 fl=1 sy=1
+ml/conv/conv2d_im2col|N8 128->128 14x14|w|=
+ml/conv/conv2d_im2col|N8 128->128 14x14|s|=
+ml/conv/depthwise3x3||dc|Coarsen elementwise coarsen 1 @launch.rs
+ml/conv/depthwise3x3||dw|PlanReplay maximum replay @conv.rs
+ml/conv/depthwise3x3|C64 128x128|c|ld=1 fl=1 sy=1
+ml/conv/depthwise3x3|C64 128x128|w|=
+ml/conv/depthwise3x3|C64 128x128|s|=
+ml/conv/stencil5x5||dc|Coarsen elementwise coarsen 1 @launch.rs
+ml/conv/stencil5x5||dw|PlanReplay add replay @conv.rs
+ml/conv/stencil5x5|1024x1024|c|ld=1 fl=1 sy=1
+ml/conv/stencil5x5|1024x1024|w|=
+ml/conv/stencil5x5|1024x1024|s|=
+ml/dense/gelu||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue epilogue absorbed 1 ops @dense.rs ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable true") @dense.rs ; Epilogue epilogue separate: operand pending @dense.rs x2 ; MatmulPlan matmul native 128 split=1 @dense.rs
+ml/dense/gelu|1024x1024x1024|c|ld=2 fl=1 sy=1 kb=1 kc=1
+ml/dense/gelu|1024x1024x1024|w|ld=2 fl=1 sy=1
+ml/dense/gelu|1024x1024x1024|s|=
+ml/dense/linear||dc|Epilogue epilogue absorbed 1 ops @dense.rs ; Epilogue epilogue chain of 1 steps became the value of its product @dense.rs ; MatmulPlan matmul native 128 split=1 @dense.rs
+ml/dense/linear|1024x1024x1024|c|ld=1 fl=1 sy=1
+ml/dense/linear|1024x1024x1024|w|=
+ml/dense/linear|1024x1024x1024|s|=
+ml/dense/matmul_nn||dc|MatmulPlan matmul native 128 split=1 @dense.rs ; MatmulPlan matmul native 64 split=1 @dense.rs
+ml/dense/matmul_nn|1024x1024x1024|c|ld=1 fl=1 sy=1
+ml/dense/matmul_nn|1024x1024x1024|w|=
+ml/dense/matmul_nn|1024x1024x1024|s|=
+ml/dense/matmul_nn|2048x512x128|c|ld=1 fl=1 sy=1
+ml/dense/matmul_nn|2048x512x128|w|=
+ml/dense/matmul_nn|2048x512x128|s|=
+ml/dense/matmul_nt||dc|MatmulPlan matmul native 128 split=1 @dense.rs ; MatmulPlan matmul native 64 split=1 @dense.rs
+ml/dense/matmul_nt|1024x1024x1024|c|ld=1 fl=1 sy=1
+ml/dense/matmul_nt|1024x1024x1024|w|=
+ml/dense/matmul_nt|1024x1024x1024|s|=
+ml/dense/matmul_nt|2048x512x128|c|ld=1 fl=1 sy=1
+ml/dense/matmul_nt|2048x512x128|w|=
+ml/dense/matmul_nt|2048x512x128|s|=
+ml/dense/matmul_tn||dc|MatmulPlan matmul native 128 split=1 @dense.rs ; MatmulPlan matmul native 64 split=1 @dense.rs
+ml/dense/matmul_tn|1024x1024x1024|c|ld=1 fl=1 sy=1
+ml/dense/matmul_tn|1024x1024x1024|w|=
+ml/dense/matmul_tn|1024x1024x1024|s|=
+ml/dense/matmul_tn|2048x512x128|c|ld=1 fl=1 sy=1
+ml/dense/matmul_tn|2048x512x128|w|=
+ml/dense/matmul_tn|2048x512x128|s|=
+ml/dense/relu||dc|Epilogue epilogue absorbed 1 ops @dense.rs x9 ; Epilogue epilogue absorbed 2 ops @dense.rs x9 ; Epilogue epilogue chain of 2 steps became the value of its product @dense.rs x9 ; Epilogue epilogue epilogue kernel ready true (slices 2, sides ready true) @contraction.rs ; MatmulPlan matmul native 128 split=1 @dense.rs x6 ; MatmulPlan matmul native 32 split=1 @dense.rs ; MatmulPlan matmul native 32 split=2 @dense.rs ; MatmulPlan matmul native 64 split=1 @dense.rs
+ml/dense/relu|1024x1024x1024|c|ld=1 fl=1 sy=1
+ml/dense/relu|1024x1024x1024|w|=
+ml/dense/relu|1024x1024x1024|s|=
+ml/dense/relu|16384x64x64|c|ld=1 fl=1 sy=1
+ml/dense/relu|16384x64x64|w|=
+ml/dense/relu|16384x64x64|s|=
+ml/dense/relu|256x1024x1024|c|ld=1 fl=1 sy=1
+ml/dense/relu|256x1024x1024|w|=
+ml/dense/relu|256x1024x1024|s|=
+ml/dense/relu|256x16384x64|c|ld=2 fl=1 sy=1
+ml/dense/relu|256x16384x64|w|=
+ml/dense/relu|256x16384x64|s|=
+ml/dense/relu|256x512x8192|c|ld=1 fl=1 sy=1
+ml/dense/relu|256x512x8192|w|=
+ml/dense/relu|256x512x8192|s|=
+ml/dense/relu|32x256x256|c|ld=1 fl=1 sy=1
+ml/dense/relu|32x256x256|w|=
+ml/dense/relu|32x256x256|s|=
+ml/dense/relu|32x4096x4096|c|ld=1 fl=1 sy=1
+ml/dense/relu|32x4096x4096|w|=
+ml/dense/relu|32x4096x4096|s|=
+ml/dense/relu|4096x1024x1024|c|ld=1 fl=1 sy=1
+ml/dense/relu|4096x1024x1024|w|=
+ml/dense/relu|4096x1024x1024|s|=
+ml/dense/relu|4096x4096x4096|c|ld=1 fl=1 sy=1
+ml/dense/relu|4096x4096x4096|w|=
+ml/dense/relu|4096x4096x4096|s|=
+ml/dense/tanh||dc|Epilogue epilogue absorbed 1 ops @dense.rs ; Epilogue epilogue absorbed 2 ops @dense.rs ; Epilogue epilogue chain of 2 steps became the value of its product @dense.rs ; MatmulPlan matmul native 128 split=1 @dense.rs
+ml/dense/tanh|1024x1024x1024|c|ld=1 fl=1 sy=1
+ml/dense/tanh|1024x1024x1024|w|=
+ml/dense/tanh|1024x1024x1024|s|=
+ml/embed/bag_sum||dc|Inline sum_axis inline @embed.rs ; ReducePlan sum_axis axis @embed.rs ; Staging sum_axis direct @embed.rs
+ml/embed/bag_sum|V12500 D128 1024x32|c|ld=1 fl=1 sy=1
+ml/embed/bag_sum|V12500 D128 1024x32|w|=
+ml/embed/bag_sum|V12500 D128 1024x32|s|=
+ml/embed/gather||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Inline take inline @embed.rs x3 ; Staging take direct @embed.rs x3
+ml/embed/gather||dw|PlanReplay take replay @embed.rs x3
+ml/embed/gather|V12500 D256 T4096|c|ld=1 fl=1 sy=1
+ml/embed/gather|V12500 D256 T4096|w|=
+ml/embed/gather|V12500 D256 T4096|s|=
+ml/embed/gather|V25000 D64 T16384|c|ld=1 fl=1 sy=1
+ml/embed/gather|V25000 D64 T16384|w|=
+ml/embed/gather|V25000 D64 T16384|s|=
+ml/embed/gather|V8192 D128 T1024|c|ld=1 fl=1 sy=1
+ml/embed/gather|V8192 D128 T1024|w|=
+ml/embed/gather|V8192 D128 T1024|s|=
+ml/embed/lookup_linear||dc|Coarsen elementwise coarsen 1 @launch.rs ; Inline take inline @embed.rs ; MatmulPlan matmul native 128 split=1 @embed.rs ; Staging take direct @embed.rs
+ml/embed/lookup_linear||dw|MatmulPlan matmul native 128 split=1 @embed.rs ; PlanReplay take replay @embed.rs
+ml/embed/lookup_linear|V12500 D256 T1024 N512|c|ld=2 fl=1 sy=1
+ml/embed/lookup_linear|V12500 D256 T1024 N512|w|=
+ml/embed/lookup_linear|V12500 D256 T1024 N512|s|=
+ml/embed/scatter_add||dc|Inline put_add inline @embed.rs x2 ; ScatterPlan put_add atomic_global @embed.rs x2 ; Staging put_add direct @embed.rs x2
+ml/embed/scatter_add|V12500 D256 T4096|c|ld=1 fl=1 sy=1
+ml/embed/scatter_add|V12500 D256 T4096|w|=
+ml/embed/scatter_add|V12500 D256 T4096|s|=
+ml/embed/scatter_add|V8192 D128 T1024|c|ld=1 fl=1 sy=1
+ml/embed/scatter_add|V8192 D128 T1024|w|=
+ml/embed/scatter_add|V8192 D128 T1024|s|=
+ml/embed/scatter_add_hot||dc|Inline put_add inline @embed.rs x2 ; ScatterPlan put_add atomic_global @embed.rs x2 ; Staging put_add direct @embed.rs x2
+ml/embed/scatter_add_hot|V12500 D256 T4096|c|ld=1 fl=1 sy=1
+ml/embed/scatter_add_hot|V12500 D256 T4096|w|=
+ml/embed/scatter_add_hot|V12500 D256 T4096|s|=
+ml/embed/scatter_add_hot|V25000 D64 T16384|c|ld=1 fl=1 sy=1
+ml/embed/scatter_add_hot|V25000 D64 T16384|w|=
+ml/embed/scatter_add_hot|V25000 D64 T16384|s|=
+ml/embed/sparse_update||dc|Inline put_add inline @embed.rs ; ScatterPlan put_add atomic_global @embed.rs ; Staging put_add direct @embed.rs
+ml/embed/sparse_update|V12500 D256 T4096|c|ld=1 fl=1 sy=1
+ml/embed/sparse_update|V12500 D256 T4096|w|=
+ml/embed/sparse_update|V12500 D256 T4096|s|=
+ml/fuse/bias_relu_4096||dc|Epilogue epilogue absorbed 1 ops @dense.rs ; Epilogue epilogue absorbed 2 ops @dense.rs ; Epilogue epilogue chain of 2 steps became the value of its product @dense.rs ; MatmulPlan matmul native 128 split=1 @dense.rs
+ml/fuse/bias_relu_4096|4096x4096x4096|c|ld=1 fl=1 sy=1
+ml/fuse/bias_relu_4096|4096x4096x4096|w|=
+ml/fuse/bias_relu_4096|4096x4096x4096|s|=
+ml/fuse/shared_operand||dc|Epilogue epilogue absorbed 1 ops @dense.rs x6 ; Epilogue epilogue absorbed 2 ops @dense.rs x6 ; Epilogue epilogue chain of 2 steps became the value of its product @dense.rs x6 ; MatmulPlan matmul native 128 split=1 @dense.rs x2 ; MatmulPlan matmul native 32 split=1 @dense.rs ; MatmulPlan matmul native 64 split=1 @dense.rs x3
+ml/fuse/shared_operand|256x512x512|c|ld=3 fl=1 sy=1 al=1
+ml/fuse/shared_operand|256x512x512|w|ld=3 fl=1 sy=1
+ml/fuse/shared_operand|256x512x512|s|=
+ml/fuse/shared_operand|512x1024x1024|c|ld=3 fl=1 sy=1
+ml/fuse/shared_operand|512x1024x1024|w|=
+ml/fuse/shared_operand|512x1024x1024|s|=
+ml/norm/argmax|1000x1024|c|ld=1 fl=1 sy=1
+ml/norm/argmax|1000x1024|w|=
+ml/norm/argmax|1000x1024|s|=
+ml/norm/argmax|10x131072|c|ld=1 fl=1 sy=1
+ml/norm/argmax|10x131072|w|=
+ml/norm/argmax|10x131072|s|=
+ml/norm/argmax_axis1|4096x256|c|ld=1 fl=1 sy=1
+ml/norm/argmax_axis1|4096x256|w|=
+ml/norm/argmax_axis1|4096x256|s|=
+ml/norm/cross_entropy||dc|Epilogue sum_axis absorbed 1 ops @norm.rs x2 ; Epilogue sum_axis absorbed 2 ops @norm.rs x2 ; Epilogue sum_axis separate: operand shape @norm.rs x2 ; ReducePlan sum_axis axis @norm.rs x2
+ml/norm/cross_entropy|1000x1024|c|ld=3 fl=1 sy=1 rb=1 rbb=4
+ml/norm/cross_entropy|1000x1024|w|=
+ml/norm/cross_entropy|1000x1024|s|=
+ml/norm/cross_entropy|32000x128|c|ld=5 fl=1 sy=1 rb=1 rbb=4
+ml/norm/cross_entropy|32000x128|w|=
+ml/norm/cross_entropy|32000x128|s|=
+ml/norm/layernorm||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Inline add inline @norm.rs x3 ; Staging add direct @norm.rs x3
+ml/norm/layernorm||dw|PlanReplay add replay @norm.rs x3
+ml/norm/layernorm|4096x256|c|ld=3 fl=1 sy=1
+ml/norm/layernorm|4096x256|w|=
+ml/norm/layernorm|4096x256|s|=
+ml/norm/layernorm|64x16384|c|ld=3 fl=1 sy=1
+ml/norm/layernorm|64x16384|w|=
+ml/norm/layernorm|64x16384|s|=
+ml/norm/layernorm|768x2048|c|ld=3 fl=1 sy=1
+ml/norm/layernorm|768x2048|w|=
+ml/norm/layernorm|768x2048|s|=
+ml/norm/layernorm_1pass||dc|Coarsen elementwise coarsen 1 @launch.rs ; Inline add inline @norm.rs ; Staging add direct @norm.rs
+ml/norm/layernorm_1pass||dw|PlanReplay add replay @norm.rs
+ml/norm/layernorm_1pass|768x2048|c|ld=2 fl=1 sy=1
+ml/norm/layernorm_1pass|768x2048|w|=
+ml/norm/layernorm_1pass|768x2048|s|=
+ml/norm/logsumexp||dc|Epilogue sum_axis absorbed 1 ops @norm.rs x2 ; Epilogue sum_axis absorbed 2 ops @norm.rs x2 ; ReducePlan sum_axis axis @norm.rs x2
+ml/norm/logsumexp|1024x1024|c|ld=2 fl=1 sy=1
+ml/norm/logsumexp|1024x1024|w|=
+ml/norm/logsumexp|1024x1024|s|=
+ml/norm/logsumexp|32768x64|c|ld=4 fl=1 sy=1
+ml/norm/logsumexp|32768x64|w|=
+ml/norm/logsumexp|32768x64|s|=
+ml/norm/logsumexp_df32||dc|Coarsen elementwise coarsen 1 @launch.rs ; ReducePlan max two-pass groups=256 @norm.rs ; ReducePlan sum two-pass groups=256 @norm.rs
+ml/norm/logsumexp_df32|262144|c|ld=5 fl=1 sy=1 kb=1 kc=1
+ml/norm/logsumexp_df32|262144|w|ld=5 fl=1 sy=1
+ml/norm/logsumexp_df32|262144|s|=
+ml/norm/rmsnorm||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Inline mul inline @norm.rs x2 ; Staging mul direct @norm.rs x2
+ml/norm/rmsnorm||dw|PlanReplay mul replay @norm.rs x2
+ml/norm/rmsnorm|4096x256|c|ld=2 fl=1 sy=1
+ml/norm/rmsnorm|4096x256|w|=
+ml/norm/rmsnorm|4096x256|s|=
+ml/norm/rmsnorm|768x2048|c|ld=2 fl=1 sy=1
+ml/norm/rmsnorm|768x2048|w|=
+ml/norm/rmsnorm|768x2048|s|=
+ml/norm/softmax||dc|Coarsen elementwise coarsen 1 @launch.rs x5 ; Epilogue sum_axis separate: operand shape @norm.rs x5 ; ReducePlan sum_axis axis @norm.rs x5
+ml/norm/softmax||dw|Epilogue sum_axis separate: operand shape @norm.rs x5 ; PlanReplay div replay @norm.rs x5 ; ReducePlan sum_axis axis @norm.rs x5
+ml/norm/softmax|1024x1024|c|ld=3 fl=1 sy=1
+ml/norm/softmax|1024x1024|w|=
+ml/norm/softmax|1024x1024|s|=
+ml/norm/softmax|10x131072|c|ld=3 fl=1 sy=1
+ml/norm/softmax|10x131072|w|=
+ml/norm/softmax|10x131072|s|=
+ml/norm/softmax|32768x64|c|ld=5 fl=1 sy=1
+ml/norm/softmax|32768x64|w|=
+ml/norm/softmax|32768x64|s|=
+ml/norm/softmax|4096x1024|c|ld=3 fl=1 sy=1
+ml/norm/softmax|4096x1024|w|=
+ml/norm/softmax|4096x1024|s|=
+ml/norm/softmax|64x4096|c|ld=3 fl=1 sy=1
+ml/norm/softmax|64x4096|w|=
+ml/norm/softmax|64x4096|s|=
+ml/norm/softmax_axis1||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue sum_axis separate: operand shape @norm.rs ; ReducePlan sum_axis axis @norm.rs
+ml/norm/softmax_axis1||dw|Epilogue sum_axis separate: operand shape @norm.rs ; PlanReplay div replay @norm.rs ; ReducePlan sum_axis axis @norm.rs
+ml/norm/softmax_axis1|4096x256|c|ld=3 fl=1 sy=1
+ml/norm/softmax_axis1|4096x256|w|=
+ml/norm/softmax_axis1|4096x256|s|=
+ml/rules/gram||dc|MatmulPlan matmul syrk native 128 split=1 @dense.rs
+ml/rules/gram|4096x1024|c|ld=1 fl=1 sy=1 al=1
+ml/rules/gram|4096x1024|w|ld=1 fl=1 sy=1
+ml/rules/gram|4096x1024|s|=
+ml/train/adam_large||dc|Coarsen elementwise coarsen 1 @launch.rs x7 ; Coarsen maximum coarsen 1 @train.rs ; Coarsen sub coarsen 1 @train.rs x4 ; Cut(Shared { weight: 22 }) exp shared weight 22 @train.rs ; Epilogue sum_axis absorbed 1 ops @train.rs ; Epilogue sum_axis absorbed 2 ops @train.rs ; MatmulPlan matmul native 128 split=1 @train.rs x6 ; MatmulPlan matmul native 32 split=1 @train.rs x2 ; ReducePlan sum two-pass groups=10 @train.rs ; ReducePlan sum_axis axis-merged @train.rs
+ml/train/adam_large||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen sub coarsen 1 @train.rs x4 ; Epilogue sum_axis absorbed 1 ops @train.rs ; Epilogue sum_axis absorbed 2 ops @train.rs ; MatmulPlan matmul native 128 split=1 @train.rs x6 ; MatmulPlan matmul native 32 split=1 @train.rs x2 ; PlanReplay maximum replay @train.rs x3 ; PlanReplay select replay @train.rs ; ReducePlan sum two-pass groups=10 @train.rs ; ReducePlan sum_axis axis-merged @train.rs
+ml/train/adam_large|b1024 1024-1024-1024-10|c|ld=31 fl=1 sy=1 al=1
+ml/train/adam_large|b1024 1024-1024-1024-10|w|ld=31 fl=1 sy=1
+ml/train/adam_large|b1024 1024-1024-1024-10|s|=
+ml/train/adam_medium||dc|Coarsen elementwise coarsen 1 @launch.rs x7 ; Coarsen maximum coarsen 1 @train.rs ; Coarsen sub coarsen 1 @train.rs x5 ; Cut(Shared { weight: 22 }) exp shared weight 22 @train.rs ; Epilogue sum_axis absorbed 1 ops @train.rs ; Epilogue sum_axis absorbed 2 ops @train.rs ; MatmulPlan matmul native 32 split=1 @train.rs x2 ; MatmulPlan matmul native 64 split=1 @train.rs x6 ; ReducePlan sum two-pass groups=3 @train.rs ; ReducePlan sum_axis axis-merged @train.rs
+ml/train/adam_medium||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen sub coarsen 1 @train.rs x5 ; Epilogue sum_axis absorbed 1 ops @train.rs ; Epilogue sum_axis absorbed 2 ops @train.rs ; MatmulPlan matmul native 32 split=1 @train.rs x2 ; MatmulPlan matmul native 64 split=1 @train.rs x6 ; PlanReplay maximum replay @train.rs x3 ; PlanReplay select replay @train.rs ; ReducePlan sum two-pass groups=3 @train.rs ; ReducePlan sum_axis axis-merged @train.rs
+ml/train/adam_medium|b256 784-512-512-10|c|ld=32 fl=1 sy=1 al=4
+ml/train/adam_medium|b256 784-512-512-10|w|ld=32 fl=1 sy=1
+ml/train/adam_medium|b256 784-512-512-10|s|=
+ml/train/adam_small||dc|Coarsen elementwise coarsen 1 @launch.rs x6 ; Coarsen maximum coarsen 1 @train.rs ; Coarsen sub coarsen 1 @train.rs x4 ; Epilogue sum_axis absorbed 1 ops @train.rs ; Epilogue sum_axis absorbed 2 ops @train.rs ; MatmulPlan matmul native 32 split=1 @train.rs x8 ; ReducePlan sum two-pass @train.rs ; ReducePlan sum_axis axis-merged @train.rs
+ml/train/adam_small||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen sub coarsen 1 @train.rs x4 ; Epilogue sum_axis absorbed 1 ops @train.rs ; Epilogue sum_axis absorbed 2 ops @train.rs ; MatmulPlan matmul native 32 split=1 @train.rs x8 ; PlanReplay maximum replay @train.rs x3 ; PlanReplay select replay @train.rs ; ReducePlan sum two-pass @train.rs ; ReducePlan sum_axis axis-merged @train.rs
+ml/train/adam_small|b64 256-256-256-10|c|ld=26 fl=1 sy=1 al=6 kb=2 kc=2
+ml/train/adam_small|b64 256-256-256-10|w|ld=26 fl=1 sy=1
+ml/train/adam_small|b64 256-256-256-10|s|=
+ml/train/inference_large||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Epilogue sum_axis absorbed 1 ops @train.rs ; MatmulPlan matmul native 128 split=1 @train.rs x2 ; MatmulPlan matmul native 32 split=1 @train.rs ; ReducePlan sum_axis axis @train.rs
+ml/train/inference_large||dw|Epilogue sum_axis absorbed 1 ops @train.rs ; MatmulPlan matmul native 128 split=1 @train.rs x2 ; MatmulPlan matmul native 32 split=1 @train.rs ; PlanReplay maximum replay @train.rs x2 ; ReducePlan sum_axis axis @train.rs
+ml/train/inference_large|b1024 1024-1024-1024-10|c|ld=9 fl=1 sy=1
+ml/train/inference_large|b1024 1024-1024-1024-10|w|ld=8 fl=1 sy=1
+ml/train/inference_large|b1024 1024-1024-1024-10|s|=
+ml/train/inference_medium||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Epilogue sum_axis absorbed 1 ops @train.rs ; MatmulPlan matmul native 32 split=1 @train.rs ; MatmulPlan matmul native 64 split=1 @train.rs x2 ; ReducePlan sum_axis axis @train.rs
+ml/train/inference_medium||dw|Epilogue sum_axis absorbed 1 ops @train.rs ; MatmulPlan matmul native 32 split=1 @train.rs ; MatmulPlan matmul native 64 split=1 @train.rs x2 ; PlanReplay maximum replay @train.rs x2 ; ReducePlan sum_axis axis @train.rs
+ml/train/inference_medium|b256 784-512-512-10|c|ld=9 fl=1 sy=1 kb=1 kc=1
+ml/train/inference_medium|b256 784-512-512-10|w|ld=8 fl=1 sy=1
+ml/train/inference_medium|b256 784-512-512-10|s|=
+ml/train/sgd_large||dc|Coarsen elementwise coarsen 1 @launch.rs x9 ; Coarsen maximum coarsen 1 @train.rs ; Coarsen sub coarsen 1 @train.rs x2 ; Cut(Shared { weight: 22 }) exp shared weight 22 @train.rs ; Epilogue epilogue absorbed 1 ops @train.rs x2 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x6 ; Epilogue epilogue chain runs plain: an array holds a step @train.rs x6 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable true") @train.rs x2 ; Epilogue epilogue chain runs plain: fused Some("2 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x2 ; Epilogue sum_axis absorbed 1 ops @train.rs ; Epilogue sum_axis absorbed 2 ops @train.rs ; MatmulPlan matmul native 128 split=1 @train.rs x6 ; MatmulPlan matmul native 32 split=1 @train.rs x2 ; ReducePlan sum two-pass groups=10 @train.rs ; ReducePlan sum_axis axis-merged @train.rs
+ml/train/sgd_large||dw|Coarsen elementwise coarsen 1 @launch.rs x8 ; Coarsen sub coarsen 1 @train.rs x2 ; Cut(Shared { weight: 22 }) exp shared weight 22 @train.rs ; Epilogue epilogue absorbed 1 ops @train.rs x2 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x3 ; Epilogue epilogue chain runs plain: an array holds a step @train.rs x6 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable true") @train.rs x3 ; Epilogue epilogue chain runs plain: fused Some("2 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x3 ; Epilogue sum_axis absorbed 1 ops @train.rs ; Epilogue sum_axis absorbed 2 ops @train.rs ; MatmulPlan matmul native 128 split=1 @train.rs x6 ; MatmulPlan matmul native 32 split=1 @train.rs x2 ; PlanReplay maximum replay @train.rs ; PlanReplay select replay @train.rs ; ReducePlan sum two-pass groups=10 @train.rs ; ReducePlan sum_axis axis-merged @train.rs
+ml/train/sgd_large|b1024 1024-1024-1024-10|c|ld=31 fl=1 sy=1
+ml/train/sgd_large|b1024 1024-1024-1024-10|w|=
+ml/train/sgd_large|b1024 1024-1024-1024-10|s|=
+ml/train/sgd_medium||dc|Coarsen elementwise coarsen 1 @launch.rs x11 ; Coarsen epilogue coarsen 1 @train.rs ; Coarsen sub coarsen 1 @train.rs ; Cut(Shared { weight: 22 }) exp shared weight 22 @train.rs ; Epilogue epilogue absorbed 1 ops @train.rs x3 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x6 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable false") @train.rs x2 ; Epilogue epilogue chain runs plain: an array holds a step @train.rs x6 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable true") @train.rs x2 ; Epilogue epilogue chain runs plain: fused Some("2 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x2 ; Epilogue sum_axis absorbed 1 ops @train.rs ; Epilogue sum_axis absorbed 2 ops @train.rs ; MatmulPlan matmul native 32 split=1 @train.rs x2 ; MatmulPlan matmul native 64 split=1 @train.rs x6 ; ReducePlan sum two-pass groups=3 @train.rs ; ReducePlan sum_axis axis-merged @train.rs
+ml/train/sgd_medium||dw|Coarsen elementwise coarsen 1 @launch.rs x10 ; Coarsen sub coarsen 1 @train.rs ; Cut(Shared { weight: 22 }) exp shared weight 22 @train.rs ; Epilogue epilogue absorbed 1 ops @train.rs x3 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x3 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable false") @train.rs ; Epilogue epilogue chain runs plain: an array holds a step @train.rs x6 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable true") @train.rs x3 ; Epilogue epilogue chain runs plain: fused Some("2 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x3 ; Epilogue sum_axis absorbed 1 ops @train.rs ; Epilogue sum_axis absorbed 2 ops @train.rs ; MatmulPlan matmul native 32 split=1 @train.rs x2 ; MatmulPlan matmul native 64 split=1 @train.rs x6 ; PlanReplay epilogue replay @train.rs ; PlanReplay select replay @train.rs ; ReducePlan sum two-pass groups=3 @train.rs ; ReducePlan sum_axis axis-merged @train.rs
+ml/train/sgd_medium|b256 784-512-512-10|c|ld=32 fl=1 sy=1
+ml/train/sgd_medium|b256 784-512-512-10|w|=
+ml/train/sgd_medium|b256 784-512-512-10|s|=
+ml/train/sgd_small||dc|Coarsen elementwise coarsen 1 @launch.rs x8 ; Coarsen epilogue coarsen 1 @train.rs ; Coarsen sub coarsen 1 @train.rs x2 ; Epilogue epilogue absorbed 1 ops @train.rs x3 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable false") @train.rs x8 ; Epilogue epilogue chain runs plain: an array holds a step @train.rs x6 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable true") @train.rs x2 ; Epilogue epilogue chain runs plain: fused Some("2 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable false") @train.rs x2 ; Epilogue sum_axis absorbed 1 ops @train.rs ; Epilogue sum_axis absorbed 2 ops @train.rs ; MatmulPlan matmul native 32 split=1 @train.rs x8 ; ReducePlan sum two-pass @train.rs ; ReducePlan sum_axis axis-merged @train.rs
+ml/train/sgd_small||dw|Coarsen elementwise coarsen 1 @launch.rs x7 ; Coarsen sub coarsen 1 @train.rs x2 ; Epilogue epilogue absorbed 1 ops @train.rs x3 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable false") @train.rs x4 ; Epilogue epilogue chain runs plain: an array holds a step @train.rs x6 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable true") @train.rs x3 ; Epilogue epilogue chain runs plain: fused Some("2 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable false") @train.rs x3 ; Epilogue sum_axis absorbed 1 ops @train.rs ; Epilogue sum_axis absorbed 2 ops @train.rs ; MatmulPlan matmul native 32 split=1 @train.rs x8 ; PlanReplay epilogue replay @train.rs ; PlanReplay select replay @train.rs ; ReducePlan sum two-pass @train.rs ; ReducePlan sum_axis axis-merged @train.rs
+ml/train/sgd_small|b64 256-256-256-10|c|ld=26 fl=1 sy=1
+ml/train/sgd_small|b64 256-256-256-10|w|=
+ml/train/sgd_small|b64 256-256-256-10|s|=
+ml/train/sgd_wide||dc|Coarsen elementwise coarsen 1 @launch.rs x9 ; Coarsen maximum coarsen 1 @train.rs ; Coarsen sub coarsen 1 @train.rs x2 ; Cut(Shared { weight: 22 }) exp shared weight 22 @train.rs ; Epilogue epilogue absorbed 1 ops @train.rs x2 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x6 ; Epilogue epilogue chain runs plain: an array holds a step @train.rs x6 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable true") @train.rs x2 ; Epilogue epilogue chain runs plain: fused Some("2 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x2 ; Epilogue sum_axis absorbed 1 ops @train.rs ; Epilogue sum_axis absorbed 2 ops @train.rs ; MatmulPlan matmul native 128 split=1 @train.rs x2 ; MatmulPlan matmul native 32 split=2 @train.rs ; MatmulPlan matmul native 64 split=1 @train.rs x5 ; ReducePlan sum two-pass groups=13 @train.rs ; ReducePlan sum_axis axis-merged @train.rs
+ml/train/sgd_wide||dw|Coarsen elementwise coarsen 1 @launch.rs x8 ; Coarsen sub coarsen 1 @train.rs x2 ; Cut(Shared { weight: 22 }) exp shared weight 22 @train.rs ; Epilogue epilogue absorbed 1 ops @train.rs x2 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x3 ; Epilogue epilogue chain runs plain: an array holds a step @train.rs x6 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable true") @train.rs x3 ; Epilogue epilogue chain runs plain: fused Some("2 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x3 ; Epilogue sum_axis absorbed 1 ops @train.rs ; Epilogue sum_axis absorbed 2 ops @train.rs ; MatmulPlan matmul native 128 split=1 @train.rs x2 ; MatmulPlan matmul native 32 split=2 @train.rs ; MatmulPlan matmul native 64 split=1 @train.rs x5 ; PlanReplay maximum replay @train.rs ; PlanReplay select replay @train.rs ; ReducePlan sum two-pass groups=13 @train.rs ; ReducePlan sum_axis axis-merged @train.rs
+ml/train/sgd_wide|b128 2048-2048-2048-100|c|ld=30 fl=1 sy=1 al=1
+ml/train/sgd_wide|b128 2048-2048-2048-100|w|ld=30 fl=1 sy=1
+ml/train/sgd_wide|b128 2048-2048-2048-100|s|=
