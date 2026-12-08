@@ -31,10 +31,12 @@ pub mod field {
     pub const GRAPH_REPLAY_NS: u16 = 19;
     /// The fields one probe of graph capture and replay fills at once; a device that does not capture graphs leaves them [`TRIED`].
     pub const GRAPH: [u16; 4] = [CAPTURE_NS, CAPTURE_LAUNCH_NS, GRAPH_SAVED_LAUNCH_NS, GRAPH_REPLAY_NS];
+    /// D11: device time of an empty kernel, nanoseconds (the slope of dependent one-element launches less D8).
+    pub const KERNEL_FLOOR_NS: u16 = 10;
     /// Retired ids, never reused: 8 and 9 were diagnostics of the exit measurement, `0x100 | id` counted its samples.
     pub const RETIRED: [u16; 2] = [8, 9];
     /// The fields the calibration at open measures, in the order it takes them (COST-MODEL §2). [`DISK_LOAD_NS`] is measured by real loads.
-    pub const MEASURED_AT_OPEN: [u16; 10] = [SUBMIT_NS, FLUSH_NS, SYNC_NS, GAP_NS, MEM_PARALLELISM, ALU_PARALLELISM, CAPTURE_NS, CAPTURE_LAUNCH_NS, GRAPH_SAVED_LAUNCH_NS, GRAPH_REPLAY_NS];
+    pub const MEASURED_AT_OPEN: [u16; 11] = [SUBMIT_NS, FLUSH_NS, SYNC_NS, GAP_NS, MEM_PARALLELISM, ALU_PARALLELISM, KERNEL_FLOOR_NS, CAPTURE_NS, CAPTURE_LAUNCH_NS, GRAPH_SAVED_LAUNCH_NS, GRAPH_REPLAY_NS];
     /// What a probe that was tried and gave no number leaves as the field's value: the field is not measured again (until a number replaces
     /// it), and is not adopted.
     pub const TRIED: f64 = -1.0;
@@ -98,6 +100,11 @@ pub struct DeviceParams {
     pub gap_ns: f64,
     /// D9: nanoseconds per dependent load; cross-checks D7b.
     pub latency_ns: Option<f64>,
+    /// D10: how many times slower a random read of a table beyond the L2 is than a streamed one (the memory model's `gather_factor`);
+    /// `None` without a memory model: gathers are charged as streams.
+    pub gather_factor: Option<f64>,
+    /// D11: device time of an empty kernel, nanoseconds, which every kernel pays on top of its work. 0 until measured.
+    pub kernel_floor_ns: f64,
     /// When launches reach the device.
     pub release: Release,
     /// K8: host cost of capturing a graph beyond its launches, nanoseconds. Default 0.
@@ -149,6 +156,8 @@ impl DeviceParams {
             alu_parallelism: None,
             gap_ns: 0.0,
             latency_ns: None,
+            gather_factor: None,
+            kernel_floor_ns: 0.0,
             release: Release::AtRecord,
             capture_ns: 0.0,
             capture_launch_ns: Self::DEFAULT_PAYING_REPLAYS * Self::DEFAULT_GRAPH_SAVED_LAUNCH_NS,
@@ -166,6 +175,7 @@ impl DeviceParams {
             params.l2_bytes = memory.l2_bytes;
             params.shared_gbs = memory.shared_gbs;
             params.latency_ns = Some(memory.latency_ns);
+            params.gather_factor = Some(memory.gather_factor);
             if let Some(TransferModel { h2d_gbs, d2h_gbs, .. }) = memory.transfer {
                 params.h2d_gbs = h2d_gbs;
                 params.d2h_gbs = d2h_gbs;
@@ -232,7 +242,7 @@ impl DeviceParams {
     /// Takes the stored `fields` (ids this version does not know are ignored; values that are not positive numbers are ignored).
     pub fn adopt(&mut self, fields: &[(u16, f64)]) {
         let value_of = |id: u16| fields.iter().rev().find(|f| f.0 == id).map(|f| f.1).filter(|v| v.is_finite() && *v > 0.0);
-        for id in [field::SUBMIT_NS, field::FLUSH_NS, field::SYNC_NS, field::GAP_NS, field::MEM_PARALLELISM, field::ALU_PARALLELISM, field::DISK_LOAD_NS]
+        for id in [field::SUBMIT_NS, field::FLUSH_NS, field::SYNC_NS, field::GAP_NS, field::MEM_PARALLELISM, field::ALU_PARALLELISM, field::KERNEL_FLOOR_NS, field::DISK_LOAD_NS]
             .into_iter()
             .chain(field::GRAPH)
         {
@@ -248,6 +258,7 @@ impl DeviceParams {
                 field::CAPTURE_LAUNCH_NS => self.capture_launch_ns = value,
                 field::GRAPH_SAVED_LAUNCH_NS => self.graph_saved_launch_ns = value,
                 field::GRAPH_REPLAY_NS => self.graph_replay_ns = value,
+                field::KERNEL_FLOOR_NS => self.kernel_floor_ns = value,
                 _ => self.disk_load_ns = Some(value),
             }
             self.measured |= 1 << id;

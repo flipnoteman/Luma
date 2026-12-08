@@ -829,6 +829,11 @@ fn measure_fields(ctx: &Context, params: &DeviceParams, ids: &[u16]) -> Vec<(u16
                 let numbers = *graph.get_or_insert_with(|| probe::graph(ctx, deadline));
                 numbers.zip(field::GRAPH.iter().position(|&g| g == id)).map(|(numbers, at)| numbers[at])
             }
+            // D11: the slope of dependent one-element launches is the empty kernel's time plus any gap between them (D8, measured before).
+            field::KERNEL_FLOOR_NS => {
+                let gap = out.iter().find(|f| f.0 == field::GAP_NS).map(|f| f.1).filter(|v| *v > 0.0).unwrap_or(params.gap_ns);
+                probe::floor(ctx, deadline).map(|slope| (slope - gap).max(1.0))
+            }
             _ => None,
         };
         out.push((id, sample.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(field::TRIED)));

@@ -107,33 +107,44 @@ pub(crate) fn op_weight(op: &Op, cost: &CostModel) -> f64 {
 /// save kernels of 9 us and more.
 pub(crate) const LAZY_ROUTE_EXTRA_NS: f64 = 1000.0;
 
-/// One kernel: `groups` workgroups of `threads` invocations, whole-kernel `bytes` and `ops` (COST-MODEL §3.1).
+/// One kernel (COST-MODEL §3.1, revision 3): `groups` workgroups of `threads` invocations, whole-kernel bytes, and operations split
+/// per element and per invocation. The matrix-unit term (`mma`) belongs to the GEMM class (5b) and is not here yet.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // `threads` and the tail quantisation are read by the decision classes that move onto the model (wave 5a-6 on)
 pub(crate) struct Kernel {
     pub(crate) groups: u64,
     pub(crate) threads: u32,
     /// Invocations that run: `groups * threads`, or what a caller that knows only that count says (see [`Kernel::flat`]).
     pub(crate) invocations: f64,
-    /// Bytes that cross DRAM.
+    /// Elements the kernel computes (`ops_elem` is per element).
+    pub(crate) elems: f64,
+    /// Bytes that cross DRAM as streams.
     pub(crate) bytes_dram: f64,
-    /// Bytes that stay on the chip (workgroup memory), at `DeviceParams::onchip_gbs`.
+    /// Bytes the kernel's gathers (`take`) read, one element per access, and the bytes of the gathered tables counted once: a table
+    /// beyond the L2 is charged `DeviceParams::gather_factor` per gathered byte, one that fits the L2 as a stream.
+    pub(crate) bytes_gather: f64,
+    pub(crate) gather_table: f64,
+    /// Bytes that stay on the chip (repeated loads, workgroup memory), at `DeviceParams::onchip_gbs` (D3).
     pub(crate) bytes_onchip: f64,
-    pub(crate) ops: f64,
-    /// Whether every group does equally long work (GEMM tiles, staged stencil tiles), so that the groups of the busiest unit decide.
+    /// `f32` operation units per element.
+    pub(crate) ops_elem: f64,
+    /// `f32` operation units per invocation, however many elements it computes: the index prologue, the scalar operands and their
+    /// conversions, counted by the code generator from the kernel IR (see `jit::invops`), never fitted. Coarsening amortises it.
+    pub(crate) ops_inv: f64,
+    /// Whether every group does equally long work (GEMM tiles, staged stencil tiles), so that the groups of the busiest unit decide
+    /// and, with few waves, the phases of a barrier kernel cannot overlap.
     pub(crate) uniform_groups: bool,
 }
 
 impl Kernel {
-    /// A kernel of `groups` workgroups of `threads` invocations.
-    #[allow(dead_code)]
+    /// A kernel of `groups` workgroups of `threads` invocations with `ops` operations in all.
+    #[cfg(test)]
     pub(crate) fn tiled(groups: u64, threads: u32, bytes_dram: f64, bytes_onchip: f64, ops: f64, uniform_groups: bool) -> Kernel {
-        Kernel { groups, threads, invocations: groups as f64 * f64::from(threads), bytes_dram, bytes_onchip, ops, uniform_groups }
+        Kernel { groups, threads, invocations: groups as f64 * f64::from(threads), elems: 1.0, bytes_dram, bytes_gather: 0.0, gather_table: 0.0, bytes_onchip, ops_elem: ops, ops_inv: 0.0, uniform_groups }
     }
 
     /// A kernel known by its totals and its invocations alone (no tail quantisation).
     pub(crate) fn flat(bytes: f64, ops: f64, invocations: f64) -> Kernel {
-        Kernel { groups: 0, threads: 0, invocations, bytes_dram: bytes, bytes_onchip: 0.0, ops, uniform_groups: false }
+        Kernel { groups: 0, threads: 0, invocations, elems: 1.0, bytes_dram: bytes, bytes_gather: 0.0, gather_table: 0.0, bytes_onchip: 0.0, ops_elem: ops, ops_inv: 0.0, uniform_groups: false }
     }
 }
 
@@ -145,7 +156,7 @@ fn efficiency(invocations: f64, knee: f64) -> f64 {
 
 /// The arithmetic efficiency of `invocations` invocations: with D7c at its default of `2 * f32_ops_per_ns` it is the `busy` of
 /// the saturation term `kernel_ns_on` had before the model (`SATURATION_PER_OP_RATE` of 2 invocations per operation per nanosecond).
-#[allow(dead_code)] // read by the decision classes that move onto the model (wave 5a-6 on); today's estimates use `kernel_ns`
+#[allow(dead_code)] // today's estimates use `kernel_ns`; the test pins the equality
 pub(crate) fn alu_eff(p: &DeviceParams, invocations: f64) -> f64 {
     efficiency(invocations, p.alu_parallelism())
 }
@@ -159,25 +170,51 @@ struct Rates {
     mem_parallelism: Option<f64>,
     onchip_gbs: f64,
     units: Option<u32>,
+    resident_threads: u32,
+    l2_bytes: Option<f64>,
+    gather_factor: Option<f64>,
+    floor_ns: f64,
 }
 
 impl Rates {
     #[inline(always)]
-    #[allow(dead_code)] // read by the decision classes that move onto the model (wave 5a-6 on); today's estimates use `kernel_ns`
     fn of(p: &DeviceParams) -> Rates {
-        Rates { dram_gbs: p.dram_gbs, f32_ops_per_ns: p.f32_ops_per_ns, alu_parallelism: p.alu_parallelism(), mem_parallelism: p.mem_parallelism, onchip_gbs: p.onchip_gbs(), units: p.units }
+        Rates {
+            dram_gbs: p.dram_gbs,
+            f32_ops_per_ns: p.f32_ops_per_ns,
+            alu_parallelism: p.alu_parallelism(),
+            mem_parallelism: p.mem_parallelism,
+            onchip_gbs: p.onchip_gbs(),
+            units: p.units,
+            resident_threads: p.resident_threads_per_unit,
+            l2_bytes: p.l2_bytes.map(|bytes| bytes as f64),
+            gather_factor: p.gather_factor,
+            floor_ns: p.kernel_floor_ns,
+        }
     }
 
     /// A device of a cost model's numbers with every other parameter at its default: [`DeviceParams::from_cost`]'s rates.
     #[inline(always)]
     fn of_cost(cost: &CostModel) -> Rates {
-        Rates { dram_gbs: cost.bandwidth_gbs, f32_ops_per_ns: cost.f32_ops_per_ns, alu_parallelism: 2.0 * cost.f32_ops_per_ns, mem_parallelism: None, onchip_gbs: cost.bandwidth_gbs, units: None }
+        Rates {
+            dram_gbs: cost.bandwidth_gbs,
+            f32_ops_per_ns: cost.f32_ops_per_ns,
+            alu_parallelism: 2.0 * cost.f32_ops_per_ns,
+            mem_parallelism: None,
+            onchip_gbs: cost.bandwidth_gbs,
+            units: None,
+            resident_threads: DeviceParams::RESIDENT_THREADS_PER_UNIT,
+            l2_bytes: None,
+            gather_factor: None,
+            floor_ns: 0.0,
+        }
     }
 }
 
-/// Device nanoseconds of one kernel (COST-MODEL §3.1): memory and arithmetic time, each derated where too few invocations run to
-/// saturate it, the slower of the two, and for kernels of uniform groups no less than the busiest unit's share of the arithmetic.
-#[allow(dead_code)] // read by the decision classes that move onto the model (wave 5a-6 on); today's estimates use `kernel_ns`
+/// Device nanoseconds of one kernel (COST-MODEL §3.1, revision 3): memory and arithmetic time, each derated where too few invocations
+/// run to saturate it; the slower of the two (on-chip traffic adds to the memory time); for kernels of uniform groups no less than the
+/// busiest unit's share of the arithmetic and, with few waves, plus the share of the phases that cannot overlap; and the empty
+/// kernel's time (D11) on top.
 pub(crate) fn device_ns(p: &DeviceParams, k: &Kernel) -> f64 {
     device_core(&Rates::of(p), k)
 }
@@ -186,20 +223,33 @@ pub(crate) fn device_ns(p: &DeviceParams, k: &Kernel) -> f64 {
 fn device_core(r: &Rates, k: &Kernel) -> f64 {
     let mem_eff = r.mem_parallelism.map_or(1.0, |knee| efficiency(k.invocations, knee));
     let alu_eff = efficiency(k.invocations, r.alu_parallelism);
-    let mut t_mem = k.bytes_dram / (r.dram_gbs * mem_eff);
-    if k.bytes_onchip != 0.0 {
-        t_mem += k.bytes_onchip / r.onchip_gbs;
+    let mut ops = k.elems * k.ops_elem;
+    if k.ops_inv != 0.0 {
+        ops += k.invocations * k.ops_inv;
     }
-    let t_alu = k.ops / (r.f32_ops_per_ns * alu_eff);
-    let fluid = t_mem.max(t_alu);
-    match r.units.filter(|_| k.uniform_groups && k.groups > 0) {
+    let mut bytes = k.bytes_dram;
+    if k.bytes_gather != 0.0 {
+        let fits = r.l2_bytes.is_some_and(|l2| k.gather_table <= l2);
+        bytes += k.bytes_gather * if fits { 1.0 } else { r.gather_factor.unwrap_or(1.0) };
+    }
+    let t_dram = bytes / (r.dram_gbs * mem_eff);
+    let t_chip = if k.bytes_onchip != 0.0 { k.bytes_onchip / r.onchip_gbs } else { 0.0 };
+    let t_alu = ops / (r.f32_ops_per_ns * alu_eff);
+    let fluid = (t_dram + t_chip).max(t_alu);
+    let t = match r.units.filter(|_| k.uniform_groups && k.groups > 0) {
         Some(units) => {
-            let per_unit_groups = (k.groups as f64 / f64::from(units)).ceil();
-            let t_alu_q = per_unit_groups * (k.ops / k.groups as f64) / (r.f32_ops_per_ns / f64::from(units));
-            fluid.max(t_alu_q)
+            let units = f64::from(units);
+            let per_unit_groups = (k.groups as f64 / units).ceil();
+            let t_alu_q = per_unit_groups * (ops / k.groups as f64) / (r.f32_ops_per_ns / units);
+            // The phase-serial share: with every group resident at once the loads, the compute and the stores of a barrier kernel
+            // run in lock step and add instead of overlapping; from one wave up the share falls as 1 / waves.
+            let resident_groups = f64::from((r.resident_threads / k.threads.max(1)).max(1));
+            let serial = 1.0 / (k.groups as f64 / (units * resident_groups)).max(1.0);
+            fluid.max(t_alu_q) + (t_dram + t_chip + t_alu - fluid).max(0.0) * serial
         }
         None => fluid,
-    }
+    };
+    t + r.floor_ns
 }
 
 /// The critical path of one batch of launches (COST-MODEL §3.2), built up launch by launch from a state the caller supplies: when the
@@ -215,7 +265,7 @@ pub(crate) struct BatchState {
     after: f64,
 }
 
-#[allow(dead_code)] // read by the decision classes that move onto the model (wave 5a-6 on); `kernel_ns` is the batch of one
+#[allow(dead_code)] // `kernel_ns` is the batch of one
 impl BatchState {
     /// A batch starting at 0 on a device busy until `busy_until`.
     pub(crate) fn new(busy_until: f64) -> BatchState {
@@ -541,7 +591,7 @@ mod tests {
         let mut p = DeviceParams::from_cost(&CostModel::NVIDIA);
         // 512 tiles of 256 invocations on 82 units: 7 rounds where 6.24 would do (COST-MODEL §3.1).
         let ops = 512.0 * 256.0 * 4096.0;
-        let tiles = Kernel::tiled(512, 256, 1e6, 0.0, ops, true);
+        let tiles = Kernel::tiled(512, 256, 0.0, 0.0, ops, true);
         let fluid = device_ns(&p, &tiles);
         p.units = Some(82);
         let quantised = device_ns(&p, &tiles);
