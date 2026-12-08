@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use luma_core::{Buffer, Dispatch, ExecGraph, GraphLaunch};
 
 use crate::array::{Array, Failure, Storage};
-use crate::context::{Cmd, CmdArg, Context, RawArg, Recording, WeakContext};
+use crate::context::{RecordedLaunch, ArgRef, Context, RawArg, Recording, WeakContext};
 use crate::error::Result;
 use crate::erased::Erased;
 use crate::gpu::hash::FxMap;
@@ -24,11 +24,7 @@ pub(crate) struct Plan {
     /// Weak: a plan the context itself keeps (see `dense::graph`) must not keep it open.
     ctx: WeakContext,
     seed: Vec<(Arc<Storage>, Arc<Storage>)>,
-    cmds: Vec<Cmd>,
-    /// Keep the segments the commands use resident and alive (not those of dead transient
-    /// arrays: see `Recording::share_transients`).
-    #[allow(dead_code)]
-    pins: Vec<Pin>,
+    cmds: Vec<RecordedLaunch>,
     /// Buffers released while recording; given back to the pool when the plan is dropped.
     retired: Vec<Buffer>,
     /// The buffers of `retired` that the plan made up for its intermediates and shares between
@@ -49,7 +45,6 @@ impl Plan {
             ctx: ctx.downgrade(),
             seed: recording.seed,
             cmds: recording.cmds,
-            pins: recording.pins,
             retired: recording.retired,
             transient: recording.transient,
             owns_transient: !recording.runs,
@@ -62,10 +57,10 @@ impl Plan {
     #[cfg(test)]
     pub(crate) fn held_buffers(&self) -> usize {
         let named = self.cmds.iter().flat_map(|cmd| &cmd.args).filter_map(|arg| match arg {
-            CmdArg::Storage { buffer, .. } => Some(buffer.id()),
-            CmdArg::Uniform(_) => None,
+            ArgRef::Storage { buffer, .. } => Some(buffer.id()),
+            ArgRef::Uniform(_) => None,
         });
-        let held = self.retired.iter().map(Buffer::id).chain(self.pins.iter().map(|pin| pin.buffer().id()));
+        let held = self.retired.iter().map(Buffer::id);
         named.chain(held).collect::<std::collections::HashSet<u64>>().len()
     }
 
@@ -92,7 +87,7 @@ impl Plan {
     }
 
     /// The recorded commands, in order.
-    pub(crate) fn commands(&self) -> &[Cmd] {
+    pub(crate) fn commands(&self) -> &[RecordedLaunch] {
         &self.cmds
     }
 
@@ -105,7 +100,11 @@ impl Plan {
     /// read or write that existed before the trace.
     pub(crate) fn pinned_bytes(&self) -> u64 {
         let mut seen = std::collections::HashSet::new();
-        self.pins.iter().filter(|pin| seen.insert(pin.buffer().id())).map(|pin| pin.buffer().size()).sum()
+        let pinned = self.cmds.iter().flat_map(|cmd| &cmd.args).filter_map(|arg| match arg {
+            ArgRef::Storage { pin: Some(pin), .. } => Some(pin),
+            _ => None,
+        });
+        pinned.filter(|pin| seen.insert(pin.buffer().id())).map(|pin| pin.buffer().size()).sum()
     }
 
     /// The nanoseconds the cost model gives the plan's launches, as `(launching, moving)`: a
@@ -118,8 +117,8 @@ impl Plan {
             .iter()
             .flat_map(|cmd| &cmd.args)
             .map(|arg| match arg {
-                CmdArg::Storage { bytes, .. } => *bytes,
-                CmdArg::Uniform(_) => 0,
+                ArgRef::Storage { bytes, .. } => *bytes,
+                ArgRef::Uniform(_) => 0,
             })
             .sum();
         (self.cmds.len() as f64 * cost.launch_us * 1e3, bytes as f64 / cost.bandwidth_gbs)
@@ -128,7 +127,7 @@ impl Plan {
     /// Whether some command binds `buffer` writable.
     pub(crate) fn writes(&self, buffer: &Buffer) -> bool {
         self.cmds.iter().any(|cmd| {
-            cmd.args.iter().any(|arg| matches!(arg, CmdArg::Storage { buffer: bound, writable: true, .. } if bound == buffer))
+            cmd.args.iter().any(|arg| matches!(arg, ArgRef::Storage { buffer: bound, writable: true, .. } if bound == buffer))
         })
     }
 
@@ -194,20 +193,20 @@ impl Plan {
     }
 
     /// Makes the commands bind `to[j]` wherever they bind `from[j]`, and lets go of what kept
-    /// `from` alive here: their pins and the seeds (used only by [`Plan::run_once`], which a plan
+    /// `from` alive here: the pins of those arguments and the seeds (used only by [`Plan::run_once`], which a plan
     /// that is replayed with swaps never needs). For a stepper's probes, which every replay swaps
     /// for the real state: placeholders take their names and their memory can go.
     pub(crate) fn forget_probes(&mut self, from: &[Buffer], to: &[Buffer]) {
         for cmd in &mut self.cmds {
             for arg in &mut cmd.args {
-                if let CmdArg::Storage { buffer, .. } = arg
+                if let ArgRef::Storage { buffer, pin, .. } = arg
                     && let Some(j) = from.iter().position(|probe| probe == buffer)
                 {
                     *buffer = to[j].clone();
+                    *pin = None;
                 }
             }
         }
-        self.pins.retain(|pin| !from.contains(pin.buffer()));
         self.seed.clear();
     }
 }

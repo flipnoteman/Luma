@@ -29,7 +29,7 @@ mod transfer;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use record::{Cmd, CmdArg, Recording};
+pub(crate) use record::{RecordedLaunch, ArgRef, Recording};
 pub(crate) use luma_core::RawArg;
 use transfer::WaitHistory;
 

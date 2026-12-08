@@ -25,7 +25,7 @@ use super::{panel_width, tri, Dims};
 use luma_core::Buffer;
 
 use crate::array::{Array, Storage};
-use crate::context::{CmdArg, Recording};
+use crate::context::{ArgRef, Recording};
 use crate::context::Context;
 use crate::error::{LumaError, Result};
 use crate::gpu::hash::{FxHasher, FxMap};
@@ -163,7 +163,7 @@ impl FactorGraph {
                 Some((_, count)) => *count += 1,
                 None => by_kernel.push((Arc::clone(&cmd.kernel.label), 1)),
             }
-            arg_bytes += cmd.args.iter().map(|arg| if let CmdArg::Storage { bytes, .. } = arg { *bytes } else { 0 }).sum::<u64>();
+            arg_bytes += cmd.args.iter().map(|arg| if let ArgRef::Storage { bytes, .. } = arg { *bytes } else { 0 }).sum::<u64>();
         }
         FactorGraph { key, launches: recording.cmds.len() as u32, by_kernel, arg_bytes, recording }
     }

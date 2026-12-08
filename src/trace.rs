@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use luma_core::Buffer;
 
 use crate::array::{Array, Failure as ArrayFailure, Storage};
-use crate::context::{default_context, Cmd, CmdArg, Context};
+use crate::context::{default_context, RecordedLaunch, ArgRef, Context};
 use crate::erased::{AnyArray, Dyn, ElemKind, Erased, StorageRef};
 use crate::error::{LumaError, Result};
 use crate::gpu::hash::FxMap;
@@ -1068,13 +1068,13 @@ fn fingerprint(plan: &Plan, probes: &[Buffer], slots: &[Slot], outputs: &[Out]) 
     }
     let (mut next_pack, mut next_transient, mut next_captured) = (0, 0, 0);
     let mut mix = Mix::new(plan.commands().len() as u64);
-    for Cmd { kernel, workgroups, size, args } in plan.commands() {
+    for RecordedLaunch { kernel, workgroups, size, args } in plan.commands() {
         mix.word(kernel.id);
         workgroups.iter().chain(size).for_each(|&word| mix.word(u64::from(word)));
         mix.word(args.len() as u64);
         for arg in args {
             match arg {
-                CmdArg::Storage { buffer, bytes, writable } => {
+                ArgRef::Storage { buffer, bytes, writable, .. } => {
                     let (tag, number) = *roles.entry(buffer.id()).or_insert_with(|| {
                         let (tag, next) = if slots.iter().any(|slot| slot.window.as_ref().is_some_and(|window| window.pack == *buffer)) {
                             (PACK, &mut next_pack)
@@ -1092,7 +1092,7 @@ fn fingerprint(plan: &Plan, probes: &[Buffer], slots: &[Slot], outputs: &[Out]) 
                     mix.word(*bytes);
                     mix.word(u64::from(*writable));
                 }
-                CmdArg::Uniform(data) => {
+                ArgRef::Uniform(data) => {
                     mix.word(0xB);
                     mix.word(data.len() as u64);
                     for chunk in data.chunks(8) {

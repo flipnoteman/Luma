@@ -32,46 +32,50 @@ use super::{Context, RawArg};
 
 /// One captured launch.
 #[derive(Debug)]
-pub(crate) struct Cmd {
+pub(crate) struct RecordedLaunch {
     pub kernel: Arc<KernelCore>,
     pub workgroups: [u32; 3],
     pub size: [u32; 3],
-    pub args: Vec<CmdArg>,
+    pub args: Vec<ArgRef>,
 }
 
 /// One captured argument of a launch.
 #[derive(Debug)]
-pub(crate) enum CmdArg {
-    Storage { buffer: Buffer, bytes: u64, writable: bool },
+pub(crate) enum ArgRef {
+    /// A buffer the commands bind. `pin` is owned by the launch for a *fixed* argument (an array that exists outside the plan: state, a
+    /// captured weight, the step index) and keeps its segment resident for as long as the launch lives; a *slot* (`None`: a transient, a
+    /// probe or result that a replay swaps, a pool buffer) holds nothing. Pins are bound when the recording ends, and dropped with the
+    /// argument when a slot takes the place of its buffer (see `Plan::forget_probes`).
+    Storage { buffer: Buffer, bytes: u64, writable: bool, pin: Option<Pin> },
     Uniform(Box<[u8]>),
 }
 
-impl Cmd {
+impl RecordedLaunch {
     /// The arguments of the launch with storage buffers replaced per `subst` (simultaneous, by `==`).
     pub(crate) fn raw_args<'a>(&'a self, subst: &'a [(Buffer, Buffer)]) -> Vec<RawArg<'a>> {
         self.args
             .iter()
             .map(|arg| match arg {
-                CmdArg::Storage { buffer, bytes, writable } => {
+                ArgRef::Storage { buffer, bytes, writable, .. } => {
                     let buffer = subst.iter().find(|(from, _)| from == buffer).map_or(buffer, |(_, to)| to);
                     RawArg::Storage { buffer, bytes: *bytes, writable: *writable }
                 }
-                CmdArg::Uniform(data) => RawArg::Uniform(data),
+                ArgRef::Uniform(data) => RawArg::Uniform(data),
             })
             .collect()
     }
 
-    /// [`Cmd::raw_args`] with the substitution as a map by buffer id (for a long one, which the linear search would take a good part of
+    /// [`RecordedLaunch::raw_args`] with the substitution as a map by buffer id (for a long one, which the linear search would take a good part of
     /// a launch to go through for every argument).
     pub(crate) fn raw_args_mapped<'a>(&'a self, subst: &'a FxMap<u64, &'a Buffer>) -> Vec<RawArg<'a>> {
         self.args
             .iter()
             .map(|arg| match arg {
-                CmdArg::Storage { buffer, bytes, writable } => {
+                ArgRef::Storage { buffer, bytes, writable, .. } => {
                     let buffer = subst.get(&buffer.id()).copied().unwrap_or(buffer);
                     RawArg::Storage { buffer, bytes: *bytes, writable: *writable }
                 }
-                CmdArg::Uniform(data) => RawArg::Uniform(data),
+                ArgRef::Uniform(data) => RawArg::Uniform(data),
             })
             .collect()
     }
@@ -85,7 +89,7 @@ impl Cmd {
         }
     }
 
-    /// [`Cmd::encode`] with the substitution as a map (see [`Cmd::raw_args_mapped`]).
+    /// [`RecordedLaunch::encode`] with the substitution as a map (see [`RecordedLaunch::raw_args_mapped`]).
     pub(crate) fn encode_mapped(&self, ctx: &Context, subst: &FxMap<u64, &Buffer>, indirect: Option<(&Buffer, u64)>) -> Result<()> {
         let args = self.raw_args_mapped(subst);
         match indirect {
@@ -110,7 +114,7 @@ impl Cmd {
 pub(crate) struct Recording {
     /// `(from, to)`: `to` must hold the contents of `from` before any captured command runs.
     pub seed: Vec<(Arc<Storage>, Arc<Storage>)>,
-    pub cmds: Vec<Cmd>,
+    pub cmds: Vec<RecordedLaunch>,
     /// Keeps every segment pinned during the recording resident (and alive).
     pub pins: Vec<Pin>,
     /// Buffers released during the recording; they stay out of the pool while captured commands
@@ -285,7 +289,7 @@ impl Context {
         let counter = self.inner.reduce_counter.get();
         self.with_recording(|recording| {
             recording.cmds.iter().flat_map(|cmd| &cmd.args).any(|arg| {
-                matches!(arg, CmdArg::Storage { buffer, writable: true, .. } if !recording.fresh.contains(&buffer.id()) && counter != Some(buffer))
+                matches!(arg, ArgRef::Storage { buffer, writable: true, .. } if !recording.fresh.contains(&buffer.id()) && counter != Some(buffer))
             })
         })
         .unwrap_or(false)
@@ -319,7 +323,7 @@ impl Context {
                 let mut intermediates = Vec::new();
                 for cmd in &recording.cmds {
                     for arg in &cmd.args {
-                        if let CmdArg::Storage { buffer, .. } = arg
+                        if let ArgRef::Storage { buffer, .. } = arg
                             && recording.fresh.contains(&buffer.id())
                             && seen.insert(buffer.id())
                         {
@@ -353,6 +357,7 @@ impl Context {
                 for buffer in recording.share_transients() {
                     self.recycle(buffer);
                 }
+                recording.bind_pins();
                 Some(*recording)
             }
             _ => None,
@@ -389,12 +394,12 @@ impl Context {
                 .map(|arg| match *arg {
                     RawArg::Storage { buffer, bytes, writable } => {
                         debug_assert_eq!(buffer.offset(), 0, "a recording captures whole buffers");
-                        CmdArg::Storage { buffer: buffer.clone(), bytes, writable }
+                        ArgRef::Storage { buffer: buffer.clone(), bytes, writable, pin: None }
                     }
-                    RawArg::Uniform(data) => CmdArg::Uniform(data.into()),
+                    RawArg::Uniform(data) => ArgRef::Uniform(data.into()),
                 })
                 .collect();
-            recording.cmds.push(Cmd { kernel, workgroups, size, args });
+            recording.cmds.push(RecordedLaunch { kernel, workgroups, size, args });
         })
         .is_some()
     }
@@ -519,6 +524,31 @@ pub(super) fn pack_intervals(intervals: &[Interval]) -> Vec<usize> {
 }
 
 impl Recording {
+    /// Gives every launch the pins of the buffers it names that the recording kept (the arrays that exist outside it), and lets go of the
+    /// recording's own: a launch owns what keeps its fixed arguments resident. A segment pinned for the write is preferred, so the
+    /// segment's write pins stay what they were.
+    fn bind_pins(&mut self) {
+        let mut by_buffer: FxMap<u64, Pin> = FxMap::default();
+        for pin in std::mem::take(&mut self.pins) {
+            match by_buffer.get(&pin.buffer().id()) {
+                Some(held) if held.writes() || !pin.writes() => {}
+                _ => {
+                    by_buffer.insert(pin.buffer().id(), pin);
+                }
+            }
+        }
+        if by_buffer.is_empty() {
+            return;
+        }
+        for cmd in &mut self.cmds {
+            for arg in &mut cmd.args {
+                if let ArgRef::Storage { buffer, pin, .. } = arg {
+                    *pin = by_buffer.get(&buffer.id()).map(Pin::dup);
+                }
+            }
+        }
+    }
+
     /// Marks the data the recording was to make as lost, for the failure `error` of its seed copies or commands (whatever kind: a failed
     /// transfer, no memory for a pin): the seeds' targets (probes that hold nothing, or part of the state) and every segment a command
     /// writes. The traced code gets `error` from the call that aborted the recording, but it may go on (a node whose evaluation failed stays pending,
@@ -530,7 +560,7 @@ impl Recording {
             to.poison_segments(&error);
         }
         for pin in &self.pins {
-            let written = self.cmds.iter().any(|cmd| cmd.args.iter().any(|arg| matches!(arg, CmdArg::Storage { buffer, writable: true, .. } if buffer == pin.buffer())));
+            let written = self.cmds.iter().any(|cmd| cmd.args.iter().any(|arg| matches!(arg, ArgRef::Storage { buffer, writable: true, .. } if buffer == pin.buffer())));
             if written {
                 pin.segment().poison(&error);
             }
@@ -587,7 +617,7 @@ impl Recording {
             }
             let last = handouts.last().copied().unwrap_or(0);
             let buffer = self.cmds.iter().flat_map(|cmd| &cmd.args).find_map(|arg| match arg {
-                CmdArg::Storage { buffer, .. } if buffer.id() == id => Some(buffer),
+                ArgRef::Storage { buffer, .. } if buffer.id() == id => Some(buffer),
                 _ => None,
             });
             if let Some(buffer) = buffer {
@@ -603,7 +633,7 @@ impl Recording {
     fn split(&mut self, from: u64, before: usize, to: Buffer) {
         for cmd in &mut self.cmds[..before] {
             for arg in &mut cmd.args {
-                if let CmdArg::Storage { buffer, .. } = arg
+                if let ArgRef::Storage { buffer, .. } = arg
                     && buffer.id() == from
                 {
                     *buffer = to.clone();
@@ -653,7 +683,7 @@ impl Recording {
         let mut intervals: FxMap<u64, Option<Interval>> = transient.iter().map(|buffer| (buffer.id(), None)).collect();
         for (at, cmd) in self.cmds.iter().enumerate() {
             for arg in &cmd.args {
-                if let CmdArg::Storage { buffer, .. } = arg
+                if let ArgRef::Storage { buffer, .. } = arg
                     && let Some(interval) = intervals.get_mut(&buffer.id())
                 {
                     let (first, _) = interval.unwrap_or((at, at));
@@ -686,7 +716,7 @@ impl Recording {
         if !merged.is_empty() {
             for cmd in &mut self.cmds {
                 for arg in &mut cmd.args {
-                    if let CmdArg::Storage { buffer, .. } = arg
+                    if let ArgRef::Storage { buffer, .. } = arg
                         && let Some(to) = merged.get(&buffer.id())
                     {
                         *buffer = to.clone();

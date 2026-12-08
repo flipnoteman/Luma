@@ -226,6 +226,11 @@ impl Pin {
     pub(crate) fn buffer(&self) -> &Buffer {
         &self.buffer
     }
+
+    /// Whether this pin may be written through.
+    pub(crate) fn writes(&self) -> bool {
+        self.write
+    }
 }
 
 impl Drop for Pin {
