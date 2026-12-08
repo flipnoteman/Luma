@@ -450,12 +450,12 @@
 {"case":"jit/explore/matmul_skinny","size":"512x32x512 f32","pass":"cold","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
 {"case":"jit/explore/matmul_skinny","size":"512x32x512 f32","pass":"warm","counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
 {"case":"jit/explore/matmul_skinny","size":"512x32x512 f32","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":2,"sync":2,"pool_hit":1}}
-{"case":"jit/explore/sort","size":"n=65536","pass":"cold","counters":{"launch_direct":20,"flush":2,"sync":2,"alloc":9,"pool_hit":4,"pool_miss":9,"kernel_built":3,"selcache_hit":6,"kernel_compiled":11}}
-{"case":"jit/explore/sort","size":"n=65536","pass":"warm","counters":{"launch_direct":20,"flush":2,"sync":2,"pool_hit":13,"selcache_hit":9}}
-{"case":"jit/explore/sort","size":"n=65536","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":2,"sync":2,"pool_hit":13,"selcache_hit":9}}
-{"case":"jit/explore/argsort","size":"n=65536","pass":"cold","counters":{"launch_direct":20,"flush":2,"sync":2,"pool_hit":15,"selcache_hit":8,"kernel_compiled":4}}
-{"case":"jit/explore/argsort","size":"n=65536","pass":"warm","counters":{"launch_direct":20,"flush":2,"sync":2,"pool_hit":15,"selcache_hit":9}}
-{"case":"jit/explore/argsort","size":"n=65536","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":2,"sync":2,"pool_hit":15,"selcache_hit":9}}
+{"case":"jit/explore/sort","size":"n=65536","pass":"cold","counters":{"launch_direct":20,"flush":2,"sync":2,"alloc":9,"pool_hit":4,"pool_miss":9,"kernel_built":3,"kernel_compiled":11}}
+{"case":"jit/explore/sort","size":"n=65536","pass":"warm","counters":{"launch_direct":20,"flush":2,"sync":2,"pool_hit":13,"selcache_hit":1}}
+{"case":"jit/explore/sort","size":"n=65536","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":2,"sync":2,"pool_hit":13,"selcache_hit":1}}
+{"case":"jit/explore/argsort","size":"n=65536","pass":"cold","counters":{"launch_direct":20,"flush":2,"sync":2,"pool_hit":15,"kernel_compiled":4}}
+{"case":"jit/explore/argsort","size":"n=65536","pass":"warm","counters":{"launch_direct":20,"flush":2,"sync":2,"pool_hit":15,"selcache_hit":1}}
+{"case":"jit/explore/argsort","size":"n=65536","pass":"steady","stable":true,"counters":{"launch_direct":20,"flush":2,"sync":2,"pool_hit":15,"selcache_hit":1}}
 {"case":"jit/explore/cumsum","size":"n=65536","pass":"cold","counters":{"launch_direct":3,"flush":2,"sync":2,"alloc":1,"pool_hit":2,"pool_miss":1,"kernel_built":3,"kernel_compiled":3}}
 {"case":"jit/explore/cumsum","size":"n=65536","pass":"warm","counters":{"launch_direct":3,"flush":2,"sync":2,"pool_hit":3,"selcache_hit":2}}
 {"case":"jit/explore/cumsum","size":"n=65536","pass":"steady","stable":true,"counters":{"launch_direct":3,"flush":2,"sync":2,"pool_hit":3,"selcache_hit":2}}

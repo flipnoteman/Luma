@@ -235,7 +235,7 @@
 {"case":"datasci/scan/diff_f32","size":"10000000","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"kernel_memory_hit":1}}
 {"case":"datasci/scan/diff_f32","size":"10000000","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
 {"case":"datasci/scan/diff_f32","size":"10000000","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1}}
-{"case":"datasci/scan/cumprod_f32","size":"1000000","pass":"cold","counters":{"launch_direct":3,"flush":1,"sync":1,"alloc":3,"pool_miss":3,"kernel_built":3,"selcache_hit":2,"kernel_compiled":3}}
+{"case":"datasci/scan/cumprod_f32","size":"1000000","pass":"cold","counters":{"launch_direct":3,"flush":1,"sync":1,"alloc":3,"pool_miss":3,"kernel_built":3,"selcache_hit":1,"kernel_compiled":3}}
 {"case":"datasci/scan/cumprod_f32","size":"1000000","pass":"warm","counters":{"launch_direct":3,"flush":1,"sync":1,"pool_hit":3,"selcache_hit":2}}
 {"case":"datasci/scan/cumprod_f32","size":"1000000","pass":"steady","stable":true,"counters":{"launch_direct":3,"flush":1,"sync":1,"pool_hit":3,"selcache_hit":2}}
 {"case":"datasci/scan/cummax_f32","size":"10000000","pass":"cold","counters":{"launch_direct":2,"flush":1,"sync":1,"alloc":2,"pool_miss":2,"selcache_hit":1}}

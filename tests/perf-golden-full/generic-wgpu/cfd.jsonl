@@ -229,10 +229,10 @@
 {"case":"cfd/bc/assign_record","size":"4x256x256:x100","pass":"cold","counters":{"launch_direct":100,"flush":1,"sync":1,"kernel_memory_hit":100}}
 {"case":"cfd/bc/assign_record","size":"4x256x256:x100","pass":"warm","counters":{"launch_direct":100,"flush":1,"sync":1,"kernel_memory_hit":100}}
 {"case":"cfd/bc/assign_record","size":"4x256x256:x100","pass":"steady","stable":true,"counters":{"launch_direct":100,"flush":1,"sync":1,"kernel_memory_hit":100}}
-{"case":"cfd/implicit/2d_step","size":"156x122","pass":"cold","counters":{"launch_direct":19,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"alloc":2,"pool_hit":131,"pool_miss":2,"kernel_built":4,"kernel_memory_hit":9,"codegen_run":4,"selcache_hit":4,"kernel_compiled":6}}
+{"case":"cfd/implicit/2d_step","size":"156x122","pass":"cold","counters":{"launch_direct":19,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"alloc":2,"pool_hit":131,"pool_miss":2,"kernel_built":4,"kernel_memory_hit":9,"codegen_run":4,"selcache_hit":3,"kernel_compiled":6}}
 {"case":"cfd/implicit/2d_step","size":"156x122","pass":"warm","counters":{"launch_direct":17,"flush":1,"sync":1,"pool_hit":131,"kernel_memory_hit":12,"plan_miss":1,"selcache_hit":4}}
 {"case":"cfd/implicit/2d_step","size":"156x122","pass":"steady","stable":true,"counters":{"launch_direct":17,"flush":1,"sync":1,"pool_hit":131,"kernel_memory_hit":12,"selcache_hit":4}}
-{"case":"cfd/implicit/2d_step","size":"700x512","pass":"cold","counters":{"launch_direct":22,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"pool_hit":136,"kernel_built":7,"kernel_memory_hit":9,"codegen_run":7,"selcache_hit":3,"kernel_compiled":7}}
+{"case":"cfd/implicit/2d_step","size":"700x512","pass":"cold","counters":{"launch_direct":22,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"pool_hit":136,"kernel_built":7,"kernel_memory_hit":9,"codegen_run":7,"selcache_hit":4,"kernel_compiled":7}}
 {"case":"cfd/implicit/2d_step","size":"700x512","pass":"warm","counters":{"launch_direct":19,"flush":1,"sync":1,"pool_hit":133,"kernel_memory_hit":14,"selcache_hit":4}}
 {"case":"cfd/implicit/2d_step","size":"700x512","pass":"steady","stable":true,"counters":{"launch_direct":19,"flush":1,"sync":1,"pool_hit":133,"kernel_memory_hit":14,"selcache_hit":4}}
 {"case":"cfd/implicit/2d_step_sub1","size":"156x122","pass":"cold","counters":{"launch_direct":14,"flush":1,"sync":1,"pool_hit":117,"kernel_memory_hit":11,"selcache_hit":2}}
@@ -247,9 +247,9 @@
 {"case":"cfd/implicit/3d_step","size":"48x40x12","pass":"cold","counters":{"launch_direct":24,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"alloc":33,"pool_hit":228,"pool_miss":33,"kernel_built":6,"kernel_memory_hit":10,"codegen_run":6,"selcache_hit":3,"kernel_compiled":6}}
 {"case":"cfd/implicit/3d_step","size":"48x40x12","pass":"warm","counters":{"launch_direct":21,"flush":1,"sync":1,"pool_hit":258,"kernel_memory_hit":14,"selcache_hit":6}}
 {"case":"cfd/implicit/3d_step","size":"48x40x12","pass":"steady","stable":true,"counters":{"launch_direct":21,"flush":1,"sync":1,"pool_hit":258,"kernel_memory_hit":14,"selcache_hit":6}}
-{"case":"cfd/implicit/3d_step","size":"128x96x32","pass":"cold","counters":{"launch_direct":27,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"pool_hit":264,"kernel_built":10,"kernel_memory_hit":9,"codegen_run":10,"selcache_hit":1,"kernel_compiled":10}}
-{"case":"cfd/implicit/3d_step","size":"128x96x32","pass":"warm","counters":{"launch_direct":24,"flush":1,"sync":1,"pool_hit":261,"kernel_built":3,"kernel_memory_hit":14,"codegen_run":3,"selcache_hit":2,"kernel_compiled":3}}
-{"case":"cfd/implicit/3d_step","size":"128x96x32","pass":"steady","stable":true,"counters":{"launch_direct":24,"flush":1,"sync":1,"pool_hit":261,"kernel_memory_hit":17,"selcache_hit":2}}
+{"case":"cfd/implicit/3d_step","size":"128x96x32","pass":"cold","counters":{"launch_direct":27,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"pool_hit":264,"kernel_built":10,"kernel_memory_hit":9,"codegen_run":10,"selcache_hit":3,"kernel_compiled":10}}
+{"case":"cfd/implicit/3d_step","size":"128x96x32","pass":"warm","counters":{"launch_direct":24,"flush":1,"sync":1,"pool_hit":261,"kernel_built":3,"kernel_memory_hit":14,"codegen_run":3,"selcache_hit":6,"kernel_compiled":3}}
+{"case":"cfd/implicit/3d_step","size":"128x96x32","pass":"steady","stable":true,"counters":{"launch_direct":24,"flush":1,"sync":1,"pool_hit":261,"kernel_memory_hit":17,"selcache_hit":6}}
 {"case":"cfd/implicit/3d_step_sub1","size":"48x40x12","pass":"cold","counters":{"launch_direct":17,"flush":1,"sync":1,"pool_hit":235,"kernel_memory_hit":13,"selcache_hit":3}}
 {"case":"cfd/implicit/3d_step_sub1","size":"48x40x12","pass":"warm","counters":{"launch_direct":17,"flush":1,"sync":1,"pool_hit":235,"kernel_memory_hit":13,"selcache_hit":3}}
 {"case":"cfd/implicit/3d_step_sub1","size":"48x40x12","pass":"steady","stable":false,"counters":{"launch_direct":17,"flush":1,"sync":1,"pool_hit":235,"kernel_memory_hit":13,"selcache_hit":3}}
