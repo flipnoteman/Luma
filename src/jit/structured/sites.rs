@@ -81,20 +81,17 @@ impl Economy {
     const UNSET: Economy = Economy { period_log2: 0, alone_limit: 1, max_backoff: 0 };
     const SET: u32 = 1 << 31;
 
+    /// The word: the mask of the period's calls (`period - 1`) in the low half, so that the call that tests it reads no more than a
+    /// load and a mask; an unset economy is mask 0, a probe at every call.
     const fn pack(self) -> u32 {
-        Self::SET | self.period_log2 as u32 | (self.alone_limit as u32) << 8 | (self.max_backoff as u32) << 16
+        Self::SET | ((1u32 << self.period_log2) - 1) | (self.alone_limit as u32) << 16 | (self.max_backoff as u32) << 24
     }
 
     const fn unpack(word: u32) -> Economy {
         if word & Self::SET == 0 {
             return Self::UNSET;
         }
-        Economy { period_log2: (word & 0xff) as u8, alone_limit: (word >> 8) as u8, max_backoff: (word >> 16) as u8 }
-    }
-
-    /// Calls between two probes.
-    const fn period(self) -> u32 {
-        1 << self.period_log2
+        Economy { period_log2: (word & 0xffff).count_ones() as u8, alone_limit: (word >> 16) as u8, max_backoff: ((word >> 24) & 0x7f) as u8 }
     }
 
     /// The most `idle` counts: three probes that found nothing, then one per doubling (see [`State::IDLE`]).
@@ -243,7 +240,7 @@ impl Sites {
     /// Whether the call at `location` launches now or when its value is used, and the slot to tell [`Sites::note_forced_alone`] about.
     ///
     /// A recording is always eager: a launch made for a loop body is part of the loop, and a lazy one would be recorded wherever it is
-    /// first used. Otherwise a call is lazy where the slot absorbed or partnered, and for the probe of every [`Economy::period`]-th call
+    /// first used. Otherwise a call is lazy where the slot absorbed or partnered, and for the probe of every probe-period-th call
     /// (counted before it is incremented, so the first call of a site probes).
     ///
     /// Under numerics that let a rule reassociate or reformulate, a product (and a reduction) is lazy whatever the site says, so that
@@ -334,8 +331,8 @@ impl Sites {
         let seen = State(cell.load(Ordering::Relaxed));
         // A slot of another site is reset: collisions cost speed, not correctness.
         let state = if seen.tag() == key.tag { seen } else { State::fresh(key.tag) };
-        let every = if probe_every == DERIVED { Economy::unpack(self.economies[index].load(Ordering::Relaxed)).period() } else { probe_every };
-        let period = every != 0 && u32::from(state.calls()) & (every - 1) == 0;
+        let (probing, mask) = if probe_every == DERIVED { (true, self.economies[index].load(Ordering::Relaxed) & 0xffff) } else { (probe_every != 0, probe_every.wrapping_sub(1)) };
+        let period = probing && u32::from(state.calls()) & mask == 0;
         // A site whose first three probes found nothing waits for every second, fourth, eighth period (see [`Economy::max_backoff`]): an
         // early probe may find the kernel of an epilogue still compiling.
         let waited = state.waited();
@@ -453,6 +450,19 @@ mod tests {
         let sites = Sites::default();
         sites.set_economy_of(KEY, FIXED);
         sites
+    }
+
+    #[test]
+    fn an_economy_survives_its_packing_and_an_unset_one_probes_at_every_call() {
+        for economy in [Economy { period_log2: 0, alone_limit: 1, max_backoff: 0 }, FIXED, Economy { period_log2: Economy::MAX_PERIOD_LOG2, alone_limit: 255, max_backoff: Economy::MAX_BACKOFF }] {
+            assert_eq!(Economy::unpack(economy.pack()), economy);
+        }
+        let sites = Sites::default();
+        assert_eq!(lazy_calls_of(&sites, 5), [1, 2, 3, 4, 5]);
+    }
+
+    fn lazy_calls_of(sites: &Sites, calls: usize) -> Vec<usize> {
+        (1..=calls).filter(|_| sites.decide_site(KEY, DERIVED).0 == Laziness::Lazy).collect()
     }
 
     #[test]
