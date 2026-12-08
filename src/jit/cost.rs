@@ -795,10 +795,15 @@ pub(crate) fn calibrate_clean(ctx: &Context, reference: &CostModel) -> Result<Op
     Ok(None)
 }
 
-/// Probes for [`measure_at_exit`] (COST-MODEL §2, §3.2). Each returns `None` where the measurement failed or the exit's budget ran out
-/// before it was done: a partial sweep is not a measurement.
+/// Probes for [`measure_at_exit`] (COST-MODEL §2, §3.2), after the launch-timing experiment (C1) that fixed the fits. Each is a median of
+/// repetitions, checks the exit's deadline before every repetition and returns `None` when it cannot finish a minimum of them before
+/// it, or when the device fails: a probe that did not finish is not a measurement.
 mod exit_probe {
     use super::*;
+
+    /// The fewest repetitions a probe's median may rest on, and the most it takes (C1 used 25).
+    const MIN_REPS: usize = 9;
+    const MAX_REPS: usize = 25;
 
     /// The calibration's copy kernel (see [`calibrate`]): the same source, so that it is a disk hit of the kernel cache.
     fn copy() -> String {
@@ -809,125 +814,114 @@ mod exit_probe {
         kernel_source("", "f32", "in0[i]", "x = x * 1.0001 + 0.5;", "x")
     }
 
-    fn launch(ctx: &Context, rig: &Rig, k: u32) -> Result<()> {
+    fn median(mut samples: Vec<f64>) -> f64 {
+        samples.sort_by(f64::total_cmp);
+        samples[samples.len() / 2]
+    }
+
+    /// The median of `rep` over up to `max` repetitions, stopping at `deadline`; `None` with fewer than `min` of them.
+    fn sample(deadline: Instant, min: usize, max: usize, mut rep: impl FnMut() -> Result<f64>) -> Option<f64> {
+        let mut samples = Vec::with_capacity(max);
+        while samples.len() < max && Instant::now() < deadline {
+            samples.push(rep().ok()?);
+        }
+        (samples.len() >= min).then(|| median(samples))
+    }
+
+    /// `count` launches of the rig's kernel and a wait: the host nanoseconds until the last is recorded, and until the wait returns.
+    fn run(ctx: &Context, rig: &Rig, k: u32, count: u32) -> Result<(f64, f64)> {
         let words = [k, 0u32];
         let raw = [RawArg::read(&rig.input, rig.bytes), RawArg::write(&rig.output, rig.bytes), RawArg::Uniform(bytemuck::cast_slice(&words))];
-        launch_1d(ctx, &rig.core, rig.threads, &raw)
-    }
-
-    /// Runs `round` (which times what it launches) `rounds` times after one warm-up, and keeps the least.
-    fn best(deadline: Instant, rounds: usize, mut round: impl FnMut() -> Result<f64>) -> Option<f64> {
-        let mut best = f64::INFINITY;
-        for i in 0..=rounds {
-            if Instant::now() >= deadline {
-                return None;
-            }
-            let ns = round().ok()?;
-            if i > 0 {
-                best = best.min(ns);
-            }
+        let start = Instant::now();
+        for _ in 0..count {
+            launch_1d(ctx, &rig.core, rig.threads, &raw)?;
         }
-        Some(best)
+        let recorded = start.elapsed().as_secs_f64() * 1e9;
+        ctx.sync()?;
+        Ok((recorded, start.elapsed().as_secs_f64() * 1e9))
     }
 
-    /// H2: host nanoseconds of one launch call, from 64 launches of a one-element kernel recorded back to back (before the sync).
-    pub(super) fn submit(ctx: &Context, deadline: Instant) -> Option<f64> {
+    /// The slope of the wall time over 4 and 16 dependent launches: the time of one launch when the device or the host paces them.
+    fn slope(ctx: &Context, rig: &Rig) -> Result<f64> {
+        let (_, few) = run(ctx, rig, 0, 4)?;
+        let (_, many) = run(ctx, rig, 0, 16)?;
+        Ok((many - few) / 12.0)
+    }
+
+    /// A probe on a one-element kernel (the calibration's launch probe): `body` gets the rig, and the rig is given back.
+    fn tiny(ctx: &Context, deadline: Instant, body: impl FnOnce(&Rig) -> Option<f64>) -> Option<f64> {
         let rig = Rig::new(ctx, copy(), "CostLaunch", 1, 1).ok()?;
-        let ns = best(deadline, 5, || {
-            let start = Instant::now();
-            for _ in 0..LAUNCHES {
-                launch(ctx, &rig, 0)?;
-            }
-            let recorded = start.elapsed().as_secs_f64() * 1e9 / f64::from(LAUNCHES);
-            ctx.sync()?;
-            Ok(recorded)
-        });
+        let value = if Instant::now() < deadline { body(&rig) } else { None };
         rig.release(ctx);
-        ns
+        value
+    }
+
+    /// H2: host nanoseconds of one launch call: 64 launches of a one-element kernel recorded back to back, before the wait.
+    pub(super) fn submit(ctx: &Context, deadline: Instant) -> Option<f64> {
+        tiny(ctx, deadline, |rig| sample(deadline, MIN_REPS, MAX_REPS, || Ok(run(ctx, rig, 0, 64)?.0 / 64.0)))
     }
 
     /// H4: host nanoseconds of a flush that submits one recorded launch.
     pub(super) fn flush(ctx: &Context, deadline: Instant) -> Option<f64> {
-        let rig = Rig::new(ctx, copy(), "CostLaunch", 1, 1).ok()?;
-        let ns = best(deadline, 8, || {
-            launch(ctx, &rig, 0)?;
-            let start = Instant::now();
-            ctx.flush()?;
-            let flushed = start.elapsed().as_secs_f64() * 1e9;
-            ctx.sync()?;
-            Ok(flushed)
-        });
-        rig.release(ctx);
-        ns
+        tiny(ctx, deadline, |rig| {
+            sample(deadline, MIN_REPS, MAX_REPS, || {
+                let words = [0u32, 0u32];
+                let raw = [RawArg::read(&rig.input, rig.bytes), RawArg::write(&rig.output, rig.bytes), RawArg::Uniform(bytemuck::cast_slice(&words))];
+                launch_1d(ctx, &rig.core, rig.threads, &raw)?;
+                let start = Instant::now();
+                ctx.flush()?;
+                let flushed = start.elapsed().as_secs_f64() * 1e9;
+                ctx.sync()?;
+                Ok(flushed)
+            })
+        })
     }
 
-    /// H5: nanoseconds of a wait on a device that has finished (a launch, flushed and given time to run): the round trip beyond the work.
+    /// H5, as C1 read it: the wall of one launch and its wait, less the launch call (H2) and the time of a launch on the device (the
+    /// floor, the slope of dependent tiny launches). A wait cannot cost less than nothing: a result at or under the probe's resolution
+    /// is 1 ns.
     pub(super) fn sync(ctx: &Context, deadline: Instant) -> Option<f64> {
-        let rig = Rig::new(ctx, copy(), "CostLaunch", 1, 1).ok()?;
-        let ns = best(deadline, 8, || {
-            launch(ctx, &rig, 0)?;
-            ctx.flush()?;
-            std::thread::sleep(std::time::Duration::from_micros(150));
-            let start = Instant::now();
-            ctx.sync()?;
-            Ok(start.elapsed().as_secs_f64() * 1e9)
-        });
-        rig.release(ctx);
-        ns
+        tiny(ctx, deadline, |rig| {
+            sample(deadline, MIN_REPS, MAX_REPS, || {
+                let (_, one) = run(ctx, rig, 0, 1)?;
+                let (recorded, _) = run(ctx, rig, 0, 16)?;
+                Ok(one - recorded / 16.0 - slope(ctx, rig)?)
+            })
+        })
+        .map(|ns| ns.max(1.0))
     }
 
-    /// D8: the time between dependent kernels of one batch. A kernel of about 50 us (its device time `d` taken from the bandwidth) is
-    /// launched 4 and 16 times with one wait; the slope of the wall time over the launches is `d + g` when the device is the bottleneck.
-    /// A slope below `d` (the host paces the launches, or the kernel is faster than the model says) leaves no gap to see: it is
-    /// reported as the resolution of the probe, 1 ns.
+    /// D8: the time between dependent kernels of one batch, as the C1 fit has it: a kernel of about 20 us (its device time `d` taken from
+    /// the calibrated bandwidth) has the slope `d + g` over dependent launches released at record. A slope within 10 % of `d` (the
+    /// bandwidth's own error) is no gap that can be told from none: 1 ns.
     pub(super) fn gap(ctx: &Context, dram_gbs: f64, deadline: Instant) -> Option<f64> {
-        const D_NS: f64 = 50_000.0;
+        const D_NS: f64 = 20_000.0;
         let cap = u32::try_from(ctx.max_buffer_bytes() / 4).unwrap_or(u32::MAX);
         let n = ((D_NS * dram_gbs / 8.0) as u32).clamp(4096, (1 << 24).min(cap));
-        let rig = Rig::new(ctx, copy(), "CostCopy", n, n).ok()?;
         let d = 8.0 * f64::from(n) / dram_gbs;
-        let wall = |count: u32| {
-            best(deadline, 4, || {
-                let start = Instant::now();
-                for _ in 0..count {
-                    launch(ctx, &rig, 0)?;
-                }
-                ctx.sync()?;
-                Ok(start.elapsed().as_secs_f64() * 1e9)
-            })
-        };
-        let slope = wall(4).zip(wall(16)).map(|(few, many)| (many - few) / 12.0);
+        let rig = Rig::new(ctx, copy(), "CostCopy", n, n).ok()?;
+        let over = if Instant::now() < deadline { sample(deadline, MIN_REPS, MAX_REPS, || Ok(slope(ctx, &rig)? - d)) } else { None };
         rig.release(ctx);
-        slope.map(|slope| (slope - d).max(1.0))
+        over.map(|g| if g > 0.1 * d { g } else { 1.0 })
     }
 
     /// The knee of a kernel's throughput over its invocations: the smallest of 2^10 .. 2^22 whose throughput is within 90 % of the best
-    /// (`work` units per invocation, `k` loop steps).
+    /// (`work` units per invocation, `k` loop steps); each point is the median of up to 5 timings of a few launches.
     fn knee(ctx: &Context, source: String, label: &str, k: u32, work: f64, deadline: Instant) -> Option<f64> {
         let cap = u32::try_from(ctx.max_buffer_bytes() / 4).unwrap_or(u32::MAX);
         let top = (1u32 << 22).min(cap);
         let mut rig = Rig::new(ctx, source, label, 1, top).ok()?;
         let mut rates = Vec::new();
         let mut n = 1u32 << 10;
-        let mut done = true;
-        while n <= top {
+        let mut done = Instant::now() < deadline;
+        while done && n <= top {
             rig.threads = n;
             let reps = if n <= 1 << 16 { 16 } else if n <= 1 << 19 { 8 } else { 4 };
-            let words = [k, 0u32];
-            let raw = [RawArg::read(&rig.input, rig.bytes), RawArg::write(&rig.output, rig.bytes), RawArg::Uniform(bytemuck::cast_slice(&words))];
-            let ns = best(deadline, 3, || {
-                let start = Instant::now();
-                for _ in 0..reps {
-                    launch_1d(ctx, &rig.core, rig.threads, &raw)?;
-                }
-                ctx.sync()?;
-                Ok(start.elapsed().as_secs_f64() * 1e9 / f64::from(reps))
-            });
-            let Some(ns) = ns else {
-                done = false;
-                break;
-            };
-            rates.push((n, work * f64::from(n) / ns));
+            let ns = sample(deadline, 3, 5, || Ok(run(ctx, &rig, k, reps)?.1 / f64::from(reps)));
+            done = ns.is_some();
+            if let Some(ns) = ns {
+                rates.push((n, work * f64::from(n) / ns));
+            }
             n *= 2;
         }
         rig.release(ctx);
@@ -947,11 +941,13 @@ mod exit_probe {
     }
 }
 
-/// Measures the first device parameter that no process measured yet (the order of [`luma_core::hal::params::field::MEASURED_AT_EXIT`]) and
-/// stores it in the calibration file, for the next process to adopt when it opens: a context never changes its parameters. Meant to run
-/// when the process exits, where the device has none of the program's work left (see [`register_exit_measurement`]); `deadline` is the
-/// instant by which the exit's jobs are to be done. Returns the field stored. Nothing is measured on a context whose parameters were
-/// injected or whose cost model was not calibrated.
+/// Measures the first device parameter that not enough exits measured yet (the order of [`luma_core::hal::params::field::MEASURED_AT_EXIT`])
+/// and adds the result to the calibration file's running mean of that field, for a later process to adopt when it opens (a context never
+/// changes its parameters): a probe that is a median of repetitions is one sample, and a field is adopted from
+/// [`luma_core::hal::params::field::SAMPLES_TO_ADOPT`] of them. Meant to run when the process exits, where the device has none of the
+/// program's work left (see [`register_exit_measurement`]); `deadline` is the instant by which the exit's jobs are to be done, and the
+/// probes stop at it. Returns the field a sample was added to. Nothing is measured on a context whose parameters were injected or whose
+/// cost model was not calibrated.
 pub(crate) fn measure_at_exit(ctx: &Context, deadline: Instant) -> Option<u16> {
     use luma_core::hal::params::field;
     if ctx.params_frozen() || !ctx.calibrated() {
@@ -960,12 +956,13 @@ pub(crate) fn measure_at_exit(ctx: &Context, deadline: Instant) -> Option<u16> {
     let disk = ctx.disk_cache();
     // What other processes stored since this one opened counts.
     let mut params = ctx.params();
-    params.adopt(&disk.load_fields());
+    let stored = disk.load_fields();
+    params.adopt(&stored);
     let id = params.next_missing()?;
     if Instant::now() >= deadline || ctx.sync().is_err() {
         return None;
     }
-    let value = match id {
+    let sample = match id {
         field::SUBMIT_NS => exit_probe::submit(ctx, deadline),
         field::FLUSH_NS => exit_probe::flush(ctx, deadline),
         field::SYNC_NS => exit_probe::sync(ctx, deadline),
@@ -974,7 +971,10 @@ pub(crate) fn measure_at_exit(ctx: &Context, deadline: Instant) -> Option<u16> {
         field::ALU_PARALLELISM => exit_probe::alu_parallelism(ctx, deadline),
         _ => None,
     }?;
-    (value.is_finite() && value > 0.0 && disk.store_field(id, value)).then_some(id)
+    let have = |id: u16| stored.iter().rev().find(|f| f.0 == id).map(|f| f.1).filter(|v| v.is_finite() && *v > 0.0);
+    let (mean, count) = (have(id).unwrap_or(0.0), have(field::count_of(id)).unwrap_or(0.0));
+    let mean = if count > 0.0 { (mean * count + sample) / (count + 1.0) } else { sample };
+    (sample.is_finite() && sample > 0.0 && disk.store_fields(&[(id, mean), (field::count_of(id), count + 1.0)])).then_some(id)
 }
 
 /// Gives the backend [`measure_at_exit`] to run when the process exits: once per process and device, holding the context weakly (a
@@ -1223,8 +1223,9 @@ mod tests {
         use luma_core::hal::params::field;
         let mut p = DeviceParams::TEST;
         assert_eq!(p.next_missing(), Some(field::SUBMIT_NS));
-        p.adopt(&[(field::SUBMIT_NS, 4000.0), (field::FLUSH_NS, -1.0), (900, 5.0), (field::SYNC_NS, f64::NAN), (field::GAP_NS, 700.0)]);
-        assert_eq!((p.submit_ns, p.gap_ns), (4000.0, 700.0));
+        p.adopt(&[(field::SUBMIT_NS, 4000.0), (field::count_of(field::SUBMIT_NS), 3.0), (field::FLUSH_NS, -1.0), (900, 5.0), (field::SYNC_NS, f64::NAN), (field::GAP_NS, 700.0), (field::count_of(field::GAP_NS), 2.0)]);
+        assert_eq!(p.submit_ns, 4000.0);
+        assert_eq!(p.gap_ns, 0.0, "a field with too few samples is not adopted");
         assert_eq!(p.flush_ns, 0.0, "a value that is not positive leaves the default");
         assert_eq!(p.next_missing(), Some(field::FLUSH_NS));
     }
@@ -1246,7 +1247,7 @@ mod tests {
     }
 
     #[test]
-    fn exit_measurement_stores_one_field_per_exit_in_order_and_the_next_open_adopts_it() {
+    fn exit_measurement_adds_a_sample_per_exit_and_a_field_is_adopted_from_three_of_them() {
         use luma_core::hal::params::field;
         let ctx = scratch_context();
         // Start from a calibration file with no fields.
@@ -1257,10 +1258,16 @@ mod tests {
         assert_eq!(measure_at_exit(&open, Instant::now()), None, "an exit with its budget spent measures nothing");
         assert_eq!(ctx.disk_cache().load_fields(), vec![]);
         for expected in field::MEASURED_AT_EXIT {
-            assert_eq!(measure_at_exit(&open, deadline), Some(expected), "one field per exit, in priority order");
-            let stored = ctx.disk_cache().load_fields();
-            assert_eq!(stored.last().map(|f| f.0), Some(expected));
-            assert!(stored.last().is_some_and(|f| f.1.is_finite() && f.1 > 0.0), "{stored:?}");
+            for taken in 1..=3 {
+                assert_eq!(measure_at_exit(&open, deadline), Some(expected), "a field takes {} exits, in priority order", field::SAMPLES_TO_ADOPT);
+                let stored = ctx.disk_cache().load_fields();
+                let get = |id| stored.iter().find(|f| f.0 == id).map(|f| f.1);
+                assert_eq!(get(field::count_of(expected)), Some(f64::from(taken)), "{stored:?}");
+                assert!(get(expected).is_some_and(|v| v.is_finite() && v > 0.0), "{stored:?}");
+                let mut adopted = DeviceParams::TEST;
+                adopted.adopt(&stored);
+                assert_eq!(adopted.is_measured(expected), taken == 3, "adopted from the third sample on");
+            }
         }
         assert_eq!(measure_at_exit(&open, deadline), None, "nothing is missing");
         assert_eq!(open.params().next_missing(), Some(field::SUBMIT_NS), "a process never adopts what it measured itself");
@@ -1269,5 +1276,18 @@ mod tests {
         let stored = ctx.disk_cache().load_fields();
         assert_eq!(next.params().submit_ns, stored.iter().find(|f| f.0 == field::SUBMIT_NS).unwrap().1);
         assert_eq!(next.params().mem_parallelism, stored.iter().find(|f| f.0 == field::MEM_PARALLELISM).map(|f| f.1));
+    }
+
+    #[test]
+    fn the_exit_measurement_stops_at_its_deadline() {
+        let ctx = scratch_context();
+        ctx.disk_cache().store_calibration(&ctx.cost_model(), ctx.memory_model().as_ref());
+        let open = scratch_context();
+        let budget = std::time::Duration::from_millis(4);
+        for _ in 0..6 {
+            let start = Instant::now();
+            measure_at_exit(&open, start + budget);
+            assert!(start.elapsed() < budget + std::time::Duration::from_millis(25), "{:?}", start.elapsed());
+        }
     }
 }

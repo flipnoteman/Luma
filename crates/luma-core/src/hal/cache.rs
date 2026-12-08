@@ -642,12 +642,19 @@ impl DiskCache {
     /// Stores `value` under `id` in this device's calibration file, keeping everything else in it; whether it was written. Nothing is
     /// written when there is no valid calibration file to extend (the fields belong to the numbers they were measured beside).
     pub fn store_field(&self, id: u16, value: f64) -> bool {
+        self.store_fields(&[(id, value)])
+    }
+
+    /// [`DiskCache::store_field`] for several fields, in one write.
+    pub fn store_fields(&self, new: &[(u16, f64)]) -> bool {
         let stem = format!("cost-{}", self.key);
         let Some(mut bytes) = self.load_blob(&stem, COST) else { return false };
         let Some((legacy, mut fields)) = split_fields(&bytes) else { return false };
-        match fields.iter_mut().find(|(have, _)| *have == id) {
-            Some(pair) => pair.1 = value,
-            None => fields.push((id, value)),
+        for &(id, value) in new {
+            match fields.iter_mut().find(|(have, _)| *have == id) {
+                Some(pair) => pair.1 = value,
+                None => fields.push((id, value)),
+            }
         }
         bytes.truncate(legacy.len());
         for (id, value) in fields {

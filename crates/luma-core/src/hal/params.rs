@@ -23,6 +23,16 @@ pub mod field {
     pub const DISK_LOAD_NS: u16 = 7;
     /// The fields the exit measurement fills, in the order it takes them (one per exit).
     pub const MEASURED_AT_EXIT: [u16; 6] = [SUBMIT_NS, FLUSH_NS, SYNC_NS, GAP_NS, MEM_PARALLELISM, ALU_PARALLELISM];
+    /// The id of the field that counts the exits that contributed to field `id`: a field the exit measurement fills holds the mean of
+    /// the medians of its exits, and is adopted once that count reaches [`SAMPLES_TO_ADOPT`].
+    pub const fn count_of(id: u16) -> u16 {
+        COUNT_BASE | id
+    }
+    /// Ids from here up count the exits of the field in their low bits (see [`count_of`]).
+    pub const COUNT_BASE: u16 = 0x100;
+    /// How many exits contribute to a measured field before a context adopts it: a probe that fits in an exit's budget is a median of
+    /// a few dozen repetitions, and a few such medians are what a stored number rests on.
+    pub const SAMPLES_TO_ADOPT: f64 = 3.0;
 }
 
 /// When a launch of a batch reaches the device (COST-MODEL §3.2, `S_i`).
@@ -168,11 +178,13 @@ impl DeviceParams {
         field::MEASURED_AT_EXIT.into_iter().find(|&id| !self.is_measured(id))
     }
 
-    /// Takes the stored `fields` (ids this version does not know are ignored; values that are not
-    /// positive numbers are ignored).
+    /// Takes the stored `fields` (ids this version does not know are ignored; values that are not positive numbers are ignored). A
+    /// field the exit measurement fills counts only once enough exits contributed to it (see [`field::count_of`]).
     pub fn adopt(&mut self, fields: &[(u16, f64)]) {
-        for &(id, value) in fields {
-            if !(value.is_finite() && value > 0.0) {
+        let value_of = |id: u16| fields.iter().rev().find(|f| f.0 == id).map(|f| f.1).filter(|v| v.is_finite() && *v > 0.0);
+        for id in [field::SUBMIT_NS, field::FLUSH_NS, field::SYNC_NS, field::GAP_NS, field::MEM_PARALLELISM, field::ALU_PARALLELISM, field::DISK_LOAD_NS] {
+            let Some(value) = value_of(id) else { continue };
+            if field::MEASURED_AT_EXIT.contains(&id) && value_of(field::count_of(id)).is_none_or(|n| n < field::SAMPLES_TO_ADOPT) {
                 continue;
             }
             match id {
@@ -182,8 +194,7 @@ impl DeviceParams {
                 field::GAP_NS => self.gap_ns = value,
                 field::MEM_PARALLELISM => self.mem_parallelism = Some(value),
                 field::ALU_PARALLELISM => self.alu_parallelism = Some(value),
-                field::DISK_LOAD_NS => self.disk_load_ns = Some(value),
-                _ => continue,
+                _ => self.disk_load_ns = Some(value),
             }
             self.measured |= 1 << id;
         }
