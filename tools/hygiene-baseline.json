@@ -11,17 +11,11 @@
   "crates/luma-bench/src/null.rs": {
    "global_unjustified": 1
   },
-  "crates/luma-bench/src/suites/cfd.rs": {
-   "lines": 1466
-  },
   "crates/luma-bench/src/suites/compute/crypto.rs": {
    "allow_dead": 7
   },
   "crates/luma-bench/src/suites/compute/linalg.rs": {
    "env_read": 6
-  },
-  "crates/luma-bench/src/suites/datasci.rs": {
-   "lines": 1941
   },
   "crates/luma-bench/src/suites/datasci/file.rs": {
    "env_read": 1
@@ -52,7 +46,8 @@
   "crates/luma-core/src/hal/deferred.rs": {
    "env_read": 1,
    "exit_hook": 2,
-   "global_unjustified": 6
+   "global_justified": 1,
+   "global_unjustified": 5
   },
   "crates/luma-core/src/hal/hostbytes.rs": {
    "global_unjustified": 2
@@ -77,8 +72,10 @@
    "lines": 1795
   },
   "crates/luma-cpu/src/backend.rs": {
-   "global_unjustified": 2,
-   "lines": 1034
+   "global_unjustified": 1
+  },
+  "crates/luma-cpu/src/backend/compile.rs": {
+   "global_unjustified": 1
   },
   "crates/luma-cpu/src/codegen.rs": {
    "global_unjustified": 3,
@@ -86,8 +83,9 @@
   },
   "crates/luma-cpu/src/exec.rs": {
    "env_read": 2,
-   "global_unjustified": 2,
-   "lines": 1124,
+   "global_unjustified": 2
+  },
+  "crates/luma-cpu/src/exec/buffer.rs": {
    "unsafe_no_safety": 5
   },
   "crates/luma-cpu/src/solve.rs": {
@@ -124,9 +122,8 @@
    "env_read": 1,
    "global_unjustified": 1
   },
-  "crates/luma-metal/src/backend.rs": {
-   "global_unjustified": 2,
-   "lines": 1642
+  "crates/luma-metal/src/backend/imp.rs": {
+   "global_unjustified": 2
   },
   "crates/luma-metal/src/codegen.rs": {
    "lines": 1906
@@ -149,12 +146,8 @@
    "exit_hook": 1,
    "global_unjustified": 5
   },
-  "src/accum/moments.rs": {
-   "lines": 1277
-  },
   "src/array.rs": {
-   "global_unjustified": 1,
-   "lines": 1392
+   "global_unjustified": 1
   },
   "src/builtin.rs": {
    "global_unjustified": 5,
@@ -167,7 +160,7 @@
    "allow_dead": 1,
    "env_read": 9,
    "global_unjustified": 3,
-   "lines": 1857
+   "lines": 1854
   },
   "src/context/policy.rs": {
    "env_read": 2,
@@ -211,24 +204,11 @@
   "src/erased.rs": {
    "allow_dead": 3
   },
-  "src/explain.rs": {
-   "lines": 1152
-  },
   "src/ext/mod.rs": {
    "global_unjustified": 1
   },
   "src/file.rs": {
-   "global_unjustified": 3,
-   "lines": 1192
-  },
-  "src/fuzz/gen.rs": {
-   "lines": 2275
-  },
-  "src/fuzz/mod.rs": {
-   "lines": 1999
-  },
-  "src/fuzz/oracle.rs": {
-   "lines": 1093
+   "global_unjustified": 3
   },
   "src/fuzz/regressions.rs": {
    "lines": 1364
@@ -240,12 +220,6 @@
    "env_read": 1,
    "global_unjustified": 1,
    "lines": 2204
-  },
-  "src/host.rs": {
-   "lines": 1224
-  },
-  "src/image/mod.rs": {
-   "lines": 1249
   },
   "src/iterate.rs": {
    "global_unjustified": 1
@@ -274,8 +248,7 @@
    "allow_dead": 1
   },
   "src/jit/cost.rs": {
-   "allow_dead": 7,
-   "lines": 1521
+   "allow_dead": 7
   },
   "src/jit/follow.rs": {
    "global_unjustified": 10,
@@ -314,9 +287,6 @@
   "src/jit/multireduce.rs": {
    "ptr_identity": 1
   },
-  "src/jit/params.rs": {
-   "lines": 1043
-  },
   "src/jit/placement.rs": {
    "allow_dead": 2
   },
@@ -339,9 +309,6 @@
   "src/jit/rerun.rs": {
    "global_unjustified": 3,
    "ptr_identity": 1
-  },
-  "src/jit/rules/harness.rs": {
-   "lines": 1181
   },
   "src/jit/rules/mod.rs": {
    "allow_dead": 1
@@ -403,17 +370,11 @@
   "src/jit/tests.rs": {
    "lines": 5547
   },
-  "src/jit/transpose.rs": {
-   "lines": 1047
-  },
   "src/kernel.rs": {
    "env_read": 1
   },
   "src/lib.rs": {
    "allow_dead": 1
-  },
-  "src/linalg.rs": {
-   "lines": 1352
   },
   "src/matmul.rs": {
    "lines": 1334
@@ -437,15 +398,6 @@
    "lines": 2330,
    "ptr_identity": 1
   },
-  "src/sort.rs": {
-   "lines": 1611
-  },
-  "src/sparse.rs": {
-   "lines": 1460
-  },
-  "src/spectral.rs": {
-   "lines": 1286
-  },
   "src/trace.rs": {
    "allow_dead": 1,
    "env_read": 1,
@@ -456,13 +408,10 @@
   },
   "src/until.rs": {
    "allow_dead": 2,
-   "lines": 2253
+   "lines": 2252
   },
   "src/view.rs": {
    "lines": 1671
-  },
-  "src/vision/descriptors/sift.rs": {
-   "lines": 1107
   }
  }
 }
