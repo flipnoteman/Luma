@@ -1,0 +1,735 @@
+//! Tests of the tridiagonal and block-tridiagonal solvers.
+
+use std::panic::Location;
+
+use std::cell::Cell;
+
+use super::{run, run_parts, thomas_parts_scratch};
+use crate::array::Array;
+use crate::builtin::{thomas_plan, ThomasPlan};
+use crate::context::Context;
+use crate::tuning::{LineSolver, Tuning, TuningProfile};
+
+thread_local! {
+    /// The tuning `tuning_of` gives on this thread while a test forces one.
+    pub(super) static FORCED: Cell<Option<Tuning>> = const { Cell::new(None) };
+}
+
+/// Runs `f` with line solves selecting under `tuning` instead of the context's.
+pub(super) fn forced<R>(tuning: Tuning, f: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FORCED.with(|forced| forced.set(None));
+        }
+    }
+    FORCED.with(|forced| forced.set(Some(tuning)));
+    let _reset = Reset;
+    f()
+}
+
+/// Deterministic values in `[-0.5, 0.5)`.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> f32 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 40) as f32 / (1u64 << 24) as f32 - 0.5
+    }
+}
+
+/// Solves `m x = r` (`n x n`, row-major) in `f64` with partial pivoting.
+fn dense_solve(mut m: Vec<f64>, mut r: Vec<f64>, n: usize) -> Vec<f64> {
+    for col in 0..n {
+        let pivot = (col..n).max_by(|&i, &j| m[i * n + col].abs().total_cmp(&m[j * n + col].abs())).unwrap();
+        for j in 0..n {
+            m.swap(col * n + j, pivot * n + j);
+        }
+        r.swap(col, pivot);
+        for i in col + 1..n {
+            let f = m[i * n + col] / m[col * n + col];
+            for j in col..n {
+                m[i * n + j] -= f * m[col * n + j];
+            }
+            r[i] -= f * r[col];
+        }
+    }
+    for i in (0..n).rev() {
+        let mut x = r[i];
+        for j in i + 1..n {
+            x -= m[i * n + j] * r[j];
+        }
+        r[i] = x / m[i * n + i];
+    }
+    r
+}
+
+/// Block Thomas algorithm in `f64` for the cells `start..n` of one line; `cell(s)` gives the
+/// blocks `(lo, diag, up, rhs)` of cell `s`. Returns `x` of the cells `start..n`.
+#[allow(clippy::type_complexity)]
+fn host_line(b: usize, start: usize, n: usize, cell: &dyn Fn(usize) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>)) -> Vec<Vec<f64>> {
+    let mut c: Vec<Vec<f64>> = Vec::new();
+    let mut d: Vec<Vec<f64>> = Vec::new();
+    for s in start..n {
+        let (lo, mut m, up, mut r) = cell(s);
+        if s > start {
+            let (cp, dp) = (&c[s - start - 1], &d[s - start - 1]);
+            for i in 0..b {
+                for k in 0..b {
+                    for j in 0..b {
+                        m[i * b + j] -= lo[i * b + k] * cp[k * b + j];
+                    }
+                    r[i] -= lo[i * b + k] * dp[k];
+                }
+            }
+        }
+        let mut cs = vec![0.0; b * b];
+        for j in 0..b {
+            let column = dense_solve(m.clone(), (0..b).map(|i| up[i * b + j]).collect(), b);
+            for i in 0..b {
+                cs[i * b + j] = column[i];
+            }
+        }
+        d.push(dense_solve(m, r, b));
+        c.push(cs);
+    }
+    let mut x = vec![vec![0.0; b]; n - start];
+    for s in (0..n - start).rev() {
+        for i in 0..b {
+            let next: f64 = if s + 1 < n - start { (0..b).map(|k| c[s][i * b + k] * x[s + 1][k]).sum() } else { 0.0 };
+            x[s][i] = d[s][i] - next;
+        }
+    }
+    x
+}
+
+/// Runs one solve of `lines` lines of `n` cells of `block`-blocks (`b == 0`: the scalar form)
+/// along grid axis `axis` (0 or 1) of an `n x lines` or `lines x n` grid with `tuning`, with
+/// per-line starts if `starts`, and compares it with the host solve.
+#[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
+#[track_caller]
+fn check(ctx: &Context, tuning: Tuning, b: usize, n: usize, lines: usize, axis: usize, starts: bool, seed: u64) {
+    check_scaled(ctx, tuning, b, n, lines, axis, starts, seed, 1.0);
+}
+
+/// [`check`] of the system with every coefficient and right-hand side entry multiplied by
+/// `scale` (the solution is the same).
+#[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
+#[track_caller]
+fn check_scaled(ctx: &Context, tuning: Tuning, b: usize, n: usize, lines: usize, axis: usize, starts: bool, seed: u64, scale: f32) {
+    let bs = b.max(1);
+    let grid = if axis == 0 { [n, lines] } else { [lines, n] };
+    let cells = n * lines;
+    let mut rng = Lcg(seed);
+    let lo: Vec<f32> = (0..cells * bs * bs).map(|_| rng.next()).collect();
+    let up: Vec<f32> = (0..cells * bs * bs).map(|_| rng.next()).collect();
+    let rhs: Vec<f32> = (0..cells * bs).map(|_| rng.next() * 4.0).collect();
+    // Diagonally dominant blocks: the off-diagonal blocks and the rest of the diagonal block are
+    // below 0.5 per entry, the block diagonal gets `2 * block`.
+    let diag: Vec<f32> = (0..cells * bs * bs)
+        .map(|k| rng.next() + if (k % (bs * bs)) / bs == k % bs { 2.0 * bs as f32 } else { 0.0 })
+        .collect();
+    let scaled = |data: Vec<f32>| -> Vec<f32> { data.into_iter().map(|v| v * scale).collect() };
+    let (lo, up, rhs, diag) = (scaled(lo), scaled(up), scaled(rhs), scaled(diag));
+    let start: Vec<u32> = (0..lines).map(|l| [0, 1, (n / 2) as u32, n as u32, (n + 3) as u32, 0][(l + seed as usize) % 6]).collect();
+
+    let make = |data: &[f32], per_cell: usize| -> Array<f32> {
+        match b {
+            0 => Array::from_slice_on(ctx, data, grid).unwrap(),
+            _ => Array::from_slice_on(ctx, data, [per_cell, grid[0], grid[1]]).unwrap(),
+        }
+    };
+    let (lo_a, diag_a, up_a, rhs_a) = (make(&lo, bs * bs), make(&diag, bs * bs), make(&up, bs * bs), make(&rhs, bs));
+    let start_a = Array::from_slice_on(ctx, &start, lines).unwrap();
+    let location = Location::caller();
+    let result = forced(tuning, || {
+        run((b > 0).then_some(b), if b == 0 { axis } else { axis + 1 }, [&lo_a, &diag_a, &up_a, &rhs_a], starts.then_some(&start_a), location)
+    });
+    let got = Array::resolve(ctx, rhs_a.shape(), result, "solve", location).to_vec().unwrap();
+
+    let stride = if axis == 0 { 1 } else { lines };
+    let label = format!("b={b} n={n} lines={lines} axis={axis} starts={starts} line_bytes={}", tuning.line_bytes);
+    for l in 0..lines {
+        let base = (l % stride) + (l / stride) * stride * n;
+        let s0 = if starts { (start[l] as usize).min(n) } else { 0 };
+        let slice = |a: &[f32], per: usize, s: usize| -> Vec<f64> { (0..per).map(|k| f64::from(a[(base + s * stride) * per + k])).collect() };
+        let want = host_line(bs, s0, n, &|s| (slice(&lo, bs * bs, s), slice(&diag, bs * bs, s), slice(&up, bs * bs, s), slice(&rhs, bs, s)));
+        for s in 0..n {
+            for i in 0..bs {
+                let g = f64::from(got[(base + s * stride) * bs + i]);
+                let w = if s < s0 { 0.0 } else { want[s - s0][i] };
+                let err = (g - w).abs() / (1.0 + w.abs());
+                assert!(err < 2e-4 && g.is_finite(), "{label}: line {l} cell {s} component {i}: got {g}, want {w}");
+            }
+        }
+    }
+}
+
+/// How the parts of [`parts_check`] are given: evaluated arrays, expressions (`2 * half`, which
+/// are exact), or alternately.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Evaluated,
+    Pending,
+    Mixed,
+}
+
+/// Solves `systems` systems of `b`-blocks of the grid `n x lines` / `lines x n` along grid axis
+/// `axis` on parts, with `tuning` (and the buffer budget of the jit `max_inputs` if given), and
+/// compares every component with the host solve. Returns the launches of the solve.
+#[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
+#[track_caller]
+fn parts_check(ctx: &Context, tuning: Tuning, b: usize, systems: usize, n: usize, lines: usize, axis: usize, starts: bool, kind: Kind, seed: u64) -> u32 {
+    let (bb, per) = (b * b, 3 * b * b + b);
+    let grid = if axis == 0 { [n, lines] } else { [lines, n] };
+    let cells = n * lines;
+    let mut rng = Lcg(seed);
+    let mut host: Vec<[Vec<f32>; 4]> = Vec::new();
+    for _ in 0..systems {
+        let lo: Vec<f32> = (0..cells * bb).map(|_| rng.next()).collect();
+        let up: Vec<f32> = (0..cells * bb).map(|_| rng.next()).collect();
+        let rhs: Vec<f32> = (0..cells * b).map(|_| rng.next() * 4.0).collect();
+        let diag: Vec<f32> = (0..cells * bb).map(|k| rng.next() + if (k % bb) / b == k % b { 2.0 * b as f32 } else { 0.0 }).collect();
+        host.push([lo, diag, up, rhs]);
+    }
+    let start: Vec<u32> = (0..lines).map(|l| [0, 1, (n / 2) as u32, n as u32, (n + 3) as u32, 0][(l + seed as usize) % 6]).collect();
+    let start_a = Array::from_slice_on(ctx, &start, lines).unwrap();
+    // Part `k` of system `s`: entry `e` of every cell of the array `a` of kind `kind_of`.
+    let mut arrays: Vec<Array<f32>> = Vec::new();
+    for (s, sys) in host.iter().enumerate() {
+        for k in 0..per {
+            let (source, width, e) = if k < bb { (&sys[0], bb, k) } else if k < 2 * bb { (&sys[1], bb, k - bb) } else if k < 3 * bb { (&sys[2], bb, k - 2 * bb) } else { (&sys[3], b, k - 3 * bb) };
+            let pending = kind == Kind::Pending || (kind == Kind::Mixed && (s * per + k) % 2 == 1);
+            let entry: Vec<f32> = (0..cells).map(|q| source[q * width + e] * if pending { 0.5 } else { 1.0 }).collect();
+            let array = Array::from_slice_on(ctx, &entry, grid).unwrap();
+            arrays.push(if pending { &array * 2.0 } else { array });
+        }
+    }
+    let refs: Vec<&Array<f32>> = arrays.iter().collect();
+    let location = Location::caller();
+    let (solved, profile) = ctx
+        .profile(|| {
+            let solved = forced(tuning, || run_parts(b, systems, axis, &refs, starts.then_some(&start_a), location));
+            ctx.sync().unwrap();
+            solved
+        })
+        .unwrap();
+    let solved = solved.unwrap_or_else(|_| panic!("run_parts failed"));
+    assert_eq!(solved.len(), systems * b);
+    let stride = if axis == 0 { 1 } else { lines };
+    let label = format!("parts b={b} systems={systems} n={n} lines={lines} axis={axis} starts={starts} kind={}", kind as u8);
+    let got: Vec<Vec<f32>> = solved.iter().map(|x| x.to_vec().unwrap()).collect();
+    for (s, sys) in host.iter().enumerate() {
+        for l in 0..lines {
+            let base = (l % stride) + (l / stride) * stride * n;
+            let s0 = if starts { (start[l] as usize).min(n) } else { 0 };
+            let slice = |a: &[f32], per: usize, c: usize| -> Vec<f64> { (0..per).map(|k| f64::from(a[(base + c * stride) * per + k])).collect() };
+            let want = host_line(b, s0, n, &|c| (slice(&sys[0], bb, c), slice(&sys[1], bb, c), slice(&sys[2], bb, c), slice(&sys[3], b, c)));
+            for c in 0..n {
+                for i in 0..b {
+                    let g = f64::from(got[s * b + i][base + c * stride]);
+                    let w = if c < s0 { 0.0 } else { want[c - s0][i] };
+                    let err = (g - w).abs() / (1.0 + w.abs());
+                    assert!(err < 2e-4 && g.is_finite(), "{label}: line {l} cell {c} component {i}: got {g}, want {w}");
+                }
+            }
+        }
+    }
+    profile.launches()
+}
+
+/// Whether one kernel binds the buffers of a solve of `systems` systems of `b`-blocks on parts: the
+/// parts, the outputs, the scratch and `starts` (a device with few bindings stacks them instead).
+fn binds(ctx: &Context, b: usize, systems: usize) -> bool {
+    ctx.jit().max_inputs() >= systems * (3 * b * b + 2 * b) + 2
+}
+
+fn cyclic(line_bytes: u32) -> Tuning {
+    Tuning { line_solver: LineSolver::Cyclic, line_bytes, ..Tuning::for_tests() }
+}
+
+fn thomas() -> Tuning {
+    Tuning { line_solver: LineSolver::Thomas, ..Tuning::for_tests() }
+}
+
+/// The Thomas solve as it runs along a strided axis of an NVIDIA GPU: the wider workgroups and
+/// the tiled scratch (see `builtin::thomas_plan`), whatever device the test runs on.
+fn thomas_strided() -> Tuning {
+    Tuning { line_solver: LineSolver::Thomas, line_strided_from: 16, ..Tuning::for_tests() }
+}
+
+/// Lines at a stride of 16 and more, of every size the tiled scratch has a kernel for, on
+/// parts agree with the host: cells in one tile, in several, a last tile that is not full,
+/// lines that start part-way.
+#[test]
+fn strided_thomas_solves_with_a_tiled_scratch() {
+    let ctx = Context::new().unwrap();
+    for b in 1..=5 {
+        for &(n, lines) in &[(1usize, 16usize), (7, 33), (40, 70)] {
+            for starts in [false, true] {
+                let seed = (b * 77 + n) as u64;
+                for kind in [Kind::Evaluated, Kind::Pending] {
+                    parts_check(&ctx, thomas_strided(), b, 1, n, lines, 1, starts, kind, seed);
+                }
+            }
+        }
+    }
+    // Scalar systems batch (and never tile, see `thomas_plan`).
+    parts_check(&ctx, thomas_strided(), 1, 2, 40, 33, 1, false, Kind::Pending, 3);
+}
+
+/// The twisted solve (two invocations per line meeting in the middle) of lines of 1 to 4
+/// cells, which have a top half only, halves of one or two cells, with starts up to and past
+/// the end, stacked and on parts, in workgroups with lines left over.
+#[test]
+fn thomas_solves_short_lines() {
+    let ctx = Context::new().unwrap();
+    for n in 1..=4usize {
+        for starts in [false, true] {
+            for b in [0usize, 1, 2, 3, 5] {
+                for axis in 0..2 {
+                    check(&ctx, thomas(), b, n, 13, axis, starts, (n * 5 + b) as u64);
+                }
+            }
+            for b in 1..=5usize {
+                for kind in [Kind::Evaluated, Kind::Pending] {
+                    parts_check(&ctx, thomas(), b, 1, n, 13, 0, starts, kind, (n * 9 + b) as u64);
+                    parts_check(&ctx, thomas_strided(), b, 1, n, 37, 1, starts, kind, (n * 11 + b) as u64);
+                }
+            }
+            parts_check(&ctx, thomas(), 1, 2, n, 13, 0, starts, Kind::Pending, 5);
+        }
+    }
+}
+
+/// The one invocation per line solve of lines of small blocks (the plan picks it from 8192
+/// lines on), the same lines as [`thomas_solves_short_lines`].
+#[test]
+fn plain_thomas_solves_short_lines() {
+    let ctx = Context::new().unwrap();
+    let lines = 8200;
+    for n in [1usize, 2, 3, 4] {
+        for starts in [false, true] {
+            for b in [0usize, 1, 2, 4] {
+                check(&ctx, thomas(), b, n, lines, 0, starts, (n * 5 + b) as u64);
+            }
+            for b in [1usize, 2, 4] {
+                parts_check(&ctx, thomas_strided(), b, 1, n, lines, 1, starts, Kind::Pending, (n * 11 + b) as u64);
+            }
+        }
+    }
+    assert!(!thomas_plan(&thomas(), 2, lines as u32, 1, false).twisted);
+    assert!(thomas_plan(&thomas(), 2, 8191, 1, false).twisted);
+}
+
+#[test]
+fn thomas_plan_scales_with_the_multiprocessors() {
+    let plan = |workgroup, tiled, twisted| ThomasPlan { workgroup, tiled, twisted };
+    let nvidia = |compute_units| Tuning { profile: TuningProfile::Nvidia, line_strided_from: 16, compute_units, ..Tuning::for_tests() };
+    // The RTX 3090 (82): 512 workgroups' worth of lines per step of the workgroup size, twisted below 8192 lines.
+    assert_eq!(thomas_plan(&nvidia(82), 4, 8191, 8, true), plan(16, false, true));
+    assert_eq!(thomas_plan(&nvidia(82), 4, 8192, 8, true), plan(16, false, false));
+    assert_eq!(thomas_plan(&nvidia(82), 5, 2047, 1, true), plan(8, false, false));
+    assert_eq!(thomas_plan(&nvidia(82), 5, 2048, 1, true), plan(8, false, false));
+    assert_eq!(thomas_plan(&nvidia(82), 5, 4096, 1, true), plan(8, false, false));
+    assert_eq!(thomas_plan(&nvidia(82), 5, 8192, 1, true), plan(16, false, false));
+    // The 3080 Laptop (48): 300 workgroups, twisted below 4795 lines.
+    assert_eq!(thomas_plan(&nvidia(48), 4, 4794, 8, true), plan(16, false, true));
+    assert_eq!(thomas_plan(&nvidia(48), 4, 4795, 8, true), plan(16, false, false));
+    assert_eq!(thomas_plan(&nvidia(48), 5, 4800, 1, true), plan(16, false, false));
+    assert_eq!(thomas_plan(&nvidia(48), 5, 4096, 1, true), plan(16, false, false));
+    assert_eq!(thomas_plan(&nvidia(48), 5, 2400, 1, true), plan(8, false, false));
+}
+
+#[test]
+fn thomas_plan_widens_strided_lines() {
+    let nvidia = Tuning { profile: TuningProfile::Nvidia, line_strided_from: 16, ..Tuning::for_tests() };
+    let plan = |workgroup, tiled, twisted| ThomasPlan { workgroup, tiled, twisted };
+    // Strided lines of blocks of 2 to 5: a warp or more per workgroup and a tiled scratch.
+    assert_eq!(thomas_plan(&nvidia, 5, 4488, 187, true), plan(64, true, false));
+    assert_eq!(thomas_plan(&nvidia, 2, 4096, 16, true), plan(128, true, true));
+    // Scalars: no tile (it is the same layout), a warp.
+    assert_eq!(thomas_plan(&nvidia, 1, 4096, 64, true), plan(32, false, true));
+    // Contiguous lines, strides below 16 and blocks above 5: the narrow workgroups of one
+    // invocation per line and the scratch one cell after the other.
+    assert_eq!(thomas_plan(&nvidia, 5, 1680, 1, true), plan(8, false, false));
+    assert_eq!(thomas_plan(&nvidia, 5, 13090, 8, true), plan(32, false, false));
+    assert_eq!(thomas_plan(&nvidia, 6, 4488, 187, true), plan(8, false, false));
+    // Stacked blocks too.
+    assert_eq!(thomas_plan(&nvidia, 5, 4488, 187, false), plan(8, false, false));
+    assert_eq!(thomas_plan(&nvidia, 4, 1024, 187, false), plan(8, false, true));
+    // Stacked scalars are the parts layout: the same plan.
+    assert_eq!(thomas_plan(&nvidia, 1, 4096, 4096, false), plan(32, false, true));
+    assert_eq!(thomas_plan(&nvidia, 1, 4096, 1, false), plan(8, false, true));
+    // Many lines: the plain solve.
+    assert_eq!(thomas_plan(&nvidia, 4, 13090, 8, true), plan(32, false, false));
+    // Other devices keep the old rule.
+    let other = Tuning { line_strided_from: 0, ..nvidia };
+    assert_eq!(thomas_plan(&other, 5, 4488, 187, true), plan(8, false, false));
+    let cpu = Tuning { profile: TuningProfile::Cpu, elementwise_workgroup: 64, ..nvidia };
+    assert_eq!(thomas_plan(&cpu, 4, 1024, 187, true), plan(64, false, false));
+}
+
+#[test]
+fn scalar_systems_by_both_solvers() {
+    let ctx = Context::new().unwrap();
+    // Sizes that are powers of two, one less and one more, tiny and long; the small byte budget
+    // moves rows of the line to the global scratch.
+    for &(n, lines) in &[(1, 3), (2, 5), (3, 4), (7, 6), (32, 3), (33, 5), (64, 2), (100, 7), (255, 3), (256, 2), (1000, 3), (4097, 2)] {
+        for axis in 0..2 {
+            for starts in [false, true] {
+                let seed = (n * 31 + lines) as u64;
+                check(&ctx, thomas(), 0, n, lines, axis, starts, seed);
+                for bytes in [16 * 1024, 2048, 256] {
+                    check(&ctx, cyclic(bytes), 0, n, lines, axis, starts, seed);
+                }
+            }
+        }
+    }
+}
+
+/// Blocks of uniformly huge or tiny entries (the cofactors of a 4x4 block of `1e10` are `1e30`
+/// and its determinant `1e40`; of `1e-10`, `1e-30` and `1e-40`) solve on both algorithms.
+#[test]
+fn block_systems_of_any_magnitude_by_both_solvers() {
+    let ctx = Context::new().unwrap();
+    for b in 1..=4 {
+        for scale in [1e10f32, 1e-10, 1e-18, 1e18] {
+            for tuning in [thomas(), cyclic(16 * 1024)] {
+                for axis in 0..2 {
+                    check_scaled(&ctx, tuning, b, 40, 3, axis, false, (b * 10 + axis) as u64, scale);
+                }
+            }
+        }
+    }
+}
+
+/// The sizes of `block_systems_by_both_solvers`: every block size once with a line that crosses a
+/// warp, and the tiny, spilling and long lines on the block sizes whose kernels differ. `full`
+/// is every size on every block size (the release tier).
+fn block_system_sizes(b: usize, full: bool) -> Vec<(usize, usize)> {
+    if full {
+        // Big blocks compile slowly (on a software rasterizer most of all): fewer sizes.
+        return if b <= 5 { vec![(1, 2), (2, 3), (33, 3), (130, 2)] } else { vec![(5, 2), (66, 2)] };
+    }
+    let mut sizes = if b <= 5 { vec![(33, 3)] } else { vec![(5, 2)] };
+    if matches!(b, 1 | 2) {
+        sizes.push((2, 3));
+    }
+    if b == 3 {
+        sizes.push((130, 2));
+    }
+    if b == 7 {
+        sizes.push((66, 2));
+    }
+    sizes
+}
+
+fn block_systems(full: bool, blocks: std::ops::RangeInclusive<usize>) {
+    let ctx = Context::new().unwrap();
+    for b in blocks {
+        for (n, lines) in block_system_sizes(b, full) {
+            // One line count and axis per size keeps the number of kernels (one per block
+            // size, size, budget and `starts`) small.
+            let axis = (n + b) % 2;
+            // The default run has both `starts` on the small blocks and one per size on the rest.
+            let starts_of: &[bool] = if full || b <= 2 { &[false, true] } else if b % 2 == 0 { &[true] } else { &[false] };
+            for &starts in starts_of {
+                let seed = (b * 1000 + n) as u64;
+                check(&ctx, thomas(), b, n, lines, axis, starts, seed);
+                for bytes in [16 * 1024, 1024] {
+                    check(&ctx, cyclic(bytes), b, n, lines, axis, starts, seed);
+                }
+            }
+        }
+    }
+}
+
+// The default run is one test per group of block sizes: each kernel compiles once per process, and the groups run on
+// different threads.
+#[test]
+fn block_systems_by_both_solvers() {
+    block_systems(false, 1..=2);
+}
+
+#[test]
+fn block_systems_by_both_solvers_3_to_5() {
+    block_systems(false, 3..=5);
+}
+
+#[test]
+fn block_systems_by_both_solvers_6_to_8() {
+    block_systems(false, 6..=8);
+}
+
+#[test]
+#[ignore = "release/wave-end tier: every size on every block size (cargo nextest run --run-ignored only)"]
+fn block_systems_by_both_solvers_every_size() {
+    block_systems(true, 1..=8);
+}
+
+/// The shapes of a line relaxation of a 2-D finite-volume grid: a few hundred lines of 100 to
+/// 400 cells along either axis, with scalar, 2x2 and 4x4 blocks (the long lines spill).
+#[test]
+fn line_relaxation_shapes() {
+    let ctx = Context::new().unwrap();
+    for (b, n, lines) in [(0, 400, 20), (2, 400, 20), (4, 300, 8), (4, 100, 20), (2, 100, 20)] {
+        for axis in 0..2 {
+            check(&ctx, thomas(), b, n, lines, axis, false, 7);
+            for bytes in [32 * 1024, 4096] {
+                check(&ctx, cyclic(bytes), b, n, lines, axis, false, 7);
+            }
+        }
+    }
+}
+
+fn block_parts(full: bool, blocks: std::ops::RangeInclusive<usize>) {
+    let ctx = Context::new().unwrap();
+    for b in blocks {
+        if !full && b == 4 {
+            continue;
+        }
+        let sizes: Vec<(usize, usize)> = if full {
+            vec![(1, 2), (33, 3), (130, 2)]
+        } else {
+            // A line that crosses a warp for every block size, the tiny and long lines on a few.
+            let mut v = vec![(33, 3)];
+            if matches!(b, 1 | 6) {
+                v.push((1, 2));
+            }
+            if b == 3 {
+                v.push((130, 2));
+            }
+            v
+        };
+        for (n, lines) in sizes {
+            for (algo, tuning) in [("thomas", thomas()), ("cyclic", cyclic(16 * 1024)), ("spill", cyclic(1024))] {
+                // Blocks above 5 have no Thomas kernel on parts: the stacked solve runs.
+                let axis = (n + b) % 2;
+                for kind in [Kind::Evaluated, Kind::Pending, Kind::Mixed] {
+                    let starts = kind == Kind::Mixed;
+                    let launches = parts_check(&ctx, tuning, b, 1, n, lines, axis, starts, kind, (b * 100 + n) as u64);
+                    if kind != Kind::Mixed && !(algo == "thomas" && b > 5) && binds(&ctx, b, 1) {
+                        // One launch: no stack, no unstack, and the pending parts are no kernels of their own.
+                        assert_eq!(launches, 1, "{algo} b={b} n={n} kind={}", kind as u8);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn block_parts_by_both_solvers() {
+    block_parts(false, 1..=2);
+}
+
+#[test]
+fn block_parts_by_both_solvers_3_to_4() {
+    block_parts(false, 3..=4);
+}
+
+#[test]
+fn block_parts_by_both_solvers_5_to_6() {
+    block_parts(false, 5..=6);
+}
+
+#[test]
+#[ignore = "release/wave-end tier: every size on every block size (cargo nextest run --run-ignored only)"]
+fn block_parts_by_both_solvers_every_size() {
+    block_parts(true, 1..=6);
+}
+
+/// `solve_tridiagonal` and `solve_tridiagonal_from` compute their pending operands in the solver
+/// kernel: the same result as on evaluated operands, in one launch.
+#[test]
+fn solve_tridiagonal_fuses_pending_operands() {
+    let ctx = Context::new().unwrap();
+    let (n, lines) = (40usize, 5usize);
+    let mut rng = Lcg(7);
+    let cells = n * lines;
+    let lo: Vec<f32> = (0..cells).map(|_| rng.next()).collect();
+    let up: Vec<f32> = (0..cells).map(|_| rng.next()).collect();
+    let diag: Vec<f32> = (0..cells).map(|_| rng.next() + 2.0).collect();
+    let rhs: Vec<f32> = (0..cells).map(|_| rng.next() * 4.0).collect();
+    let start: Vec<u32> = (0..lines as u32).map(|l| l * 3).collect();
+    let grid = [n, lines];
+    let (lo_a, diag_a, up_a, rhs_a) = (
+        Array::from_slice_on(&ctx, &lo, grid).unwrap(),
+        Array::from_slice_on(&ctx, &diag, grid).unwrap(),
+        Array::from_slice_on(&ctx, &up, grid).unwrap(),
+        Array::from_slice_on(&ctx, &rhs, grid).unwrap(),
+    );
+    let start_a = Array::from_slice_on(&ctx, &start, lines).unwrap();
+    let want = super::solve_tridiagonal(0, &lo_a, &diag_a, &up_a, &rhs_a).to_vec().unwrap();
+    let want_from = super::solve_tridiagonal_from(0, &lo_a, &diag_a, &up_a, &rhs_a, &start_a).to_vec().unwrap();
+    // Exact in f32: the right-hand side is halved, then doubled back.
+    let rhs_half = Array::from_slice_on(&ctx, &rhs.iter().map(|v| v * 0.5).collect::<Vec<_>>(), grid).unwrap();
+    for from in [false, true] {
+        let (got, profile) = ctx
+            .profile(|| {
+                let (lo_p, diag_p, rhs_p) = (&lo_a * 1.0, &diag_a + 0.0, &rhs_half * 2.0);
+                let x = if from {
+                    super::solve_tridiagonal_from(0, &lo_p, &diag_p, &up_a, &rhs_p, &start_a)
+                } else {
+                    super::solve_tridiagonal(0, &lo_p, &diag_p, &up_a, &rhs_p)
+                };
+                ctx.sync().unwrap();
+                x
+            })
+            .unwrap();
+        assert_eq!(&got.to_vec().unwrap(), if from { &want_from } else { &want }, "from = {from}");
+        if binds(&ctx, 1, 1) {
+            // A native solve reads buffers: the pending operands are computed together first.
+            assert_eq!(profile.launches(), if ctx.tuning().native_solve { 2 } else { 1 }, "from = {from}");
+        }
+    }
+}
+
+#[test]
+fn batched_scalar_systems_by_both_solvers() {
+    let ctx = Context::new().unwrap();
+    for &(n, lines) in &[(7usize, 3usize), (100, 4), (1025, 2)] {
+        for axis in 0..2 {
+            for tuning in [thomas(), cyclic(16 * 1024), cyclic(512)] {
+                for systems in [1usize, 2, 3] {
+                    for kind in [Kind::Evaluated, Kind::Pending] {
+                        let launches = parts_check(&ctx, tuning, 1, systems, n, lines, axis, systems == 2, kind, (n * 7 + systems) as u64);
+                        if binds(&ctx, 1, systems) {
+                            assert_eq!(launches, 1, "n={n} axis={axis} systems={systems}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// An axis of a bigger array batches the systems: `[2, n, lines]` solved along axis 1 is two
+/// systems of lines, on both algorithms.
+#[test]
+fn scalar_solve_batches_over_an_extra_axis() {
+    let ctx = Context::new().unwrap();
+    for &(n, lines) in &[(5usize, 3usize), (70, 4), (300, 2)] {
+        for tuning in [thomas(), cyclic(16 * 1024), cyclic(256)] {
+            let mut rng = Lcg(n as u64);
+            for axis in [1usize, 2] {
+                let grid = if axis == 1 { [2, n, lines] } else { [2, lines, n] };
+                let cells = 2 * n * lines;
+                let lo: Vec<f32> = (0..cells).map(|_| rng.next()).collect();
+                let up: Vec<f32> = (0..cells).map(|_| rng.next()).collect();
+                let rhs: Vec<f32> = (0..cells).map(|_| rng.next() * 4.0).collect();
+                let diag: Vec<f32> = (0..cells).map(|_| rng.next() + 2.0).collect();
+                let make = |d: &[f32]| Array::from_slice_on(&ctx, d, grid).unwrap();
+                let (lo_a, diag_a, up_a, rhs_a) = (make(&lo), make(&diag), make(&up), make(&rhs));
+                let location = Location::caller();
+                let got = Array::resolve(&ctx, rhs_a.shape(), forced(tuning, || run(None, axis, [&lo_a, &diag_a, &up_a, &rhs_a], None, location)), "solve", location).to_vec().unwrap();
+                // Element `[j, ..]` of the batch is the solve of its own coefficients alone.
+                for j in 0..2 {
+                    let pick = |d: &[f32]| -> Vec<f32> { d.iter().skip(j).step_by(2).copied().collect() };
+                    let sub = [n, lines];
+                    let sub = if axis == 1 { sub } else { [lines, n] };
+                    let alone = |d: &[f32]| Array::from_slice_on(&ctx, &pick(d), sub).unwrap();
+                    let (a, b, c, d) = (alone(&lo), alone(&diag), alone(&up), alone(&rhs));
+                    let one = Array::resolve(&ctx, d.shape(), forced(tuning, || run(None, axis - 1, [&a, &b, &c, &d], None, location)), "solve", location).to_vec().unwrap();
+                    for (k, want) in one.iter().enumerate() {
+                        let have = got[2 * k + j];
+                        assert!((have - want).abs() <= 2e-4 * (1.0 + want.abs()), "n={n} axis={axis} batch {j} cell {k}: {have} vs {want}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// More parts than the kernel can bind: the stacked solve runs and gives the same solution.
+#[test]
+fn parts_beyond_the_bindings_are_stacked() {
+    let ctx = Context::new().unwrap();
+    let original = ctx.jit().max_inputs();
+    ctx.jit().set_max_inputs(8);
+    for (b, systems) in [(2usize, 1usize), (4, 1), (1, 3)] {
+        for kind in [Kind::Evaluated, Kind::Pending] {
+            let launches = parts_check(&ctx, cyclic(16 * 1024), b, systems, 40, 3, 0, false, kind, 5);
+            assert!(launches > 1, "b={b} systems={systems}: {launches} launches");
+        }
+    }
+    ctx.jit().set_max_inputs(original);
+    let ok = parts_check(&ctx, cyclic(16 * 1024), 2, 1, 40, 3, 0, false, Kind::Pending, 5);
+    if binds(&ctx, 2, 1) {
+        assert_eq!(ok, 1);
+    }
+}
+
+#[test]
+fn thomas_parts_scratch_must_fit_a_buffer() {
+    assert_eq!(thomas_parts_scratch(1000, 2, 3, false, 1 << 20), Some(1000 * 4 * 4 * 3));
+    assert_eq!(thomas_parts_scratch(1000, 2, 3, false, 1000 * 4 * 4 * 3), Some(1000 * 4 * 4 * 3));
+    assert_eq!(thomas_parts_scratch(1000, 2, 3, false, 1000 * 4 * 4 * 3 - 1), None);
+    assert_eq!(thomas_parts_scratch(usize::MAX, 8, 8, false, u64::MAX), None);
+    // Tiled: whole tiles of 32 cells per system.
+    assert_eq!(thomas_parts_scratch(1000, 2, 3, true, 1 << 20), Some(1024 * 4 * 4 * 3));
+    assert_eq!(thomas_parts_scratch(1024, 2, 3, true, 1 << 20), Some(1024 * 4 * 4 * 3));
+}
+
+#[test]
+fn plan_follows_the_workgroup_memory_budget() {
+    let tuning = Tuning { line_solver: LineSolver::Cyclic, line_bytes: 16 * 1024, ..Tuning::for_tests() };
+    // 3 floats per row of a scalar line: 1024 rows fit, 4096 keep every fourth row (1024) in workgroup memory.
+    let fits = crate::cyclic::plan(&tuning, 1, 1024, 10, 1, false, false, u64::MAX).unwrap();
+    assert_eq!((fits.shift, fits.shared_rows), (0, 1024));
+    let spills = crate::cyclic::plan(&tuning, 1, 4096, 10, 1, false, false, u64::MAX).unwrap();
+    assert_eq!((spills.shift, spills.shared_rows), (2, 1024));
+    assert_eq!(spills.scratch_bytes(1, 4096, 10), 10 * 3072 * 3 * 4);
+    // Blocks of 4: nine vec4s per row.
+    let block = crate::cyclic::plan(&tuning, 4, 1024, 10, 1, false, false, u64::MAX).unwrap();
+    assert!(u64::from(block.shared_rows) * 9 * 16 <= 16 * 1024 && block.shift > 0);
+    // Spilled lines in one 32-row bucket share the layout and the kernel; the scratch follows each exact length.
+    let a = crate::cyclic::plan(&tuning, 4, 300, 10, 1, false, false, u64::MAX).unwrap();
+    let b = crate::cyclic::plan(&tuning, 4, 312, 10, 1, false, false, u64::MAX).unwrap();
+    assert_eq!((a.shift, a.shared_rows), (2, 96));
+    assert_eq!((b.shift, b.shared_rows), (a.shift, a.shared_rows));
+    assert_eq!(
+        crate::cyclic::source(
+            4,
+            false,
+            u32::from(a.workgroup),
+            u32::from(a.shift),
+            a.shared_rows
+        ),
+        crate::cyclic::source(
+            4,
+            false,
+            u32::from(b.workgroup),
+            u32::from(b.shift),
+            b.shared_rows
+        )
+    );
+    assert_eq!(a.scratch_bytes(4, 300, 10), 10 * (300 - 75) * 9 * 16);
+    assert_eq!(b.scratch_bytes(4, 312, 10), 10 * (312 - 78) * 9 * 16);
+    // The scratch must fit a buffer, or Thomas runs.
+    assert!(crate::cyclic::plan(&tuning, 4, 1024, 10, 1, false, false, 1000).is_none());
+    let thomas = Tuning { line_solver: LineSolver::Thomas, ..tuning };
+    assert!(crate::cyclic::plan(&thomas, 1, 1024, 10, 1, false, false, u64::MAX).is_none());
+    // The automatic choice: few lines yes, many lines no, strided lines sooner than contiguous
+    // ones, bigger blocks sooner than small ones.
+    let auto = Tuning { line_solver: LineSolver::Auto, line_cyclic_work: 8192, ..tuning };
+    assert!(crate::cyclic::plan(&auto, 1, 4096, 200, 1, false, false, u64::MAX).is_some());
+    assert!(crate::cyclic::plan(&auto, 1, 4096, 8192, 1, false, false, u64::MAX).is_some());
+    assert!(crate::cyclic::plan(&auto, 1, 4096, 8193, 1, false, false, u64::MAX).is_none());
+    assert!(crate::cyclic::plan(&auto, 1, 4096, 4096, 4096, false, false, u64::MAX).is_none());
+    assert!(crate::cyclic::plan(&auto, 1, 4096, 1024, 1024, false, false, u64::MAX).is_some());
+    assert!(crate::cyclic::plan(&auto, 4, 1024, 100, 1, false, false, u64::MAX).is_some());
+    assert!(crate::cyclic::plan(&auto, 4, 1024, 1024, 1, false, false, u64::MAX).is_none());
+    // Parts: contiguous lines always (5x5 blocks, 1680 lines of 187 were 9x faster than
+    // Thomas); strided ones up to `8192 / (2 max(block, 2))` lines, half that for a line that
+    // spills.
+    assert!(crate::cyclic::plan(&auto, 5, 187, 1680, 1, true, false, u64::MAX).is_some());
+    assert!(crate::cyclic::plan(&auto, 4, 70, 1024, 70, true, false, u64::MAX).is_some());
+    assert!(crate::cyclic::plan(&auto, 4, 70, 1025, 70, true, false, u64::MAX).is_none());
+    assert!(crate::cyclic::plan(&auto, 4, 1024, 512, 1024, true, false, u64::MAX).is_some());
+    assert!(crate::cyclic::plan(&auto, 4, 1024, 513, 1024, true, false, u64::MAX).is_none());
+    let never = Tuning { line_cyclic_work: 0, ..auto };
+    assert!(crate::cyclic::plan(&never, 1, 4096, 1, 1, false, false, u64::MAX).is_none());
+    assert!(crate::cyclic::plan(&never, 5, 187, 1680, 1, true, false, u64::MAX).is_none());
+}
