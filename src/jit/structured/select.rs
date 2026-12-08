@@ -747,7 +747,7 @@ pub(crate) fn select(ctx: &Context, subject: &Subject<'_>, res: &Residencies) ->
 // kernel still compiling, the variant budget) is live. Debug builds compare 1 hit in 16 with the full `fits`.
 
 /// The key of a product's selection of `kind`, or none where it is not cached (see above).
-#[inline]
+#[inline(always)]
 fn product_key(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &Residencies, kind: u64) -> Option<SelectKey> {
     let Subject::Contraction(view) = subject else { return None };
     let state = &ctx.jit().selcache;
