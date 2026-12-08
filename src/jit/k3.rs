@@ -127,22 +127,40 @@ pub(crate) fn challenge<T: Copy>(p: &DeviceParams, batch: BatchState, margin: f6
     }
 }
 
+/// What the process knows of a program's [`ProgramWork`].
+#[derive(Debug)]
+pub(super) enum Described {
+    /// Launched once: the incumbent ran it, nothing was built for the model.
+    Seen,
+    /// Described at the second launch (`None`: the program cannot be described).
+    Work(Option<Arc<ProgramWork>>),
+}
+
 impl JitState {
     /// The work of one element of the plain store kernel of `key` and of one of its invocations (see [`ProgramWork`]), found once per
-    /// program: `None` where the program does not lower to one kernel or the code generator gives no Kernel IR for it.
+    /// program, at its second launch: `None` at the first (the incumbent decides the first call: building the Kernel IR here would cost
+    /// every first call, disk-warm ones included, the 0.1-0.5 ms of a code generation that the kernel index spares them), and where the
+    /// program does not lower to one kernel or the code generator gives no Kernel IR for it.
     ///
     /// The per-invocation operations are read off the Kernel IR of the kernel with one element per invocation, which the code
     /// generator builds here and drops (nothing is compiled or stored): a coarsened kernel pays the same per invocation, once.
     pub(super) fn program_work(&self, ctx: &Context, key: &FusedKey) -> Option<Arc<ProgramWork>> {
-        if let Some(found) = lock(&self.k3_work).get(key) {
-            return found.clone();
+        {
+            let mut cache = lock(&self.k3_work);
+            match cache.get(key) {
+                Some(Described::Work(found)) => return found.clone(),
+                Some(Described::Seen) => {}
+                None => {
+                    if cache.len() >= 4096 {
+                        cache.clear();
+                    }
+                    cache.insert(key.clone(), Described::Seen);
+                    return None;
+                }
+            }
         }
         let described = describe(ctx, key).map(Arc::new);
-        let mut cache = lock(&self.k3_work);
-        if cache.len() >= 4096 {
-            cache.clear();
-        }
-        cache.insert(key.clone(), described.clone());
+        lock(&self.k3_work).insert(key.clone(), Described::Work(described.clone()));
         described
     }
 }

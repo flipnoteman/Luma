@@ -492,6 +492,8 @@ mod tests {
             }
             z.eval().unwrap();
         };
+        // The first launch of a program is the incumbent's (the model's first look costs a code generation); the second is challenged.
+        assert_eq!(coarsening_of(&ctx, || double_chain(1 << 20)), ["coarsen 1"]);
         // 2^20 elements are 8.3 waves of the 3090: under the incumbent's 16, so it runs one element per invocation, 3-4 times slower
         // than eight (REPLAY.md §3.5).
         assert_eq!(coarsening_of(&ctx, || double_chain(1 << 20)), ["coarsen 8"]);

@@ -2919,6 +2919,9 @@ struct JudgementEntry {
     tail: program::Tail,
     judgement: Arc<Judgement>,
     estimates: inline::Estimates,
+    /// Whether the cost model has challenged the staging choice (see [`inline::StageDevice::params`]): at the second judgement of a
+    /// program with a staged kernel, never at the first, which no call may pay for twice (see `k3`). True where nothing is to challenge.
+    challenged: bool,
 }
 
 /// Hash of what makes two lazy operations the same value: the operation, the length and the
@@ -3413,7 +3416,7 @@ pub(crate) struct JitState {
     /// so repeating a step skips lowering and rewriting `key` on every launch.
     fast_kernels: Mutex<FxMap<u64, Vec<FastKernel>>>,
     /// What the coarsening decision's model knows of each plain store program (see [`k3::ProgramWork`]).
-    k3_work: Mutex<FxMap<program::FusedKey, Option<Arc<k3::ProgramWork>>>>,
+    k3_work: Mutex<FxMap<program::FusedKey, k3::Described>>,
     /// Kernels being built on the compile pool for a call that runs another route meanwhile (see [`JitState::kernel_ahead`]), by
     /// the fast hash of their key.
     ahead: Mutex<FxMap<u64, Ahead>>,
@@ -3807,11 +3810,21 @@ impl JitState {
                 && entry.tail == key.tail
         };
         let mut cached = true;
-        let (judgement, estimates) = match entries.iter().find(|entry| same(entry)) {
-            Some(entry) => (Arc::clone(&entry.judgement), entry.estimates),
+        let device = |params| inline::StageDevice { l2_gbs: ctx.memory_model().map(|memory| memory.l2_gbs), compute_units: ctx.units(), params };
+        let staging_on = ctx.tuning().staging && self.staging_enabled();
+        let (judgement, estimates) = match entries.iter().position(|entry| same(entry)) {
+            Some(at) if entries[at].challenged => (Arc::clone(&entries[at].judgement), entries[at].estimates),
+            Some(at) => {
+                // The second judgement of a program that a staged kernel could run: the model challenges the incumbent rule's choice.
+                let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), device(Some(ctx.params())), ctx.tuning(), staging_on);
+                let judgement = Arc::new(judgement);
+                let entry = &mut entries[at];
+                (entry.judgement, entry.estimates, entry.challenged) = (Arc::clone(&judgement), estimates, true);
+                (judgement, estimates)
+            }
             None => {
                 cached = false;
-                let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), inline::StageDevice { l2_gbs: ctx.memory_model().map(|memory| memory.l2_gbs), compute_units: ctx.units(), params: Some(ctx.params()) }, ctx.tuning(), ctx.tuning().staging && self.staging_enabled());
+                let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), device(None), ctx.tuning(), staging_on);
                 let judgement = Arc::new(judgement);
                 entries.push(JudgementEntry {
                     cap,
@@ -3823,6 +3836,7 @@ impl JitState {
                     tail: key.tail,
                     judgement: Arc::clone(&judgement),
                     estimates,
+                    challenged: estimates.staged_ns.is_none(),
                 });
                 (judgement, estimates)
             }
