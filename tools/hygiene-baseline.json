@@ -43,7 +43,7 @@
   "crates/luma-core/src/hal/cache.rs": {
    "env_read": 4,
    "global_unjustified": 2,
-   "lines": 1018
+   "lines": 1083
   },
   "crates/luma-core/src/hal/copy.rs": {
    "global_unjustified": 1,
@@ -59,7 +59,7 @@
   },
   "crates/luma-core/src/hal/mod.rs": {
    "global_unjustified": 3,
-   "lines": 2308
+   "lines": 2302
   },
   "crates/luma-core/src/hal/null.rs": {
    "unsafe_no_safety": 2
@@ -97,9 +97,9 @@
   "crates/luma-cuda/src/backend.rs": {
    "allow_dead": 4,
    "env_read": 1,
-   "exit_hook": 2,
+   "exit_hook": 1,
    "global_unjustified": 9,
-   "lines": 3037,
+   "lines": 3032,
    "unsafe_no_safety": 2
   },
   "crates/luma-cuda/src/codegen/mod.rs": {
@@ -109,7 +109,7 @@
   "crates/luma-cuda/src/jit.rs": {
    "env_read": 1,
    "exit_hook": 3,
-   "global_unjustified": 5,
+   "global_unjustified": 6,
    "unsafe_no_safety": 1
   },
   "crates/luma-cuda/src/nvvm.rs": {
@@ -166,9 +166,8 @@
   "src/context/mod.rs": {
    "allow_dead": 1,
    "env_read": 10,
-   "exit_hook": 1,
    "global_unjustified": 4,
-   "lines": 1888
+   "lines": 1880
   },
   "src/context/record.rs": {
    "global_unjustified": 2
@@ -236,7 +235,7 @@
   "src/gpu/pager.rs": {
    "env_read": 1,
    "global_unjustified": 1,
-   "lines": 2199
+   "lines": 2204
   },
   "src/host.rs": {
    "lines": 1224
@@ -272,10 +271,7 @@
   },
   "src/jit/cost.rs": {
    "allow_dead": 7,
-   "exit_hook": 2,
-   "global_unjustified": 1,
-   "lines": 1430,
-   "ptr_identity": 1
+   "lines": 1521
   },
   "src/jit/follow.rs": {
    "global_unjustified": 10,
@@ -304,7 +300,7 @@
    "allow_dead": 3,
    "env_read": 4,
    "global_unjustified": 13,
-   "lines": 5361,
+   "lines": 5367,
    "unsafe_no_safety": 1
   },
   "src/jit/multireduce.rs": {
@@ -330,7 +326,7 @@
    "lines": 2633
   },
   "src/jit/replay.rs": {
-   "allow_dead": 7
+   "allow_dead": 6
   },
   "src/jit/rerun.rs": {
    "global_unjustified": 3,
@@ -388,7 +384,7 @@
   "src/jit/structured/select.rs": {
    "env_read": 1,
    "global_unjustified": 5,
-   "lines": 1976
+   "lines": 1916
   },
   "src/jit/structured/sites.rs": {
    "ptr_identity": 1
@@ -452,7 +448,7 @@
   },
   "src/until.rs": {
    "allow_dead": 2,
-   "lines": 2259
+   "lines": 2253
   },
   "src/view.rs": {
    "lines": 1671
