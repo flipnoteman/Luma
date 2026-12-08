@@ -49,7 +49,7 @@ const CONCAT_PART_KINSTR: f64 = 21.0;
 /// at which the loss of waiting equals the loss of probing, rounded up to a power of two. A site that cannot gain never probes again
 /// (the longest period the table counts).
 fn period_log2(probe_ns: f64, gain_ns: f64) -> u8 {
-    if !(gain_ns > 0.0) || !probe_ns.is_finite() {
+    if gain_ns.is_nan() || gain_ns <= 0.0 || !probe_ns.is_finite() {
         return Economy::MAX_PERIOD_LOG2;
     }
     let calls = (probe_ns / gain_ns).ceil().max(1.0);
@@ -59,12 +59,15 @@ fn period_log2(probe_ns: f64, gain_ns: f64) -> u8 {
     (calls as u32).next_power_of_two().ilog2() as u8
 }
 
-/// The economy of a site whose products are `outputs` elements over a contraction of `k`.
-pub(crate) fn product(p: &DeviceParams, outputs: f64, k: f64) -> Economy {
+/// The economy of a site whose products are `outputs` elements over a contraction of `k`, on a device that executes on the host's own
+/// threads (`on_host`: a software device, whose launch runs the kernel before it returns, so that a late launch overlaps nothing and
+/// has no tail) or beside it.
+pub(crate) fn product(p: &DeviceParams, on_host: bool, outputs: f64, k: f64) -> Economy {
     let route_ns = p.host_ns_per_kinstr * LONE_ROUTE_KINSTR;
     // The product's own device time, with a square product's sides: `4 (mn + k (m + n))` bytes and `2 k mn` operations.
     let side = outputs.sqrt();
     let tail_ns = match p.release {
+        Release::AtRecord if on_host => 0.0,
         Release::AtRecord => device_ns(p, &Kernel::flat(4.0 * (outputs + 2.0 * k * side), 2.0 * k * outputs, outputs)),
         Release::AtFlush => 0.0,
     };
@@ -127,7 +130,7 @@ mod tests {
         let p = DeviceParams::TEST;
         let mut last = u8::MAX;
         for outputs in [1e2, 1e3, 1e4, 1e5, 1e6, 1e7] {
-            let period = product(&p, outputs, 64.0).period_log2;
+            let period = product(&p, false, outputs, 64.0).period_log2;
             assert!(period <= last, "{outputs} outputs: {period} after {last}");
             last = period;
         }
@@ -145,19 +148,27 @@ mod tests {
         let mut p = DeviceParams::TEST;
         p.release = Release::AtFlush;
         // 1e3 outputs: the saved pass is far under a submit.
-        assert_eq!(product(&p, 1e3, 64.0).period_log2, Economy::MAX_PERIOD_LOG2);
+        assert_eq!(product(&p, false, 1e3, 64.0).period_log2, Economy::MAX_PERIOD_LOG2);
         // Outputs whose saved pass is several submits: it probes, and backs off more than where probes do not shift anything.
-        let big = product(&p, 1e7, 64.0);
+        let big = product(&p, false, 1e7, 64.0);
         assert!(big.period_log2 < Economy::MAX_PERIOD_LOG2, "{big:?}");
         p.release = Release::AtRecord;
-        assert!(product(&p, 1e7, 64.0).max_backoff >= 1);
+        assert!(product(&p, false, 1e7, 64.0).max_backoff >= 1);
+    }
+
+    #[test]
+    fn a_launch_that_runs_on_the_host_has_no_tail() {
+        let p = DeviceParams::TEST;
+        let beside = product(&p, false, 1e6, 1024.0);
+        let inline = product(&p, true, 1e6, 1024.0);
+        assert!(inline.alone_limit > beside.alone_limit && inline.period_log2 <= beside.period_log2, "{inline:?} {beside:?}");
     }
 
     #[test]
     fn a_site_that_gains_more_per_call_gives_up_after_more_lone_forces() {
         let p = DeviceParams::TEST;
-        let limits: Vec<u8> = [1e5, 1e6, 1e7].iter().map(|&outputs| product(&p, outputs, 8.0).alone_limit).collect();
+        let limits: Vec<u8> = [1e5, 1e6, 1e7].iter().map(|&outputs| product(&p, false, outputs, 8.0).alone_limit).collect();
         assert!(limits.windows(2).all(|w| w[0] <= w[1]), "{limits:?}");
-        assert_eq!(product(&p, 4.0, 8.0).alone_limit, 1, "a product that cannot gain stops being lazy at its first lone force");
+        assert_eq!(product(&p, false, 4.0, 8.0).alone_limit, 1, "a product that cannot gain stops being lazy at its first lone force");
     }
 }

@@ -245,7 +245,7 @@ fn a_site_whose_chains_run_plain_returns_to_eager() {
     }
     assert!(eager_late > 0, "a site whose chains ran plain for 46 calls stayed lazy for every one of them");
     // The first calls absorbed, and the site was lazy until its chains had run plain as many times in a row as its economy says.
-    let limit = usize::from(super::probing::product(&ctx.params(), (M * N) as f64, K as f64).alone_limit);
+    let limit = usize::from(super::probing::product(&ctx.params(), ctx.is_cpu(), (M * N) as f64, K as f64).alone_limit);
     assert!(eager_late <= 46 - limit, "the site returned to eager before its {limit} lone forces ({eager_late} eager calls)");
 }
 

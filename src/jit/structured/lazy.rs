@@ -307,7 +307,7 @@ fn lazy_costs_more_than_it_saves(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f3
 /// [`super::probing`]). Asked of a probe only (the first call of a site and one in a period), whether or not the product ends up lazy.
 fn note_probe(ctx: &Context, slot: SiteSlot, outputs: f64, k: f64) {
     if slot.is_probe() {
-        ctx.jit().sites.set_economy(slot, super::probing::product(&ctx.params(), outputs, k));
+        ctx.jit().sites.set_economy(slot, super::probing::product(&ctx.params(), ctx.is_cpu(), outputs, k));
     }
 }
 

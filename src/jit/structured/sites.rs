@@ -128,7 +128,6 @@ impl State {
         State(self.0 & !(0xff << at) | (value as u64) << at)
     }
 
-    const CALLS: u32 = 0;
     const ALONE: u32 = 16;
     const ABSORBED: u32 = 24;
     const WAITED: u32 = 32;
