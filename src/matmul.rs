@@ -423,7 +423,7 @@ pub(crate) fn batch_source(tile: MatmulTile, aligned: bool) -> String {
 
 /// The kernel of [`Builtin::MatmulEpilogue`]: [`builtin_source`] with the epilogue of the interned form `form` at its stores, its
 /// inputs the buffers `e0, ..` after `b`, its scalars the fields of the uniform after `kc`.
-pub(crate) fn builtin_epilogue_source(tile: MatmulTile, aligned: bool, split: bool, tri: bool, form: u16) -> String {
+pub(crate) fn builtin_epilogue_source(tile: MatmulTile, aligned: bool, split: bool, tri: bool, form: u32) -> String {
     let form = crate::jit::comprehension::lower::contract::form(form);
     let mut binding = 3;
     let inputs = crate::jit::epilogue_bindings(&form, &mut binding);
@@ -449,7 +449,7 @@ pub(crate) fn builtin_epilogue_source(tile: MatmulTile, aligned: bool, split: bo
 /// summing every eighth slice from `ty`, the eight partial sums added as `(a + b) + (c + d)`: the same additions in the same order) with
 /// the epilogue of the interned form `form` applied to every total before it is stored. Its inputs are the buffers `e0, ..` after
 /// `part`, its scalars the fields of the uniform after `{s, m, n}`.
-pub(crate) fn sum_epilogue_source(form: u16) -> String {
+pub(crate) fn sum_epilogue_source(form: u32) -> String {
     let form = crate::jit::comprehension::lower::contract::form(form);
     let mut binding = 2;
     let inputs = crate::jit::epilogue_bindings(&form, &mut binding);

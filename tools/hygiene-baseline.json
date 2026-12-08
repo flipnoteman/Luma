@@ -158,7 +158,7 @@
   },
   "src/builtin.rs": {
    "global_unjustified": 5,
-   "lines": 3295
+   "lines": 3286
   },
   "src/caps.rs": {
    "allow_dead": 1

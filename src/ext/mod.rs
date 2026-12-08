@@ -223,7 +223,7 @@ pub(crate) struct Registry {
     ops: RwLock<FxMap<&'static str, Arc<OpDef>>>,
     forced: Vec<(String, String)>,
     /// The elementwise functions registered on the context, by name: the id of the source each name holds.
-    functions: std::sync::Mutex<FxMap<String, u16>>,
+    functions: std::sync::Mutex<FxMap<String, u32>>,
 }
 
 impl std::fmt::Debug for Registry {

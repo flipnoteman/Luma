@@ -566,7 +566,7 @@ pub(crate) enum OpKind {
     /// result of the same type.
     Call {
         /// The function's id in the process-wide table of [`calls`].
-        id: u16,
+        id: u32,
         /// Operands: 1 to 3.
         arity: u8,
     },
@@ -4723,7 +4723,7 @@ impl JitState {
     /// route while the kernel is not built (W4): a kernel that is not built is made (source, parse and compile) on the compile pool and
     /// `None` is returned, until a call finds it built. (Keyed by its parts, not the `Builtin`: the kernel cache hashes that, and a second
     /// caller of its `hash` keeps it from being inlined into the cache's lookup, a cost per product.)
-    pub(crate) fn matmul_ahead(&self, ctx: &Context, tile: crate::matmul::MatmulTile, aligned: bool, split: bool, tri: bool, form: u16) -> Result<Option<Arc<KernelCore>>> {
+    pub(crate) fn matmul_ahead(&self, ctx: &Context, tile: crate::matmul::MatmulTile, aligned: bool, split: bool, tri: bool, form: u32) -> Result<Option<Arc<KernelCore>>> {
         let hash = {
             use std::hash::{Hash, Hasher};
             let mut hasher = FxHasher::default();

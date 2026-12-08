@@ -959,13 +959,12 @@ pub(crate) const MAX_REDUCTIONS: usize = 4;
 /// A gate folded into a reduction kernel: WGSL text, registered once and named in a kernel's cache
 /// key by this handle (see [`ReduceList::with_gate`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) struct GateId(u32);
+pub(crate) struct GateId(u64);
 
-/// The registered gates: their sources by handle, and the handles by source.
+/// The registered gates: their sources by handle (a hash of the source, see [`crate::gpu::hash::content_id`]).
 #[derive(Default)]
 struct Gates {
-    sources: Vec<std::sync::Arc<str>>,
-    ids: crate::gpu::hash::FxMap<std::sync::Arc<str>, u32>,
+    sources: crate::gpu::hash::FxMap<u64, std::sync::Arc<str>>,
 }
 
 static GATES: std::sync::LazyLock<std::sync::Mutex<Gates>> = std::sync::LazyLock::new(Default::default);
@@ -986,19 +985,15 @@ pub(crate) const GATE_STOPPED: &str = "fn luma_stopped() {
 impl GateId {
     /// The handle of `source`, the WGSL of a gate (see [`reduce_main`] for what it defines).
     pub(crate) fn register(source: &str) -> GateId {
+        let id = crate::gpu::hash::content_id(source);
         let mut gates = crate::gpu::lock(&GATES);
-        if let Some(&id) = gates.ids.get(source) {
-            return GateId(id);
-        }
-        let id = gates.sources.len() as u32;
-        let source: std::sync::Arc<str> = source.into();
-        gates.sources.push(std::sync::Arc::clone(&source));
-        gates.ids.insert(source, id);
+        let known = gates.sources.entry(id).or_insert_with(|| source.into());
+        assert_eq!(&**known, source, "two gates have the handle {id:#x}");
         GateId(id)
     }
 
     fn source(self) -> std::sync::Arc<str> {
-        std::sync::Arc::clone(&crate::gpu::lock(&GATES).sources[self.0 as usize])
+        std::sync::Arc::clone(&crate::gpu::lock(&GATES).sources[&self.0])
     }
 }
 
@@ -1017,34 +1012,30 @@ struct MergedSpec {
     epilogues: Vec<EpiId>,
 }
 
-/// The registered merged specs: by handle, and the handles by spec.
+/// The registered merged specs by handle (a hash of the spec, see [`crate::gpu::hash::content_id`]).
 #[derive(Default)]
 struct MergedSpecs {
-    specs: Vec<std::sync::Arc<MergedSpec>>,
-    ids: crate::gpu::hash::FxMap<(Vec<u8>, Vec<EpiId>), u32>,
+    specs: crate::gpu::hash::FxMap<u64, std::sync::Arc<MergedSpec>>,
 }
 
 static MERGED_SPECS: std::sync::LazyLock<std::sync::Mutex<MergedSpecs>> = std::sync::LazyLock::new(Default::default);
 
 /// A merged reduction's roots and epilogues, by handle.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-struct MergedId(u32);
+struct MergedId(u64);
 
 impl MergedId {
     fn intern(roots: &[u8], epilogues: &[EpiId]) -> MergedId {
+        let spec = MergedSpec { roots: roots.to_vec(), epilogues: epilogues.to_vec() };
+        let id = crate::gpu::hash::content_id(&spec);
         let mut specs = crate::gpu::lock(&MERGED_SPECS);
-        let key = (roots.to_vec(), epilogues.to_vec());
-        if let Some(&id) = specs.ids.get(&key) {
-            return MergedId(id);
-        }
-        let id = specs.specs.len() as u32;
-        specs.specs.push(std::sync::Arc::new(MergedSpec { roots: key.0.clone(), epilogues: key.1.clone() }));
-        specs.ids.insert(key, id);
+        let known = specs.specs.entry(id).or_insert_with(|| std::sync::Arc::new(spec));
+        assert!(known.roots == roots && known.epilogues == epilogues, "two merged reductions have the handle {id:#x}");
         MergedId(id)
     }
 
     fn spec(self) -> std::sync::Arc<MergedSpec> {
-        std::sync::Arc::clone(&crate::gpu::lock(&MERGED_SPECS).specs[self.0 as usize])
+        std::sync::Arc::clone(&crate::gpu::lock(&MERGED_SPECS).specs[&self.0])
     }
 }
 
@@ -1315,9 +1306,9 @@ pub(crate) enum Builtin {
     MatmulTri { tile: crate::matmul::MatmulTile, aligned: bool, split: bool },
     /// [`Builtin::Matmul`] that applies an epilogue at its stores (W3-U4 §B): `form` is the interned form that holds it
     /// (`matmul::ContractForm`). Arguments: out, `a`, `b`, the epilogue's inputs, the uniform `{m, n, k, kc}` and its scalars.
-    MatmulEpilogue { tile: crate::matmul::MatmulTile, aligned: bool, split: bool, form: u16 },
+    MatmulEpilogue { tile: crate::matmul::MatmulTile, aligned: bool, split: bool, form: u32 },
     /// [`Builtin::MatmulEpilogue`] with the word `tri` (see [`Builtin::MatmulTri`]).
-    MatmulEpilogueTri { tile: crate::matmul::MatmulTile, aligned: bool, split: bool, form: u16 },
+    MatmulEpilogueTri { tile: crate::matmul::MatmulTile, aligned: bool, split: bool, form: u32 },
     /// [`Builtin::Matmul`] of a batch of products, product `z` in grid layer `z` (the `T64` and `T128` tiles, never split): the
     /// products too big for [`Builtin::Bmm`] in one launch. Arguments: out, a, b, uniform `{m, n, k, kc, nb, sa, sb, sc}` (`sa`, `sb`,
     /// `sc` the elements between the matrices of `a`, `b` and `out`; 0 shares an operand).
@@ -1331,7 +1322,7 @@ pub(crate) enum Builtin {
     MatmulSum,
     /// [`Builtin::MatmulSum`] that applies an epilogue to every sum (W3-U4 B2): `form` is the interned form that holds it. Arguments:
     /// out, part, the epilogue's inputs, uniform `{s, m, n}` and its scalars; `luma.size.x` is the elements of `out`.
-    MatmulSumEpilogue { form: u16 },
+    MatmulSumEpilogue { form: u32 },
     /// Counts the set bits of every tile of a bit-packed mask; see [`crate::filter`]. Arguments:
     /// counts, mask, uniform `{len, nwords, tiles}`. Element type `"u32"`.
     FilterCount,
@@ -3155,7 +3146,7 @@ impl Builtin {
     }
 
     /// [`Builtin::matmul`] with the epilogue of the interned form `form`.
-    pub(crate) fn matmul_epilogue(tile: crate::matmul::MatmulTile, aligned: bool, split: bool, tri: bool, form: u16) -> Builtin {
+    pub(crate) fn matmul_epilogue(tile: crate::matmul::MatmulTile, aligned: bool, split: bool, tri: bool, form: u32) -> Builtin {
         if tri { Builtin::MatmulEpilogueTri { tile, aligned, split, form } } else { Builtin::MatmulEpilogue { tile, aligned, split, form } }
     }
 

@@ -216,12 +216,12 @@ pub(crate) fn axis_instr_allowed(instr: &Instr) -> bool {
 /// its epilogues by a small id (the pattern of `builtin::ReduceList::merged`). Entry `j` is the epilogue of op `j`; only the last
 /// pass of an axis reduction has one.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) struct AxisEpiId(u32);
+pub(crate) struct AxisEpiId(u64);
 
+/// The specs by handle (a hash of the spec, see [`crate::gpu::hash::content_id`]).
 #[derive(Default)]
 struct AxisEpis {
-    specs: Vec<Arc<Vec<Option<EpiKey>>>>,
-    ids: crate::gpu::hash::FxMap<Vec<Option<EpiKey>>, u32>,
+    specs: crate::gpu::hash::FxMap<u64, Arc<Vec<Option<EpiKey>>>>,
 }
 
 static AXIS_EPIS: std::sync::LazyLock<std::sync::Mutex<AxisEpis>> = std::sync::LazyLock::new(Default::default);
@@ -229,18 +229,15 @@ static AXIS_EPIS: std::sync::LazyLock<std::sync::Mutex<AxisEpis>> = std::sync::L
 impl AxisEpiId {
     /// The handle of `ops`, the epilogue of every op of a pass (`None` for an op that has none).
     pub(crate) fn intern(ops: Vec<Option<EpiKey>>) -> AxisEpiId {
+        let id = crate::gpu::hash::content_id(&ops);
         let mut table = crate::gpu::lock(&AXIS_EPIS);
-        if let Some(&id) = table.ids.get(&ops) {
-            return AxisEpiId(id);
-        }
-        let id = table.specs.len() as u32;
-        table.specs.push(Arc::new(ops.clone()));
-        table.ids.insert(ops, id);
+        let known = table.specs.entry(id).or_insert_with(|| Arc::new(ops.clone()));
+        assert!(**known == ops, "two axis epilogues have the handle {id:#x}");
         AxisEpiId(id)
     }
 
     fn spec(self) -> Arc<Vec<Option<EpiKey>>> {
-        Arc::clone(&crate::gpu::lock(&AXIS_EPIS).specs[self.0 as usize])
+        Arc::clone(&crate::gpu::lock(&AXIS_EPIS).specs[&self.0])
     }
 
     /// Whether op `j` has an epilogue.
@@ -319,12 +316,12 @@ pub(crate) const MAX_REDUCE_STEPS: usize = 4;
 /// binary operands are scalars (the words of the scalars are uniforms of the last pass, not part of the key), by handle, so that a
 /// [`ReduceList`](crate::builtin::ReduceList) stays a small `Copy` value. Interned by structure (see [`EpiKey`]); the default is none.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub(crate) struct EpiId(Option<std::num::NonZeroU32>);
+pub(crate) struct EpiId(Option<std::num::NonZeroU64>);
 
+/// The keys by handle (a hash of the key, see [`crate::gpu::hash::content_id`]).
 #[derive(Default)]
 struct WholeEpis {
-    keys: Vec<Arc<EpiKey>>,
-    ids: crate::gpu::hash::FxMap<EpiKey, u32>,
+    keys: crate::gpu::hash::FxMap<u64, Arc<EpiKey>>,
 }
 
 static WHOLE_EPIS: std::sync::LazyLock<std::sync::Mutex<WholeEpis>> = std::sync::LazyLock::new(Default::default);
@@ -367,14 +364,11 @@ impl EpiId {
     pub(crate) fn of(program: Option<&EpiProgram>) -> EpiId {
         let Some(program) = program else { return EpiId(None) };
         let key = program.key();
+        let id = crate::gpu::hash::content_id(&key).max(1);
         let mut table = crate::gpu::lock(&WHOLE_EPIS);
-        if let Some(&id) = table.ids.get(&key) {
-            return EpiId(std::num::NonZeroU32::new(id));
-        }
-        table.keys.push(Arc::new(key.clone()));
-        let id = table.keys.len() as u32;
-        table.ids.insert(key, id);
-        EpiId(std::num::NonZeroU32::new(id))
+        let known = table.keys.entry(id).or_insert_with(|| Arc::new(key.clone()));
+        assert!(**known == key, "two epilogues have the handle {id:#x}");
+        EpiId(std::num::NonZeroU64::new(id))
     }
 
     pub(crate) fn is_none(self) -> bool {
@@ -382,8 +376,8 @@ impl EpiId {
     }
 
     fn key(self) -> Option<Arc<EpiKey>> {
-        let id = self.0?.get() as usize;
-        Some(Arc::clone(&crate::gpu::lock(&WHOLE_EPIS).keys[id - 1]))
+        let id = self.0?.get();
+        Some(Arc::clone(&crate::gpu::lock(&WHOLE_EPIS).keys[&id]))
     }
 
     /// The fields of the `Params` uniform that hold the scalars: `e{tag}{k}: f32,` for scalar `k`.

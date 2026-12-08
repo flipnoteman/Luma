@@ -1351,7 +1351,7 @@ pub(crate) static WAIT_FOR_EPILOGUE_KERNELS: std::sync::atomic::AtomicBool = std
 /// An epilogue a launch applies at the stores of its kernel: the interned form that holds its structure (`ContractForm`), the storages
 /// of its inputs in the order of the program, and the words of its scalars.
 struct Applied {
-    form: u16,
+    form: u32,
     inputs: Vec<Arc<Storage>>,
     scalars: Vec<u32>,
 }

@@ -65,3 +65,13 @@ pub(crate) type FxBuild = BuildHasherDefault<FxHasher>;
 
 pub(crate) type FxMap<K, V> = HashMap<K, V, FxBuild>;
 pub(crate) type FxSet<K> = HashSet<K, FxBuild>;
+
+/// The id of a value by its content: a hash that depends on nothing else the process holds. The registries of handles that kernel keys
+/// name (gates, epilogues, functions, contraction forms) hand these out, so that the same content has the same handle in every process: the
+/// name of a marker of the structural index (`jit::kidx`) is a hash of keys that hold handles, and a handle that stood for another content
+/// in an earlier process would name its kernel.
+pub(crate) fn content_id<T: std::hash::Hash + ?Sized>(value: &T) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}

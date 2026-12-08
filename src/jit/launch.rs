@@ -2607,7 +2607,7 @@ pub(crate) struct MatmulKernel {
     /// The kernel reads the word `tri` (`TriangularK`) after `kc` and cuts the range of K by it (the shader tiles of a product with a triangular operand).
     pub(crate) tri: bool,
     /// The generic contraction the kernel computes (`matmul::ContractForm`); 0 is the product the library makes.
-    pub(crate) form: u16,
+    pub(crate) form: u32,
 }
 
 /// Whether the product kernel can run `fused`, the program of the operands that are expressions,

@@ -16,7 +16,7 @@ use super::{Edge, ElemTy, Gen, Op, OpKind, ShiftKind};
 /// The weight of the registered function `id` (out of line: the table is a lock, and `op_weight` runs for every node).
 #[cold]
 #[inline(never)]
-fn call_weight(id: u16) -> f64 {
+fn call_weight(id: u32) -> f64 {
     f64::from(super::calls::def(id).weight())
 }
 

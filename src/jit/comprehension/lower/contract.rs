@@ -354,27 +354,36 @@ impl ContractForm {
     }
 }
 
-/// The interned forms of the generic contractions; id 0 is [`ContractForm::DEFAULT`].
-static FORMS: std::sync::Mutex<Vec<std::sync::Arc<ContractForm>>> = std::sync::Mutex::new(Vec::new());
+/// The interned forms of the generic contractions by id (see [`intern_form`]).
+static FORMS: std::sync::Mutex<Option<crate::gpu::hash::FxMap<u32, std::sync::Arc<ContractForm>>>> = std::sync::Mutex::new(None);
 
-/// The id of `form` (0 for the default): equal forms have one id for the life of the process, so that a [`Tail`](crate::jit::program::Tail)
-/// naming it is `Copy + Hash` and the kernels of equal forms are one.
-pub(crate) fn intern_form(form: ContractForm) -> u16 {
+/// The id of `form` (0 for the default): equal forms have one id in every process, a hash of the form probed upward past another form that has
+/// it, so that a [`Tail`](crate::jit::program::Tail) naming it is `Copy + Hash`, the kernels of equal forms are one, and the name of a marker of
+/// the structural index (a hash of keys that hold ids) means the same form in a later process.
+pub(crate) fn intern_form(form: ContractForm) -> u32 {
     if form.is_default() {
         return 0;
     }
+    let hash = crate::gpu::hash::content_id(&format!("{form:?}"));
+    let mut id = ((hash ^ hash >> 32) as u32).max(1);
     let mut forms = FORMS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(at) = forms.iter().position(|known| **known == form) {
-        return at as u16 + 1;
+    let forms = forms.get_or_insert_default();
+    loop {
+        match forms.get(&id) {
+            Some(known) if **known == form => return id,
+            Some(_) => id = id.wrapping_add(1).max(1),
+            None => {
+                forms.insert(id, std::sync::Arc::new(form));
+                return id;
+            }
+        }
     }
-    forms.push(std::sync::Arc::new(form));
-    u16::try_from(forms.len()).expect("fewer than 65536 generic contraction forms")
 }
 
 /// The form with id `id`.
-pub(crate) fn form(id: u16) -> std::sync::Arc<ContractForm> {
+pub(crate) fn form(id: u32) -> std::sync::Arc<ContractForm> {
     match id {
         0 => std::sync::Arc::new(ContractForm::DEFAULT),
-        _ => std::sync::Arc::clone(&FORMS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[usize::from(id) - 1]),
+        _ => std::sync::Arc::clone(&FORMS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().expect("a form was interned")[&id]),
     }
 }

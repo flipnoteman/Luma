@@ -45,7 +45,7 @@ elem_fn_type!(i32, "i32", ScalarKind::Sint);
 /// backend compiler may contract `a * b + c` into an FMA, as it does in fused chains of built-ins).
 pub struct ElementwiseFn<T> {
     ctx: Context,
-    id: u16,
+    id: u32,
     name: &'static str,
     _type: PhantomData<fn(T) -> T>,
 }
