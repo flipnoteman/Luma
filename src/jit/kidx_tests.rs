@@ -212,8 +212,9 @@ fn a_second_process_loads_a_kernel_it_does_not_generate_and_a_stale_marker_falls
     // A library kernel whose marker is good but whose binary is gone (the cache was pruned): only that kernel is lowered again, from its key.
     for (what, marker) in [("keyed", &markers[4]), ("built-in", &markers[3]), ("user", &markers[6])] {
         let record = IndexedKernel::decode(&index.load_blob(marker, KERNEL_INDEX_MAGIC).expect("the marker is there")).expect("a marker").backend;
-        let len = u32::from_le_bytes(record[..4].try_into().unwrap()) as usize;
-        let binary = std::str::from_utf8(&record[4..4 + len]).unwrap().to_owned();
+        // The CUDA record: the revision of the code generator (8 bytes), the length of the binary's stem and the stem.
+        let len = u32::from_le_bytes(record[8..12].try_into().unwrap()) as usize;
+        let binary = std::str::from_utf8(&record[12..12 + len]).unwrap().to_owned();
         assert!(index.has_blob(&binary) || index.has_blob(&format!("cumod-{}", binary.trim_start_matches("cubin-"))), "the {what} kernel's binary is kept");
         index.remove_blob(&binary);
         index.remove_blob(&format!("cumod-{}", binary.trim_start_matches("cubin-")));
