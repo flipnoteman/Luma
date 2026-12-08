@@ -57,6 +57,26 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
 }
 
+/// Bytes of the legacy numbers of a calibration file: 18 `f64`.
+const COST_LEGACY: usize = 18 * 8;
+/// Bytes of one keyed field of a FORMAT 3 calibration file: a `u16` id and an `f64` value.
+const COST_FIELD: usize = 2 + 8;
+
+/// A keyed field of a FORMAT 3 calibration file: id and value.
+type Field = (u16, f64);
+
+/// The payload of a calibration file as its 18 legacy numbers and its keyed fields (FORMAT 3: pairs after the legacy numbers; a
+/// FORMAT 2 file has none); `None` for any other length.
+fn split_fields(payload: &[u8]) -> Option<(&[u8], Vec<Field>)> {
+    let (legacy, rest) = payload.split_at_checked(COST_LEGACY)?;
+    let (pairs, tail) = rest.as_chunks::<COST_FIELD>();
+    if !tail.is_empty() {
+        return None;
+    }
+    let fields = pairs.iter().map(|pair| (u16::from_le_bytes([pair[0], pair[1]]), f64::from_le_bytes(pair[2..].try_into().unwrap()))).collect();
+    Some((legacy, fields))
+}
+
 /// A fast 64-bit checksum for the cache files (four independent multiply-rotate lanes over 8-byte
 /// words, the shape of xxHash64): several GB/s where the byte-serial [`fnv1a`] manages 1, which
 /// made a 32 MB pipeline cache cost 30 ms every time it was read or compared.
@@ -557,7 +577,8 @@ impl DiskCache {
     /// file.
     pub fn load_calibration(&self) -> Option<(CostModel, Option<MemoryModel>)> {
         let bytes = self.load_blob(&format!("cost-{}", self.key), COST)?;
-        let numbers: Vec<f64> = bytes.as_chunks::<8>().0.iter().map(|chunk| f64::from_le_bytes(*chunk)).collect();
+        let (legacy, _) = split_fields(&bytes)?;
+        let numbers: Vec<f64> = legacy.as_chunks::<8>().0.iter().map(|chunk| f64::from_le_bytes(*chunk)).collect();
         let [launch_us, bandwidth_gbs, f32_ops_per_ns, df32_factor, f64_factor, l2_bytes, l2_gbs, shared_gbs, s2, s8, s32, gather, transpose, latency_ns, l2_exact, h2d, d2h, derate] = numbers[..] else { return None };
         let f64_factor = (!f64_factor.is_nan()).then_some(f64_factor);
         let sane = |x: f64| x.is_finite() && x > 0.0;
@@ -608,6 +629,32 @@ impl DiskCache {
         }
         let bytes: Vec<u8> = numbers.iter().flat_map(|x| x.to_le_bytes()).collect();
         self.store_blob(&format!("cost-{}", self.key), COST, &bytes);
+    }
+
+    /// The keyed fields (FORMAT 3) stored after the cost and memory numbers of this device's calibration file: `(id, value)` pairs, in
+    /// file order. Empty for a FORMAT 2 file, for a file that is not valid and where there is no cache. The ids and what they mean are
+    /// in [`params::field`](super::params::field); a reader ignores ids it does not know.
+    pub fn load_fields(&self) -> Vec<(u16, f64)> {
+        let Some(bytes) = self.load_blob(&format!("cost-{}", self.key), COST) else { return Vec::new() };
+        split_fields(&bytes).map_or_else(Vec::new, |(_, fields)| fields)
+    }
+
+    /// Stores `value` under `id` in this device's calibration file, keeping everything else in it; whether it was written. Nothing is
+    /// written when there is no valid calibration file to extend (the fields belong to the numbers they were measured beside).
+    pub fn store_field(&self, id: u16, value: f64) -> bool {
+        let stem = format!("cost-{}", self.key);
+        let Some(mut bytes) = self.load_blob(&stem, COST) else { return false };
+        let Some((legacy, mut fields)) = split_fields(&bytes) else { return false };
+        match fields.iter_mut().find(|(have, _)| *have == id) {
+            Some(pair) => pair.1 = value,
+            None => fields.push((id, value)),
+        }
+        bytes.truncate(legacy.len());
+        for (id, value) in fields {
+            bytes.extend_from_slice(&id.to_le_bytes());
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        self.store_blob(&stem, COST, &bytes)
     }
 
     /// The memory model of this device as measured or loaded by the context that opened it first
@@ -878,6 +925,28 @@ mod tests {
         assert_eq!(disk.load_cost(), None, "a corrupt file is ignored");
         write_blob(&file, COST, &[0u8; 120]).unwrap();
         assert_eq!(disk.load_cost(), None, "zeros are not a cost model");
+        // FORMAT 3: keyed fields after the 18 legacy numbers; a FORMAT 2 file (just the 18) loads unchanged.
+        disk.store_calibration(&with_f64, Some(&lanes));
+        let legacy_bytes = read_blob(&file, COST).unwrap();
+        assert_eq!(legacy_bytes.len(), COST_LEGACY);
+        assert_eq!(disk.load_fields(), vec![], "a FORMAT 2 file has no fields");
+        assert!(disk.store_field(2, 27_000.0));
+        assert!(disk.store_field(5, 4096.0));
+        assert!(disk.store_field(2, 30_000.0), "a stored field is replaced");
+        assert_eq!(disk.load_fields(), vec![(2, 30_000.0), (5, 4096.0)]);
+        assert_eq!(disk.load_calibration(), Some((with_f64, Some(lanes))), "the legacy numbers are untouched by fields");
+        let mut future = read_blob(&file, COST).unwrap();
+        future.extend_from_slice(&900u16.to_le_bytes());
+        future.extend_from_slice(&1.5f64.to_le_bytes());
+        write_blob(&file, COST, &future).unwrap();
+        assert_eq!(disk.load_fields().last(), Some(&(900, 1.5)), "unknown ids are kept in the file for their reader");
+        assert_eq!(disk.load_cost(), Some(with_f64));
+        write_blob(&file, COST, &[&legacy_bytes[..], &[7u8; 3]].concat()).unwrap();
+        assert_eq!(disk.load_cost(), None, "a torn field is not a cost file");
+        assert!(!disk.store_field(1, 1.0), "no valid file, nothing to extend");
+        write_blob(&file, COST, &legacy_bytes).unwrap();
+        disk.store_calibration(&with_f64, None);
+        assert_eq!(disk.load_fields(), vec![], "a new calibration drops fields measured beside the old one");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

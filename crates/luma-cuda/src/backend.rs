@@ -2031,6 +2031,11 @@ impl Backend for CudaBackend {
         true
     }
 
+    fn run_at_exit(&self, job: Box<dyn FnOnce(std::time::Instant) + Send>) -> bool {
+        crate::jit::run_at_exit(job);
+        true
+    }
+
     /// Both the `f32` kernels and the tensor-core ones have a half-work variant (`GemmSpec::half`).
     fn gemm_half(&self) -> bool {
         self.shared.cc.0 >= 8

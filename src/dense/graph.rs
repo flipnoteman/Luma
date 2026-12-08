@@ -105,7 +105,7 @@ fn device_hash(ctx: &Context) -> u64 {
     ctx.caps().bits().hash(&mut hasher);
     ctx.device_name().hash(&mut hasher);
     format!("{:?}", ctx.backend()).hash(&mut hasher);
-    ctx.info().compute_units.hash(&mut hasher);
+    ctx.units().hash(&mut hasher);
     env!("CARGO_PKG_VERSION").hash(&mut hasher);
     hasher.finish()
 }

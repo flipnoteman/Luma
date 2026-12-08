@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
-use luma_core::{Backend, BackendKind, Buffer, BufferUsage, CostModel, DeviceInfo, Decision, DecisionSite, DeviceKind, Features, KernelTrust, MatmulSpec, MemoryModel, Profile};
+use luma_core::{Backend, BackendKind, Buffer, BufferUsage, CostModel, DeviceInfo, DeviceParams, Decision, DecisionSite, DeviceKind, Features, KernelTrust, MatmulSpec, MemoryModel, Profile, Release};
 
 use crate::builtin::{Builtin, BuiltinKernel};
 use crate::caps::Caps;
@@ -102,6 +102,10 @@ struct Inner {
     cost: OnceLock<CostModel>,
     /// How bytes move inside the device (see [`Context::memory_model`]), set once the context exists.
     memory: OnceLock<Option<MemoryModel>>,
+    /// The device parameters of the cost model (see [`Context::params`]), set once the context exists and never changed after.
+    params: OnceLock<DeviceParams>,
+    /// Whether the parameters were injected (`ContextOptions::device_params`): a frozen context never measures.
+    params_frozen: bool,
     /// The one-word counter of the reductions that finish in their first launch (see
     /// [`Tuning::single_pass_reduce`]), zero between launches; made on first use.
     reduce_counter: OnceLock<Buffer>,
@@ -258,7 +262,7 @@ pub fn flush() -> Result<()> {
 }
 
 /// How a [`Context`] is opened.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ContextOptions {
     /// The backend to open: CUDA, Metal or wgpu; `Auto` tries them in that order and takes the
@@ -353,6 +357,10 @@ pub struct ContextOptions {
     /// measuring each alternative of a decision with the same binary (a diagnostic option: hidden, not covered by semver).
     #[doc(hidden)]
     pub force: Option<&'static str>,
+    /// Replaces the device parameters of the cost model, loaded or measured, and freezes them: the context neither calibrates nor
+    /// measures at exit (a diagnostic option: hidden, not covered by semver). `DeviceParams::TEST` for tests.
+    #[doc(hidden)]
+    pub device_params: Option<DeviceParams>,
 }
 
 impl Default for ContextOptions {
@@ -375,6 +383,7 @@ impl Default for ContextOptions {
             persona: None,
             synchronous_builds: false,
             force: None,
+            device_params: None,
         }
     }
 }
@@ -408,6 +417,13 @@ impl ContextOptions {
     /// (`false`) instead of what the device's test says (see [`ContextOptions::df_fma`]).
     pub fn df_fma(mut self, fused: bool) -> Self {
         self.df_fma = Some(fused);
+        self
+    }
+
+    /// Sets [`ContextOptions::device_params`].
+    #[doc(hidden)]
+    pub fn device_params(mut self, params: DeviceParams) -> Self {
+        self.device_params = Some(params);
         self
     }
 
@@ -533,6 +549,7 @@ impl ContextOptions {
             persona: None,
             synchronous_builds: false,
             force: std::env::var("LUMA_FORCE").ok().filter(|text| !text.trim().is_empty()).map(intern),
+            device_params: None,
         }
     }
 
@@ -927,6 +944,8 @@ impl Context {
                 tuning,
                 cost: OnceLock::new(),
                 memory: OnceLock::new(),
+                params: OnceLock::new(),
+                params_frozen: options.device_params.is_some(),
                 reduce_counter: OnceLock::new(),
                 builtins: BuildCache::default(),
                 chirps: Mutex::new(std::collections::HashMap::new()),
@@ -981,9 +1000,15 @@ impl Context {
             let _ = ctx.inner.memory.set(spec.memory);
             let _ = ctx.inner.backend.device_cost().set(spec.cost);
             ctx.inner.backend.disk_cache().set_memory_model(spec.memory);
+            let mut params = DeviceParams::new(&spec.cost, spec.memory.as_ref());
+            params.units = ctx.info().compute_units;
+            params.release = if ctx.inner.backend.launches_on_record() { Release::AtRecord } else { Release::AtFlush };
+            let _ = ctx.inner.params.set(params);
             return Ok(ctx);
         }
-        let model = if options.calibrate {
+        let model = if let Some(injected) = options.device_params {
+            injected.cost_model()
+        } else if options.calibrate {
             *ctx.inner.backend.device_cost().get_or_init(|| {
                 // Measured once per machine: a stored result for this device and driver wins,
                 // and only a measurement that does not look contended is stored (see
@@ -1019,7 +1044,20 @@ impl Context {
             CostModel::fallback(profile)
         };
         let _ = ctx.inner.cost.set(model);
-        let _ = ctx.inner.memory.set(if options.calibrate { ctx.disk_cache().memory_model() } else { None });
+        let _ = ctx.inner.memory.set(if options.calibrate && options.device_params.is_none() { ctx.disk_cache().memory_model() } else { None });
+        let params = options.device_params.unwrap_or_else(|| {
+            let mut params = DeviceParams::new(&model, ctx.memory_model().as_ref());
+            params.units = ctx.info().compute_units;
+            params.release = if ctx.inner.backend.launches_on_record() { Release::AtRecord } else { Release::AtFlush };
+            if options.calibrate {
+                params.adopt(&ctx.disk_cache().load_fields());
+            }
+            params
+        });
+        let _ = ctx.inner.params.set(params);
+        if options.calibrate && options.device_params.is_none() && params.next_missing().is_some() {
+            cost::register_exit_measurement(&ctx);
+        }
         Ok(ctx)
     }
 
@@ -1029,6 +1067,33 @@ impl Context {
     /// numbers. Nothing plans with it yet.
     pub fn memory_model(&self) -> Option<MemoryModel> {
         self.inner.memory.get().copied().flatten()
+    }
+
+    /// The device parameters of the cost model (COST-MODEL §1): the cost and memory models' numbers, the compute units, and what earlier
+    /// processes measured at exit. Fixed when the context opens; a process never changes them afterwards.
+    pub fn params(&self) -> DeviceParams {
+        self.inner.params.get().copied().unwrap_or_else(|| DeviceParams::new(&self.cost_model(), self.inner.memory.get().and_then(Option::as_ref)))
+    }
+
+    /// D6, the compute units of the device (`DeviceParams::units`): the one place a rule reads them from. `None` where the backend cannot
+    /// tell, and the rules that need it stay off (`Tuning::compute_units` keeps its fallback).
+    pub(crate) fn units(&self) -> Option<u32> {
+        self.inner.params.get().map_or_else(|| self.info().compute_units, |params| params.units)
+    }
+
+    /// Whether the cost model was calibrated (`ContextOptions::calibrate`).
+    pub(crate) fn calibrated(&self) -> bool {
+        self.inner.calibrated
+    }
+
+    /// Hands `job` to the backend's exit jobs (see [`luma_core::Backend::run_at_exit`]); whether it took it.
+    pub(crate) fn run_at_exit(&self, job: Box<dyn FnOnce(std::time::Instant) + Send>) -> bool {
+        self.inner.backend.run_at_exit(job)
+    }
+
+    /// Whether the parameters were injected (`ContextOptions::device_params`) and so never measured.
+    pub(crate) fn params_frozen(&self) -> bool {
+        self.inner.params_frozen
     }
 
     /// The device's cost model: measured when the context opened (see

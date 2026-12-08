@@ -3798,7 +3798,7 @@ impl JitState {
             Some(entry) => (Arc::clone(&entry.judgement), entry.estimates),
             None => {
                 cached = false;
-                let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), inline::StageDevice { l2_gbs: ctx.memory_model().map(|memory| memory.l2_gbs), compute_units: ctx.info().compute_units }, ctx.tuning(), ctx.tuning().staging && self.staging_enabled());
+                let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), inline::StageDevice { l2_gbs: ctx.memory_model().map(|memory| memory.l2_gbs), compute_units: ctx.units() }, ctx.tuning(), ctx.tuning().staging && self.staging_enabled());
                 let judgement = Arc::new(judgement);
                 entries.push(JudgementEntry {
                     cap,

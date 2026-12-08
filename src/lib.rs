@@ -246,7 +246,7 @@ pub use gpu::pager::{MemoryStats, PagingStats};
 pub use jit::split::StreamStats;
 pub use jit::structured::explore::{Explore, TuneCache, TuneReport};
 pub use numerics::{Numerics, Reduced};
-pub use luma_core::{BackendKind, BindingInfo, BindingKind, CostModel, Decision, DecisionSite, EstSource, Hint, LaunchTiming, RuleClass, LaunchWork, DeviceKind, MemoryModel, TransferModel, Features, KernelTiming, Profile, SplitReason, TuningProfile, Verdict};
+pub use luma_core::{BackendKind, BindingInfo, BindingKind, CostModel, DeviceParams, Decision, DecisionSite, EstSource, Hint, LaunchTiming, RuleClass, LaunchWork, DeviceKind, MemoryModel, TransferModel, Features, KernelTiming, Profile, SplitReason, TuningProfile, Verdict};
 pub use luma_core::hal::HostBytes;
 #[doc(hidden)]
 pub use luma_core::hal::Persona;

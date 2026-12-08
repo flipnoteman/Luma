@@ -14,6 +14,7 @@ pub mod cache;
 pub mod copy;
 mod deferred;
 pub use deferred::set_inline_jobs;
+pub mod params;
 pub mod hostbytes;
 pub mod kidx;
 pub mod null;
@@ -26,6 +27,7 @@ pub mod verify;
 pub use null::NullBackend;
 pub use persona::{NullSpec, Persona};
 pub use cache::{DiskCache, DiskCountsSnapshot, TuneRecord};
+pub use params::{DeviceParams, Release};
 pub use copy::{advise_huge_pages, copy_parallel, copy_parallel_host, copy_streaming};
 pub use texture::{TextureCaps, TextureDesc, TextureFilter, TextureFormat};
 pub use hostbytes::{set_host_pool_cap, trim_host_pool, HostBlock, HostBytes};
@@ -1814,6 +1816,12 @@ pub trait Backend: fmt::Debug + Send + Sync + 'static {
     /// through), and not only when its batch is submitted ([`Backend::flush_batch`]): only then does a launch made early start
     /// the device early.
     fn launches_on_record(&self) -> bool {
+        false
+    }
+    /// Runs `job` when the process exits, after the program's own work and within a time budget (see `luma-cuda`'s `run_at_exit`), given
+    /// the instant by which the exit's jobs are to be done; whether the backend took it. The default has no exit to run on and drops it.
+    fn run_at_exit(&self, job: Box<dyn FnOnce(std::time::Instant) + Send>) -> bool {
+        drop(job);
         false
     }
     /// Submits and waits for all work; returns how long the wait took.

@@ -13,6 +13,7 @@ use crate::profile::{Decision, DecisionSite};
 use crate::ops::launch_1d;
 
 pub(crate) use luma_core::{CostModel, MemoryModel};
+use luma_core::{DeviceParams, Release};
 
 use super::{Edge, ElemTy, Gen, Op, OpKind, ShiftKind};
 
@@ -110,23 +111,144 @@ pub(crate) fn op_weight(op: &Op, cost: &CostModel) -> f64 {
 /// save kernels of 9 us and more.
 pub(crate) const LAZY_ROUTE_EXTRA_NS: f64 = 1000.0;
 
-/// Estimated nanoseconds of one kernel moving `bytes` and doing `ops` f32-operation units of work.
-pub(crate) fn kernel_ns(cost: &CostModel, bytes: f64, ops: f64) -> f64 {
-    cost.launch_us * 1e3 + (bytes / cost.bandwidth_gbs).max(ops / cost.f32_ops_per_ns)
+/// One kernel: `groups` workgroups of `threads` invocations, whole-kernel `bytes` and `ops` (COST-MODEL §3.1).
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)] // `threads` and the tail quantisation are read by the decision classes that move onto the model (wave 5a-6 on)
+pub(crate) struct Kernel {
+    pub(crate) groups: u64,
+    pub(crate) threads: u32,
+    /// Invocations that run: `groups * threads`, or what a caller that knows only that count says (see [`Kernel::flat`]).
+    pub(crate) invocations: f64,
+    /// Bytes that cross DRAM.
+    pub(crate) bytes_dram: f64,
+    /// Bytes that stay on the chip (workgroup memory), at `DeviceParams::onchip_gbs`.
+    pub(crate) bytes_onchip: f64,
+    pub(crate) ops: f64,
+    /// Whether every group does equally long work (GEMM tiles, staged stencil tiles), so that the groups of the busiest unit decide.
+    pub(crate) uniform_groups: bool,
 }
 
-/// Invocations per f32 operation per nanosecond of throughput at which a kernel keeps the
-/// device's arithmetic units busy (a device that does more per nanosecond needs more invocations
-/// in flight: 2 x 16 000 for an RTX 3090). Fewer leave them idle: the work of every invocation
-/// runs in sequence, so a kernel of 20 000 cells does not run at the throughput calibration
-/// measures over a million, and a kernel that staged a region in workgroup tiles of 512 cells
-/// has half the invocations of one of 256.
-const SATURATION_PER_OP_RATE: f64 = 2.0;
+impl Kernel {
+    /// A kernel of `groups` workgroups of `threads` invocations.
+    #[allow(dead_code)]
+    pub(crate) fn tiled(groups: u64, threads: u32, bytes_dram: f64, bytes_onchip: f64, ops: f64, uniform_groups: bool) -> Kernel {
+        Kernel { groups, threads, invocations: groups as f64 * f64::from(threads), bytes_dram, bytes_onchip, ops, uniform_groups }
+    }
 
-/// [`kernel_ns`] for a kernel that runs `invocations` invocations (see [`SATURATION_PER_OP_RATE`]).
+    /// A kernel known by its totals and its invocations alone (no tail quantisation).
+    pub(crate) fn flat(bytes: f64, ops: f64, invocations: f64) -> Kernel {
+        Kernel { groups: 0, threads: 0, invocations, bytes_dram: bytes, bytes_onchip: 0.0, ops, uniform_groups: false }
+    }
+}
+
+/// The share of its peak a unit of parallelism `invocations` reaches when `knee` invocations saturate it (never below a thousandth,
+/// as `kernel_ns_on` has had it).
+fn efficiency(invocations: f64, knee: f64) -> f64 {
+    (invocations / knee).clamp(1e-3, 1.0)
+}
+
+/// The arithmetic efficiency of `invocations` invocations: with D7c at its default of `2 * f32_ops_per_ns` it is the `busy` of
+/// the saturation term `kernel_ns_on` had before the model (`SATURATION_PER_OP_RATE` of 2 invocations per operation per nanosecond).
+pub(crate) fn alu_eff(p: &DeviceParams, invocations: f64) -> f64 {
+    efficiency(invocations, p.alu_parallelism())
+}
+
+/// Device nanoseconds of one kernel (COST-MODEL §3.1): memory and arithmetic time, each derated where too few invocations run to
+/// saturate it, the slower of the two, and for kernels of uniform groups no less than the busiest unit's share of the arithmetic.
+pub(crate) fn device_ns(p: &DeviceParams, k: &Kernel) -> f64 {
+    let mem_eff = p.mem_parallelism.map_or(1.0, |knee| efficiency(k.invocations, knee));
+    let alu_eff = alu_eff(p, k.invocations);
+    let mut t_mem = k.bytes_dram / (p.dram_gbs * mem_eff);
+    if k.bytes_onchip != 0.0 {
+        t_mem += k.bytes_onchip / p.onchip_gbs();
+    }
+    let t_alu = k.ops / (p.f32_ops_per_ns * alu_eff);
+    let fluid = t_mem.max(t_alu);
+    match p.units.filter(|_| k.uniform_groups && k.groups > 0) {
+        Some(units) => {
+            let per_unit_groups = (k.groups as f64 / f64::from(units)).ceil();
+            let t_alu_q = per_unit_groups * (k.ops / k.groups as f64) / (p.f32_ops_per_ns / f64::from(units));
+            fluid.max(t_alu_q)
+        }
+        None => fluid,
+    }
+}
+
+/// The critical path of one batch of launches (COST-MODEL §3.2), built up launch by launch from a state the caller supplies: when the
+/// device is busy until, and whether the batch is to be flushed and waited for ([`BatchState::wall`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BatchState {
+    /// `r_i`: when the host has recorded launch `i`.
+    record: f64,
+    /// `C_i` as `max(done, flush + after)`: the device's completion of the last launch, where `flush` is the instant the batch is
+    /// released on a backend that releases at flush (`after` is `-inf` until a launch is pushed). On a backend that releases at record
+    /// `after` stays `-inf` and `done` is `C_i`.
+    done: f64,
+    after: f64,
+}
+
+impl BatchState {
+    /// A batch starting at 0 on a device busy until `busy_until`.
+    pub(crate) fn new(busy_until: f64) -> BatchState {
+        BatchState { record: 0.0, done: busy_until.max(0.0), after: f64::NEG_INFINITY }
+    }
+
+    /// Adds a launch whose host work is `host_kinstr` thousand instructions beyond the launch call, and returns its completion
+    /// `C_i` (on a backend that releases at flush: as if the batch were flushed right after this launch).
+    pub(crate) fn push(&mut self, p: &DeviceParams, kernel: &Kernel, host_kinstr: f64) -> f64 {
+        self.record += host_kinstr * p.host_ns_per_kinstr + p.submit_ns;
+        let d = device_ns(p, kernel);
+        match p.release {
+            Release::AtRecord => {
+                self.done = (self.done + p.gap_ns).max(self.record) + d;
+                self.done
+            }
+            Release::AtFlush => {
+                // C_i = max(C_{i-1} + g, F) + d, with F unknown until the flush: C stays `max(done, F + after)`.
+                self.done += p.gap_ns + d;
+                self.after = (self.after + p.gap_ns).max(0.0) + d;
+                self.completion(p)
+            }
+        }
+    }
+
+    /// The instant a flush made now ends: the host has recorded the batch and paid the flush.
+    fn flush_end(&self, p: &DeviceParams) -> f64 {
+        self.record + p.flush_ns
+    }
+
+    /// `C_N` for a batch flushed now.
+    fn completion(&self, p: &DeviceParams) -> f64 {
+        match p.release {
+            Release::AtRecord => self.done,
+            Release::AtFlush => self.done.max(self.flush_end(p) + p.gap_ns + self.after),
+        }
+    }
+
+    /// Nanoseconds until the batch is done: `max(C_N, F)` with `F = r_N + H4` when it is flushed, plus `H5` when the caller waits.
+    #[allow(dead_code)] // read by the decision classes that move onto the model (wave 5a-6 on)
+    pub(crate) fn wall(&self, p: &DeviceParams, flushed: bool, sync: bool) -> f64 {
+        let end = self.completion(p);
+        let end = if flushed { end.max(self.flush_end(p)) } else { end };
+        if sync { end + p.sync_ns } else { end }
+    }
+}
+
+/// Estimated nanoseconds of one launch of `kernel`: the critical path of a batch of one, neither flushed nor waited for.
+fn launch_ns(p: &DeviceParams, kernel: &Kernel) -> f64 {
+    BatchState::new(0.0).push(p, kernel, 0.0)
+}
+
+/// Estimated nanoseconds of one kernel moving `bytes` and doing `ops` f32-operation units of work.
+pub(crate) fn kernel_ns(cost: &CostModel, bytes: f64, ops: f64) -> f64 {
+    launch_ns(&DeviceParams::from_cost(cost), &Kernel::flat(bytes, ops, f64::INFINITY))
+}
+
+/// [`kernel_ns`] for a kernel that runs `invocations` invocations: one that runs fewer than the arithmetic units need to be saturated
+/// leaves them idle (a kernel of 20 000 cells does not run at the throughput calibration measures over a million, and a kernel that staged
+/// a region in workgroup tiles of 512 cells has half the invocations of one of 256; see [`alu_eff`]).
 pub(crate) fn kernel_ns_on(cost: &CostModel, bytes: f64, ops: f64, invocations: f64) -> f64 {
-    let busy = (invocations / (SATURATION_PER_OP_RATE * cost.f32_ops_per_ns)).clamp(1e-3, 1.0);
-    cost.launch_us * 1e3 + (bytes / cost.bandwidth_gbs).max(ops / (cost.f32_ops_per_ns * busy))
+    launch_ns(&DeviceParams::from_cost(cost), &Kernel::flat(bytes, ops, invocations))
 }
 
 /// The 2-D reads of a kernel that could go through the texture units, as the decision of
@@ -495,7 +617,7 @@ fn measure_memory(ctx: &Context, dram_gbs: f64, launch_ns: f64) -> Result<Memory
     let shared_gbs = if cpu {
         None
     } else {
-        let groups = ctx.info().compute_units.unwrap_or(16).max(1);
+        let groups = ctx.units().unwrap_or(16).max(1);
         let threads = groups * 256;
         let rig = Rig::new(ctx, with_header(SHARED), "CostShared", threads, threads.max(4096))?;
         let t = rig.time(ctx, SHARED_STEPS, 0, REPS);
@@ -673,6 +795,209 @@ pub(crate) fn calibrate_clean(ctx: &Context, reference: &CostModel) -> Result<Op
     Ok(None)
 }
 
+/// Probes for [`measure_at_exit`] (COST-MODEL §2, §3.2). Each returns `None` where the measurement failed or the exit's budget ran out
+/// before it was done: a partial sweep is not a measurement.
+mod exit_probe {
+    use super::*;
+
+    /// The calibration's copy kernel (see [`calibrate`]): the same source, so that it is a disk hit of the kernel cache.
+    fn copy() -> String {
+        kernel_source("", "f32", "in0[i]", "", "x")
+    }
+
+    fn alu() -> String {
+        kernel_source("", "f32", "in0[i]", "x = x * 1.0001 + 0.5;", "x")
+    }
+
+    fn launch(ctx: &Context, rig: &Rig, k: u32) -> Result<()> {
+        let words = [k, 0u32];
+        let raw = [RawArg::read(&rig.input, rig.bytes), RawArg::write(&rig.output, rig.bytes), RawArg::Uniform(bytemuck::cast_slice(&words))];
+        launch_1d(ctx, &rig.core, rig.threads, &raw)
+    }
+
+    /// Runs `round` (which times what it launches) `rounds` times after one warm-up, and keeps the least.
+    fn best(deadline: Instant, rounds: usize, mut round: impl FnMut() -> Result<f64>) -> Option<f64> {
+        let mut best = f64::INFINITY;
+        for i in 0..=rounds {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            let ns = round().ok()?;
+            if i > 0 {
+                best = best.min(ns);
+            }
+        }
+        Some(best)
+    }
+
+    /// H2: host nanoseconds of one launch call, from 64 launches of a one-element kernel recorded back to back (before the sync).
+    pub(super) fn submit(ctx: &Context, deadline: Instant) -> Option<f64> {
+        let rig = Rig::new(ctx, copy(), "CostLaunch", 1, 1).ok()?;
+        let ns = best(deadline, 5, || {
+            let start = Instant::now();
+            for _ in 0..LAUNCHES {
+                launch(ctx, &rig, 0)?;
+            }
+            let recorded = start.elapsed().as_secs_f64() * 1e9 / f64::from(LAUNCHES);
+            ctx.sync()?;
+            Ok(recorded)
+        });
+        rig.release(ctx);
+        ns
+    }
+
+    /// H4: host nanoseconds of a flush that submits one recorded launch.
+    pub(super) fn flush(ctx: &Context, deadline: Instant) -> Option<f64> {
+        let rig = Rig::new(ctx, copy(), "CostLaunch", 1, 1).ok()?;
+        let ns = best(deadline, 8, || {
+            launch(ctx, &rig, 0)?;
+            let start = Instant::now();
+            ctx.flush()?;
+            let flushed = start.elapsed().as_secs_f64() * 1e9;
+            ctx.sync()?;
+            Ok(flushed)
+        });
+        rig.release(ctx);
+        ns
+    }
+
+    /// H5: nanoseconds of a wait on a device that has finished (a launch, flushed and given time to run): the round trip beyond the work.
+    pub(super) fn sync(ctx: &Context, deadline: Instant) -> Option<f64> {
+        let rig = Rig::new(ctx, copy(), "CostLaunch", 1, 1).ok()?;
+        let ns = best(deadline, 8, || {
+            launch(ctx, &rig, 0)?;
+            ctx.flush()?;
+            std::thread::sleep(std::time::Duration::from_micros(150));
+            let start = Instant::now();
+            ctx.sync()?;
+            Ok(start.elapsed().as_secs_f64() * 1e9)
+        });
+        rig.release(ctx);
+        ns
+    }
+
+    /// D8: the time between dependent kernels of one batch. A kernel of about 50 us (its device time `d` taken from the bandwidth) is
+    /// launched 4 and 16 times with one wait; the slope of the wall time over the launches is `d + g` when the device is the bottleneck.
+    /// A slope below `d` (the host paces the launches, or the kernel is faster than the model says) leaves no gap to see: it is
+    /// reported as the resolution of the probe, 1 ns.
+    pub(super) fn gap(ctx: &Context, dram_gbs: f64, deadline: Instant) -> Option<f64> {
+        const D_NS: f64 = 50_000.0;
+        let cap = u32::try_from(ctx.max_buffer_bytes() / 4).unwrap_or(u32::MAX);
+        let n = ((D_NS * dram_gbs / 8.0) as u32).clamp(4096, (1 << 24).min(cap));
+        let rig = Rig::new(ctx, copy(), "CostCopy", n, n).ok()?;
+        let d = 8.0 * f64::from(n) / dram_gbs;
+        let wall = |count: u32| {
+            best(deadline, 4, || {
+                let start = Instant::now();
+                for _ in 0..count {
+                    launch(ctx, &rig, 0)?;
+                }
+                ctx.sync()?;
+                Ok(start.elapsed().as_secs_f64() * 1e9)
+            })
+        };
+        let slope = wall(4).zip(wall(16)).map(|(few, many)| (many - few) / 12.0);
+        rig.release(ctx);
+        slope.map(|slope| (slope - d).max(1.0))
+    }
+
+    /// The knee of a kernel's throughput over its invocations: the smallest of 2^10 .. 2^22 whose throughput is within 90 % of the best
+    /// (`work` units per invocation, `k` loop steps).
+    fn knee(ctx: &Context, source: String, label: &str, k: u32, work: f64, deadline: Instant) -> Option<f64> {
+        let cap = u32::try_from(ctx.max_buffer_bytes() / 4).unwrap_or(u32::MAX);
+        let top = (1u32 << 22).min(cap);
+        let mut rig = Rig::new(ctx, source, label, 1, top).ok()?;
+        let mut rates = Vec::new();
+        let mut n = 1u32 << 10;
+        let mut done = true;
+        while n <= top {
+            rig.threads = n;
+            let reps = if n <= 1 << 16 { 16 } else if n <= 1 << 19 { 8 } else { 4 };
+            let words = [k, 0u32];
+            let raw = [RawArg::read(&rig.input, rig.bytes), RawArg::write(&rig.output, rig.bytes), RawArg::Uniform(bytemuck::cast_slice(&words))];
+            let ns = best(deadline, 3, || {
+                let start = Instant::now();
+                for _ in 0..reps {
+                    launch_1d(ctx, &rig.core, rig.threads, &raw)?;
+                }
+                ctx.sync()?;
+                Ok(start.elapsed().as_secs_f64() * 1e9 / f64::from(reps))
+            });
+            let Some(ns) = ns else {
+                done = false;
+                break;
+            };
+            rates.push((n, work * f64::from(n) / ns));
+            n *= 2;
+        }
+        rig.release(ctx);
+        let plateau = rates.iter().map(|&(_, rate)| rate).fold(0.0, f64::max);
+        rates.iter().find(|&&(_, rate)| rate >= 0.9 * plateau).map(|&(n, _)| f64::from(n)).filter(|_| done && plateau > 0.0)
+    }
+
+    /// D7b: invocations at which the copy kernel reaches 90 % of its plateau bandwidth.
+    pub(super) fn mem_parallelism(ctx: &Context, deadline: Instant) -> Option<f64> {
+        knee(ctx, copy(), "CostCopy", 0, 8.0, deadline)
+    }
+
+    /// D7c: invocations at which the ALU kernel reaches 90 % of its plateau rate.
+    pub(super) fn alu_parallelism(ctx: &Context, deadline: Instant) -> Option<f64> {
+        const K: u32 = 128;
+        knee(ctx, alu(), "CostAlu", K, 2.0 * f64::from(K), deadline)
+    }
+}
+
+/// Measures the first device parameter that no process measured yet (the order of [`luma_core::hal::params::field::MEASURED_AT_EXIT`]) and
+/// stores it in the calibration file, for the next process to adopt when it opens: a context never changes its parameters. Meant to run
+/// when the process exits, where the device has none of the program's work left (see [`register_exit_measurement`]); `deadline` is the
+/// instant by which the exit's jobs are to be done. Returns the field stored. Nothing is measured on a context whose parameters were
+/// injected or whose cost model was not calibrated.
+pub(crate) fn measure_at_exit(ctx: &Context, deadline: Instant) -> Option<u16> {
+    use luma_core::hal::params::field;
+    if ctx.params_frozen() || !ctx.calibrated() {
+        return None;
+    }
+    let disk = ctx.disk_cache();
+    // What other processes stored since this one opened counts.
+    let mut params = ctx.params();
+    params.adopt(&disk.load_fields());
+    let id = params.next_missing()?;
+    if Instant::now() >= deadline || ctx.sync().is_err() {
+        return None;
+    }
+    let value = match id {
+        field::SUBMIT_NS => exit_probe::submit(ctx, deadline),
+        field::FLUSH_NS => exit_probe::flush(ctx, deadline),
+        field::SYNC_NS => exit_probe::sync(ctx, deadline),
+        field::GAP_NS => exit_probe::gap(ctx, params.dram_gbs, deadline),
+        field::MEM_PARALLELISM => exit_probe::mem_parallelism(ctx, deadline),
+        field::ALU_PARALLELISM => exit_probe::alu_parallelism(ctx, deadline),
+        _ => None,
+    }?;
+    (value.is_finite() && value > 0.0 && disk.store_field(id, value)).then_some(id)
+}
+
+/// Gives the backend [`measure_at_exit`] to run when the process exits: once per process and device, holding the context weakly (a
+/// context its program has dropped is not kept alive for it, and measures nothing). A backend without exit jobs drops it.
+pub(crate) fn register_exit_measurement(ctx: &Context) {
+    use std::sync::Mutex;
+    static REGISTERED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    let device = std::ptr::from_ref(ctx.disk_cache()) as usize;
+    {
+        let mut registered = REGISTERED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if registered.contains(&device) {
+            return;
+        }
+        registered.push(device);
+    }
+    let weak = ctx.downgrade();
+    ctx.run_at_exit(Box::new(move |deadline| {
+        if let Some(ctx) = weak.upgrade() {
+            measure_at_exit(&ctx, deadline);
+        }
+    }));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -774,5 +1099,168 @@ mod tests {
         let y = &x * 2.0 + 1.0;
         let expected: Vec<f32> = xs.iter().map(|v| v * 2.0 + 1.0).collect();
         assert_eq!(y.to_vec().unwrap(), expected);
+    }
+
+    /// The model before it was one: `kernel_ns` and `kernel_ns_on` as they were.
+    fn old_kernel_ns(cost: &CostModel, bytes: f64, ops: f64) -> f64 {
+        cost.launch_us * 1e3 + (bytes / cost.bandwidth_gbs).max(ops / cost.f32_ops_per_ns)
+    }
+
+    fn old_busy(cost: &CostModel, invocations: f64) -> f64 {
+        (invocations / (2.0 * cost.f32_ops_per_ns)).clamp(1e-3, 1.0)
+    }
+
+    fn old_kernel_ns_on(cost: &CostModel, bytes: f64, ops: f64, invocations: f64) -> f64 {
+        let busy = old_busy(cost, invocations);
+        cost.launch_us * 1e3 + (bytes / cost.bandwidth_gbs).max(ops / (cost.f32_ops_per_ns * busy))
+    }
+
+    /// A deterministic stream of numbers in [0, 1).
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> f64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+        /// Log-uniform in [lo, hi].
+        fn log(&mut self, lo: f64, hi: f64) -> f64 {
+            (lo.ln() + self.next() * (hi.ln() - lo.ln())).exp()
+        }
+    }
+
+    #[test]
+    fn the_model_at_its_defaults_is_the_old_kernel_time_bit_for_bit() {
+        let mut rng = Lcg(7);
+        for _ in 0..10_000 {
+            let cost = CostModel::new(rng.log(0.1, 100.0), rng.log(5.0, 3000.0), rng.log(10.0, 60_000.0), 30.0, None);
+            let bytes = if rng.next() < 0.1 { 0.0 } else { rng.log(1.0, 1e11) };
+            let ops = if rng.next() < 0.1 { 0.0 } else { rng.log(1.0, 1e12) };
+            let invocations = if rng.next() < 0.1 { 0.0 } else { rng.log(1.0, 1e9) };
+            let params = DeviceParams::from_cost(&cost);
+            assert_eq!(kernel_ns(&cost, bytes, ops).to_bits(), old_kernel_ns(&cost, bytes, ops).to_bits(), "{cost:?} {bytes} {ops}");
+            assert_eq!(kernel_ns_on(&cost, bytes, ops, invocations).to_bits(), old_kernel_ns_on(&cost, bytes, ops, invocations).to_bits(), "{cost:?} {bytes} {ops} {invocations}");
+            // D7c at its default of 2 f32 rates: the efficiency is today's `busy`.
+            assert_eq!(alu_eff(&params, invocations).to_bits(), old_busy(&cost, invocations).to_bits(), "{cost:?} {invocations}");
+            // The arithmetic and memory terms of a flat kernel, the way the old formula had them.
+            let flat = Kernel::flat(bytes, ops, invocations);
+            assert_eq!(device_ns(&params, &flat).to_bits(), (bytes / cost.bandwidth_gbs).max(ops / (cost.f32_ops_per_ns * old_busy(&cost, invocations))).to_bits());
+        }
+    }
+
+    #[test]
+    fn a_launch_costs_host_plus_device_and_a_batch_follows_the_critical_path() {
+        let cost = CostModel::TEST;
+        let mut p = DeviceParams::from_cost(&cost);
+        p.units = None;
+        let big = Kernel::flat(7.4e6, 0.0, f64::INFINITY); // 10 us on the device
+        let tiny = Kernel::flat(0.0, 0.0, f64::INFINITY);
+        let h = p.submit_ns;
+        let d = device_ns(&p, &big);
+        assert!((d - 10_000.0).abs() < 1e-6);
+        // One launch: additive.
+        let mut batch = BatchState::new(0.0);
+        assert_eq!(batch.push(&p, &big, 0.0), h + d);
+        // Device-bound at record: the launches queue behind one another.
+        for _ in 0..3 {
+            batch.push(&p, &big, 0.0);
+        }
+        assert!((batch.wall(&p, false, false) - (h + 4.0 * d)).abs() < 1e-6);
+        // Host-bound: tiny kernels follow the host, one launch call each, plus the host's own work.
+        let mut batch = BatchState::new(0.0);
+        for _ in 0..10 {
+            batch.push(&p, &tiny, 2.0);
+        }
+        assert!((batch.wall(&p, false, false) - 10.0 * (h + 2.0 * p.host_ns_per_kinstr)).abs() < 1e-6);
+        // A flush and a wait are charged only when asked for.
+        p.flush_ns = 3000.0;
+        p.sync_ns = 5000.0;
+        let end = batch.wall(&p, false, false);
+        assert_eq!(batch.wall(&p, true, false), end + 3000.0);
+        assert_eq!(batch.wall(&p, true, true), end + 3000.0 + 5000.0);
+        // A device that is busy already delays the first launch; the gap separates dependent kernels.
+        p.gap_ns = 500.0;
+        let mut batch = BatchState::new(100_000.0);
+        assert_eq!(batch.push(&p, &big, 0.0), 100_000.0 + 500.0 + d);
+        // At flush nothing reaches the device before the batch is submitted: 20 tiny kernels of 1 us finish after the flush.
+        p.release = Release::AtFlush;
+        p.gap_ns = 0.0;
+        let one_us = Kernel::flat(7.4e4, 0.0, f64::INFINITY);
+        let mut batch = BatchState::new(0.0);
+        for _ in 0..20 {
+            batch.push(&p, &one_us, 0.0);
+        }
+        let host_end = 20.0 * h + p.flush_ns;
+        assert!((batch.wall(&p, true, false) - (host_end + 20.0 * 100.0)).abs() < 1e-6, "{}", batch.wall(&p, true, false));
+    }
+
+    #[test]
+    fn tail_quantisation_and_too_few_invocations_slow_a_kernel() {
+        let mut p = DeviceParams::from_cost(&CostModel::NVIDIA);
+        // 512 tiles of 256 invocations on 82 units: 7 rounds where 6.24 would do (COST-MODEL §3.1).
+        let ops = 512.0 * 256.0 * 4096.0;
+        let tiles = Kernel::tiled(512, 256, 1e6, 0.0, ops, true);
+        let fluid = device_ns(&p, &tiles);
+        p.units = Some(82);
+        let quantised = device_ns(&p, &tiles);
+        assert!((quantised / fluid - 7.0 / (512.0 / 82.0)).abs() < 1e-9, "{}", quantised / fluid);
+        let ragged = Kernel { uniform_groups: false, ..tiles };
+        assert_eq!(device_ns(&p, &ragged), fluid, "groups of unequal work are not quantised");
+        // Fewer invocations than D7b leave DRAM idle.
+        p.mem_parallelism = Some(40_000.0);
+        let copy = |inv: f64| device_ns(&p, &Kernel::flat(1e6, 0.0, inv));
+        assert!((copy(20_000.0) / copy(1e9) - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parameters_adopt_stored_fields_and_ignore_the_rest() {
+        use luma_core::hal::params::field;
+        let mut p = DeviceParams::TEST;
+        assert_eq!(p.next_missing(), Some(field::SUBMIT_NS));
+        p.adopt(&[(field::SUBMIT_NS, 4000.0), (field::FLUSH_NS, -1.0), (900, 5.0), (field::SYNC_NS, f64::NAN), (field::GAP_NS, 700.0)]);
+        assert_eq!((p.submit_ns, p.gap_ns), (4000.0, 700.0));
+        assert_eq!(p.flush_ns, 0.0, "a value that is not positive leaves the default");
+        assert_eq!(p.next_missing(), Some(field::FLUSH_NS));
+    }
+
+    fn scratch_context() -> Context {
+        Context::with_options(crate::ContextOptions::default()).unwrap()
+    }
+
+    #[test]
+    fn a_context_with_frozen_params_never_measures() {
+        let ctx = Context::with_options(crate::ContextOptions::default().device_params(DeviceParams::TEST)).unwrap();
+        assert!(ctx.params_frozen());
+        assert_eq!(ctx.params().submit_ns, DeviceParams::TEST.submit_ns);
+        let before = ctx.disk_cache().load_fields();
+        assert_eq!(measure_at_exit(&ctx, Instant::now() + std::time::Duration::from_secs(60)), None);
+        assert_eq!(ctx.disk_cache().load_fields(), before);
+        let uncalibrated = Context::with_options(crate::ContextOptions::default().calibrate(false)).unwrap();
+        assert_eq!(measure_at_exit(&uncalibrated, Instant::now() + std::time::Duration::from_secs(60)), None, "no calibration to extend");
+    }
+
+    #[test]
+    fn exit_measurement_stores_one_field_per_exit_in_order_and_the_next_open_adopts_it() {
+        use luma_core::hal::params::field;
+        let ctx = scratch_context();
+        // Start from a calibration file with no fields.
+        ctx.disk_cache().store_calibration(&ctx.cost_model(), ctx.memory_model().as_ref());
+        let open = scratch_context();
+        assert_eq!(open.params().next_missing(), Some(field::SUBMIT_NS));
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        assert_eq!(measure_at_exit(&open, Instant::now()), None, "an exit with its budget spent measures nothing");
+        assert_eq!(ctx.disk_cache().load_fields(), vec![]);
+        for expected in field::MEASURED_AT_EXIT {
+            assert_eq!(measure_at_exit(&open, deadline), Some(expected), "one field per exit, in priority order");
+            let stored = ctx.disk_cache().load_fields();
+            assert_eq!(stored.last().map(|f| f.0), Some(expected));
+            assert!(stored.last().is_some_and(|f| f.1.is_finite() && f.1 > 0.0), "{stored:?}");
+        }
+        assert_eq!(measure_at_exit(&open, deadline), None, "nothing is missing");
+        assert_eq!(open.params().next_missing(), Some(field::SUBMIT_NS), "a process never adopts what it measured itself");
+        let next = scratch_context();
+        assert_eq!(next.params().next_missing(), None, "the next open adopts all of it");
+        let stored = ctx.disk_cache().load_fields();
+        assert_eq!(next.params().submit_ns, stored.iter().find(|f| f.0 == field::SUBMIT_NS).unwrap().1);
+        assert_eq!(next.params().mem_parallelism, stored.iter().find(|f| f.0 == field::MEM_PARALLELISM).map(|f| f.1));
     }
 }
