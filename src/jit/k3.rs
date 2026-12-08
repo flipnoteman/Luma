@@ -13,9 +13,12 @@
 //! **The model's inputs cost nothing at a call.** What an invocation does of its own (`ops_inv`, [`InvOps`]) is counted from the Kernel
 //! IR of a kernel when the process generates it anyway, and kept (in memory by the key of the program, in the kernel cache by a file per
 //! key, written when the context closes) for the decisions that follow and for later processes. Nothing is generated to count: a program
-//! no kernel has been built for, in this process or an earlier one, is decided by its incumbent rule, and the model looks at it from the
-//! launch after its kernel is acquired (a kernel loaded from the structural index is not generated, its count is read from the file
-//! of a process that did). A decision made without a count is made again when another kernel has been counted.
+//! no kernel has been built for, in this process or an earlier one, is decided by its incumbent rule (a kernel loaded from the
+//! structural index is not generated: its count is read from the file of a process that did). The first call of a program is its
+//! acquisition (K7), so a coarsening decision is challenged only once this process has acquired the kernel of the incumbent's choice
+//! (built, found built, or loaded: [`Known::acquired`]): a first call does not also switch to a kernel it must still build or load, which
+//! on a backend without a structural index (wgpu) was 2.8 ms more on the first call of the `f64` chain. A staging decision made without
+//! a count is made again when another kernel has been counted.
 
 use luma_core::DeviceParams;
 
@@ -145,6 +148,11 @@ pub(crate) fn challenge<T: Copy>(p: &DeviceParams, batch: BatchState, margin: f6
 pub(super) struct Known {
     /// The kernel's [`InvOps`]; `None` while no kernel of this program has been built or loaded.
     pub(super) inv: Option<InvOps>,
+    /// Whether the kernel cache has been asked for the count (once per program).
+    checked: bool,
+    /// The elements per invocation (bit `c`) of the kernels of this program that this process has acquired: built, or found built or on
+    /// disk (see [`JitState::know_kernel`]).
+    acquired: u16,
     /// The program's work (a plain store kernel; `Some(None)`: it cannot be described).
     work: Option<Option<Arc<ProgramWork>>>,
 }
@@ -176,7 +184,9 @@ impl JitState {
     /// for the incumbent's kernel, which is acquired anyway.
     pub(super) fn invocation_ops(&self, ctx: &Context, key: &FusedKey) -> Option<InvOps> {
         debug_assert!(key.coarsen == 1 && key.vec == 1, "a count is of the kernel with one element per invocation");
-        if let Some(known) = lock(&self.k3).get(key) {
+        if let Some(known) = lock(&self.k3).get(key)
+            && (known.inv.is_some() || known.checked)
+        {
             return known.inv;
         }
         let loaded = self.counted_stem(ctx, key).and_then(|stem| ctx.hal().disk_cache().load_blob(&stem, COUNTED_MAGIC)).and_then(|bytes| decode(&bytes));
@@ -186,6 +196,7 @@ impl JitState {
         }
         let known = known.entry(key.clone()).or_default();
         // (A kernel of the program may have been counted since the lookup.)
+        known.checked = true;
         known.inv = known.inv.or(loaded);
         known.inv
     }
@@ -214,20 +225,26 @@ impl JitState {
         counted.insert(built.clone(), invops::invocation_ops(module));
     }
 
-    /// The kernel of `built` is acquired for the program `planned` (see [`JitState::counted_key`]): if it was generated in this process its
-    /// count becomes the one the model reads for the program, and is kept for later processes.
-    pub(super) fn know_kernel(&self, ctx: &Context, planned: FusedKey, built: &FusedKey) {
-        let Some(inv) = lock(&self.k3_built).get(built).copied() else {
-            return;
-        };
-        if lock(&self.k3).get(&planned).is_some_and(|known| known.inv.is_some()) {
-            return;
+    /// The kernel of `built`, with `coarsen` elements per invocation, is acquired for the program `planned` (see
+    /// [`JitState::counted_key`]): the model may challenge the choice of that kernel from the next launch (see [`JitState::program_work`]).
+    /// If the kernel was generated in this process its count becomes the one the model reads for the program, and is kept for later
+    /// processes.
+    pub(super) fn know_kernel(&self, ctx: &Context, planned: FusedKey, built: &FusedKey, coarsen: u8) {
+        let generated = lock(&self.k3_built).get(built).copied();
+        let stem = generated.and_then(|_| self.counted_stem(ctx, &planned));
+        let mut known = lock(&self.k3);
+        if known.len() >= 4096 {
+            known.clear();
         }
-        if let Some(stem) = self.counted_stem(ctx, &planned) {
-            lock(&self.k3_pending).push((stem, encode(&inv)));
+        let known = known.entry(planned).or_default();
+        known.acquired |= 1 << coarsen.min(15);
+        if let (Some(inv), None) = (generated, known.inv) {
+            known.inv = Some(inv);
+            if let Some(stem) = stem {
+                lock(&self.k3_pending).push((stem, encode(&inv)));
+            }
+            self.k3_counted.fetch_add(1, Ordering::Release);
         }
-        lock(&self.k3).entry(planned).or_default().inv = Some(inv);
-        self.k3_counted.fetch_add(1, Ordering::Release);
     }
 
     /// Writes the counts this process made to the kernel cache `disk`, where a later process finds them (when the context closes).
@@ -255,11 +272,18 @@ impl JitState {
     }
 
     /// The work of one element of the plain store kernel of `key` and of one of its invocations (see [`ProgramWork`]), found once per
-    /// program: `None` where the per-invocation work is not known yet (see [`JitState::invocation_ops`]), where the program does not lower
-    /// to one kernel, and where the kernel is not a Kernel IR module.
-    pub(super) fn program_work(&self, ctx: &Context, key: &FusedKey) -> Option<Arc<ProgramWork>> {
-        if let Some(Known { work: Some(work), .. }) = lock(&self.k3).get(key) {
-            return work.clone();
+    /// program, for the launch whose incumbent rule says `incumbent` elements per invocation. `None` (the incumbent decides) until this
+    /// process has acquired the kernel of the incumbent (the first call of a program is its acquisition, K7: a first call does not also
+    /// switch to a kernel it must still build or load), where the per-invocation work is not known (see [`JitState::invocation_ops`]), where
+    /// the program does not lower to one kernel, and where the kernel is not a Kernel IR module.
+    pub(super) fn program_work(&self, ctx: &Context, key: &FusedKey, incumbent: u8) -> Option<Arc<ProgramWork>> {
+        match lock(&self.k3).get(key) {
+            Some(known) if known.acquired & (1 << incumbent.min(15)) != 0 => {
+                if let Some(work) = &known.work {
+                    return work.clone();
+                }
+            }
+            _ => return None,
         }
         let inv = self.invocation_ops(ctx, key)?;
         let described = describe(ctx, key, &inv).map(Arc::new);

@@ -4879,7 +4879,7 @@ impl JitState {
             self.counters.bump(Counter::KernelMemoryHit);
         }
         if let Some(planned) = planned {
-            self.know_kernel(ctx, planned, key);
+            self.know_kernel(ctx, planned, key, orig_coarsen);
         }
         let extra_words: Box<[u32]> = scalars[base_words..].into();
         let params_marker = key.params.as_ref().map(|p| {

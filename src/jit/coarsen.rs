@@ -127,7 +127,7 @@ fn plan_scalar(ctx: &Context, key: &FusedKey, len: usize) -> u8 {
 /// `JitState::program_work`) keeps the incumbent.
 fn decide_coarsen(ctx: &Context, key: &FusedKey, len: usize, incumbent: u8, live: usize) -> u8 {
     let tuning = ctx.tuning();
-    let Some(work) = ctx.jit().program_work(ctx, key) else {
+    let Some(work) = ctx.jit().program_work(ctx, key, incumbent) else {
         return incumbent;
     };
     let kernel = |count: u8| work.work(len, u32::from(count), tuning.elementwise_workgroup).kernel(work.ops_inv);
@@ -522,6 +522,29 @@ mod tests {
             }
         });
         assert!(wide.len() >= 2 && wide.iter().all(|label| label == "coarsen 1"), "{wide:?}");
+    }
+
+    #[test]
+    fn a_first_call_runs_the_incumbents_kernel_whatever_an_earlier_process_counted() {
+        // The model looks at a program once the kernel of the incumbent rule is acquired (K7: the first call of a program is its
+        // acquisition), also where an earlier process left the program's per-invocation work in the kernel cache.
+        let process = || {
+            let ctx = model_context();
+            let n = 1 << 20;
+            let xs: Vec<f64> = values(n, 25, 0.5, 1.5).into_iter().map(f64::from).collect();
+            let chain = || {
+                let mut z = Array::<f64>::from_slice_on(&ctx, &xs, n).unwrap();
+                for i in 0..16 {
+                    z = if i % 2 == 0 { &z * 0.999 } else { &z + 0.01 };
+                }
+                z.eval().unwrap();
+            };
+            (coarsening_of(&ctx, chain), coarsening_of(&ctx, chain))
+        };
+        for run in 0..2 {
+            let (first, second) = process();
+            assert_eq!((first, second), (vec!["coarsen 1".to_owned()], vec!["coarsen 8".to_owned()]), "process {run}");
+        }
     }
 
     #[test]
