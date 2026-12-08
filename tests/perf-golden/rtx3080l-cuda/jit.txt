@@ -118,6 +118,10 @@ jit/fuse/bias_relu_4096||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue
 jit/fuse/bias_relu_4096|4096x4096x4096|c|ld=1 fl=1 sy=1
 jit/fuse/bias_relu_4096|4096x4096x4096|w|=
 jit/fuse/bias_relu_4096|4096x4096x4096|s|=
+jit/fusion/chain16_f64||dc|Coarsen elementwise coarsen 8 @launch.rs
+jit/fusion/chain16_f64|16op f64 n=1048576|c|ld=1 fl=2 sy=2 kb=1 kc=1
+jit/fusion/chain16_f64|16op f64 n=1048576|w|ld=1 fl=2 sy=2
+jit/fusion/chain16_f64|16op f64 n=1048576|s|=
 jit/hoststep/chain10||dc|Coarsen elementwise coarsen 1 @launch.rs ; PlanReplay add replay @hoststep.rs x99
 jit/hoststep/chain10||dw|PlanReplay add replay @hoststep.rs x100
 jit/hoststep/chain10|n=4096|c|ld=100 fl=2 sy=2
