@@ -1279,15 +1279,24 @@ mod tests {
     }
 
     #[test]
-    fn the_exit_measurement_stops_at_its_deadline() {
+    fn every_exit_probe_stops_at_its_deadline() {
+        // The probes alone: nothing is stored, so this does not share the calibration file with the test above.
         let ctx = scratch_context();
-        ctx.disk_cache().store_calibration(&ctx.cost_model(), ctx.memory_model().as_ref());
-        let open = scratch_context();
         let budget = std::time::Duration::from_millis(4);
-        for _ in 0..6 {
+        let dram = ctx.params().dram_gbs;
+        type Probe<'a> = Box<dyn Fn(Instant) -> Option<f64> + 'a>;
+        let probes: [(&str, Probe<'_>); 6] = [
+            ("submit", Box::new(|d| exit_probe::submit(&ctx, d))),
+            ("flush", Box::new(|d| exit_probe::flush(&ctx, d))),
+            ("sync", Box::new(|d| exit_probe::sync(&ctx, d))),
+            ("gap", Box::new(|d| exit_probe::gap(&ctx, dram, d))),
+            ("mem", Box::new(|d| exit_probe::mem_parallelism(&ctx, d))),
+            ("alu", Box::new(|d| exit_probe::alu_parallelism(&ctx, d))),
+        ];
+        for (name, probe) in &probes {
             let start = Instant::now();
-            measure_at_exit(&open, start + budget);
-            assert!(start.elapsed() < budget + std::time::Duration::from_millis(25), "{:?}", start.elapsed());
+            probe(start + budget);
+            assert!(start.elapsed() < budget + std::time::Duration::from_millis(25), "{name}: {:?}", start.elapsed());
         }
     }
 }
