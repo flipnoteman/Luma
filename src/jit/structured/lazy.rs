@@ -269,26 +269,21 @@ fn launch_product(lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, s
         let view = ContractionView { lhs, rhs, attrs, location, epilogue: None };
         match view.check() {
             Err(failure) => return Array::resolve(ctx, shape, Err(failure), "matmul", location),
-            Ok(geom) => {
-                note_probe(ctx, slot, f64::from(geom.m) * f64::from(geom.n), f64::from(geom.k));
-                if !lazy_costs_more_than_it_saves(ctx, lhs, rhs, geom, slot) {
-                    return lazy_product(ctx, &view, geom, slot, shape);
-                }
-            }
+            Ok(geom) if !lazy_costs_more_than_it_saves(ctx, lhs, rhs, geom, slot) => return lazy_product(ctx, &view, geom, slot, shape),
+            Ok(_) => {}
         }
     }
     Array::resolve(ctx, shape, contraction::run(lhs, rhs, attrs, location), "matmul", location)
 }
 
 /// Whether a lazy product of `geom` at the site `slot` costs the host more than the launch it can save. Keeping a product lazy so that a
-/// chain after it runs in its kernel saves that chain's kernel: its launch and its time, which is the time of reading and writing the
-/// output once (`cost::kernel_ns`). The lazy route (a deferred value, the absorbed steps, the conversion of the chain) costs the host
+/// chain after it runs in its kernel saves that chain's kernel: its launch and its time, which is the time of reading and writing the output once (`cost::kernel_ns`). The lazy route (a deferred value, the absorbed steps, the conversion of the chain) costs the host
 /// about a launch and [`cost::LAZY_ROUTE_EXTRA_NS`] more, so where the saved kernel is shorter than that the product launches at the
 /// call (`dense/relu` 32x256x256 on an RTX 3090: 0.014 ms eager, 0.015 lazy, a product of 8192 outputs) when its operands are evaluated
-/// arrays (otherwise the product's kernel also saves their evaluation). Only where a launch reaches the
-/// device when it is recorded (`launches_on_record`, not the CPU, whose product runs the chain in its tiles) and for a site that is lazy by
-/// its own decision (numerics that want every product unforced have no slot).
+/// arrays (otherwise the product's kernel also saves their evaluation). Only where a launch reaches the device when it is recorded
+/// (`launches_on_record`, not the CPU) and for a site that is lazy by its own decision (no slot: numerics that want every product unforced).
 fn lazy_costs_more_than_it_saves(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, geom: Geometry, slot: SiteSlot) -> bool {
+    super::probing::note(ctx, slot, f64::from(geom.m) * f64::from(geom.n), f64::from(geom.k));
     if slot == SiteSlot::NONE || ctx.is_cpu() || !ctx.hal().launches_on_record() {
         return false;
     }
@@ -301,14 +296,6 @@ fn lazy_costs_more_than_it_saves(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f3
     let outputs = f64::from(geom.m) * f64::from(geom.n);
     let saved_ns = cost::kernel_ns(&cost, 8.0 * outputs, 3.0 * outputs);
     saved_ns < cost.launch_us * 1e3 + cost::LAZY_ROUTE_EXTRA_NS
-}
-
-/// A probe of `slot` for a product of `outputs` elements over `k`: what it costs and what the site gains derive its constants (see
-/// [`super::probing`]). Asked of a probe only (the first call of a site and one in a period), whether or not the product ends up lazy.
-fn note_probe(ctx: &Context, slot: SiteSlot, outputs: f64, k: f64) {
-    if slot.is_probe() {
-        ctx.jit().sites.set_economy(slot, super::probing::product(&ctx.params(), ctx.is_cpu(), outputs, k));
-    }
 }
 
 fn lazy_product(ctx: &Context, view: &ContractionView<'_>, geom: Geometry, slot: SiteSlot, shape: Shape) -> Array<f32> {
@@ -346,7 +333,7 @@ pub(crate) fn batched(lhs: &Array<f32>, rhs: &Array<f32>, g: &bmm::Geometry, sha
     if contraction::split_over_buffers(ctx, [lhs, rhs], len) {
         return fail(contraction::chunked());
     }
-    note_probe(ctx, slot, len as f64, g.k as f64);
+    super::probing::note(ctx, slot, len as f64, g.k as f64);
     let kind = ContractionKind::Batched { geom: *g, launch };
     let (value, leaf) = Structured::contraction(ctx, lhs, rhs, kind, len, slot, location);
     Some(Array::from_product(ctx, out.into(), value, leaf))

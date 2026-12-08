@@ -33,7 +33,8 @@
 //! Shift: 32 products of 32^3 on wgpu (RTX 3080 Laptop), one lazy and forced alone every 45 iterations: +31 us in the 39 iterations after
 //! it, about one submit's worth per launch. The report tests are in `probe_report`.
 
-use super::sites::Economy;
+use super::sites::{Economy, SiteSlot};
+use crate::context::Context;
 use crate::jit::cost::{device_ns, Kernel};
 use luma_core::{DeviceParams, Release};
 
@@ -57,6 +58,14 @@ fn period_log2(probe_ns: f64, gain_ns: f64) -> u8 {
         return Economy::MAX_PERIOD_LOG2;
     }
     (calls as u32).next_power_of_two().ilog2() as u8
+}
+
+/// A probe of `slot` for a product of `outputs` elements over `k` (asked of every lazy call of the site): what it costs and what the site
+/// gains give the site its constants. Nothing happens for a call that is not a probe.
+pub(crate) fn note(ctx: &Context, slot: SiteSlot, outputs: f64, k: f64) {
+    if slot.is_probe() {
+        ctx.jit().sites.set_economy(slot, product(&ctx.params(), ctx.is_cpu(), outputs, k));
+    }
 }
 
 /// The economy of a site whose products are `outputs` elements over a contraction of `k`, on a device that executes on the host's own
