@@ -257,10 +257,6 @@ impl<'a> GraphBuilder<'a> {
     }
 }
 
-/// Replays of a graph within one call that pay for capturing and instantiating it (about a
-/// millisecond for a step of a few dozen launches, against about a microsecond saved per launch).
-pub(crate) const PAYING_REPLAYS: usize = 8;
-
 /// Captures tried for a key before it is given up: a failed capture may be transient (the device ran
 /// out of memory, say), so it is tried again until this many have failed.
 const CAPTURE_ATTEMPTS: u32 = 3;
@@ -272,9 +268,10 @@ type Counted = (Arc<dyn ExecGraph>, Accounted);
 /// [`CAPTURE_ATTEMPTS`] tries. A graph names the buffers it was captured with: the owner of a
 /// cache clears it when one of them is replaced.
 ///
-/// A graph is captured when it pays: when the caller is about to replay it often enough
-/// ([`PAYING_REPLAYS`]), or the second time it is asked for (an owner kept across runs replays it
-/// again). Until then the caller replays the launches one by one.
+/// A graph is captured when it pays: once the replays the callers asked for add up to
+/// [`luma_core::DeviceParams::paying_replays`] (`ceil(capture_ns / saved_per_replay_ns)`, both measured per backend, see COST-MODEL §3.3): the
+/// caller about to replay it often enough, or an owner kept across runs replaying it again. Until then the caller replays the
+/// launches one by one. Where a replay saves nothing it is never captured.
 pub(crate) struct GraphCache<K> {
     ctx: Context,
     /// Each graph with its device memory (see [`ExecGraph::device_bytes`]) counted as resident
@@ -282,7 +279,8 @@ pub(crate) struct GraphCache<K> {
     graphs: Mutex<FxMap<K, Option<Counted>>>,
     /// Failed captures by key (see [`CAPTURE_ATTEMPTS`]).
     failed: Mutex<FxMap<K, u32>>,
-    asked: Mutex<FxMap<K, u32>>,
+    /// The replays asked for so far by key.
+    asked: Mutex<FxMap<K, usize>>,
 }
 
 impl<K: Hash + Eq + Copy> GraphCache<K> {
@@ -295,19 +293,20 @@ impl<K: Hash + Eq + Copy> GraphCache<K> {
         }
     }
 
-    /// The graph under `key` for `replays` replays now: the cached one, or one captured by
-    /// `build` if that pays; `None` to replay the launches one by one.
-    pub(crate) fn get_or_build(&self, key: K, replays: usize, build: impl FnOnce() -> Option<Arc<dyn ExecGraph>>) -> Option<Arc<dyn ExecGraph>> {
+    /// The graph under `key` of `launches` launches for `replays` replays now (`usize::MAX`: it runs again and again): the cached
+    /// one, or one captured by `build` if that pays; `None` to replay the launches one by one.
+    pub(crate) fn get_or_build(&self, key: K, launches: usize, replays: usize, build: impl FnOnce() -> Option<Arc<dyn ExecGraph>>) -> Option<Arc<dyn ExecGraph>> {
         if let Some(graph) = lock(&self.graphs).get(&key) {
             return graph.as_ref().map(|(graph, _)| Arc::clone(graph));
         }
+        let need = self.ctx.params().paying_replays(launches)?;
         let asked = {
             let mut asked = lock(&self.asked);
             let n = asked.entry(key).or_insert(0);
-            *n += 1;
+            *n = n.saturating_add(replays);
             *n
         };
-        if replays < PAYING_REPLAYS && asked < 2 {
+        if asked < need {
             return None;
         }
         let graph = build();
@@ -577,7 +576,7 @@ impl Stepper {
         let launches = self.plan.launches() as u32;
         let mut next = 2;
         if rest >= 2 {
-            let pair = self.graphs.get_or_build(StepGraph::Pair, rest / 2, || self.capture_steps(2, 2));
+            let pair = self.graphs.get_or_build(StepGraph::Pair, 2 * launches as usize, rest / 2, || self.capture_steps(2, 2));
             let Some(pair) = pair else {
                 return plain(2);
             };
@@ -587,7 +586,7 @@ impl Stepper {
             next += 2 * (rest / 2);
         }
         if next <= steps {
-            match self.graphs.get_or_build(StepGraph::Even, 1, || self.capture_steps(2, 1)) {
+            match self.graphs.get_or_build(StepGraph::Even, launches as usize, 1, || self.capture_steps(2, 1)) {
                 Some(even) => ctx.launch_graph(&*even, launches)?,
                 None => plain(next)?,
             }

@@ -538,6 +538,9 @@ mod probe {
     /// The fewest repetitions a probe's median may rest on, and the most it takes (C1 used 25).
     const MIN_REPS: usize = 9;
     const MAX_REPS: usize = 25;
+    /// The graph sizes of [`graph`]: a step of a few launches and a block of a few dozen.
+    const GRAPH_SMALL: usize = 8;
+    const GRAPH_LARGE: usize = 64;
 
     /// The calibration's copy kernel (see [`calibrate`]): the same source, so that it is a disk hit of the kernel cache.
     fn copy() -> String {
@@ -726,6 +729,53 @@ mod probe {
         let curve = curve(ctx, alu(), "CostAlu", k, deadline)?;
         knee_of(&curve, 2.0 * f64::from(k), floor(ctx, deadline)?, 0)
     }
+
+    /// K8: what capturing a graph costs and what replaying one saves, from graphs of [`GRAPH_SMALL`] and [`GRAPH_LARGE`] launches of the
+    /// one-element kernel (the launches of a step are small: their device time is the floor, so the host-side saving is what shows). Per size,
+    /// the medians of the capture call, of recording the launches one by one and waiting, and of replaying the graph and waiting; the
+    /// capture time is a line in the launch count (`capture_ns + capture_launch_ns * n`) and the saving of a replay another
+    /// (`saved_launch_ns * n - replay_ns`), each fitted through the two sizes. A fitted number that is not positive is 1 ns: a capture
+    /// that costs nothing or a replay that saves nothing is not told from the probe's resolution. `None` where the device does not capture
+    /// (or the probe did not finish).
+    pub(super) fn graph(ctx: &Context, deadline: Instant) -> Option<[f64; 4]> {
+        use crate::jit::GraphBuilder;
+        let rig = Rig::new(ctx, copy(), "CostLaunch", 1, 1).ok()?;
+        let words = [0u32, 0];
+        let args = [RawArg::read(&rig.input, rig.bytes), RawArg::write(&rig.output, rig.bytes), RawArg::Uniform(bytemuck::cast_slice(&words))];
+        let measured = crate::ops::workgroups_1d(ctx, &rig.core, 1).ok().and_then(|grid| {
+            let mut points = [(0.0, 0.0, 0.0); 2];
+            for (point, n) in points.iter_mut().zip([GRAPH_SMALL, GRAPH_LARGE]) {
+                let mut builder = GraphBuilder::new();
+                for _ in 0..n {
+                    builder.launch(&rig.core, luma_core::Dispatch::Direct(grid), [1, 1, 1], args.to_vec());
+                }
+                let mut graph = None;
+                let capture = sample(deadline, MIN_REPS, MAX_REPS, || {
+                    let start = Instant::now();
+                    graph = builder.capture(ctx);
+                    let ns = start.elapsed().as_secs_f64() * 1e9;
+                    graph.is_some().then_some(ns).ok_or(crate::error::LumaError::Gpu("no graph".into()))
+                })?;
+                let graph = graph?;
+                let replay = sample(deadline, MIN_REPS, MAX_REPS, || {
+                    let start = Instant::now();
+                    ctx.launch_graph(&*graph, n as u32)?;
+                    ctx.sync()?;
+                    Ok(start.elapsed().as_secs_f64() * 1e9)
+                })?;
+                let single = sample(deadline, MIN_REPS, MAX_REPS, || Ok(run(ctx, &rig, 0, n as u32)?.1))?;
+                *point = (capture, single - replay, n as f64);
+            }
+            Some(points)
+        });
+        rig.release(ctx);
+        let [(c1, s1, n1), (c2, s2, n2)] = measured?;
+        let capture_launch = (c2 - c1) / (n2 - n1);
+        let capture = c1 - capture_launch * n1;
+        let saved_launch = (s2 - s1) / (n2 - n1);
+        let replay = saved_launch * n1 - s1;
+        Some([capture, capture_launch, saved_launch, replay].map(|ns| if ns > 1.0 { ns } else { 1.0 }))
+    }
 }
 
 /// How long the calibration at open may spend on the missing fields in all, and on one probe: a device that cannot finish a probe in its
@@ -740,6 +790,8 @@ fn measure_fields(ctx: &Context, params: &DeviceParams, ids: &[u16]) -> Vec<(u16
     use luma_core::hal::params::field;
     let start = Instant::now();
     let mut out = Vec::new();
+    // One probe fills the four graph fields.
+    let mut graph: Option<Option<[f64; 4]>> = None;
     if ctx.sync().is_err() {
         return out;
     }
@@ -755,6 +807,10 @@ fn measure_fields(ctx: &Context, params: &DeviceParams, ids: &[u16]) -> Vec<(u16
             field::GAP_NS => probe::gap(ctx, params.dram_gbs, deadline),
             field::MEM_PARALLELISM => probe::mem_parallelism(ctx, params.l2_bytes, deadline),
             field::ALU_PARALLELISM => probe::alu_parallelism(ctx, params.f32_ops_per_ns, params.dram_gbs, deadline),
+            field::CAPTURE_NS | field::CAPTURE_LAUNCH_NS | field::GRAPH_SAVED_LAUNCH_NS | field::GRAPH_REPLAY_NS => {
+                let numbers = *graph.get_or_insert_with(|| probe::graph(ctx, deadline));
+                numbers.zip(field::GRAPH.iter().position(|&g| g == id)).map(|(numbers, at)| numbers[at])
+            }
             _ => None,
         };
         out.push((id, sample.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(field::TRIED)));

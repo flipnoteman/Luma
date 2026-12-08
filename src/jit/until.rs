@@ -26,9 +26,16 @@ use super::program::{flatten, flatten_inner, Fused, Tail};
 use super::{ElemTy, Node};
 
 /// Steps of the first block recorded before the host waits.
+///
+/// K8 incumbents, this and [`MAX_BLOCK`] (PLAN 5b-6; a loop of 2048 one-launch steps, `Until::check_every(b)`, medians of 9): a block
+/// boundary costs about 13 us on the RTX 3090, 14.5 us on the 3080 Laptop, 39 us on wgpu and 0.5 us on the CPU backend, 6 times the measured
+/// `sync_ns` (2.1 us), and a step that runs after the stop costs 2.3 us (CUDA), 4.4 us (wgpu), 1.9 us (CPU). This schedule is within 1 % of
+/// the best fixed block for a loop that never stops (3090: 5781 us against 5765 at 128) and within 30 us of it for one that stops at step 1
+/// (72 us against 42 at 2). A cap of `sync_ns / step_ns` is 1; one from the boundary over the over-run step is 5-9 and would cost a long
+/// loop about 5 %. A cap that wins needs the boundary cost (H6 `readback_ns`, not measured) and a prior of when the loop stops.
 pub(crate) const FIRST_BLOCK: usize = 16;
 
-/// Largest block of the growing schedule.
+/// Largest block of the growing schedule (see [`FIRST_BLOCK`]).
 pub(crate) const MAX_BLOCK: usize = 128;
 
 /// Steps of the block after one of `current` steps that ended without a stop: `fixed` if given,

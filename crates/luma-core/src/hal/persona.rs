@@ -76,6 +76,19 @@ impl Persona {
 
     /// Everything the null backend of this persona answers.
     pub fn spec(self) -> NullSpec {
+        let mut spec = self.base_spec();
+        // The K8 probe's means over two jobs on each machine (examples of PLAN 5b-6): CUDA on the RTX 3090 and the RTX 3080 Laptop GPU,
+        // and the CPU backend on the 3090's host.
+        spec.graph_costs = match self {
+            Persona::Cpu1t | Persona::Cpu16t => Some([1.0, 126.0, 17.0, 157.0]),
+            Persona::Rtx3090Cuda => Some([1806.0, 734.0, 649.0, 397.0]),
+            Persona::Rtx3080lCuda => Some([2378.0, 977.0, 693.0, 572.0]),
+            Persona::Defaults | Persona::Rtx3090Wgpu | Persona::Rtx3080lWgpu | Persona::GenericWgpu => None,
+        };
+        spec
+    }
+
+    fn base_spec(self) -> NullSpec {
         match self {
             Persona::Defaults => cpu_spec(self, 16, CostModel::CPU, None),
             Persona::Cpu16t => cpu_spec(self, 16, CPU_16T_COST, Some(CPU_16T_MEMORY)),
@@ -130,10 +143,27 @@ pub struct NullSpec {
     pub ring_batch_bytes: u64,
     /// Whether [`Backend::capture_graph`] captures.
     pub capture_graphs: bool,
+    /// What the device measured of graphs (the K8 probe, in the order of `params::field::GRAPH`): capture, capture per launch, saving per
+    /// launch and replay cost, nanoseconds. `None`: the defaults.
+    pub graph_costs: Option<[f64; 4]>,
     /// The device's cost model (stored calibration, or the profile's numbers).
     pub cost: CostModel,
     /// The device's memory model (stored calibration), if it has one.
     pub memory: Option<MemoryModel>,
+}
+
+impl NullSpec {
+    /// The device parameters of the persona: the cost and memory models' numbers, and what it measured of graphs.
+    pub fn device_params(&self) -> DeviceParams {
+        let mut params = DeviceParams::new(&self.cost, self.memory.as_ref());
+        if let Some([capture, per_launch, saved, replay]) = self.graph_costs {
+            params.capture_ns = capture;
+            params.capture_launch_ns = per_launch;
+            params.graph_saved_launch_ns = saved;
+            params.graph_replay_ns = replay;
+        }
+        params
+    }
 }
 
 /// The matrix-product units a [`NullSpec`] lists tiles for.
@@ -204,6 +234,7 @@ fn cpu_spec(persona: Persona, threads: u32, cost: CostModel, memory: Option<Memo
         transfers_free_stage_on_record: false,
         ring_batch_bytes: 0,
         capture_graphs: true,
+        graph_costs: None,
         cost,
         memory,
     }
@@ -256,6 +287,7 @@ fn cuda_spec(persona: Persona, name: &str, multiprocessors: u32, memory_bytes: u
         transfers_free_stage_on_record: false,
         ring_batch_bytes: 0,
         capture_graphs: true,
+        graph_costs: None,
         cost,
         memory,
     }
@@ -308,6 +340,7 @@ fn wgpu_spec(persona: Persona, name: &str, profile: TuningProfile, compute_units
         transfers_free_stage_on_record: true,
         ring_batch_bytes: 0,
         capture_graphs: false,
+        graph_costs: None,
         cost,
         memory,
     }

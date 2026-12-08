@@ -2,7 +2,7 @@
 //! launched (the counters of [`JitState`](super::JitState)). What the results of fused
 //! expressions must be is tested through the public API in `tests/fusion.rs`.
 
-use super::{GraphCache, PAYING_REPLAYS, StatsSnapshot};
+use super::{GraphCache, StatsSnapshot};
 use crate::array::Array;
 use crate::context::{Context, ContextOptions};
 use crate::jit::cost::CostModel;
@@ -5281,7 +5281,7 @@ fn graph_launches_are_counted() {
     let x = f32s(&ctx, &values(1000, 35, 0.0, 1.0));
     let (stepper, _) = trace_staged(&x, 4, false);
     // A graph is captured when it pays: at once for many replays.
-    stepper.run_steps(2 + 2 * crate::jit::replay::PAYING_REPLAYS).unwrap();
+    stepper.run_steps(2 + 2 * ctx.params().paying_replays(2 * stepper.plan().launches()).expect("a replay saves something")).unwrap();
     assert!(ctx.counts().get(crate::Counter::LaunchGraph) >= 1);
 }
 
@@ -5420,7 +5420,7 @@ fn a_failed_graph_capture_is_tried_again_until_three_have_failed() {
     let cache: GraphCache<u32> = GraphCache::new(&ctx);
     let mut tries = 0;
     for _ in 0..10 {
-        let graph = cache.get_or_build(7, PAYING_REPLAYS, || {
+        let graph = cache.get_or_build(7, 1, usize::MAX, || {
             tries += 1;
             None
         });

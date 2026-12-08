@@ -230,7 +230,7 @@ pub(crate) use multireduce::unresolved_leaves;
 pub(crate) use operator::{operator_source, Operator};
 pub(crate) use readers::Readers;
 pub(crate) use rerun::{stamp, Attempt, Mix, Site};
-pub(crate) use replay::{force, force_stepped, force_traced, Forced, GraphBuilder, GraphCache, Plan, Stepper, Trace, PAYING_REPLAYS};
+pub(crate) use replay::{force, force_stepped, force_traced, Forced, GraphBuilder, GraphCache, Plan, Stepper, Trace};
 pub(crate) use stencil::plan as stencil_plan;
 pub(crate) use until::{force_with_record, next_block, run_until, FoldGate, FIRST_BLOCK};
 #[cfg(test)]

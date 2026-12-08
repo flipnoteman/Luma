@@ -58,14 +58,14 @@ const MAX_ENTRIES: usize = 128;
 /// Nodes of a graph the cache looks at; bigger evaluations are not cached.
 const MAX_NODES: usize = 1 << 14;
 
-/// Misses in a row after which the cache sits out evaluations (see `JitState::plan_skip`).
+/// Misses in a row after which the cache sits out evaluations (see `JitState::plan_skip`), and the most it then sits out. K8 incumbents
+/// (PLAN 5b-6): a break-even cap needs the walk it saves against what a hit saves and the odds that the run turns cacheable, and timing
+/// evaluations puts a clock on the path of every call; `ceil(walk / hit saving)` alone is about 1, a probe every other call.
 const MISSES_BEFORE_SKIPPING: u32 = 6;
+const MAX_SKIP: u32 = 64;
 
 /// Times an evaluation that found a kernel still being built is recorded again before what it made is kept.
 const MAX_RETRIES: u8 = 16;
-
-/// Most evaluations skipped after a run of misses.
-const MAX_SKIP: u32 = 64;
 
 /// Entries of the walk's tables that stay allocated between walks.
 const SCRATCH_KEPT: usize = 1 << 14;

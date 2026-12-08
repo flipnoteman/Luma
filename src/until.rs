@@ -913,10 +913,6 @@ const UNIT_LAUNCHES: usize = 64;
 /// Most steps of such a graph.
 const MAX_UNIT: usize = 16;
 
-/// Launches a one-shot loop makes one by one before it captures graphs: capturing a unit costs as
-/// much as a hundred launches replayed one by one, which a loop that stops sooner never gets back.
-const WARM_LAUNCHES: usize = 100;
-
 /// How the records of a traced step are computed.
 enum Records {
     /// Reductions of the new state, evaluated after the step (the general case).
@@ -1348,7 +1344,8 @@ impl GateLoop {
             None => [1, 1, 1],
         };
         let key = (len, (i0 + 1).is_multiple_of(2));
-        Ok(self.graphs.get_or_build(key, replays, || {
+        let launches = len * (self.stepper.plan().launches() + usize::from(self.gate.is_some()));
+        Ok(self.graphs.get_or_build(key, launches, replays, || {
             let swaps = [self.stepper.subst(2), self.stepper.subst(3)];
             let resolved = [self.resolved(&swaps[0]), self.resolved(&swaps[1])];
             let steps: Vec<Vec<(Buffer, Buffer)>> = (0..len).map(|k| self.with_next(&swaps[(i0 + k + 1) & 1], &self.args[(k + 1) % len])).collect();
@@ -1382,15 +1379,17 @@ impl GateLoop {
     /// A compiled loop runs its spans again and again: each is captured whole on first use. A
     /// span of a one-shot loop runs once, and capturing costs about as much as replaying a few
     /// dozen launches one by one saves, so it runs as replays of one small graph of
-    /// [`GateLoop::unit`] launches, captured once the loop has run [`WARM_LAUNCHES`] without
-    /// stopping and is long enough for the replays to pay: what is left of the span after its
+    /// [`GateLoop::unit`] launches, captured once the loop has made as many launches one by one
+    /// as capturing the unit costs ([`luma_core::DeviceParams::warm_launches`]: a loop that stops sooner never gets that back) and is
+    /// long enough for the replays to pay ([`luma_core::DeviceParams::paying_replays`]): what is left of the span after its
     /// whole units is launched one by one.
     fn run_span(&mut self, i0: usize, len: usize, ahead: usize) -> Outcome<()> {
         self.ensure_args(len)?;
         if i0 > 0 && !self.ctx.recording_here() && !self.ctx.is_profiling() {
             let launches = self.stepper.plan().launches() + usize::from(self.gate.is_some());
-            let (unit, replays) = if self.compiled { (len, jit::PAYING_REPLAYS) } else { (self.unit(), ahead / self.unit()) };
-            if len >= unit && (self.compiled || (i0 >= WARM_LAUNCHES && replays >= jit::PAYING_REPLAYS)) && let Some(graph) = self.graph(i0, unit, replays)? {
+            let (unit, replays) = if self.compiled { (len, usize::MAX) } else { (self.unit(), ahead / self.unit()) };
+            let worth = self.compiled || self.ctx.params().loop_unit_pays(unit * launches, replays, i0 * launches);
+            if len >= unit && worth && let Some(graph) = self.graph(i0, unit, replays)? {
                 let count = len / unit;
                 for _ in 0..count {
                     self.ctx.launch_graph(&*graph, u32::try_from(unit * launches).unwrap_or(u32::MAX))?;

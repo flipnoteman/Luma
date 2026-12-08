@@ -141,6 +141,36 @@ fn an_open_with_missing_fields_measures_them_once_and_no_later_open_does() {
 }
 
 #[test]
+fn a_graph_pays_after_the_replays_its_capture_costs() {
+    let p = DeviceParams::TEST;
+    assert_eq!((p.paying_replays(1), p.paying_replays(64)), (Some(8), Some(8)), "the defaults are the 8 replays asked for before capture was priced");
+    let mut m = p;
+    m.capture_ns = 10_000.0;
+    m.capture_launch_ns = 2_000.0;
+    m.graph_saved_launch_ns = 500.0;
+    m.graph_replay_ns = 1_000.0;
+    // 32 launches: 74 us to capture, 15 us saved per replay.
+    assert_eq!(m.paying_replays(32), Some(5));
+    assert_eq!(m.paying_replays(2), None, "two launches save less than the replay costs");
+    m.submit_ns = 1_000.0;
+    assert_eq!(m.warm_launches(32), 74, "as many launches one by one as the capture costs");
+}
+
+/// K8: the probe of graph capture and replay gives four positive numbers where the device captures graphs, and none where it does not.
+/// Prints them (`--nocapture`): the numbers the cadence of capturing reads (PLAN 5b-6).
+#[test]
+fn the_graph_probe_measures_where_the_device_captures_graphs() {
+    private_cache("graphprobe");
+    let ctx = scratch_context();
+    if let Some([capture, per_launch, saved, replay]) = probe::graph(&ctx, Instant::now() + std::time::Duration::from_secs(60)) {
+        println!("K8 graph probe on {:?}: capture {capture:.0} ns + {per_launch:.0} ns per launch; replay saves {saved:.0} ns per launch less {replay:.0} ns", ctx.backend());
+        assert!([capture, per_launch, saved, replay].iter().all(|ns| ns.is_finite() && *ns >= 1.0));
+    } else {
+        assert_ne!(ctx.backend(), luma_core::BackendKind::Cuda, "CUDA captures graphs");
+    }
+}
+
+#[test]
 fn a_measured_field_is_not_overwritten_by_a_later_run() {
     private_cache("keep");
     use luma_core::hal::params::field;
@@ -182,13 +212,14 @@ fn every_probe_stops_at_its_deadline() {
     let budget = std::time::Duration::from_millis(4);
     let (dram, f32, l2) = (ctx.params().dram_gbs, ctx.params().f32_ops_per_ns, ctx.params().l2_bytes);
     type Probe<'a> = Box<dyn Fn(Instant) -> Option<f64> + 'a>;
-    let probes: [(&str, Probe<'_>); 6] = [
+    let probes: [(&str, Probe<'_>); 7] = [
         ("submit", Box::new(|d| probe::submit(&ctx, d))),
         ("flush", Box::new(|d| probe::flush(&ctx, d))),
         ("sync", Box::new(|d| probe::sync(&ctx, d))),
         ("gap", Box::new(|d| probe::gap(&ctx, dram, d))),
         ("mem", Box::new(|d| probe::mem_parallelism(&ctx, l2, d))),
         ("alu", Box::new(|d| probe::alu_parallelism(&ctx, f32, dram, d))),
+        ("graph", Box::new(|d| probe::graph(&ctx, d).map(|g| g[0]))),
     ];
     for (name, probe) in &probes {
         let start = Instant::now();

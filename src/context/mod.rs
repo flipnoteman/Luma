@@ -1016,7 +1016,7 @@ impl Context {
             let _ = ctx.inner.memory.set(spec.memory);
             let _ = ctx.inner.backend.device_cost().set(spec.cost);
             ctx.inner.backend.disk_cache().set_memory_model(spec.memory);
-            let mut params = DeviceParams::new(&spec.cost, spec.memory.as_ref());
+            let mut params = spec.device_params();
             params.units = ctx.info().compute_units;
             params.release = if ctx.inner.backend.launches_on_record() { Release::AtRecord } else { Release::AtFlush };
             let _ = ctx.inner.params.set(params);

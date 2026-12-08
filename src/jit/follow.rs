@@ -617,9 +617,9 @@ impl State {
         kind.tape = Some(tape);
     }
 
-    /// A step of kind `key` was recorded or followed in vain: the next ones of its kind are left
-    /// alone for a while if this keeps happening (a step that cannot be followed then costs a
-    /// recording one time in 65). A tape that did not hold goes unless `keep_tape`.
+    /// A step of kind `key` was recorded or followed in vain: the next ones of its kind are left alone for a while if this keeps happening
+    /// (a recording one time in 65; a tape that did not hold goes unless `keep_tape`). K8 incumbents, 7 and 64 (PLAN 5b-6): a break-even cap
+    /// needs the follow gain and the odds that the kind turns followable; `ceil(record / gain)` alone is about 1, a recording every other step.
     fn failed(&mut self, key: u64, keep_tape: bool) {
         if let Some(stats) = &self.stats {
             stats.counters.bump(Counter::FollowBackoff);

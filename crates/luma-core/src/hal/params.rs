@@ -21,10 +21,20 @@ pub mod field {
     pub const ALU_PARALLELISM: u16 = 6;
     /// H8: loading a built kernel from the disk index, nanoseconds: the median of the loads a process made (see `JitState::indexed`).
     pub const DISK_LOAD_NS: u16 = 7;
+    /// K8: host cost of capturing a graph that does not depend on its size, nanoseconds (the intercept of the capture time over launches).
+    pub const CAPTURE_NS: u16 = 16;
+    /// K8: host cost of capturing one launch into a graph, nanoseconds (the slope).
+    pub const CAPTURE_LAUNCH_NS: u16 = 17;
+    /// K8: what replaying a graph of launches saves per launch over recording them one by one, nanoseconds (the slope of the difference).
+    pub const GRAPH_SAVED_LAUNCH_NS: u16 = 18;
+    /// K8: what replaying a graph costs beyond its launches, nanoseconds (the intercept of the difference: the replay's own call).
+    pub const GRAPH_REPLAY_NS: u16 = 19;
+    /// The fields one probe of graph capture and replay fills at once; a device that does not capture graphs leaves them [`TRIED`].
+    pub const GRAPH: [u16; 4] = [CAPTURE_NS, CAPTURE_LAUNCH_NS, GRAPH_SAVED_LAUNCH_NS, GRAPH_REPLAY_NS];
     /// Retired ids, never reused: 8 and 9 were diagnostics of the exit measurement, `0x100 | id` counted its samples.
     pub const RETIRED: [u16; 2] = [8, 9];
     /// The fields the calibration at open measures, in the order it takes them (COST-MODEL §2). [`DISK_LOAD_NS`] is measured by real loads.
-    pub const MEASURED_AT_OPEN: [u16; 6] = [SUBMIT_NS, FLUSH_NS, SYNC_NS, GAP_NS, MEM_PARALLELISM, ALU_PARALLELISM];
+    pub const MEASURED_AT_OPEN: [u16; 10] = [SUBMIT_NS, FLUSH_NS, SYNC_NS, GAP_NS, MEM_PARALLELISM, ALU_PARALLELISM, CAPTURE_NS, CAPTURE_LAUNCH_NS, GRAPH_SAVED_LAUNCH_NS, GRAPH_REPLAY_NS];
     /// What a probe that was tried and gave no number leaves as the field's value: the field is not measured again (until a number replaces
     /// it), and is not adopted.
     pub const TRIED: f64 = -1.0;
@@ -90,6 +100,16 @@ pub struct DeviceParams {
     pub latency_ns: Option<f64>,
     /// When launches reach the device.
     pub release: Release,
+    /// K8: host cost of capturing a graph beyond its launches, nanoseconds. Default 0.
+    pub capture_ns: f64,
+    /// K8: host cost of capturing one launch, nanoseconds. Default: [`DeviceParams::DEFAULT_PAYING_REPLAYS`] times the saving, so that with
+    /// every K8 parameter at its default a graph pays after the 8 replays the library asked for before it measured anything.
+    pub capture_launch_ns: f64,
+    /// K8: saving of one launch replayed in a graph over recorded one by one, nanoseconds. Default 1000 (replay.rs: "about a microsecond
+    /// saved per launch").
+    pub graph_saved_launch_ns: f64,
+    /// K8: cost of one replay beyond its launches, nanoseconds. Default 0.
+    pub graph_replay_ns: f64,
     /// Which of the [`field`]s were measured (a bit per id) rather than defaulted.
     pub measured: u32,
 }
@@ -99,6 +119,11 @@ impl DeviceParams {
     pub const HOST_NS_PER_KINSTR: f64 = 50.0;
     /// The default of D7a.
     pub const RESIDENT_THREADS_PER_UNIT: u32 = 1536;
+    /// The default of `graph_saved_launch_ns`.
+    pub const DEFAULT_GRAPH_SAVED_LAUNCH_NS: f64 = 1000.0;
+    /// Replays that paid for capturing a graph before the cost model priced it (`jit::PAYING_REPLAYS` was 8): the default capture cost
+    /// is that many replays' saving.
+    pub const DEFAULT_PAYING_REPLAYS: f64 = 8.0;
 
     /// Every parameter at its default for a device of `cost`'s numbers: what today's code implies.
     pub const fn from_cost(cost: &CostModel) -> DeviceParams {
@@ -125,6 +150,10 @@ impl DeviceParams {
             gap_ns: 0.0,
             latency_ns: None,
             release: Release::AtRecord,
+            capture_ns: 0.0,
+            capture_launch_ns: Self::DEFAULT_PAYING_REPLAYS * Self::DEFAULT_GRAPH_SAVED_LAUNCH_NS,
+            graph_saved_launch_ns: Self::DEFAULT_GRAPH_SAVED_LAUNCH_NS,
+            graph_replay_ns: 0.0,
             measured: 0,
         }
     }
@@ -168,10 +197,45 @@ impl DeviceParams {
         self.measured & (1 << id) != 0
     }
 
+    /// Host nanoseconds to capture a graph of `launches` launches.
+    pub fn capture_cost_ns(&self, launches: usize) -> f64 {
+        self.capture_ns + self.capture_launch_ns * launches as f64
+    }
+
+    /// What replaying a graph of `launches` launches saves over recording them one by one, nanoseconds (not positive where the
+    /// replay's own cost is more than the launches save).
+    pub fn replay_saving_ns(&self, launches: usize) -> f64 {
+        self.graph_saved_launch_ns * launches as f64 - self.graph_replay_ns
+    }
+
+    /// The launches a loop of unknown length makes one by one before it captures a graph of `launches` launches: as many as capturing costs
+    /// (a launch recorded one by one costs `submit_ns`). A loop that stops sooner never gets a capture back, and one that goes on has
+    /// spent no more than the capture would have cost (the rent-or-buy rule: at most twice the best choice either way).
+    pub fn warm_launches(&self, launches: usize) -> usize {
+        (self.capture_cost_ns(launches) / self.submit_ns.max(1.0)).ceil() as usize
+    }
+
+    /// Whether a one-shot loop captures a unit of `launches` launches now, having made `made` launches one by one and with `replays` of
+    /// the unit to go: the replays pay ([`DeviceParams::paying_replays`]) and the loop has made as many launches as the capture costs
+    /// ([`DeviceParams::warm_launches`]).
+    pub fn loop_unit_pays(&self, launches: usize, replays: usize, made: usize) -> bool {
+        self.paying_replays(launches).is_some_and(|need| replays >= need) && made >= self.warm_launches(launches)
+    }
+
+    /// The replays after which capturing a graph of `launches` launches has paid for itself: `ceil(capture / saving)`. `None` where
+    /// a replay saves nothing, so that no number of them pays.
+    pub fn paying_replays(&self, launches: usize) -> Option<usize> {
+        let saving = self.replay_saving_ns(launches);
+        (saving > 0.0).then(|| (self.capture_cost_ns(launches) / saving).ceil().max(1.0) as usize)
+    }
+
     /// Takes the stored `fields` (ids this version does not know are ignored; values that are not positive numbers are ignored).
     pub fn adopt(&mut self, fields: &[(u16, f64)]) {
         let value_of = |id: u16| fields.iter().rev().find(|f| f.0 == id).map(|f| f.1).filter(|v| v.is_finite() && *v > 0.0);
-        for id in [field::SUBMIT_NS, field::FLUSH_NS, field::SYNC_NS, field::GAP_NS, field::MEM_PARALLELISM, field::ALU_PARALLELISM, field::DISK_LOAD_NS] {
+        for id in [field::SUBMIT_NS, field::FLUSH_NS, field::SYNC_NS, field::GAP_NS, field::MEM_PARALLELISM, field::ALU_PARALLELISM, field::DISK_LOAD_NS]
+            .into_iter()
+            .chain(field::GRAPH)
+        {
             let Some(value) = value_of(id) else { continue };
             match id {
                 field::SUBMIT_NS => self.submit_ns = value,
@@ -180,6 +244,10 @@ impl DeviceParams {
                 field::GAP_NS => self.gap_ns = value,
                 field::MEM_PARALLELISM => self.mem_parallelism = Some(value),
                 field::ALU_PARALLELISM => self.alu_parallelism = Some(value),
+                field::CAPTURE_NS => self.capture_ns = value,
+                field::CAPTURE_LAUNCH_NS => self.capture_launch_ns = value,
+                field::GRAPH_SAVED_LAUNCH_NS => self.graph_saved_launch_ns = value,
+                field::GRAPH_REPLAY_NS => self.graph_replay_ns = value,
                 _ => self.disk_load_ns = Some(value),
             }
             self.measured |= 1 << id;
