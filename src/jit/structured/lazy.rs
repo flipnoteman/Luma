@@ -398,7 +398,7 @@ impl Structured {
             self.forcing.store(false, Ordering::Relaxed);
             drop(lock(&run.operands).take());
             drop(lock(&self.comp().form).take());
-            ctx.jit().sites.note_forced_alone(run.slot);
+            ctx.jit().sites.note_planned(run.slot);
             return outcome.map_err(|error| Arc::new(LumaError::Op { op: self.name, location: self.location, source: error }));
         }
         let Some([lhs, rhs]) = lock(&run.operands).take() else {

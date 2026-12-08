@@ -100,6 +100,9 @@ impl Economy {
     }
 }
 
+/// Lone forces in a row of a site whose products rules of tier 2 plan (see [`Sites::note_planned`]).
+const PLANNED_LIMIT: u8 = 16;
+
 /// What `decide_site` is told about the probe period: tests give a fixed one, and the table reads each site's own [`Economy`].
 pub(crate) const DERIVED: u32 = u32::MAX;
 
@@ -352,11 +355,23 @@ impl Sites {
 
     /// A lazy value of `slot` was forced with nothing absorbed into it: at [`Economy::alone_limit`] of them the site goes back to eager.
     pub(crate) fn note_forced_alone(&self, slot: SiteSlot) {
+        self.note_lone(slot, self.economy(slot).alone_limit);
+    }
+
+    /// A lazy value of `slot` was planned by a rule of tier 2 (a diagonal of a product, a chain in another order) instead of being run:
+    /// what that gains is the rule's own saving over the product it replaces, which the probe's economy does not price (the rule may
+    /// cost more than the product on a device: `rules/diag_product` 1024^2 on wgpu, 0.37 ms run, 1.2 ms planned). The incumbent's
+    /// [`PLANNED_LIMIT`] stays until the rules are on the model.
+    pub(crate) fn note_planned(&self, slot: SiteSlot) {
+        self.note_lone(slot, PLANNED_LIMIT);
+    }
+
+    fn note_lone(&self, slot: SiteSlot, limit: u8) {
         let Some(cell) = self.slots.get(slot.index()) else { return };
         let economy = self.economy(slot);
         let state = State(cell.load(Ordering::Relaxed));
         let alone = state.alone().saturating_add(1);
-        let limit_reached = alone >= economy.alone_limit;
+        let limit_reached = alone >= limit;
         // A probe that found nothing to attach to makes the next one wait longer (`Economy::max_backoff`), and so does a lazy stretch
         // that ends this way (it found nothing either): the probes that start the next one back off as well.
         let idle = if state.attached() && !limit_reached { state.byte(State::IDLE) } else { state.byte(State::IDLE).saturating_add(1).min(economy.idle_cap()) };
@@ -494,6 +509,19 @@ mod tests {
         }
         assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Eager);
         // Reset for good: nothing is left to absorb again until a writer says so.
+        assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Eager);
+    }
+
+    #[test]
+    fn a_site_whose_products_rules_plan_keeps_the_incumbent_limit_whatever_its_economy() {
+        let sites = keyed();
+        sites.set_economy_of(KEY, Economy { period_log2: 8, alone_limit: 255, max_backoff: 3 });
+        sites.set_attached(KEY, 1);
+        for round in 0..PLANNED_LIMIT {
+            let (laziness, slot) = sites.decide_site(KEY, 0);
+            assert_eq!(laziness, Laziness::Lazy, "call {round}");
+            sites.note_planned(slot);
+        }
         assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Eager);
     }
 
