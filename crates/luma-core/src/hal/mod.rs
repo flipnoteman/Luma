@@ -13,7 +13,7 @@ use std::time::Duration;
 pub mod cache;
 pub mod copy;
 mod deferred;
-pub use deferred::set_inline_jobs;
+pub use deferred::{InlineJobs, inline_jobs};
 pub mod params;
 pub mod hostbytes;
 pub mod kidx;

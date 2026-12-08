@@ -1736,6 +1736,7 @@ mod tests {
 
     #[test]
     fn a_non_baseline_strategy_is_skipped_until_its_kernel_is_ready() {
+        let _timing = crate::context::POOL_TIMING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let ctx = cpu();
         let first = select_of(&SAME_CLASS, &ctx, None);
         assert_eq!(first.id, id(1), "the compile is held: the baseline of the same class runs");
@@ -1792,6 +1793,7 @@ mod tests {
 
     #[test]
     fn a_skipped_candidate_falls_back_only_to_the_same_bit_class() {
+        let _timing = crate::context::POOL_TIMING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let ctx = cpu();
         let b = boundary();
         let subject = Subject::Boundary(&b);

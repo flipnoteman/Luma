@@ -784,7 +784,18 @@ mod persona {
 
     type A = Array<f32>;
 
+    std::thread_local! {
+        /// Held by the thread of a test with a persona context until the thread ends (after its contexts).
+        static POOL_TIMING: std::cell::RefCell<Option<std::sync::MutexGuard<'static, ()>>> = const { std::cell::RefCell::new(None) };
+    }
+
     fn on(persona: Persona) -> Context {
+        POOL_TIMING.with(|held| {
+            let mut held = held.borrow_mut();
+            if held.is_none() {
+                *held = Some(crate::context::POOL_TIMING.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+            }
+        });
         let ctx = Context::with_options(ContextOptions::from_env().persona(persona).synchronous_builds(true)).unwrap();
         ctx.set_counting(true);
         ctx

@@ -8,7 +8,7 @@
 use std::any::Any;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -176,13 +176,24 @@ mod main_exit {
     static REGISTER: extern "C" fn() = register;
 }
 
-/// Set by [`set_inline_jobs`].
-static INLINE: AtomicBool = AtomicBool::new(false);
+/// How many [`InlineJobs`] are alive.
+static INLINE: AtomicUsize = AtomicUsize::new(0);
 
-/// Runs every job submitted from now on on the calling thread, so that whether a kernel is built is never a matter of timing (a context
-/// opened with `ContextOptions::synchronous_builds`; process-wide).
-pub fn set_inline_jobs(on: bool) {
-    INLINE.store(on, Ordering::Relaxed);
+/// While one lives, every job submitted runs on the calling thread, so that whether a kernel is built is never a matter of timing (a
+/// context opened with `ContextOptions::synchronous_builds` holds one; process-wide, for as long as such a context lives).
+#[derive(Debug)]
+pub struct InlineJobs(());
+
+/// Starts running every job submitted on the calling thread, until the returned guard is dropped.
+pub fn inline_jobs() -> InlineJobs {
+    INLINE.fetch_add(1, Ordering::Relaxed);
+    InlineJobs(())
+}
+
+impl Drop for InlineJobs {
+    fn drop(&mut self) {
+        INLINE.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// Starts the worker `index`; it takes jobs until the process exits.
@@ -212,7 +223,7 @@ fn spawn_worker(pool: &'static Pool, index: usize) -> std::io::Result<()> {
 /// on a thread costs milliseconds (its per-thread state, the driver's binding of the context), so
 /// a kernel compiled by itself must reach a worker that has compiled one before, not a new one.
 fn submit(task: Arc<Task>) {
-    if INLINE.load(Ordering::Relaxed) {
+    if INLINE.load(Ordering::Relaxed) != 0 {
         return task.run();
     }
     let Some(pool) = pool() else { return task.run() };

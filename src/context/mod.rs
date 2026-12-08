@@ -50,6 +50,9 @@ struct Inner {
     chirps: Mutex<std::collections::HashMap<(u32, bool), Arc<crate::spectral::ChirpTables>>>,
     /// Lazy-evaluation state: fused kernels and the pending expressions.
     jit: JitState,
+    /// Present for a context opened with [`ContextOptions::synchronous_builds`]: the compile pool's jobs run on the calling thread while
+    /// the context lives.
+    _inline_jobs: Option<luma_core::hal::InlineJobs>,
     /// Custom kernels, built on first use of their (source, entry, workgroup).
     kernels: BuildCache<KernelKey, Arc<KernelCore>>,
     /// Kernels of library modules that write their WGSL themselves (see [`Context::cached_kernel`]),
@@ -188,6 +191,12 @@ struct Inner {
 pub struct Context {
     inner: Arc<Inner>,
 }
+
+/// Tests: a context opened with `synchronous_builds` runs the compile pool's jobs on the calling thread as long as it lives, which
+/// a test that holds a pool job back (a kernel that compiles until the test lets it) cannot have: the contexts of the first kind and
+/// the tests of the second never run at once.
+#[cfg(test)]
+pub(crate) static POOL_TIMING: Mutex<()> = Mutex::new(());
 
 /// What a thread does before it opens a context: lets go of the contexts it has finished with, so that their devices are back before it asks
 /// for another (see `split::commit_all_here` and `file::settle_writes`).
@@ -978,6 +987,7 @@ impl Context {
                 builtins: BuildCache::default(),
                 chirps: Mutex::new(std::collections::HashMap::new()),
                 jit: JitState::new(&limits, &options.numerics, policy),
+                _inline_jobs: options.synchronous_builds.then(luma_core::hal::inline_jobs),
                 hooked_gemms: Mutex::new(Default::default()),
                 unit_verifier: Default::default(),
                 kernels: BuildCache::default(),
@@ -1014,9 +1024,6 @@ impl Context {
                 backend,
             }),
         };
-        if options.synchronous_builds {
-            luma_core::hal::set_inline_jobs(true);
-        }
         ctx.inner.jit.set_synchronous_builds(options.synchronous_builds);
         ctx.inner.jit.timers_pinned.store(options.persona.is_some(), std::sync::atomic::Ordering::Relaxed);
         ctx.inner.jit.explorer.configure(ctx.inner.tuning.explore_every, ctx.inner.tuning.explore_cross, ctx.inner.tuning.tune_cache);
