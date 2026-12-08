@@ -123,6 +123,12 @@ CUDA_VISIBLE_DEVICES=-1 VK_ICD_FILENAMES=/nonexistent LUMA_DEVICE=cpu cargo next
 
 On a job queue, one line per backend: `gpuq submit --host any -- bash -c 'LUMA_BACKEND=cuda cargo test --release --locked --no-fail-fast --lib --tests'`. `cargo nextest run` still works on every backend (`.config/nextest.toml` limits it to 8 threads and gives the CUDA tests one hardware queue per context), but each test is its own process and a GPU suite takes the time of 1000+ device opens (RTX 3090: CUDA about 55 s, wgpu about 140 s).
 
+The default run is meant to take under a minute outside the compile, and no default test should take more than about 10 s. A test that needs bigger sizes than that to prove something (residual growth past the 512-row tournament threshold, every block size on every line length, the tall shapes up to 9000 rows) keeps a fast variant in the default run and the full sweep in an `#[ignore = "release/wave-end tier: ..."]` test named `..._at_scale` or `..._every_size`. Run that tier once at the end of a wave, on the GPU and CPU backends:
+
+```sh
+cargo nextest run --run-ignored only --no-fail-fast
+```
+
 ### Backends
 
 Luma is a Cargo workspace of seven published crates: `luma-hal-core` (library `luma_core`: the kernel IR, `luma_core::kir`, and the backend interface, `luma_core::hal`), `luma-hal-wgpu`, `luma-hal-metal` and `luma-hal-cuda` (each holds one backend and its own code generator for WGSL, MSL or NVVM IR), `luma-hal-cpu` (the native SIMD backend, compiling the kernel IR with Cranelift), `luma-io` (the file I/O engine of file-backed arrays: a thread pool of positional reads and writes, `.npy` and sidecar formats; no GPU code), and the root `luma` crate with the arrays and the JIT. The root crate's features `wgpu`, `metal` and `cuda` each enable one GPU backend crate; the CPU backend is always included.
