@@ -864,6 +864,9 @@ pub(crate) enum Judgement {
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(not(test), allow(dead_code))] // only tests read them (as the text of the judgement)
 pub(crate) struct Estimates {
+    /// Whether the cost model had what it needed to challenge the staging choice, or has nothing to challenge: false only where a
+    /// program with a staged kernel was judged without the per-invocation work of one of its two kernels (see [`StageDevice`]).
+    pub(crate) modelled: bool,
     /// One kernel running the lowered program (infinite if it exceeds the cap).
     pub(crate) inline_ns: f64,
     /// The best way of evaluating one sub-program first, with its two kernels' time.
@@ -1058,14 +1061,19 @@ struct Env<'a> {
     compute_units: Option<u32>,
 }
 
+/// The per-invocation work of the kernel of a key, where known (see [`super::JitState::invocation_ops`]).
+pub(crate) type InvocationOps<'a> = dyn Fn(&FusedKey) -> Option<k3::InvOps> + 'a;
+
 /// What the staging choice knows of the device besides the cost model: the L2 bandwidth (GB/s, from the memory model), the
 /// multiprocessors (`None` where unknown), and the device parameters of the model that challenges the choice (`None`: the incumbent
-/// decides alone, see [`decide_stage`]).
+/// decides alone, see [`decide_stage`]), and what is known of the work each invocation of a kernel does of its own (see
+/// [`k3::InvOps`]): `None` for a kernel nothing has been built or loaded for (the model then cannot tell it from the incumbent).
 #[derive(Clone, Copy, Default)]
-pub(crate) struct StageDevice {
+pub(crate) struct StageDevice<'a> {
     pub(crate) l2_gbs: Option<f64>,
     pub(crate) compute_units: Option<u32>,
     pub(crate) params: Option<DeviceParams>,
+    pub(crate) invocation_ops: Option<&'a InvocationOps<'a>>,
 }
 
 /// The ways of running a key as one kernel and what they cost over `elements` elements.
@@ -1497,13 +1505,13 @@ impl Search<'_> {
 ///
 /// `l2_gbs` is the device's L2 bandwidth (GB/s, from its memory model, `None` without one): the staging choice also weighs the
 /// repeated input loads a staged kernel saves (see [`Plans::stages`]).
-pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, device: StageDevice, tuning: &Tuning, staging_on: bool) -> (Judgement, Estimates) {
+pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, device: StageDevice<'_>, tuning: &Tuning, staging_on: bool) -> (Judgement, Estimates) {
     let env = Env { cap, cost, tuning, staging_on, l2_gbs: device.l2_gbs, compute_units: device.compute_units };
     let plans = Plans::of(key, len, env);
     let run = plans.run_ns();
     let mut search = Search { env, memo: FxMap::default() };
     let first = search.evaluate_first(key, len, &plans, SEARCH_DEPTH);
-    let estimates = Estimates { inline_ns: plans.inline_ns, best_sub: first.as_ref().map(|(group, t)| (group[0], *t)), staged_ns: plans.staged_ns };
+    let mut estimates = Estimates { modelled: true, inline_ns: plans.inline_ns, best_sub: first.as_ref().map(|(group, t)| (group[0], *t)), staged_ns: plans.staged_ns };
     let instructions = plans.inlined.as_ref().err().map_or(cap.saturating_add(1), |&(_, instructions)| instructions);
     let over_cap = SplitReason::Inlined { instructions, limit: cap };
     match first {
@@ -1517,7 +1525,9 @@ pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, de
             (Judgement::Materialise { subs, reason }, estimates)
         }
         _ if plans.fits() => {
-            let staging = if decide_stage(device.params.as_ref(), key, len, env, &plans, BatchState::new(0.0)) { plans.staged.map(|(staging, _)| staging) } else { None };
+            let (stages, modelled) = decide_stage(&device, key, len, env, &plans, BatchState::new(0.0));
+            estimates.modelled = modelled;
+            let staging = if stages { plans.staged.map(|(staging, _)| staging) } else { None };
             (Judgement::Run { staging }, estimates)
         }
         _ => (Judgement::Materialise { subs: vec![plans.inlined.err().map_or(0, |(sub, _)| sub)], reason: over_cap }, estimates),
@@ -1526,32 +1536,34 @@ pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, de
 
 /// Whether the kernel of `plans` runs staged: today's rule ([`Plans::stages`]) is the incumbent, and the cost model (COST-MODEL §3.1
 /// revision 3) overrides it only where it estimates the other kernel below `1 - M_STAGE` times the incumbent's (see [`k3`]). The incumbent
-/// decides where either kernel does not exist, a staging is forced, the Kernel IR of a kernel gives no per-invocation work, or the device
-/// lacks a parameter the staged kernel's terms read: D3 `shared_gbs` (without it the repeated loads would be charged at DRAM's rate) and
-/// D6 `units` (without it the phase-serial share of a barrier kernel cannot be told; REPLAY.md §5.1 found the model wrong on the 700x512
-/// stencils without it).
-fn decide_stage(params: Option<&DeviceParams>, key: &FusedKey, len: usize, env: Env, plans: &Plans, batch: BatchState) -> bool {
+/// decides where either kernel does not exist, a staging is forced, or the device lacks a parameter the staged kernel's terms read: D3
+/// `shared_gbs` (without it the repeated loads would be charged at DRAM's rate) and D6 `units` (without it the phase-serial share of a
+/// barrier kernel cannot be told; REPLAY.md §5.1 found the model wrong on the 700x512 stencils without it). It also decides where the
+/// per-invocation work of either kernel is not known: no kernel is generated to count it (see [`k3::InvOps`]), so the model waits for
+/// one that has been built or loaded; the second answer is whether it had everything it needs (or nothing to challenge).
+fn decide_stage(device: &StageDevice<'_>, key: &FusedKey, len: usize, env: Env, plans: &Plans, batch: BatchState) -> (bool, bool) {
     let incumbent = plans.stages(env.l2_gbs);
-    let (Some(params), false, Ok(inlined), Some((staging, programs))) = (params, plans.forced_stage, &plans.inlined, &plans.staged) else {
-        return incumbent;
+    let (Some(params), false, Ok(_), Some((staging, _))) = (device.params.as_ref(), plans.forced_stage, &plans.inlined, &plans.staged) else {
+        return (incumbent, true);
     };
     if params.shared_gbs.is_none() || params.units.is_none() {
-        return incumbent;
+        return (incumbent, true);
     }
     let workgroup = env.tuning.elementwise_workgroup;
     let (Some(direct), Some(staged)) = plan_works(key, len, plans, workgroup) else {
-        return incumbent;
+        return (incumbent, true);
+    };
+    let Some(invocation_ops) = device.invocation_ops else {
+        return (incumbent, true);
     };
     let f64_factor = env.cost.f64_factor.unwrap_or(32.0);
-    let direct_inv = super::codegen::invocation_ops_of(key, env.tuning, Some(&Lowered::Plain(inlined.clone())), f64_factor);
     let mut staged_key = key.clone();
     staged_key.staging = Some(staging.clone());
-    let staged_inv = super::codegen::invocation_ops_of(&staged_key, env.tuning, Some(&Lowered::Staged(programs.clone())), f64_factor);
-    let (Some(direct_inv), Some(staged_inv)) = (direct_inv, staged_inv) else {
-        return incumbent;
+    let (Some(direct_inv), Some(staged_inv)) = (invocation_ops(key), invocation_ops(&staged_key)) else {
+        return (incumbent, false);
     };
-    let kernels = [direct.kernel(direct_inv), staged.kernel(staged_inv)];
-    k3::challenge(params, batch, k3::M_STAGE, (incumbent, &kernels[usize::from(incumbent)]), [(!incumbent, kernels[usize::from(!incumbent)])])
+    let kernels = [direct.kernel(direct_inv.ops(f64_factor)), staged.kernel(staged_inv.ops(f64_factor))];
+    (k3::challenge(params, batch, k3::M_STAGE, (incumbent, &kernels[usize::from(incumbent)]), [(!incumbent, kernels[usize::from(!incumbent)])]), true)
 }
 
 /// `LUMA_W5_TRACE`: the work of the kernel a store launch of `key` over `len` cells runs (see `w5trace`): the staged kernel of
@@ -1859,11 +1871,43 @@ mod tests {
         let (without, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, StageDevice::default(), &tuning, true);
         assert!(matches!(without, Judgement::Run { staging: None }), "{without:?} {estimates:?}");
         // The direct kernel reads the input at both neighbours; the staged one once per cell.
-        let (with, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, StageDevice { l2_gbs: Some(1.0), compute_units: None, params: None }, &tuning, true);
+        let (with, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, StageDevice { l2_gbs: Some(1.0), compute_units: None, ..StageDevice::default() }, &tuning, true);
         assert!(matches!(with, Judgement::Run { staging: Some(_) }), "{with:?} {estimates:?}");
         // A fast L2 makes the repeated loads negligible again.
-        let (fast_l2, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, StageDevice { l2_gbs: Some(1e12), compute_units: None, params: None }, &tuning, true);
+        let (fast_l2, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, StageDevice { l2_gbs: Some(1e12), compute_units: None, ..StageDevice::default() }, &tuning, true);
         assert!(matches!(fast_l2, Judgement::Run { staging: None }), "{fast_l2:?} {estimates:?}");
+    }
+
+    #[test]
+    fn the_model_challenges_the_staging_choice_only_with_the_work_of_both_kernels() {
+        use crate::jit::k3::InvOps;
+        let mut params = DeviceParams::TEST;
+        (params.shared_gbs, params.units) = (Some(8000.0), Some(80));
+        let tuning = Tuning::for_tests();
+        let cost = CostModel::TEST;
+        let key = difference_key();
+        let len = 1 << 22;
+        let judged = |invocation_ops: &dyn Fn(&FusedKey) -> Option<InvOps>| {
+            let device = StageDevice { l2_gbs: Some(4000.0), compute_units: Some(80), params: Some(params), invocation_ops: Some(invocation_ops) };
+            let (judgement, estimates) = super::judge(&key, len, 1000, &cost, device, &tuning, true);
+            (matches!(judgement, Judgement::Run { staging: Some(_) }), estimates.modelled)
+        };
+        let work = |narrow: f64| Some(InvOps { narrow, ..InvOps::default() });
+        // Both kernels counted and alike: the incumbent decides, and the model had everything.
+        let (alike, modelled) = judged(&|_| work(3.0));
+        assert!(modelled);
+        // A kernel whose count is not known (nothing generates it): the incumbent decides, and the judgement is to be made again.
+        let (unknown, modelled) = judged(&|key| if key.staging.is_some() { None } else { work(3.0) });
+        assert!(!modelled);
+        assert_eq!(unknown, alike, "without the staged kernel's count the incumbent decides as it does with equal counts");
+        let (unknown, modelled) = judged(&|key| if key.staging.is_some() { work(3.0) } else { None });
+        assert!(!modelled && unknown == alike);
+        // The direct kernel doing a thousand times the work per invocation of the staged one moves the choice to staging, whatever the incumbent.
+        let (staged, modelled) = judged(&|key| if key.staging.is_some() { work(3.0) } else { work(3.0e6) });
+        assert!(modelled && staged, "{alike}");
+        // And the reverse never stages.
+        let (direct, modelled) = judged(&|key| if key.staging.is_some() { work(3.0e6) } else { work(3.0) });
+        assert!(modelled && !direct);
     }
 
     /// `select(coordinate >= s0, e read through a clamped view of a 4-cell array, input)` over 64

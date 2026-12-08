@@ -70,7 +70,7 @@ pub(crate) fn profile(profile: &luma_core::Profile) {
 /// The per-invocation work of the kernel `module` as built (see [`super::invops::invocation_ops`]), by label.
 pub(crate) fn built(label: &str, module: &luma_core::kir::KernelModule, f64_factor: f64) {
     if enabled() {
-        let (ops, reads) = super::invops::invocation_ops(module, f64_factor);
-        emit(format!("built\t{ops:.1}\t{reads}\t{label}"));
+        let counted = super::invops::invocation_ops(module);
+        emit(format!("built\t{:.1}\t{}\t{label}", counted.ops(f64_factor), counted.reads));
     }
 }

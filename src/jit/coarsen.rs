@@ -492,9 +492,9 @@ mod tests {
             }
             z.eval().unwrap();
         };
-        // The first launch of a program is the incumbent's (the model's first look costs a code generation); the second is challenged.
-        // (a benchmark's verification and first timed call are the first two launches)
-        assert_eq!(coarsening_of(&ctx, || { double_chain(1 << 20); double_chain(1 << 20); }), ["coarsen 1", "coarsen 1"]);
+        // Nothing is known of the invocations of a program until a kernel of it has been built: the first launch is the incumbent's, the
+        // kernel it builds is counted, and the next launch is challenged.
+        assert_eq!(coarsening_of(&ctx, || double_chain(1 << 20)), ["coarsen 1"]);
         // 2^20 elements are 8.3 waves of the 3090: under the incumbent's 16, so it runs one element per invocation, 3-4 times slower
         // than eight (REPLAY.md §3.5).
         assert_eq!(coarsening_of(&ctx, || double_chain(1 << 20)), ["coarsen 8"]);
@@ -522,6 +522,31 @@ mod tests {
             }
         });
         assert!(wide.len() >= 2 && wide.iter().all(|label| label == "coarsen 1"), "{wide:?}");
+    }
+
+    #[test]
+    fn the_work_of_an_invocation_is_the_programs_whatever_the_elements_it_computes() {
+        // `ops_inv` is a property of the fused program (COST-MODEL §3.1): the kernel that the incumbent builds, with 1, 2, 4 or 8 elements
+        // per invocation, gives the count that the model reads for the program.
+        let counted = |count: u8| {
+            let ctx = context(Coarsen::Fixed(count));
+            let n = 4096;
+            let xs: Vec<f64> = values(n, 24, 0.5, 1.5).into_iter().map(f64::from).collect();
+            let mut z = Array::<f64>::from_slice_on(&ctx, &xs, n).unwrap();
+            for i in 0..8 {
+                z = if i % 2 == 0 { &z * (0.999 - 0.01 * i as f64) } else { &z + 0.01 * i as f64 };
+            }
+            z.eval().unwrap();
+            let known = crate::gpu::lock(&ctx.jit().k3);
+            let found: Vec<_> = known.values().filter_map(|known| known.inv).collect();
+            assert_eq!(found.len(), 1, "one program, one count: {found:?}");
+            found[0]
+        };
+        let one = counted(1);
+        assert!(one.wide >= 8.0 && one.narrow >= 1.0, "{one:?}");
+        for count in [2, 4, 8] {
+            assert_eq!(counted(count), one, "{count} elements per invocation");
+        }
     }
 
     #[test]

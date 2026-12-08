@@ -287,3 +287,29 @@ fn a_second_process_child() {
     let message = payload.downcast_ref::<String>().cloned().or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_owned())).unwrap_or_default();
     assert!(message.contains("LUMA_KIDX_VERIFY") && message.contains(&stem), "the failure names the marker: {message}");
 }
+
+#[test]
+fn the_per_invocation_work_of_a_kernel_is_known_when_it_is_built_and_to_the_next_process() {
+    let open = || Context::with_options(ContextOptions::from_env().calibrate(false)).unwrap();
+    let first = open();
+    let key = negate(0);
+    let Some(stem) = first.jit().counted_stem(&first, &key) else {
+        println!("SKIPPED: the disk cache is off");
+        return;
+    };
+    first.hal().disk_cache().remove_blob(&stem);
+    // Nothing is known of a program no kernel was built for, and nothing is generated to tell.
+    assert_eq!(first.jit().invocation_ops(&first, &key), None);
+    let before = first.counts().get(Counter::CodegenRun);
+    assert_eq!(first.jit().invocation_ops(&first, &key), None);
+    assert_eq!(first.counts().get(Counter::CodegenRun), before, "asking generates nothing");
+    let (mut built, mut scalars) = (key.clone(), Vec::new());
+    first.jit().kernel(&first, &mut built, &mut scalars).unwrap();
+    let counted = first.jit().invocation_ops(&first, &key).expect("the kernel the program was built as is counted");
+    assert!(counted.narrow > 0.0 && counted.wide == 0.0, "the element index is per-invocation work, an f32 program has no f64 work: {counted:?}");
+    drop(first);
+    // A later process reads it before it has acquired the kernel.
+    let second = open();
+    assert_eq!(second.jit().invocation_ops(&second, &key), Some(counted));
+    second.hal().disk_cache().remove_blob(&stem);
+}

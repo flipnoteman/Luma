@@ -2919,11 +2919,10 @@ struct JudgementEntry {
     tail: program::Tail,
     judgement: Arc<Judgement>,
     estimates: inline::Estimates,
-    /// Whether the cost model has challenged the staging choice (see [`inline::StageDevice::params`]): at the second judgement of a
-    /// program with a staged kernel, never at the first, which no call may pay for twice (see `k3`). True where nothing is to challenge.
-    challenged: bool,
-    /// Judgements so far (saturating): the model's first look is at the third.
-    seen: u8,
+    /// Whether the cost model had what it needs to challenge the staging choice (see [`inline::Estimates::modelled`]).
+    modelled: bool,
+    /// `JitState::k3_counted` when the judgement was made: one that lacked a count is made again once another kernel has been counted.
+    counted: u64,
 }
 
 /// Hash of what makes two lazy operations the same value: the operation, the length and the
@@ -3417,8 +3416,17 @@ pub(crate) struct JitState {
     /// Pre-parameterized keys mapped straight to their compiled kernel and appended uniform words,
     /// so repeating a step skips lowering and rewriting `key` on every launch.
     fast_kernels: Mutex<FxMap<u64, Vec<FastKernel>>>,
-    /// What the coarsening decision's model knows of each plain store program (see [`k3::ProgramWork`]).
-    k3_work: Mutex<FxMap<program::FusedKey, k3::Described>>,
+    /// What the cost model knows of the kernels of this context's programs (see [`k3::Known`]).
+    k3: Mutex<FxMap<program::FusedKey, k3::Known>>,
+    /// The kernels whose per-invocation work was counted in this process and is not in the kernel cache yet: the name of the file and its
+    /// content. Written when the context closes (see [`JitState::k3_take`]).
+    k3_pending: Mutex<Vec<(String, [u8; k3::COUNTED_BYTES])>>,
+    /// The per-invocation work of the kernels generated in this process, by their keys as built (see [`JitState::know_kernel`]).
+    k3_built: Mutex<FxMap<program::FusedKey, k3::InvOps>>,
+    /// What every key of `k3` is fingerprinted with besides the key.
+    k3_env: OnceLock<u64>,
+    /// How many kernels have been counted: a judgement that lacked a count looks again once this has moved.
+    k3_counted: AtomicU64,
     /// Kernels being built on the compile pool for a call that runs another route meanwhile (see [`JitState::kernel_ahead`]), by
     /// the fast hash of their key.
     ahead: Mutex<FxMap<u64, Ahead>>,
@@ -3649,7 +3657,11 @@ impl JitState {
         JitState {
             kernels: BuildCache::default(),
             fast_kernels: Mutex::new(FxMap::default()),
-            k3_work: Mutex::new(FxMap::default()),
+            k3: Mutex::new(FxMap::default()),
+            k3_pending: Mutex::new(Vec::new()),
+            k3_built: Mutex::new(FxMap::default()),
+            k3_env: OnceLock::new(),
+            k3_counted: AtomicU64::new(0),
             ahead: Mutex::new(FxMap::default()),
             synchronous_builds: std::sync::atomic::AtomicBool::new(false),
             timers_pinned: std::sync::atomic::AtomicBool::new(false),
@@ -3812,24 +3824,23 @@ impl JitState {
                 && entry.tail == key.tail
         };
         let mut cached = true;
-        let device = |params| inline::StageDevice { l2_gbs: ctx.memory_model().map(|memory| memory.l2_gbs), compute_units: ctx.units(), params };
+        let counted = self.k3_counted.load(Ordering::Acquire);
+        let invocation_ops = |kernel: &program::FusedKey| self.invocation_ops(ctx, kernel);
+        let device = || inline::StageDevice { l2_gbs: ctx.memory_model().map(|memory| memory.l2_gbs), compute_units: ctx.units(), params: Some(ctx.params()), invocation_ops: Some(&invocation_ops) };
         let staging_on = ctx.tuning().staging && self.staging_enabled();
-        let (judgement, estimates) = match entries.iter().position(|entry| same(entry)) {
-            Some(at) if entries[at].challenged || entries[at].seen < 2 => {
-                entries[at].seen = entries[at].seen.saturating_add(1);
-                (Arc::clone(&entries[at].judgement), entries[at].estimates)
-            }
+        let (judgement, estimates) = match entries.iter().position(same) {
+            Some(at) if entries[at].modelled || entries[at].counted == counted => (Arc::clone(&entries[at].judgement), entries[at].estimates),
             Some(at) => {
-                // The third judgement of a program that a staged kernel could run: the model challenges the incumbent rule's choice.
-                let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), device(Some(ctx.params())), ctx.tuning(), staging_on);
+                // A kernel has been counted since the model last lacked the per-invocation work of one: it looks again.
+                let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), device(), ctx.tuning(), staging_on);
                 let judgement = Arc::new(judgement);
                 let entry = &mut entries[at];
-                (entry.judgement, entry.estimates, entry.challenged) = (Arc::clone(&judgement), estimates, true);
+                (entry.judgement, entry.estimates, entry.modelled, entry.counted) = (Arc::clone(&judgement), estimates, estimates.modelled, counted);
                 (judgement, estimates)
             }
             None => {
                 cached = false;
-                let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), device(None), ctx.tuning(), staging_on);
+                let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), device(), ctx.tuning(), staging_on);
                 let judgement = Arc::new(judgement);
                 entries.push(JudgementEntry {
                     cap,
@@ -3841,8 +3852,8 @@ impl JitState {
                     tail: key.tail,
                     judgement: Arc::clone(&judgement),
                     estimates,
-                    challenged: estimates.staged_ns.is_none(),
-                    seen: 1,
+                    modelled: estimates.modelled,
+                    counted,
                 });
                 (judgement, estimates)
             }
@@ -4834,6 +4845,8 @@ impl JitState {
         let orig_coarsen = key.coarsen;
         let orig_vec = key.vec;
         let base_words = scalars.len();
+        // The key the cost model knows the program's kernel by (see `k3`).
+        let planned = Self::counted_key(key);
 
         let (core, built) = match found {
             Some((built_key, built_scalars, core)) => {
@@ -4849,6 +4862,9 @@ impl JitState {
         if !built {
             self.stats.hits.fetch_add(1, Ordering::Relaxed);
             self.counters.bump(Counter::KernelMemoryHit);
+        }
+        if let Some(planned) = planned {
+            self.know_kernel(ctx, planned, key);
         }
         let extra_words: Box<[u32]> = scalars[base_words..].into();
         let params_marker = key.params.as_ref().map(|p| {
@@ -5006,6 +5022,7 @@ impl JitState {
         let (core, size) = match built {
             codegen::Built::Module(module) => {
                 w5trace::built(&label, &module, cost.f64_factor.unwrap_or(32.0));
+                self.count_built(key, &module);
                 let statements = format!("{} statements of Kernel IR", module.entry_body.len());
                 (kernel::build_module(ctx, module, Some(&label), luma_core::KernelTrust::Trusted)?, statements)
             }

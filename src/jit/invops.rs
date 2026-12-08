@@ -7,31 +7,46 @@
 
 use std::collections::HashSet;
 
-/// What a kernel's invocation does that does not depend on the element it computes, counted from the generated Kernel IR in units of one
-/// `f32` operation: the operators whose operands are literals, uniform reads and the launch size only (the conversions and arithmetic on
-/// the program's scalar operands: one evaluation per invocation however many elements it computes, since the compiler shares equal ones,
-/// so each distinct one counts once), weighted by `f64_factor` where the operation is in `f64`, and the operators that make the element
-/// index `i` from the builtins. The uniform reads themselves are counted apart. Returns `(operations, uniform reads)`.
-pub(crate) fn invocation_ops(module: &luma_core::kir::KernelModule, f64_factor: f64) -> (f64, usize) {
-    use luma_core::kir::{AccessStep, Expr, LValue, ScalarTy, Stmt};
+/// What a kernel's invocation does that does not depend on the element it computes, counted from the generated Kernel IR: the operators
+/// whose operands are literals, uniform reads and the launch size only (the conversions and arithmetic on the program's scalar operands:
+/// one evaluation per invocation however many elements it computes, since the compiler shares equal ones, so each distinct one counts
+/// once), and the operators that make the element index `i` from the builtins. The `f64` operations are counted apart from the rest (the
+/// weight of one is the device's, known where the count is used, not where it is made), and so are the uniform reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct InvOps {
+    /// Operations that are not `f64` ones, each one `f32` operation.
+    pub(crate) narrow: f64,
+    /// `f64` operations.
+    pub(crate) wide: f64,
+    /// Uniform reads (not operations, see below).
+    pub(crate) reads: usize,
+}
+
+impl InvOps {
+    /// The operations of one invocation in units of one `f32` operation, an `f64` one weighing `f64_factor`.
+    pub(crate) fn ops(&self, f64_factor: f64) -> f64 {
+        self.narrow + self.wide * f64_factor
+    }
+}
+
+pub(crate) fn invocation_ops(module: &luma_core::kir::KernelModule) -> InvOps {
+    use luma_core::kir::{AccessStep, Expr, IrBinOp, LValue, ScalarTy, Stmt};
     const BUILTIN: u8 = 1;
     const DATA: u8 = 2;
     struct Walk<'a> {
         module: &'a luma_core::kir::KernelModule,
         deps: Vec<u8>,
         seen: HashSet<String>,
-        f64_factor: f64,
-        ops: f64,
-        reads: usize,
+        ops: InvOps,
     }
     impl Walk<'_> {
-        fn weight(&self, ty: Option<ScalarTy>) -> f64 {
-            if ty == Some(ScalarTy::F64) { self.f64_factor } else { 1.0 }
-        }
-
-        fn count(&mut self, e: &Expr, weight: f64) {
+        fn count(&mut self, e: &Expr, ty: Option<ScalarTy>) {
             if self.seen.insert(format!("{e:?}")) {
-                self.ops += weight;
+                if ty == Some(ScalarTy::F64) {
+                    self.ops.wide += 1.0;
+                } else {
+                    self.ops.narrow += 1.0;
+                }
             }
         }
 
@@ -48,29 +63,29 @@ pub(crate) fn invocation_ops(module: &luma_core::kir::KernelModule, f64_factor: 
                     // against 256 operations per element) ran within 2 % with 1 and with 8 elements per invocation on both GPUs and both
                     // backends, where one operation per read estimated 38 % less.
                     if children == 0 && self.seen.insert(format!("{e:?}")) {
-                        self.reads += 1;
+                        self.ops.reads += 1;
                     }
                     children
                 }
                 Expr::Access { .. } | Expr::Swizzle { .. } | Expr::Compose { .. } | Expr::Splat { .. } => children,
+                // The last element's index, which the replicas of a coarsened kernel clamp to (`kirgen::Build::plain`): the program does
+                // not do it, its coarsening does, so a kernel counts the same whatever its elements per invocation.
+                Expr::Binary { op: IrBinOp::Sub, lhs, rhs, .. } if matches!(**lhs, Expr::GridSize(_)) && matches!(**rhs, Expr::LitU32(1)) => children,
                 Expr::Unary { ty, .. } | Expr::Binary { ty, .. } | Expr::Ternary { ty, .. } => {
                     if children == 0 {
-                        let weight = self.weight(ty.elem_scalar());
-                        self.count(e, weight);
+                        self.count(e, ty.elem_scalar());
                     }
                     children
                 }
                 Expr::Cast { dst_ty, .. } => {
                     if children == 0 {
-                        let weight = self.weight(dst_ty.elem_scalar());
-                        self.count(e, weight);
+                        self.count(e, dst_ty.elem_scalar());
                     }
                     children
                 }
                 Expr::Call { ty, .. } => {
                     if children == 0 {
-                        let weight = self.weight(ty.as_ref().and_then(|ty| ty.elem_scalar()));
-                        self.count(e, weight);
+                        self.count(e, ty.as_ref().and_then(|ty| ty.elem_scalar()));
                     }
                     children
                 }
@@ -126,7 +141,7 @@ pub(crate) fn invocation_ops(module: &luma_core::kir::KernelModule, f64_factor: 
                             *slot = d;
                         }
                         if d == BUILTIN && self.module.entry_locals.get(local.0 as usize).is_some_and(|(name, _, _)| name == "i") {
-                            self.ops += Self::operators(init);
+                            self.ops.narrow += Self::operators(init);
                         }
                     }
                     Stmt::Var { init: None, .. } | Stmt::Break | Stmt::Continue | Stmt::Return(None) | Stmt::Barrier(_) => {}
@@ -177,7 +192,7 @@ pub(crate) fn invocation_ops(module: &luma_core::kir::KernelModule, f64_factor: 
             *slot = BUILTIN;
         }
     }
-    let mut walk = Walk { module, deps, seen: HashSet::new(), f64_factor, ops: 0.0, reads: 0 };
+    let mut walk = Walk { module, deps, seen: HashSet::new(), ops: InvOps::default() };
     walk.body(&module.entry_body);
-    (walk.ops, walk.reads)
+    walk.ops
 }

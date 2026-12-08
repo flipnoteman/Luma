@@ -222,6 +222,8 @@ impl Drop for Inner {
         for (stem, marker, record) in self.jit.index_take(&*self.backend) {
             self.backend.index_store(&stem, marker, &record);
         }
+        // The per-invocation work of the kernels this process generated, which the cost model reads in later processes (see `jit::k3`).
+        self.jit.k3_store(self.backend.disk_cache());
         // The last handle is gone: write what the process learned (`TuneCache::ReadWrite`). Not in `Context::drop`, which runs for every handle.
         if self.jit.explorer.mode() == TuneCache::ReadWrite {
             let env = crate::jit::structured::explore::Env { disk: self.backend.disk_cache(), caps: self.caps.bits(), numerics: self.numerics, telemetry: &self.jit.telemetry, min: self.tuning.telemetry_min };

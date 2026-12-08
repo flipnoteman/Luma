@@ -9,6 +9,13 @@
 //! with `m` the class's measured model error on decisions (§3.3). Both margins are the pooled 90th percentile over the replay's
 //! decision pairs, both GPUs and both backends (REPLAY.md §3.6, round 3, `kernel_floor_ns` added): [`M_COARSEN`] 24 %, [`M_STAGE`]
 //! 42 %. Nothing here is fitted to a row.
+//!
+//! **The model's inputs cost nothing at a call.** What an invocation does of its own (`ops_inv`, [`InvOps`]) is counted from the Kernel
+//! IR of a kernel when the process generates it anyway, and kept (in memory by the key of the program, in the kernel cache by a file per
+//! key, written when the context closes) for the decisions that follow and for later processes. Nothing is generated to count: a program
+//! no kernel has been built for, in this process or an earlier one, is decided by its incumbent rule, and the model looks at it from the
+//! launch after its kernel is acquired (a kernel loaded from the structural index is not generated, its count is read from the file
+//! of a process that did). A decision made without a count is made again when another kernel has been counted.
 
 use luma_core::DeviceParams;
 
@@ -17,10 +24,16 @@ use std::sync::Arc;
 use crate::context::Context;
 use crate::gpu::lock;
 
+use std::sync::atomic::Ordering;
+
+use crate::gpu::hash::FxHasher;
+
 use super::cost::{BatchState, Kernel};
-use super::inline::{self, Lowered, Verdict};
+use super::inline::{self, Verdict};
+use super::invops;
+pub(super) use super::invops::InvOps;
 use super::program::FusedKey;
-use super::{codegen, JitState};
+use super::JitState;
 
 /// `m_K3coarsen`: the 90th percentile of |(est_A / est_B) / (meas_A / meas_B) - 1| over the 216 coarsening pairs of the replay
 /// (3080L and 3090, cuda and wgpu), REPLAY.md §3.6 round 3 (pooled 24 %; per GPU 25 % and 23 %).
@@ -127,63 +140,140 @@ pub(crate) fn challenge<T: Copy>(p: &DeviceParams, batch: BatchState, margin: f6
     }
 }
 
-/// What the process knows of a program's [`ProgramWork`].
-#[derive(Debug)]
-pub(super) enum Described {
-    /// Launched once: the incumbent ran it, nothing was built for the model.
-    Seen(u8),
-    /// Described at the second launch (`None`: the program cannot be described).
-    Work(Option<Arc<ProgramWork>>),
+/// What the process knows of one kernel's per-invocation work and of the program's [`ProgramWork`].
+#[derive(Debug, Default)]
+pub(super) struct Known {
+    /// The kernel's [`InvOps`]; `None` while no kernel of this program has been built or loaded.
+    pub(super) inv: Option<InvOps>,
+    /// The program's work (a plain store kernel; `Some(None)`: it cannot be described).
+    work: Option<Option<Arc<ProgramWork>>>,
+}
+
+/// The file of the kernel cache a count is kept in, and its payload: the `f32` and `f64` operations as `f64` and the uniform reads as `u32`.
+const COUNTED_MAGIC: [u8; 8] = *b"LUMAK3I1";
+pub(super) const COUNTED_BYTES: usize = 20;
+
+fn encode(inv: &InvOps) -> [u8; COUNTED_BYTES] {
+    let mut out = [0u8; COUNTED_BYTES];
+    out[..8].copy_from_slice(&inv.narrow.to_le_bytes());
+    out[8..16].copy_from_slice(&inv.wide.to_le_bytes());
+    out[16..].copy_from_slice(&(inv.reads as u32).to_le_bytes());
+    out
+}
+
+fn decode(bytes: &[u8]) -> Option<InvOps> {
+    let bytes: &[u8; COUNTED_BYTES] = bytes.try_into().ok()?;
+    let (narrow, wide) = (f64::from_le_bytes(bytes[..8].try_into().ok()?), f64::from_le_bytes(bytes[8..16].try_into().ok()?));
+    let reads = u32::from_le_bytes(bytes[16..].try_into().ok()?) as usize;
+    (narrow.is_finite() && wide.is_finite()).then_some(InvOps { narrow, wide, reads })
 }
 
 impl JitState {
-    /// The work of one element of the plain store kernel of `key` and of one of its invocations (see [`ProgramWork`]), found once per
-    /// program, at its third launch: `None` at the first (the incumbent decides the first call: building the Kernel IR here would cost
-    /// every first call, disk-warm ones included, the 0.1-0.5 ms of a code generation that the kernel index spares them), and where the
-    /// program does not lower to one kernel or the code generator gives no Kernel IR for it.
-    ///
-    /// The per-invocation operations are read off the Kernel IR of the kernel with one element per invocation, which the code
-    /// generator builds here and drops (nothing is compiled or stored): a coarsened kernel pays the same per invocation, once.
-    pub(super) fn program_work(&self, ctx: &Context, key: &FusedKey) -> Option<Arc<ProgramWork>> {
-        {
-            let mut cache = lock(&self.k3_work);
-            match cache.get(key) {
-                Some(Described::Work(found)) => return found.clone(),
-                Some(Described::Seen(n)) if *n >= 2 => {}
-                Some(Described::Seen(n)) => {
-                    let n = *n + 1;
-                    cache.insert(key.clone(), Described::Seen(n));
-                    return None;
-                }
-                None => {
-                    if cache.len() >= 4096 {
-                        cache.clear();
-                    }
-                    cache.insert(key.clone(), Described::Seen(1));
-                    return None;
-                }
-            }
+    /// The per-invocation work of the kernel of `key` (coarsening 1, scalar: the program is counted once, a coarsened kernel pays the same
+    /// per invocation), counted when a kernel of that program was built in this process ([`JitState::count_kernel`]) or in an earlier one
+    /// (read once from the kernel cache). `None` while neither has happened: the model does not generate a kernel to count (that was
+    /// 0.1-0.5 ms in the first call of every program, disk-warm ones included, where the kernel index spares the generation), it waits
+    /// for the incumbent's kernel, which is acquired anyway.
+    pub(super) fn invocation_ops(&self, ctx: &Context, key: &FusedKey) -> Option<InvOps> {
+        debug_assert!(key.coarsen == 1 && key.vec == 1, "a count is of the kernel with one element per invocation");
+        if let Some(known) = lock(&self.k3).get(key) {
+            return known.inv;
         }
-        let described = describe(ctx, key).map(Arc::new);
-        lock(&self.k3_work).insert(key.clone(), Described::Work(described.clone()));
+        let loaded = self.counted_stem(ctx, key).and_then(|stem| ctx.hal().disk_cache().load_blob(&stem, COUNTED_MAGIC)).and_then(|bytes| decode(&bytes));
+        let mut known = lock(&self.k3);
+        if known.len() >= 4096 {
+            known.clear();
+        }
+        let known = known.entry(key.clone()).or_default();
+        // (A kernel of the program may have been counted since the lookup.)
+        known.inv = known.inv.or(loaded);
+        known.inv
+    }
+
+    /// The key the model knows the kernel of `key` by (one element per invocation), if it is one the model compares: a plain store that
+    /// can be coarsened, or a staged one. Taken where the kernel is asked for, before it is parameterized.
+    pub(super) fn counted_key(key: &FusedKey) -> Option<FusedKey> {
+        if key.vec != 1 || !key.spans.is_empty() || !(key.staging.is_some() || super::coarsen::coarsenable(key)) {
+            return None;
+        }
+        let mut one = key.clone();
+        one.coarsen = 1;
+        Some(one)
+    }
+
+    /// Notes the per-invocation work of `module`, the kernel of `built` just generated (the key after parameterizing), for
+    /// [`JitState::know_kernel`].
+    pub(super) fn count_built(&self, built: &FusedKey, module: &luma_core::kir::KernelModule) {
+        if Self::counted_key(built).is_none() {
+            return;
+        }
+        let mut counted = lock(&self.k3_built);
+        if counted.len() >= 4096 {
+            counted.clear();
+        }
+        counted.insert(built.clone(), invops::invocation_ops(module));
+    }
+
+    /// The kernel of `built` is acquired for the program `planned` (see [`JitState::counted_key`]): if it was generated in this process its
+    /// count becomes the one the model reads for the program, and is kept for later processes.
+    pub(super) fn know_kernel(&self, ctx: &Context, planned: FusedKey, built: &FusedKey) {
+        let Some(inv) = lock(&self.k3_built).get(built).copied() else {
+            return;
+        };
+        if lock(&self.k3).get(&planned).is_some_and(|known| known.inv.is_some()) {
+            return;
+        }
+        if let Some(stem) = self.counted_stem(ctx, &planned) {
+            lock(&self.k3_pending).push((stem, encode(&inv)));
+        }
+        lock(&self.k3).entry(planned).or_default().inv = Some(inv);
+        self.k3_counted.fetch_add(1, Ordering::Release);
+    }
+
+    /// Writes the counts this process made to the kernel cache `disk`, where a later process finds them (when the context closes).
+    pub(crate) fn k3_store(&self, disk: &luma_core::DiskCache) {
+        for (stem, counted) in std::mem::take(&mut *lock(&self.k3_pending)) {
+            disk.store_blob(&stem, COUNTED_MAGIC, &counted);
+        }
+    }
+
+    /// The name of the file of the kernel cache the count of `key` is kept in: a hash of the key and of everything the generated kernel is a
+    /// function of besides it (see [`JitState::index_stem`]). `None` where the cache is off.
+    pub(super) fn counted_stem(&self, ctx: &Context, key: &FusedKey) -> Option<String> {
+        use std::hash::{Hash, Hasher};
+        let disk = ctx.hal().disk_cache();
+        disk.dir()?;
+        let env = *self.k3_env.get_or_init(|| {
+            let mut hasher = FxHasher::default();
+            (env!("LUMA_SRC_REVISION"), luma_core::hal::kidx::SOURCE_REVISION, disk.key()).hash(&mut hasher);
+            (ctx.tuning(), u32::try_from(ctx.segment_bytes() / 4).unwrap_or(u32::MAX), ctx.info().features, ctx.numerics(), ctx.caps().bits()).hash(&mut hasher);
+            hasher.finish()
+        });
+        let mut hasher = FxHasher::default();
+        (env, "invocation ops", key).hash(&mut hasher);
+        Some(format!("k3inv-{:016x}", hasher.finish()))
+    }
+
+    /// The work of one element of the plain store kernel of `key` and of one of its invocations (see [`ProgramWork`]), found once per
+    /// program: `None` where the per-invocation work is not known yet (see [`JitState::invocation_ops`]), where the program does not lower
+    /// to one kernel, and where the kernel is not a Kernel IR module.
+    pub(super) fn program_work(&self, ctx: &Context, key: &FusedKey) -> Option<Arc<ProgramWork>> {
+        if let Some(Known { work: Some(work), .. }) = lock(&self.k3).get(key) {
+            return work.clone();
+        }
+        let inv = self.invocation_ops(ctx, key)?;
+        let described = describe(ctx, key, &inv).map(Arc::new);
+        lock(&self.k3).entry(key.clone()).or_default().work = Some(described.clone());
         described
     }
 }
 
-fn describe(ctx: &Context, key: &FusedKey) -> Option<ProgramWork> {
+fn describe(ctx: &Context, key: &FusedKey, inv: &InvOps) -> Option<ProgramWork> {
     let cost = ctx.cost_model();
     let Verdict::Fits(inlined) = inline::inline(key, usize::MAX, &cost) else {
         return None;
     };
-    let mut one = key.clone();
-    one.coarsen = 1;
-    one.vec = 1;
-    let lowered = match &key.params {
-        Some(params) => params.lowered.clone(),
-        None => key.inlines().then(|| Lowered::Plain(inlined.clone())),
-    };
-    let ops_inv = codegen::invocation_ops_of(&one, ctx.tuning(), lowered.as_ref(), cost.f64_factor.unwrap_or(32.0))?;
-    Some(ProgramWork { element: inline::direct_work(key, &inlined, 1.0, 1), ops_inv })
+    Some(ProgramWork { element: inline::direct_work(key, &inlined, 1.0, 1), ops_inv: inv.ops(cost.f64_factor.unwrap_or(32.0)) })
 }
 
 #[cfg(test)]
