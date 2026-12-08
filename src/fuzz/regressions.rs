@@ -1158,20 +1158,14 @@ const DEFERRED_VALUE_SCHEDULE: fn() -> Program = || Program {
     ],
 };
 
-/// Many programs of the kinds that left schedules open, one after the other on one thread: only the last one's context may still be alive (it is
-/// let go when the thread opens another).
+/// Many programs of the kinds that left schedules open, one after the other on one thread: only the last one's context may still be alive (it is let go when the thread opens another).
 #[test]
 fn contexts_of_finished_programs_are_released_when_the_thread_opens_the_next() {
     let programs = [DEFERRED_VALUE_SCHEDULE(), FILE_LEAF_SCHEDULE()];
     let before = super::contexts_alive();
-    // Opening a GPU context lets go of the contexts the thread has finished with, as its devices are scarce; opening a CPU one does not (it takes
-    // no device, and committing the schedules the thread has open would cut a chain in two): there the thread does it itself.
-    let cpu = crate::context::ContextOptions::from_env().opens_cpu();
     for i in 0..40 {
         let program = &programs[i % programs.len()];
-        if cpu {
-            crate::context::release_finished();
-        }
+        crate::testkit::release_before_open();
         let ctx = super::engine(&program.config).expect("a context opens");
         if let Err(failure) = super::run_on(ctx, program, super::Filter::Off) {
             panic!("{failure}\n{program:?}");

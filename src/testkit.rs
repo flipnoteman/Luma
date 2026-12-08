@@ -53,3 +53,11 @@ pub(crate) fn own_cache() -> Option<std::path::PathBuf> {
     assert!(!dir.exists(), "the cache starts empty");
     Some(dir)
 }
+
+/// What a thread does before it opens a GPU context, for a test that opens only the contexts of the environment: a CPU context's open
+/// leaves the schedules the thread has open (see `Context::open`), so the thread lets go of them itself.
+pub(crate) fn release_before_open() {
+    if crate::context::ContextOptions::from_env().opens_cpu() {
+        crate::context::release_finished();
+    }
+}

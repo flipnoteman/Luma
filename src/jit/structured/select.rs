@@ -1736,8 +1736,7 @@ mod tests {
 
     #[test]
     fn a_non_baseline_strategy_is_skipped_until_its_kernel_is_ready() {
-        let _timing = crate::testkit::pool_timing();
-        let ctx = cpu();
+        let (_timing, ctx) = (crate::testkit::pool_timing(), cpu());
         let first = select_of(&SAME_CLASS, &ctx, None);
         assert_eq!(first.id, id(1), "the compile is held: the baseline of the same class runs");
         assert_eq!(first.skipped[0], Skip::Compiling);
@@ -1793,8 +1792,7 @@ mod tests {
 
     #[test]
     fn a_skipped_candidate_falls_back_only_to_the_same_bit_class() {
-        let _timing = crate::testkit::pool_timing();
-        let ctx = cpu();
+        let (_timing, ctx) = (crate::testkit::pool_timing(), cpu());
         let b = boundary();
         let subject = Subject::Boundary(&b);
         // Cold: the compile is held. The baseline is of another class (other bits), so the call blocks on the compile.
