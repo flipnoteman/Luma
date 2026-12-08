@@ -32,13 +32,23 @@ tools/benchcmp.py BASE.jsonl NEW.jsonl [--threshold 0.05] [--metric median_ms|mi
 tools/benchcmp.py --base base-a.jsonl base-b.jsonl --new 'new-*.jsonl'   # median of the files of a side (--agg min: the best)
 ```
 
-A/B of two refs: `tools/benchab.sh BASE NEW HOST [SUITES] [BACKENDS] [--rounds N] [--only PATTERN] [--chunk N]` builds both
-binaries and alternates them group by group (`--list-groups`, `--group`; `--warm` warms the GPU first) in one queue job: A B B A for
-one group, B A A B for the next, so power-state and clock drift hits both sides alike (both share one cost model, calibrated once, and run pinned to the same cores; `--aa` runs a binary against itself to show the noise floor). Sample n of a side lands in
-`<label>-<backend>-<suite>-<side><n>.jsonl`; `benchcmp.py` pairs sample n of both sides.
-`--only` picks a group by `suite/group`, a case by `suite/group/case` or `group/case`; a run that selects no case exits 3.
+A/B of two refs: `tools/benchab.sh BASE NEW HOST [SUITES] [BACKENDS] --only LIST [--from-perfsnap FILE] [--rounds MAX] [--min-rounds N] [--budget SECS] [--chunk N] [--aa]`
+builds both binaries here (never on the GPU slot; on the cores the job does not pin to) and alternates them group by group
+(`--list-groups`, `--group`) in one queue job: A B B A for one group, B A A B for the next, so power-state and clock drift hits
+both sides alike (both share one cost model, calibrated once, and run pinned to the same cores; `--aa` runs a binary against itself
+to show the noise floor). Sample n of a side lands in `<label>-<backend>-<suite>-<side><n>.jsonl`; `benchcmp.py` pairs sample n of both sides.
+A targeted A/B fits in about ten GPU-minutes a host: `--only` picks a group by `suite/group`, a case by `suite/group/case` or
+`group/case` (a run that selects no case exits 3), and a full-suite A/B needs `--full`. `--from-perfsnap FILE` takes the rows from
+the output of `tools/perfsnap check` (the cases it lists as changed, plus the `--only` rows) and the backends of the personas that
+changed (`rtx3090-cuda` -> cuda, `rtx3080l-wgpu` -> wgpu, `defaults` -> both; a cpu persona -> `benchab.sh ... cpu`); a snapshot that
+changed nothing submits no job. Rounds are adaptive: every unit gets `--min-rounds` (2) rounds, then only the units with a row
+`benchcmp.py --open` does not call settled run another, up to `--rounds` (5), and no extra round starts once `--budget` (540 s of job
+time, split between the backends) is spent. Runs are not warmed when the GPU is already at clocks from the run before
+(`BENCHAB_WARM=process` warms every run). The job log ends with where the time went (calibration, listing, runs, judging), and
+`out/runs.tsv` has the wall time of every luma-bench process.
 
 `benchcmp.py` flags REGRESSION / IMPROVED (median AND min beyond the threshold; with several samples per side also every
 pair of samples agreeing in direction and the change exceeding the spread of a side's samples, else NOISY), first-call
 slowdowns >25%, memory growth >10% and launch-count increases; prints per-suite geometric-mean
-ratios and exits 1 on any REGRESSION.
+ratios and exits 1 on any REGRESSION. A row may have fewer samples than another (a unit that settled early); `--open` lists the
+rows that are not settled yet (the stop rule of the adaptive rounds).
