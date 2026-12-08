@@ -1466,42 +1466,47 @@ impl Context {
     #[cold]
     #[inline(never)]
     fn build_builtin(&self, op: Builtin, ty: &'static str) -> Result<Arc<KernelCore>> {
-            let label = format!("{op:?} {ty}");
-            self.jit().indexed(self, &("builtin", op, ty), &label, || self.generate_builtin(op, ty, &label))
+        let label = format!("{op:?} {ty}");
+        // A kernel the backend made from a description (a product from its spec) is made from it again, with no source generated or parsed.
+        let native = self.native_of(op);
+        let again = |_: &luma_core::hal::kidx::IndexedKernel| native.and_then(|spec| kernel::compile_native(self.hal(), spec));
+        self.jit().indexed_native(self, &("builtin", op, ty), &label, native.is_some().then_some(&again), || self.generate_builtin(op, ty, &label, native))
     }
 
-    /// The kernel of `op` on `ty`, generated and compiled (see [`Context::build_builtin`]).
-    fn generate_builtin(&self, op: Builtin, ty: &'static str, label: &str) -> Result<Arc<KernelCore>> {
-            match op.kernel(ty, &self.inner.tuning) {
-                BuiltinKernel::Module(module) => kernel::build_module(self, module, Some(label), KernelTrust::Trusted),
-                BuiltinKernel::Wgsl(source) => {
-                    // A product with a triangular operand is a spec of its own: its kernel reads the word `tri`.
-                    let tri = matches!(op, Builtin::MatmulTri { .. });
-                    let native = match op {
-                        Builtin::Matmul { tile: crate::matmul::MatmulTile::Native { edge, lhs_t, rhs_t }, .. } => {
-                            Some(kernel::Native::Matmul(MatmulSpec { edge, lhs_transposed: lhs_t, rhs_transposed: rhs_t, half: false }))
-                        }
-                        Builtin::Matmul { tile: crate::matmul::MatmulTile::NativeHalf { edge, lhs_t, rhs_t }, .. } => {
-                            Some(kernel::Native::Matmul(MatmulSpec { edge, lhs_transposed: lhs_t, rhs_transposed: rhs_t, half: true }))
-                        }
-                        Builtin::Matmul { tile: crate::matmul::MatmulTile::GemmHalf { rows, cols, lhs_t, rhs_t, exact, lanes }, .. } => {
-                            Some(kernel::Native::Gemm(luma_core::GemmSpec::new(rows, cols, lhs_t, rhs_t, gemm_unit(exact)).with_lanes(lanes).with_half()))
-                        }
-                        Builtin::Matmul { tile: crate::matmul::MatmulTile::Gemm { rows, cols, lhs_t, rhs_t, exact }, .. }
-                        | Builtin::MatmulTri { tile: crate::matmul::MatmulTile::Gemm { rows, cols, lhs_t, rhs_t, exact }, .. } => {
-                            Some(kernel::Native::Gemm(luma_core::GemmSpec::new(rows, cols, lhs_t, rhs_t, gemm_unit(exact)).with_tri(tri)))
-                        }
-                        Builtin::Matmul { tile: crate::matmul::MatmulTile::GemmRagged { rows, cols, lhs_t, rhs_t, exact, lanes }, .. }
-                        | Builtin::MatmulTri { tile: crate::matmul::MatmulTile::GemmRagged { rows, cols, lhs_t, rhs_t, exact, lanes }, .. } => {
-                            Some(kernel::Native::Gemm(luma_core::GemmSpec::new(rows, cols, lhs_t, rhs_t, gemm_unit(exact)).with_lanes(lanes).with_tri(tri)))
-                        }
-                        Builtin::Bmm(_) if self.inner.tuning.native_gemm > 0 => Some(kernel::Native::BatchedMatmul),
-                        _ => op.line_solve().filter(|_| self.inner.tuning.native_solve).map(kernel::Native::LineSolve),
-                    };
-                    kernel::build_core_native(self, &KernelKey::new(source.into_owned(), "main", None), Some(label), KernelTrust::Trusted, native)
-                }
+    /// What the backend may run as native code instead of compiling the shader of `op` (see [`kernel::Native`]).
+    fn native_of(&self, op: Builtin) -> Option<kernel::Native> {
+        // A product with a triangular operand is a spec of its own: its kernel reads the word `tri`.
+        let tri = matches!(op, Builtin::MatmulTri { .. });
+        match op {
+            Builtin::Matmul { tile: crate::matmul::MatmulTile::Native { edge, lhs_t, rhs_t }, .. } => {
+                Some(kernel::Native::Matmul(MatmulSpec { edge, lhs_transposed: lhs_t, rhs_transposed: rhs_t, half: false }))
             }
-            .map(Arc::new)
+            Builtin::Matmul { tile: crate::matmul::MatmulTile::NativeHalf { edge, lhs_t, rhs_t }, .. } => {
+                Some(kernel::Native::Matmul(MatmulSpec { edge, lhs_transposed: lhs_t, rhs_transposed: rhs_t, half: true }))
+            }
+            Builtin::Matmul { tile: crate::matmul::MatmulTile::GemmHalf { rows, cols, lhs_t, rhs_t, exact, lanes }, .. } => {
+                Some(kernel::Native::Gemm(luma_core::GemmSpec::new(rows, cols, lhs_t, rhs_t, gemm_unit(exact)).with_lanes(lanes).with_half()))
+            }
+            Builtin::Matmul { tile: crate::matmul::MatmulTile::Gemm { rows, cols, lhs_t, rhs_t, exact }, .. }
+            | Builtin::MatmulTri { tile: crate::matmul::MatmulTile::Gemm { rows, cols, lhs_t, rhs_t, exact }, .. } => {
+                Some(kernel::Native::Gemm(luma_core::GemmSpec::new(rows, cols, lhs_t, rhs_t, gemm_unit(exact)).with_tri(tri)))
+            }
+            Builtin::Matmul { tile: crate::matmul::MatmulTile::GemmRagged { rows, cols, lhs_t, rhs_t, exact, lanes }, .. }
+            | Builtin::MatmulTri { tile: crate::matmul::MatmulTile::GemmRagged { rows, cols, lhs_t, rhs_t, exact, lanes }, .. } => {
+                Some(kernel::Native::Gemm(luma_core::GemmSpec::new(rows, cols, lhs_t, rhs_t, gemm_unit(exact)).with_lanes(lanes).with_tri(tri)))
+            }
+            Builtin::Bmm(_) if self.inner.tuning.native_gemm > 0 => Some(kernel::Native::BatchedMatmul),
+            _ => op.line_solve().filter(|_| self.inner.tuning.native_solve).map(kernel::Native::LineSolve),
+        }
+    }
+
+    /// The kernel of `op` on `ty`, generated and compiled (see [`Context::build_builtin`]); `native` is [`Context::native_of`] of `op`.
+    fn generate_builtin(&self, op: Builtin, ty: &'static str, label: &str, native: Option<kernel::Native>) -> Result<Arc<KernelCore>> {
+        match op.kernel(ty, &self.inner.tuning) {
+            BuiltinKernel::Module(module) => kernel::build_module(self, module, Some(label), KernelTrust::Trusted),
+            BuiltinKernel::Wgsl(source) => kernel::build_core_native(self, &KernelKey::new(source.into_owned(), "main", None), Some(label), KernelTrust::Trusted, native),
+        }
+        .map(Arc::new)
     }
 
     /// Takes a buffer of at least `bytes` bytes with exactly `usage` from the pool, creating one

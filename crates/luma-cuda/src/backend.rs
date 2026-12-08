@@ -342,7 +342,7 @@ fn compile_native(shared: &CudaShared, module: &KernelModule, used: Option<&[boo
         translated.source.len(),
         phases
     );
-    Ok(CudaKernel { func, pick: None, stem: phases.stem, workgroup: optimized.workgroup_size, shared_bytes: 0, param_abis: translated.param_abis, array_lengths: translated.array_lengths, strides })
+    Ok(CudaKernel { func, pick: None, stem: phases.stem, native: false, workgroup: optimized.workgroup_size, shared_bytes: 0, param_abis: translated.param_abis, array_lengths: translated.array_lengths, strides })
 }
 
 /// Sampled launches kept until they are drained.
@@ -426,6 +426,7 @@ fn compile_gemm_ptx(shared: &CudaShared, spec: &GemmSpec, hook: Option<&KernelMo
         func,
         pick,
         stem: None,
+        native: hook.is_none(),
         workgroup: [threads, 1, 1],
         shared_bytes: bytes,
         param_abis: [CudaArgAbi::DevicePtr; 3]
@@ -545,6 +546,9 @@ struct CudaKernel {
     /// The stem of the cache file `func` was loaded from, for a kernel of one whole function (the structural index names it; see
     /// [`CudaBackend::index_record`]).
     stem: Option<String>,
+    /// Whether the kernel is a plain matrix product made from its spec ([`Backend::compile_gemm`] without a hook): the structural index
+    /// keeps nothing of it but that (see [`luma_core::hal::kidx::NATIVE_RECORD`]); the product is made from the spec again.
+    native: bool,
     workgroup: [u32; 3],
     /// Dynamic shared memory of a workgroup.
     shared_bytes: u32,
@@ -1908,11 +1912,19 @@ impl Backend for CudaBackend {
             return None;
         }
         let kernel = kernel.resolve::<CudaKernel>().ok()?;
+        if kernel.native {
+            return Some(luma_core::hal::kidx::NATIVE_RECORD.to_vec());
+        }
         let stem = kernel.stem.as_deref().filter(|stem| kernel.pick.is_none() && stem_is_plain(stem))?;
         Some(IndexRecord { stem: stem.to_owned(), workgroup: kernel.workgroup, shared_bytes: kernel.shared_bytes, param_abis: kernel.param_abis.clone(), array_lengths: kernel.array_lengths.clone(), strides: kernel.strides.clone() }.encode())
     }
 
     fn index_store(&self, stem: &str, payload: Vec<u8>, record: &[u8]) {
+        if record == luma_core::hal::kidx::NATIVE_RECORD {
+            // Names no binary: the product is made from its spec, from the binaries the cache has of it, or none.
+            self.shared.kernels.store_blob(stem, luma_core::hal::kidx::KERNEL_INDEX_MAGIC, &payload);
+            return;
+        }
         let Some(record) = IndexRecord::decode(record) else { return };
         // Parked before the binary is looked for: a worker that stores it between the two finds the marker and writes it.
         {
@@ -1938,6 +1950,7 @@ impl Backend for CudaBackend {
             func,
             pick: None,
             stem: Some(record.stem),
+            native: false,
             workgroup: record.workgroup,
             shared_bytes: record.shared_bytes,
             param_abis: record.param_abis,

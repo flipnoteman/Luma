@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::program::{FusedKey, Instr, Ref, Tail, shape_of};
 use super::{Acquire, ElemTy, JitState, Op, OpKind};
 use crate::builtin::{Builtin, UnOp};
+use crate::matmul::MatmulTile;
 use crate::kernel::KernelKey;
 use crate::context::{Context, ContextOptions};
 use crate::counters::Counter;
@@ -136,12 +137,23 @@ fn a_second_process_loads_a_kernel_it_does_not_generate_and_a_stale_marker_falls
     };
     // The kernels `run` acquires besides the fused one and the scan kernel.
     const LIBRARY: u64 = 5;
+    // A matrix product the backend makes from its spec (CUDA, compute capability 8 and up): the marker holds what the host learned, and the
+    // product is made from the spec again with no shader parsed. How many kernels the product lowered, `None` where the backend has none.
+    let product = Builtin::Matmul { tile: MatmulTile::Gemm { rows: 64, cols: 64, lhs_t: false, rhs_t: false, exact: false }, aligned: true, split: false };
+    let run_product = |ctx: &Context| {
+        let before = ctx.counts();
+        ctx.builtin(product, "f32").ok()?.raw.resolve_any().ok()?;
+        Some(ctx.counts().get(Counter::KernelLowered) - before.get(Counter::KernelLowered))
+    };
 
     let first = open();
     assert!(first.hal().kernel_index().is_some_and(|disk| disk.dir().is_some()), "the test's cache is on");
     let (core, key, generated, loaded, lowered) = run(&first);
     assert_eq!((generated, loaded), (1, 0), "the first process generates the kernel (the library kernel is built from its key: no codegen run counted)");
     assert_eq!(lowered, 2 + LIBRARY, "and lowers every kernel it acquires");
+    let has_product = run_product(&first);
+    assert!(matches!(has_product, None | Some(1)), "the first process lowers the product: {has_product:?}");
+    let product_marker = first.jit().index_stem(&first, &("builtin", product, "f32")).unwrap().1;
     let (index, stem) = first.jit().index_stem(&first, &("fused", &key)).unwrap();
     // The names of the markers of every kernel `run` acquires: the fused one first, then the scan kernel and the library kernels.
     let stems_of = |ctx: &Context, key: &FusedKey| {
@@ -166,17 +178,24 @@ fn a_second_process_loads_a_kernel_it_does_not_generate_and_a_stale_marker_falls
         }
     };
     wait_for_all();
+    // The marker of a product names no binary, so it is written when the context closes.
+    assert_eq!(index.has_blob(&product_marker), has_product.is_some(), "a product made from its spec is marked");
 
     let second = open();
     assert_eq!(second.jit().acquire(&second, &key), Acquire::OnDisk);
     let (_, _, generated, loaded, lowered) = run(&second);
     assert_eq!((generated, loaded, lowered), (0, 2 + LIBRARY, 0), "the second process generates and lowers nothing and loads every kernel from disk");
+    assert_eq!(run_product(&second), has_product.map(|_| 0), "and makes the product from its spec without parsing its shader");
     drop(second);
     assert!(index.has_blob(&stem), "a kernel that was loaded keeps its marker");
 
     // A marker that says nothing usable is deleted, and the kernel is generated again (and marked again).
     assert!(index.store_blob(&stem, KERNEL_INDEX_MAGIC, b"not a marker"));
+    if has_product.is_some() {
+        assert!(index.store_blob(&product_marker, KERNEL_INDEX_MAGIC, b"not a marker"));
+    }
     let third = open();
+    assert_eq!(run_product(&third), has_product, "a damaged marker of a product: its shader is parsed again");
     let (_, _, generated, loaded, lowered) = run(&third);
     assert_eq!((generated, loaded, lowered), (1, 2 + LIBRARY, 1), "a damaged marker is not trusted: the kernel is generated (its cubin is still loaded), the other kernels load by their markers");
     assert!(!index.has_blob(&stem), "and is deleted");
@@ -207,6 +226,7 @@ fn a_second_process_loads_a_kernel_it_does_not_generate_and_a_stale_marker_falls
     let fifth = open();
     let (_, _, generated, loaded, lowered) = run(&fifth);
     assert_eq!((generated, loaded, lowered), (0, 2 + LIBRARY, 0), "the rewritten markers work");
+    assert_eq!(run_product(&fifth), has_product.map(|_| 0), "the product's too");
     drop(fifth);
 
     // A setting of the environment (the generators of library kernels read some: panel widths, tile sizes) is part of the markers' names: a
@@ -218,6 +238,7 @@ fn a_second_process_loads_a_kernel_it_does_not_generate_and_a_stale_marker_falls
     let (_, _, generated, loaded, lowered) = run(&sixth);
     assert_eq!((generated, lowered), (1, 2 + LIBRARY), "another setting: nothing is loaded by a marker");
     assert_eq!(loaded, 2 + LIBRARY, "(the binaries are the same, and are loaded)");
+    assert_eq!(run_product(&sixth), has_product, "the product's marker is named with the setting too");
     let setting_markers = stems_of(&sixth, &key);
     drop(sixth);
     for marker in &setting_markers {
@@ -225,6 +246,7 @@ fn a_second_process_loads_a_kernel_it_does_not_generate_and_a_stale_marker_falls
     }
     let seventh = open();
     assert_eq!(run(&seventh).4, 0, "the same setting finds its markers");
+    assert_eq!(run_product(&seventh), has_product.map(|_| 0));
     drop(seventh);
     // SAFETY: as above.
     unsafe { std::env::remove_var("LUMA_KIDX_TEST_SETTING") };

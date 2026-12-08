@@ -255,14 +255,7 @@ pub(crate) fn build_core_native(
     let name = label.unwrap_or(&key.entry);
     let backend = ctx.hal();
     let requested = native;
-    // A native kernel takes its buffers by position, so every binding of the shader must be bound.
-    let all_bound = used.as_deref().is_none_or(|used| used.iter().all(|&bound| bound));
-    let native = native.filter(|_| all_bound).and_then(|spec| match spec {
-        Native::LineSolve(spec) => backend.compile_line_solve(&spec),
-        Native::Matmul(spec) => backend.compile_matmul(&spec),
-        Native::Gemm(spec) => backend.compile_gemm(&spec, None),
-        Native::BatchedMatmul => backend.compile_batched_matmul(),
-    });
+    let native = native.filter(|_| all_bound(used.as_deref())).and_then(|spec| compile_native(backend, spec));
     if native.is_none() && matches!(requested, Some(Native::Matmul(_) | Native::Gemm(_))) {
         return Err(BackendError::Unsupported("the backend cannot compile the native matrix product it planned".into()).into());
     }
@@ -282,6 +275,22 @@ pub(crate) fn build_core_native(
         },
     };
     Ok(CompiledKernel::new(Arc::from(name), raw, bindings, declared, used, workgroup))
+}
+
+/// Whether every binding of a shader is bound (`used`: the bindings its entry point uses, `None`: all): a native kernel takes its buffers by
+/// position, so it only runs a shader that binds them all.
+fn all_bound(used: Option<&[bool]>) -> bool {
+    used.is_none_or(|used| used.iter().all(|&bound| bound))
+}
+
+/// The kernel `backend` makes from the description `spec` instead of compiling a shader (`None`: it makes none).
+pub(crate) fn compile_native(backend: &dyn Backend, spec: Native) -> Option<RawKernel> {
+    match spec {
+        Native::LineSolve(spec) => backend.compile_line_solve(&spec),
+        Native::Matmul(spec) => backend.compile_matmul(&spec),
+        Native::Gemm(spec) => backend.compile_gemm(&spec, None),
+        Native::BatchedMatmul => backend.compile_batched_matmul(),
+    }
 }
 
 /// Compiles `module` on `backend`. Luma's own (`KernelTrust::Trusted`) kernels compile in the background where

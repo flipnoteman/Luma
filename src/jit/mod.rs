@@ -3384,6 +3384,9 @@ type Structure = (Arc<Vec<Instr>>, Arc<Vec<Vec<Instr>>>);
 /// The key of an axis-reduction kernel: its pass, element type and workgroup size.
 type ReduceKey = (crate::scan::AxisPass, &'static str, u32);
 
+/// Makes a kernel again from its description, given the marker of the kernel (see [`JitState::indexed_native`]).
+type NativeAgain<'a> = dyn Fn(&luma_core::hal::kidx::IndexedKernel) -> Option<luma_core::RawKernel> + 'a;
+
 /// Where a kernel stands (see [`JitState::acquire`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(test), allow(dead_code, reason = "the staging decision (W5 5a-8) asks `JitState::acquire`; the build path reads the marker itself"))]
@@ -4972,12 +4975,26 @@ impl JitState {
     /// generated, nothing parsed), else made by `build`, which then gets a marker when the context closes (see [`JitState::index_take`]).
     /// A marker that cannot be used (a stale one: its binary is gone or does not load) is deleted, and `build` runs.
     pub(crate) fn indexed(&self, ctx: &Context, material: &(impl std::hash::Hash + ?Sized), label: &str, build: impl FnOnce() -> Result<Arc<KernelCore>>) -> Result<Arc<KernelCore>> {
+        self.indexed_native(ctx, material, label, None, build)
+    }
+
+    /// [`JitState::indexed`] for a kernel the backend may make from a description (`native`: the kernel it describes, given the marker's
+    /// record of which bindings the shader uses; `None` where the backend does not): a marker of such a kernel (see
+    /// [`luma_core::hal::kidx::NATIVE_RECORD`]) is answered by `native` instead of by the backend's index.
+    pub(crate) fn indexed_native(
+        &self,
+        ctx: &Context,
+        material: &(impl std::hash::Hash + ?Sized),
+        label: &str,
+        native: Option<&NativeAgain<'_>>,
+        build: impl FnOnce() -> Result<Arc<KernelCore>>,
+    ) -> Result<Arc<KernelCore>> {
         let stem = self.index_stem(ctx, material);
         if let Some((index, stem)) = &stem
             && Self::acquire_marked(Some((index, stem))) == Acquire::OnDisk
         {
             let loaded = index.load_blob(stem, luma_core::hal::kidx::KERNEL_INDEX_MAGIC).and_then(|bytes| luma_core::hal::kidx::IndexedKernel::decode(&bytes)).and_then(|marker| {
-                let raw = ctx.hal().load_indexed(&marker.backend)?;
+                let raw = if marker.backend == luma_core::hal::kidx::NATIVE_RECORD { native?(&marker)? } else { ctx.hal().load_indexed(&marker.backend)? };
                 Some(Arc::new(marker.into_kernel(Arc::from(label), raw)))
             });
             match loaded {

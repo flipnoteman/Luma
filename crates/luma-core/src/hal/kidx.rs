@@ -10,6 +10,11 @@ use super::{BindingInfo, BindingKind, CompiledKernel};
 /// Magic of a marker file.
 pub const KERNEL_INDEX_MAGIC: [u8; 8] = *b"LUMAKIX1";
 
+/// The backend record of a kernel the backend makes from a description the caller has (a matrix product from its spec, see
+/// `kernel::Native`): the marker holds what the host learned of the kernel, and the caller builds the kernel again from its spec without
+/// parsing the shader that describes it.
+pub const NATIVE_RECORD: &[u8] = b"native";
+
 /// A hash of the sources of this crate (see `build.rs`).
 pub const SOURCE_REVISION: &str = env!("LUMA_CORE_SRC_REVISION");
 
