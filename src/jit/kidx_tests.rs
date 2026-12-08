@@ -143,20 +143,26 @@ fn a_second_process_loads_a_kernel_it_does_not_generate_and_a_stale_marker_falls
     assert_eq!((generated, loaded), (1, 0), "the first process generates the kernel (the library kernel is built from its key: no codegen run counted)");
     assert_eq!(lowered, 2 + LIBRARY, "and lowers every kernel it acquires");
     let (index, stem) = first.jit().index_stem(&first, &("fused", &key)).unwrap();
-    let scan_stem = first.jit().index_stem(&first, &("scan", &String::from("kidx-test-scan"))).unwrap().1;
-    let markers = [
-        first.jit().index_stem(&first, &("builtin", Builtin::Fill, "u32")).unwrap().1,
-        first.jit().index_stem(&first, &("builtin", Builtin::Conv1dTiled(1, 2), "f32")).unwrap().1,
-        first.jit().index_stem(&first, &("keyed", "kidx-test-keyed", false)).unwrap().1,
-        first.jit().index_stem(&first, &("module", "kidx-test-cached", 3usize, "main")).unwrap().1,
-        first.jit().index_stem(&first, &("kernel", &KernelKey::new(USER_SOURCE.to_owned(), "main", None))).unwrap().1,
-    ];
+    // The names of the markers of every kernel `run` acquires: the fused one first, then the scan kernel and the library kernels.
+    let stems_of = |ctx: &Context, key: &FusedKey| {
+        let jit = ctx.jit();
+        vec![
+            jit.index_stem(ctx, &("fused", key)).unwrap().1,
+            jit.index_stem(ctx, &("scan", &String::from("kidx-test-scan"))).unwrap().1,
+            jit.index_stem(ctx, &("builtin", Builtin::Fill, "u32")).unwrap().1,
+            jit.index_stem(ctx, &("builtin", Builtin::Conv1dTiled(1, 2), "f32")).unwrap().1,
+            jit.index_stem(ctx, &("keyed", "kidx-test-keyed", false)).unwrap().1,
+            jit.index_stem(ctx, &("module", "kidx-test-cached", 3usize, "main")).unwrap().1,
+            jit.index_stem(ctx, &("kernel", &KernelKey::new(USER_SOURCE.to_owned(), "main", None))).unwrap().1,
+        ]
+    };
+    let markers = stems_of(&first, &key);
     // A marker is written once the binary it names is kept (a worker stores it when the builds are quiet, or at exit).
     assert!(!index.has_blob(&stem), "nothing is written before the context closes");
     drop(first);
     let wait_for_all = || {
-        for stem in [&stem, &scan_stem].into_iter().chain(&markers) {
-            wait_for_marker(&index, stem);
+        for marker in &markers {
+            wait_for_marker(&index, marker);
         }
     };
     wait_for_all();
@@ -185,7 +191,7 @@ fn a_second_process_loads_a_kernel_it_does_not_generate_and_a_stale_marker_falls
     drop(fourth);
 
     // A library kernel whose marker is good but whose binary is gone (the cache was pruned): only that kernel is lowered again, from its key.
-    for (what, marker) in [("keyed", &markers[2]), ("built-in", &markers[1]), ("user", &markers[4])] {
+    for (what, marker) in [("keyed", &markers[4]), ("built-in", &markers[3]), ("user", &markers[6])] {
         let record = IndexedKernel::decode(&index.load_blob(marker, KERNEL_INDEX_MAGIC).expect("the marker is there")).expect("a marker").backend;
         let len = u32::from_le_bytes(record[..4].try_into().unwrap()) as usize;
         let binary = std::str::from_utf8(&record[4..4 + len]).unwrap().to_owned();
@@ -202,5 +208,28 @@ fn a_second_process_loads_a_kernel_it_does_not_generate_and_a_stale_marker_falls
     let (_, _, generated, loaded, lowered) = run(&fifth);
     assert_eq!((generated, loaded, lowered), (0, 2 + LIBRARY, 0), "the rewritten markers work");
     drop(fifth);
+
+    // A setting of the environment (the generators of library kernels read some: panel widths, tile sizes) is part of the markers' names: a
+    // process that runs with another setting generates and lowers everything again, and one that runs with the first finds its markers.
+    // SAFETY: as above.
+    unsafe { std::env::set_var("LUMA_KIDX_TEST_SETTING", "1") };
+    let sixth = open();
+    assert!(stems_of(&sixth, &key).iter().zip(&markers).all(|(setting, plain)| setting != plain), "every marker is named with the setting");
+    let (_, _, generated, loaded, lowered) = run(&sixth);
+    assert_eq!((generated, lowered), (1, 2 + LIBRARY), "another setting: nothing is loaded by a marker");
+    assert_eq!(loaded, 2 + LIBRARY, "(the binaries are the same, and are loaded)");
+    let setting_markers = stems_of(&sixth, &key);
+    drop(sixth);
+    for marker in &setting_markers {
+        wait_for_marker(&index, marker);
+    }
+    let seventh = open();
+    assert_eq!(run(&seventh).4, 0, "the same setting finds its markers");
+    drop(seventh);
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("LUMA_KIDX_TEST_SETTING") };
+    let eighth = open();
+    assert_eq!(run(&eighth).4, 0, "and the first setting still does");
+    drop(eighth);
     let _ = std::fs::remove_dir_all(&dir);
 }

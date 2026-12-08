@@ -4924,6 +4924,14 @@ impl JitState {
             let mut hasher = FxHasher::default();
             (env!("LUMA_SRC_REVISION"), luma_core::hal::kidx::SOURCE_REVISION, index.key()).hash(&mut hasher);
             (ctx.tuning(), u32::try_from(ctx.segment_bytes() / 4).unwrap_or(u32::MAX), ctx.info().features, ctx.numerics(), ctx.caps().bits()).hash(&mut hasher);
+            // The settings of the environment: the generators of library kernels read some of them (panel widths, tile sizes) that no key
+            // names, which no process notices that runs with one setting throughout. Those that name the cache or the report are no part of it.
+            let mut settings: Vec<(String, String)> = std::env::vars_os()
+                .filter_map(|(name, value)| Some((name.into_string().ok()?, value.to_string_lossy().into_owned())))
+                .filter(|(name, _)| name.starts_with("LUMA_") && !matches!(name.as_str(), "LUMA_CACHE_DIR" | "LUMA_CACHE" | "LUMA_TELEMETRY"))
+                .collect();
+            settings.sort();
+            settings.hash(&mut hasher);
             hasher.finish()
         });
         let mut first = FxHasher::default();

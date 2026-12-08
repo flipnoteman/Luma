@@ -2605,7 +2605,8 @@ struct IndexRecord {
 
 impl IndexRecord {
     fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        // The code generator's revision comes first: a record made by a generator that has changed since names a binary it made.
+        let mut out = cuda_code_revision().to_le_bytes().to_vec();
         let word = |out: &mut Vec<u8>, value: u32| out.extend_from_slice(&value.to_le_bytes());
         word(&mut out, self.stem.len() as u32);
         out.extend_from_slice(self.stem.as_bytes());
@@ -2635,6 +2636,10 @@ impl IndexRecord {
 
     fn decode(bytes: &[u8]) -> Option<IndexRecord> {
         let mut at = luma_core::hal::kidx::Reader(bytes);
+        let revision = u64::from(at.word()?) | u64::from(at.word()?) << 32;
+        if revision != cuda_code_revision() {
+            return None;
+        }
         let len = at.word()? as usize;
         let stem = String::from_utf8(at.take(len)?.to_vec()).ok().filter(|stem| stem_is_plain(stem))?;
         let workgroup = [at.word()?, at.word()?, at.word()?];
@@ -2822,6 +2827,9 @@ mod tests {
         let mut other = IndexRecord::decode(&bytes).unwrap();
         other.stem = "../cubin-00ab".into();
         assert_eq!(IndexRecord::decode(&other.encode()), None, "a stem that names no kernel file is refused");
+        let mut regenerated = bytes.clone();
+        regenerated[0] ^= 1;
+        assert_eq!(IndexRecord::decode(&regenerated), None, "a record of another revision of the code generator names a binary it made, not ours");
     }
 
     #[test]
