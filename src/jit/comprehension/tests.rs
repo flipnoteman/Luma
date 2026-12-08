@@ -689,7 +689,7 @@ fn a_contraction_view_has_the_form_of_the_call() {
     let (lhs, rhs) = product_operands(&ctx);
     for (request, tf32) in [(Tf32Request::Default, None), (Tf32Request::Exact, Some(false)), (Tf32Request::Tf32, Some(true))] {
         let attrs = ContractionAttrs { tf32: request, half: false };
-        let view = ContractionView { lhs: &lhs, rhs: &rhs, attrs, location: std::panic::Location::caller(), epilogue: None, partners: &[] };
+        let view = ContractionView { lhs: &lhs, rhs: &rhs, attrs, location: std::panic::Location::caller(), epilogue: None };
         let form = view.form().expect("the form is built");
         // The space: n and m parallel, k reduce, in that order, fastest first.
         assert_eq!(extents(&form), [(4, "P"), (3, "P"), (5, "R")], "n, m, k");
@@ -718,7 +718,7 @@ fn a_contraction_view_has_the_form_of_the_call() {
 fn a_contraction_view_of_operands_that_make_no_product_has_no_form() {
     let ctx = lazy_cpu();
     let (lhs, rhs) = (array(&ctx, 15).reshape([5, 3]), array(&ctx, 20).reshape([5, 4]));
-    let view = ContractionView { lhs: &lhs, rhs: &rhs, attrs: ContractionAttrs { tf32: Tf32Request::Default, half: false }, location: std::panic::Location::caller(), epilogue: None, partners: &[] };
+    let view = ContractionView { lhs: &lhs, rhs: &rhs, attrs: ContractionAttrs { tf32: Tf32Request::Default, half: false }, location: std::panic::Location::caller(), epilogue: None };
     assert!(view.form().is_none(), "the shapes do not match");
 }
 

@@ -10,7 +10,7 @@
 //! What the backends see of a program is its [`EpiKey`] (instruction structure and input kinds, not values), so that two programs that
 //! differ only in a bias buffer or a scale share their kernel.
 
-#![allow(dead_code, reason = "W3-U4 part A defines the types; absorption, partners and the backends' hooks use them next")]
+#![allow(dead_code, reason = "W3-U4 part A defines the types; absorption and the backends' hooks use them next")]
 
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;

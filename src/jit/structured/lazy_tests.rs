@@ -582,7 +582,7 @@ fn in_site_mode_a_site_is_lazy_once_it_has_something_to_attach_to() {
         was_lazy.push(is_lazy(&c));
         if round == 1 {
             // What W3-U4 will write when an epilogue fuses at this site.
-            ctx.jit().sites.set_attached(SiteKey::of(location), 1, 0);
+            ctx.jit().sites.set_attached(SiteKey::of(location), 1);
         }
         assert_eq!(c.to_vec().unwrap(), host(&ha, &hb, K, M, N));
     }

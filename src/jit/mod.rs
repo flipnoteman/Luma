@@ -3443,8 +3443,6 @@ pub(crate) struct JitState {
     safe: bool,
     /// The structured values made and not yet recorded (see [`multireduce`]), oldest first.
     structured: Mutex<Vec<std::sync::Weak<structured::Structured>>>,
-    /// The lazy products made and not yet recorded, oldest first (the partners of W3-U4 A2 look for each other here).
-    products: Mutex<Vec<std::sync::Weak<structured::Structured>>>,
     /// What the strategy of a product at a call site does with an epilogue, by the shapes of its operands (see `lazy::epilogue_traits`).
     epilogue_memo: Mutex<std::collections::HashMap<structured::lazy::EpilogueKey, structured::lazy::EpilogueTraits>>,
     /// How many times each structure of merged reductions was recorded (see `Tuning::reduce_multi_after`), by `fast_key_hash`.
@@ -3651,7 +3649,6 @@ impl JitState {
             sites: structured::sites::Sites::new(safe),
             safe,
             structured: Mutex::new(Vec::new()),
-            products: Mutex::new(Vec::new()),
             epilogue_memo: Mutex::new(std::collections::HashMap::new()),
             merged_seen: Mutex::new(FxMap::default()),
             axis_plain: Mutex::new(FxMap::default()),

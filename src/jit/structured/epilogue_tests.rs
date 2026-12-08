@@ -291,56 +291,6 @@ fn a_chain_over_a_product_that_stays_alive_runs_the_plain_product_once() {
     assert_eq!(log.iter().filter(|d| d.site == DecisionSite::MatmulPlan).count(), 3, "one product per call: {log:?}");
 }
 
-// -- partners (A2) --
-
-mod partners {
-    use super::*;
-    use crate::jit::structured::contraction::{ContractionAttrs, Tf32Request};
-    use crate::jit::structured::lazy::MAX_PARTNERS;
-
-    const ATTRS: ContractionAttrs = ContractionAttrs { tf32: Tf32Request::Default, half: false };
-
-    fn product(ctx: &Context, a: &A, b: &A) -> A {
-        let c = a.matmul(b);
-        ctx.jit().register_product(c.structured().unwrap());
-        c
-    }
-
-    fn weights(ctx: &Context, n: usize, seed: usize) -> A {
-        A::from_slice_on(ctx, &ints(n * K, seed), [n, K]).unwrap()
-    }
-
-    #[test]
-    fn products_of_one_left_operand_find_each_other() {
-        let ctx = context(Laziness::Lazy);
-        let (a, w1) = operands(&ctx);
-        let (w2, w3, other) = (weights(&ctx, 5, 8), weights(&ctx, 2, 9), A::from_slice_on(&ctx, &ints(K * M, 4), [K, M]).unwrap());
-        let seed = product(&ctx, &a, &w1);
-        let (c2, c3) = (product(&ctx, &a, &w2), product(&ctx, &a, &w3));
-        let _elsewhere = product(&ctx, &other, &w1);
-        let found = seed.structured().unwrap().partner_candidates(&ctx, &a, ATTRS, None);
-        assert_eq!(found.len(), 2, "the two that share `a`, not the one over another operand");
-        // The chain of steps over a product is nodes: the product is still a plain one, and a partner of a plain one.
-        let scaled = &c2 * 2.0;
-        assert_eq!(seed.structured().unwrap().partner_candidates(&ctx, &a, ATTRS, None).len(), 2, "c2 is still a plain product");
-        drop(scaled);
-        // A recorded one is not a candidate.
-        let _ = c3.to_vec().unwrap();
-        assert_eq!(seed.structured().unwrap().partner_candidates(&ctx, &a, ATTRS, None).len(), 1, "c3 was recorded");
-    }
-
-    #[test]
-    fn a_group_is_at_most_four_products() {
-        let ctx = context(Laziness::Lazy);
-        let (a, w1) = operands(&ctx);
-        let seed = product(&ctx, &a, &w1);
-        let rest: Vec<A> = (0..6).map(|i| product(&ctx, &a, &weights(&ctx, 3, 10 + i))).collect();
-        let found = seed.structured().unwrap().partner_candidates(&ctx, &a, ATTRS, None);
-        assert_eq!(found.len(), MAX_PARTNERS - 1);
-        drop(rest);
-    }
-}
-
 /// W3-U4 D2: the epilogue of a reduction's kernel key prints as the steps type it replaced did (kernel labels carry it).
 #[test]
 fn a_reductions_epilogue_prints_as_its_steps_always_did() {

@@ -697,7 +697,6 @@ fn staged_key(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &
     let Subject::Contraction(view) = subject else { return None };
     let state = &ctx.jit().selcache;
     if state.gate.load(Ordering::Relaxed) != 0
-        || !view.partners.is_empty()
         || !view.lhs.context().same_as(ctx)
         || !view.rhs.context().same_as(ctx)
         || ctx.jit().explorer.measuring()
@@ -1474,7 +1473,6 @@ mod tests {
             prologue: false,
             reads: FitsInputs::NONE,
             epilogue: false,
-        partners: false,
             replayable: false,
             fits,
             cost,

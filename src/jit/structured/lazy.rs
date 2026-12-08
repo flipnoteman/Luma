@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use smallvec::SmallVec;
 
 use super::epilogue::{EpiInput, EpiMap, EpiProgram, StepOperand};
-use super::contraction::{self, ContractionAttrs, ContractionView, Geometry, Partner};
+use super::contraction::{self, ContractionAttrs, ContractionView, Geometry};
 use super::select;
 use super::sites::{Laziness, SiteSlot};
 use super::strategy::{Output, Subject};
@@ -84,8 +84,7 @@ pub(crate) struct ContractionRun {
     depth: u16,
     /// The epilogue this value applies (W3-U4), if it is the value of the end of a chain (see [`convert`]).
     epilogue: Option<Absorbed>,
-    /// The last node of the newest chain of elementwise steps made over this product (see [`Sidecar`]): what a product of the same
-    /// left operand reads when it looks for partners that have the same steps.
+    /// The last node of the newest chain of elementwise steps made over this product (see [`Sidecar`]).
     tail: Mutex<Weak<Node>>,
     /// Whether the strategy that runs this product applies an epilogue in its kernel (decided at the first absorption, then inherited by
     /// the values derived from it).
@@ -267,7 +266,7 @@ fn launch_product(lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, s
     // A recording makes every call eager (`Sites::decide`), asked only of a call that would be lazy: the lookup is not free.
     let (laziness, slot) = ctx.jit().sites.decide(location, false, ctx.numerics_ref());
     if laziness == Laziness::Lazy && !ctx.recording_here() {
-        let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
+        let view = ContractionView { lhs, rhs, attrs, location, epilogue: None };
         match view.check() {
             Err(failure) => return Array::resolve(ctx, shape, Err(failure), "matmul", location),
             Ok(geom) if !lazy_costs_more_than_it_saves(ctx, lhs, rhs, geom, slot) => return lazy_product(ctx, &view, geom, slot, shape),
@@ -284,9 +283,9 @@ fn launch_product(lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, s
 /// call (`dense/relu` 32x256x256 on an RTX 3090: 0.014 ms eager, 0.015 lazy, a product of 8192 outputs) when its operands are evaluated
 /// arrays (otherwise the product's kernel also saves their evaluation). Only where a launch reaches the
 /// device when it is recorded (`launches_on_record`, not the CPU, whose product runs the chain in its tiles) and for a site that is lazy by
-/// its own decision (numerics that want every product unforced have no slot) and has not partnered products (they share a launch).
+/// its own decision (numerics that want every product unforced have no slot).
 fn lazy_costs_more_than_it_saves(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, geom: Geometry, slot: SiteSlot) -> bool {
-    if slot == SiteSlot::NONE || ctx.is_cpu() || !ctx.hal().launches_on_record() || ctx.jit().sites.partnered(slot) {
+    if slot == SiteSlot::NONE || ctx.is_cpu() || !ctx.hal().launches_on_record() {
         return false;
     }
     // An operand that is an expression or a lazy product is read by the product's kernel instead of being evaluated first, whatever the
@@ -371,9 +370,6 @@ impl Structured {
         let reader = Arc::downgrade(&leaf);
         lhs.add_reader(&reader);
         rhs.add_reader(&reader);
-        if contraction::TAKES_PARTNERS {
-            ctx.jit().register_product(&value);
-        }
         (value, leaf)
     }
 
@@ -576,14 +572,14 @@ impl ContractionRun {
         let ContractionKind::Matmul { attrs, .. } = &self.kind else { return false };
         let operands = lock(&self.operands);
         let Some([lhs, rhs]) = operands.as_ref() else { return false };
-        contraction::host_fits(&ContractionView { lhs, rhs, attrs: *attrs, location, epilogue: None, partners: &[] }, ctx)
+        contraction::host_fits(&ContractionView { lhs, rhs, attrs: *attrs, location, epilogue: None }, ctx)
     }
 
     /// The form of the product of `lhs` and `rhs` made at `location`: [`ContractionView::form`] for a `matmul`, the batched builder for
     /// `matmul_batched`.
     pub(crate) fn form(&self, lhs: &Array<f32>, rhs: &Array<f32>, location: &'static Location<'static>) -> Option<Comprehension> {
         match &self.kind {
-            ContractionKind::Matmul { attrs, .. } => rules::with_operand_props(ContractionView { lhs, rhs, attrs: *attrs, location, epilogue: None, partners: &[] }.form(), lhs, rhs),
+            ContractionKind::Matmul { attrs, .. } => rules::with_operand_props(ContractionView { lhs, rhs, attrs: *attrs, location, epilogue: None }.form(), lhs, rhs),
             ContractionKind::Batched { geom, .. } => {
                 let word = |extent: usize| u32::try_from(extent).ok();
                 let dims = [word(geom.k)?, word(geom.m)?, word(geom.n)?, word(geom.batch())?];
@@ -639,32 +635,12 @@ impl ContractionView<'_> {
 impl Structured {
     /// Runs a product that has no value to wait for. With an epilogue the strategy gets the whole program, and one that does not take
     /// it returns the plain product, over which the program runs as one elementwise pass (bit for bit what the consumers would have
-    /// computed). Pending products that share the left operand go along if a strategy takes them.
+    /// computed).
     fn run_product(&self, ctx: &Context, [lhs, rhs]: [&Array<f32>; 2], attrs: ContractionAttrs, run: &ContractionRun) -> Result<Arc<Storage>, Failure> {
         let absorbed = run.epilogue.as_ref();
-        let candidates = if contraction::TAKES_PARTNERS { self.partner_candidates(ctx, lhs, attrs, absorbed) } else { SmallVec::new() };
-        let partners: SmallVec<[Partner; 3]> = candidates.iter().map(|candidate| candidate.partner.clone()).collect();
-        let view = ContractionView { lhs, rhs, attrs, location: self.location, epilogue: absorbed.map(|absorbed| &*absorbed.program), partners: &partners };
+        let view = ContractionView { lhs, rhs, attrs, location: self.location, epilogue: absorbed.map(|absorbed| &*absorbed.program) };
         match select::execute(ctx, &Subject::Contraction(&view))? {
             Output::Epilogued(storages) => Ok(storages.into_iter().next().expect("one output")),
-            Output::Group(storages) if storages.len() == candidates.len() + 1 => {
-                let mut storages = storages.into_iter();
-                let own = storages.next().expect("the subject's output");
-                for (candidate, storage) in candidates.iter().zip(storages) {
-                    if let Some(value) = candidate.value.upgrade() {
-                        value.finish_member(storage);
-                    }
-                    ctx.jit().sites.note_partnered(candidate.slot);
-                }
-                if let RunState::Contraction(run) = &self.comp().run {
-                    ctx.jit().sites.note_partnered(run.slot);
-                }
-                // Rule 4 (`shared_operand`) fired: the products of one left operand ran as one.
-                if ctx.jit().recording_decisions() {
-                    ctx.jit().note_decision(Decision::new("matmul", self.location, DecisionSite::Rewrite, "shared_operand"));
-                }
-                Ok(own)
-            }
             output => {
                 let storage = output.into_storage();
                 match absorbed {
@@ -684,83 +660,6 @@ impl Structured {
         }
     }
 
-    /// The pending products that could be launched with this one (the subject, whose operands were taken: `lhs` is its left one): of
-    /// this thread and context, not in a recording, with the same left operand (the same buffer or node), the same attributes and the
-    /// same epilogue instructions or none, at most [`MAX_PARTNERS`]. A product that waits for a value it was derived from is not one.
-    pub(super) fn partner_candidates(&self, ctx: &Context, lhs: &Array<f32>, attrs: ContractionAttrs, absorbed: Option<&Absorbed>) -> SmallVec<[Candidate; 3]> {
-        let mut found = SmallVec::new();
-        if self.in_recording || ctx.recording_here() {
-            return found;
-        }
-        let Ok(mine) = lhs.src_leaf() else { return found };
-        // The ends of the chains over the pending products of one left operand that have the steps this one has are the values of
-        // those products with the steps: they go along (the chain over a product that something else reads is not converted).
-        if let Some(absorbed) = absorbed {
-            // The tails are taken first and the products let go: a product another holder has is not converted.
-            let tails: SmallVec<[Arc<Node>; 8]> = {
-                let products: SmallVec<[Arc<Structured>; 8]> = lock(&ctx.jit().products).iter().filter_map(Weak::upgrade).collect();
-                products
-                    .iter()
-                    .filter(|value| {
-                        let RunState::Contraction(run) = &value.comp().run else { return false };
-                        let ContractionKind::Matmul { attrs: theirs } = &run.kind else { return false };
-                        run.epilogue.is_none()
-                            && *theirs == attrs
-                            && value.is_unforced()
-                            && value.thread == self.thread
-                            && run.with_operands(|their_lhs, _| Some(their_lhs.shape() == lhs.shape() && their_lhs.src_leaf().ok().is_some_and(|theirs| same_source(&theirs, &mine)))).unwrap_or(false)
-                    })
-                    .filter_map(|value| match &value.comp().run {
-                        RunState::Contraction(run) => lock(&run.tail).upgrade(),
-                        RunState::Reduce { .. } => None,
-                    })
-                    .collect()
-            };
-            for tail in tails {
-                if tail.is_pending() && tail.epilogue().and_then(|side| side.assemble()).is_some_and(|(program, ..)| program.instrs == absorbed.program.instrs && program.outputs == absorbed.program.outputs) {
-                    convert(&tail);
-                }
-            }
-        }
-        for value in lock(&ctx.jit().products).iter().filter_map(Weak::upgrade) {
-            if found.len() + 1 >= MAX_PARTNERS {
-                break;
-            }
-            let RunState::Contraction(run) = &value.comp().run else { continue };
-            let ContractionKind::Matmul { attrs: theirs } = &run.kind else { continue };
-            if std::ptr::eq(Arc::as_ptr(&value), self) || *theirs != attrs || !value.is_unforced() || value.forcing.load(Ordering::Relaxed) || value.in_recording || value.thread != self.thread || value.failure().is_some() {
-                continue;
-            }
-            let same_epilogue = match (&run.epilogue, absorbed) {
-                (None, None) => true,
-                (Some(theirs), Some(mine)) => theirs.program.instrs == mine.program.instrs && theirs.program.outputs == mine.program.outputs,
-                _ => false,
-            };
-            if !same_epilogue {
-                continue;
-            }
-            let operands = lock(&run.operands);
-            let Some([their_lhs, their_rhs]) = operands.as_ref() else { continue };
-            if their_lhs.shape() != lhs.shape() || their_lhs.src_leaf().ok().is_none_or(|theirs| !same_source(&theirs, &mine)) {
-                continue;
-            }
-            let partner = Partner { rhs: their_rhs.hold(), epilogue: run.epilogue.as_ref().map(|theirs| (Arc::clone(&theirs.program), theirs.arrays.clone())) };
-            let slot = run.slot;
-            drop(operands);
-            found.push(Candidate { value: Arc::downgrade(&value), partner, slot });
-        }
-        found
-    }
-
-    /// Takes `storage`, which a group launch computed together with another value's product, as the result: the operands are released
-    /// as if the value had been recorded alone.
-    fn finish_member(&self, storage: Arc<Storage>) {
-        if let RunState::Contraction(run) = &self.comp().run {
-            drop(lock(&run.operands).take());
-        }
-        drop(lock(&self.comp().form).take());
-        self.adopt(storage);
-    }
 }
 
 /// What the simplifier (`jit::simplify`) can tell of a scalar: its bits where a rule reads its value (zeros, ones, the exponents of
@@ -780,38 +679,6 @@ fn scalar_class(scalar: Scalar, exponent: bool) -> u64 {
 /// Whether scalar `k` of an epilogue program is the exponent of a `powf` in it.
 fn exponent_at(instrs: &[crate::jit::program::Instr], k: usize) -> bool {
     instrs.iter().any(|instr| matches!(instr.op.kind, OpKind::Powf) && instr.args[1] == crate::jit::program::Ref::Scalar(k as u32))
-}
-
-/// The most products one launch takes (the subject and its partners).
-pub(crate) const MAX_PARTNERS: usize = 4;
-
-/// A pending product that may be launched with the one being recorded.
-pub(super) struct Candidate {
-    /// Weak: a candidate in a search that is still running must not count as a holder of the product (see [`convert`]).
-    value: Weak<Structured>,
-    partner: Partner,
-    slot: SiteSlot,
-}
-
-/// Whether two operands are the same buffer or the same pending node.
-fn same_source(a: &Src, b: &Src) -> bool {
-    match (a, b) {
-        (Src::Buffer(a), Src::Buffer(b)) => Arc::ptr_eq(a, b),
-        (Src::Node(a), Src::Node(b)) => Arc::ptr_eq(a, b),
-        _ => false,
-    }
-}
-
-impl crate::jit::JitState {
-    /// Lists the lazy product `value` for the partner search (see [`Structured::partner_candidates`]).
-    pub(crate) fn register_product(&self, value: &Arc<Structured>) {
-        let mut list = lock(&self.products);
-        // Dead or recorded ones are dropped as the list doubles.
-        if list.len() >= 32 && list.len().is_power_of_two() {
-            list.retain(|weak| weak.upgrade().is_some_and(|value| value.is_unforced()));
-        }
-        list.push(Arc::downgrade(value));
-    }
 }
 
 /// `program` evaluated over `acc` as one fused elementwise kernel: the backend-neutral way to run an epilogue, the instructions
@@ -1019,9 +886,6 @@ pub(crate) fn convert(node: &Arc<Node>) -> bool {
     // What the chain was made of is not evaluated on its own any more: a sweep leaves it alone.
     for inner in &below {
         inner.mark_read_in_place();
-    }
-    if contraction::TAKES_PARTNERS {
-        ctx.jit().register_product(&made);
     }
     // The site keeps its products lazy for as long as their chains run in their kernels (see `Sites::note_absorbed`).
     ctx.jit().sites.note_absorbed(run.slot);

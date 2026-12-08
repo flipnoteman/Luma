@@ -1,7 +1,7 @@
 //! Per-call-site laziness of library ops (W2-LAZY §5): whether a call of `matmul` (and, later, of the other families) starts its
 //! launch at the call or when the value is used.
 //!
-//! A library op launches at its call unless its call site has *absorbed* an epilogue or taken a *partner* before (W3-U4, R4): a
+//! A library op launches at its call unless its call site has *absorbed* an epilogue before (W3-U4, R4): a
 //! GPU-bound product whose result is used late must start on the GPU while the host keeps recording, and one whose launch moves
 //! with its consumer anyway gains nothing from starting early. A call is lazy where the table below says so.
 //!
@@ -49,7 +49,7 @@ const PROBE_EVERY: u32 = 256;
 /// wgpu every launch after it binds other buffers than the iteration before, a bind group each).
 const MAX_BACKOFF: u8 = 3;
 
-/// One site's state, packed in a word: `tag:u16 | idle:u8 | waited:u8 | absorbed:u8 | partnered:u8 | alone:u8 | calls:u8` (low byte
+/// One site's state, packed in a word: `tag:u16 | idle:u8 | waited:u8 | absorbed:u8 | alone:u8 | calls:u8` (low byte
 /// last). `idle` counts the probes that found nothing (up to [`MAX_BACKOFF`]) and `waited` the probe periods passed since the last.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct State(u64);
@@ -73,10 +73,9 @@ impl State {
 
     const CALLS: u32 = 0;
     const ALONE: u32 = 8;
-    const PARTNERED: u32 = 16;
-    const ABSORBED: u32 = 24;
-    const WAITED: u32 = 32;
-    const IDLE: u32 = 40;
+    const ABSORBED: u32 = 16;
+    const WAITED: u32 = 24;
+    const IDLE: u32 = 32;
     /// In the byte of `WAITED` (whose count stays far below it): a chain over a product of the site has run in the product's kernel.
     const RAN_IN_KERNEL: u8 = 0x80;
 
@@ -104,9 +103,9 @@ impl State {
         self.with(Self::WAITED, waited | (self.byte(Self::WAITED) & Self::RAN_IN_KERNEL))
     }
 
-    /// Whether the site fused an epilogue or took a partner before: a lazy value has something to attach to there.
+    /// Whether the site fused an epilogue before: a lazy value has something to attach to there.
     const fn attached(self) -> bool {
-        self.byte(Self::PARTNERED) as u16 + self.byte(Self::ABSORBED) as u16 > 0
+        self.byte(Self::ABSORBED) > 0
     }
 }
 
@@ -251,11 +250,6 @@ impl Sites {
         (if lazy { Laziness::Lazy } else { Laziness::Eager }, SiteSlot(key.slot))
     }
 
-    /// Whether the site of `slot` has partnered products (they share a launch).
-    pub(crate) fn partnered(&self, slot: SiteSlot) -> bool {
-        self.slots.get(usize::from(slot.0)).is_some_and(|cell| State(cell.load(Ordering::Relaxed)).byte(State::PARTNERED) > 0)
-    }
-
     /// Whether this is the first time the site of `slot` asks for the kernel of its epilogue (a site without a slot always asks).
     pub(crate) fn first_epilogue_ask(&self, slot: SiteSlot) -> bool {
         let Some(word) = self.asked.get(usize::from(slot.0) / 64) else { return true };
@@ -273,7 +267,7 @@ impl Sites {
         // A lazy stretch that ends this way found nothing either: the probes that start the next one back off as well.
         let next = if alone >= ALONE_LIMIT {
             let idle = state.byte(State::IDLE).saturating_add(1).min(MAX_BACKOFF + 2);
-            state.with(State::ALONE, 0).with(State::ABSORBED, 0).with(State::PARTNERED, 0).with(State::IDLE, idle)
+            state.with(State::ALONE, 0).with(State::ABSORBED, 0).with(State::IDLE, idle)
         } else {
             state.with(State::ALONE, alone)
         };
@@ -297,7 +291,7 @@ impl Sites {
     pub(crate) fn note_chain_ran_plain(&self, slot: SiteSlot) {
         let Some(cell) = self.slots.get(usize::from(slot.0)) else { return };
         let state = State(cell.load(Ordering::Relaxed));
-        if state.ran_in_kernel() || state.byte(State::PARTNERED) > 0 {
+        if state.ran_in_kernel() {
             return;
         }
         let idle = state.byte(State::IDLE).saturating_add(1).min(MAX_BACKOFF + 2);
@@ -317,12 +311,6 @@ impl Sites {
         }
     }
 
-    /// A lazy value of `slot` took part in a partner group (W3-U4): the site stays lazy.
-    #[allow(dead_code, reason = "the partner selection of W3-U4 part A2 calls it")]
-    pub(crate) fn note_partnered(&self, slot: SiteSlot) {
-        self.bump(slot, State::PARTNERED);
-    }
-
     fn bump(&self, slot: SiteSlot, at: u32) {
         let Some(cell) = self.slots.get(usize::from(slot.0)) else { return };
         let state = State(cell.load(Ordering::Relaxed));
@@ -330,13 +318,13 @@ impl Sites {
         cell.store(state.with(at, state.byte(at).saturating_add(1)).with(State::ALONE, 0).with(State::IDLE, 0).0, Ordering::Relaxed);
     }
 
-    /// Marks the slot of `key` as one that absorbed `absorbed` epilogues and took `partnered` partners (what W3-U4 and R4 write).
+    /// Marks the slot of `key` as one that absorbed `absorbed` epilogues (what W3-U4 and R4 write).
     #[cfg(test)]
-    pub(crate) fn set_attached(&self, key: SiteKey, absorbed: u8, partnered: u8) {
+    pub(crate) fn set_attached(&self, key: SiteKey, absorbed: u8) {
         let cell = &self.slots[usize::from(key.slot)];
         let seen = State(cell.load(Ordering::Relaxed));
         let state = if seen.tag() == key.tag { seen } else { State::fresh(key.tag) };
-        cell.store(state.with(State::ABSORBED, absorbed).with(State::PARTNERED, partnered).0, Ordering::Relaxed);
+        cell.store(state.with(State::ABSORBED, absorbed).0, Ordering::Relaxed);
     }
 }
 
@@ -365,20 +353,20 @@ mod tests {
     }
 
     #[test]
-    fn a_site_with_a_partner_or_absorption_is_lazy() {
+    fn a_site_with_absorption_is_lazy() {
         let sites = Sites::default();
-        for (absorbed, partnered) in [(1, 0), (0, 1), (3, 2)] {
-            sites.set_attached(KEY, absorbed, partnered);
-            assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Lazy, "absorbed {absorbed}, partnered {partnered}");
+        for absorbed in [1, 3] {
+            sites.set_attached(KEY, absorbed);
+            assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Lazy, "absorbed {absorbed}");
         }
-        sites.set_attached(KEY, 0, 0);
+        sites.set_attached(KEY, 0);
         assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Eager);
     }
 
     #[test]
     fn a_lazy_site_forced_alone_sixteen_times_returns_to_eager() {
         let sites = Sites::default();
-        sites.set_attached(KEY, 1, 0);
+        sites.set_attached(KEY, 1);
         for round in 0..ALONE_LIMIT {
             let (laziness, slot) = sites.decide_site(KEY, 0);
             assert_eq!(laziness, Laziness::Lazy, "call {round}");
@@ -392,7 +380,7 @@ mod tests {
     #[test]
     fn a_site_forced_alone_fewer_times_stays_lazy() {
         let sites = Sites::default();
-        sites.set_attached(KEY, 1, 0);
+        sites.set_attached(KEY, 1);
         for _ in 0..ALONE_LIMIT - 1 {
             let (_, slot) = sites.decide_site(KEY, 0);
             sites.note_forced_alone(slot);
@@ -405,7 +393,7 @@ mod tests {
         use crate::{BackendKind, Context, ContextOptions, Explore, TuneCache};
         let location = std::panic::Location::caller();
         let sites = Sites::new(true);
-        sites.set_attached(SiteKey::of(location), 1, 1);
+        sites.set_attached(SiteKey::of(location), 1);
         assert_eq!(sites.decide(location, false, &Numerics::default()).0, Laziness::Eager, "a site that absorbs still launches at the call");
         let mut options = ContextOptions::default().backend(BackendKind::Cpu).calibrate(false).explore(Explore { every: 4, cross: true }).tune_cache(TuneCache::ReadWrite);
         options.safe = true;
@@ -422,7 +410,7 @@ mod tests {
     #[test]
     fn a_colliding_location_resets_the_slot() {
         let sites = Sites::default();
-        sites.set_attached(KEY, 1, 1);
+        sites.set_attached(KEY, 1);
         assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Lazy);
         // Another site of the same slot starts from nothing ...
         let other = SiteKey { slot: KEY.slot, tag: KEY.tag ^ 1 };
@@ -436,7 +424,7 @@ mod tests {
         let sites = sites_without_probes();
         let location = here();
         assert_eq!(sites.decide(location, false, &Numerics::default()).0, Laziness::Eager);
-        sites.set_attached(SiteKey::of(location), 1, 1);
+        sites.set_attached(SiteKey::of(location), 1);
         assert_eq!(sites.decide(location, false, &Numerics::default()).0, Laziness::Lazy);
     }
 
@@ -457,7 +445,7 @@ mod tests {
     fn a_recording_is_always_eager() {
         let sites = Sites::default();
         let location = here();
-        sites.set_attached(SiteKey::of(location), 1, 1);
+        sites.set_attached(SiteKey::of(location), 1);
         assert_eq!(sites.decide(location, true, &Numerics::algebraic()).0, Laziness::Eager);
     }
 
@@ -529,7 +517,7 @@ mod tests {
             sites.note_forced_alone(slot);
         }
         sites.note_absorbed(SiteSlot(KEY.slot));
-        sites.set_attached(KEY, 0, 0);
+        sites.set_attached(KEY, 0);
         // The state it had is kept by `set_attached`, so the site is as it was but for the absorption: a bump clears the wait.
         sites.note_absorbed(SiteSlot(KEY.slot));
         assert_eq!(sites.decide_site(KEY, 4).0, Laziness::Lazy);

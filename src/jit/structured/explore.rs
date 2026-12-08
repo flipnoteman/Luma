@@ -1021,14 +1021,14 @@ fn reference(entries: &[Strategy], class: NumClass, subject: &Subject<'_>, ctx: 
     entries.iter().filter(|strategy| strategy.baseline && strategy.numerics == class && strategy.lower.is_some()).find_map(|strategy| admit(strategy, subject, ctx, &Residencies::DEVICE).ok().map(|params| (strategy.id, params)))
 }
 
-/// Whether lowering `subject` twice is safe and its output a plain storage: a product without an absorbed epilogue or partners.
+/// Whether lowering `subject` twice is safe and its output a plain storage: a product without an absorbed epilogue.
 pub(crate) fn can_shadow(subject: &Subject<'_>) -> bool {
     shadowable(subject)
 }
 
 fn shadowable(subject: &Subject<'_>) -> bool {
     match subject {
-        Subject::Contraction(view) => view.epilogue.is_none() && view.partners.is_empty() && !view.attrs.half,
+        Subject::Contraction(view) => view.epilogue.is_none() && !view.attrs.half,
         #[cfg(test)]
         Subject::Boundary(boundary) => boundary.op == "shadow-test",
         _ => false,
@@ -1309,7 +1309,6 @@ mod tests {
             group: at,
             prologue: false,
             epilogue: false,
-            partners: false,
             replayable: false,
             reads: FitsInputs::NONE,
             fits,

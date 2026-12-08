@@ -184,7 +184,7 @@ mod tests {
 
     #[track_caller]
     fn product(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, epilogue: Option<&EpiProgram>) -> Output {
-        let view = ContractionView { lhs, rhs, attrs: ContractionAttrs { tf32: Tf32Request::Tf32, half: false }, location: Location::caller(), epilogue, partners: &[] };
+        let view = ContractionView { lhs, rhs, attrs: ContractionAttrs { tf32: Tf32Request::Tf32, half: false }, location: Location::caller(), epilogue };
         select::execute(ctx, &Subject::Contraction(&view)).ok().expect("the product runs")
     }
 
@@ -201,7 +201,7 @@ mod tests {
         loop {
             match product(ctx, lhs, rhs, Some(program)) {
                 Output::Epilogued(storages) => return Some(read(ctx, Output::Storage(Arc::clone(&storages[0])), m, n)),
-                Output::Storage(_) | Output::Group(_) => {
+                Output::Storage(_) => {
                     if start.elapsed() > wait {
                         return None;
                     }
@@ -279,7 +279,7 @@ mod tests {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(3) {
             match product(&ctx, &lhs, &rhs, Some(&epi)) {
-                Output::Storage(_) | Output::Group(_) => std::thread::sleep(Duration::from_millis(50)),
+                Output::Storage(_) => std::thread::sleep(Duration::from_millis(50)),
                 Output::Epilogued(storages) => {
                     let got = read(&ctx, Output::Storage(Arc::clone(&storages[0])), m, n);
                     assert_eq!(got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>());

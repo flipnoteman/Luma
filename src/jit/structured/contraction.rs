@@ -22,7 +22,6 @@ use crate::jit::comprehension::Props;
 use crate::jit::structured::lazy::ChainRead;
 use crate::jit::structured::select;
 use crate::jit::program::Ref;
-use smallvec::SmallVec;
 use crate::jit::{self, AxisMap, Edge, ElemTy, MatmulSide, OpKind, ShiftKind, Src};
 use crate::matmul::{MatmulTile, Plan, SLICE};
 use crate::numerics::Reduced;
@@ -81,24 +80,7 @@ pub(crate) struct ContractionView<'a> {
     /// elementwise pass ([`crate::jit::structured::lazy`]).
     #[allow(dead_code, reason = "W3-U4: the strategies that take an epilogue read it")]
     pub(crate) epilogue: Option<&'a EpiProgram>,
-    /// Products that share `lhs` and may be launched with this one (W3-U4 A2); empty unless a strategy of the table takes partners. A
-    /// strategy with `Strategy::partners` that launches them all returns [`Output::Group`]; any other output leaves them pending.
-    #[allow(dead_code, reason = "W3-U4: the strategies that take partners read it")]
-    pub(crate) partners: &'a [Partner],
 }
-
-/// A product that shares its left operand with the one being run: its right operand and its epilogue, as strategies read them.
-#[derive(Clone)]
-#[allow(dead_code, reason = "W3-U4: the strategies that take partners read it")]
-pub(crate) struct Partner {
-    pub(crate) rhs: Array<f32>,
-    /// The program of its absorbed epilogue and the arrays of its inputs (`EpiProgram::inputs` order); all members' programs have the
-    /// same instructions.
-    pub(crate) epilogue: Option<PartnerEpilogue>,
-}
-
-/// A partner's epilogue program and the arrays of its inputs.
-pub(crate) type PartnerEpilogue = (Arc<EpiProgram>, SmallVec<[Array<f32>; 3]>);
 
 impl ContractionView<'_> {
     /// The extents, if the operands are of one context and their shapes are those of a product that fits `u32`.
@@ -158,7 +140,7 @@ impl ContractionView<'_> {
 /// The product of `lhs` and `rhs` through the registry (the body of `matmul`, `matmul_tf32`, `matmul_f32`): an evaluated array.
 #[inline(always)]
 pub(crate) fn run(lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, location: &'static Location<'static>) -> Outcome<Array<f32>> {
-    let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
+    let view = ContractionView { lhs, rhs, attrs, location, epilogue: None };
     let geom = view.check()?;
     let ctx = lhs.context();
     let storage = select::execute(ctx, &Subject::Contraction(&view))?.into_storage();
@@ -291,24 +273,6 @@ fn plan_of(view: &ContractionView<'_>, ctx: &Context, params: &ContractionParams
         by if by == StrategyId::SYRK_TILED => syrk_plan(view, ctx, params.geom, transposed),
         _ => None,
     }
-}
-
-/// Rule 4 (`shared_operand`, W3-R4R5): whether the product of the view's left operand with the right operands side by side (the view's
-/// own and the `partners'`) sums every output over `K` as each product would alone. It holds when the plan of every member (`plan_of`,
-/// pure: nothing is launched or compiled) and the plan of the merged product (`N` the sum of theirs) cut `K` the same way: the same
-/// `kc` and no slicing of `K`. Then the merged product is `Exact`, the table entry of the rule; otherwise it is `Reassociating` and does
-/// not run at the default numerics. `false` where a strategy has no plan for either.
-#[allow(dead_code, reason = "W3-U4's multi-operand kernels ask it before a group is launched")]
-pub(crate) fn merge_keeps_k_order(view: &ContractionView<'_>, ctx: &Context, by: StrategyId) -> bool {
-    let Some(geom) = view.geometry() else { return false };
-    let transposed = read_layouts(view, by).map(|layout| layout.transposed);
-    let plan = |n: u32| match plan_of(view, ctx, &ContractionParams { by, geom: Geometry { n, ..geom } }, transposed) {
-        Some(Ok(plan)) => Some(plan),
-        _ => None,
-    };
-    let widths: SmallVec<[u32; 4]> = std::iter::once(geom.n).chain(view.partners.iter().map(|partner| u32::try_from(partner.rhs.shape().dims()[0]).unwrap_or(u32::MAX))).collect();
-    let Some(merged) = widths.iter().try_fold(0u32, |all, &n| all.checked_add(n)).and_then(plan) else { return false };
-    merged.slices == 1 && widths.iter().all(|&n| plan(n).is_some_and(|solo| solo.slices == 1 && solo.kc == merged.kc))
 }
 
 /// The stable label of the Decision of a strategy run with `params`.
@@ -451,20 +415,6 @@ pub(crate) fn is_half(subject: &Subject<'_>) -> bool {
     matches!(subject, Subject::Contraction(view) if view.attrs.half)
 }
 
-/// Whether some strategy of the table launches partner products with the subject (`Strategy::partners`): the partner search runs only then.
-pub(crate) const TAKES_PARTNERS: bool = any_partners(&CONTRACTION_STRATEGIES);
-
-const fn any_partners(entries: &[Strategy]) -> bool {
-    let mut at = 0;
-    while at < entries.len() {
-        if entries[at].partners {
-            return true;
-        }
-        at += 1;
-    }
-    false
-}
-
 /// `strategy` that applies an absorbed epilogue at its stores (see [`epilogue_of`]).
 const fn epilogued(mut strategy: Strategy) -> Strategy {
     strategy.epilogue = true;
@@ -489,7 +439,7 @@ pub(crate) fn takes_epilogue_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f
     if attrs.half || [lhs, rhs].iter().any(|array| array.recorded_storage().is_some_and(|storage| storage.segments() > 1 || storage.is_streamed())) {
         return false;
     }
-    let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
+    let view = ContractionView { lhs, rhs, attrs, location, epilogue: None };
     let subject = Subject::Contraction(&view);
     if let Some(id) = ctx.strategy_override(FamilyTag::Contraction) {
         return CONTRACTION_STRATEGIES.iter().find(|strategy| strategy.id == id).is_some_and(|strategy| strategy.epilogue && select::admit(strategy, &subject, ctx, &Residencies::DEVICE).is_ok());
@@ -508,7 +458,7 @@ pub(crate) fn store_waste_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>
     if attrs.half || ctx.strategy_override(FamilyTag::Contraction).is_some() {
         return 1;
     }
-    let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
+    let view = ContractionView { lhs, rhs, attrs, location, epilogue: None };
     let subject = Subject::Contraction(&view);
     let Some((strategy, Params::Contraction(params))) = CONTRACTION_STRATEGIES.iter().find_map(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).ok().map(|params| (strategy, params))) else { return 1 };
     let Some(Ok(plan)) = plan_of(&view, ctx, &params, [false; 2]) else { return 1 };
@@ -530,7 +480,7 @@ pub(crate) fn request_epilogue_kernel(ctx: &Context, lhs: &Array<f32>, rhs: &Arr
     if attrs.half || ctx.strategy_override(FamilyTag::Contraction).is_some() || !epilogue_fits(program) {
         return;
     }
-    let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
+    let view = ContractionView { lhs, rhs, attrs, location, epilogue: None };
     let subject = Subject::Contraction(&view);
     let Some((strategy, Params::Contraction(params))) = CONTRACTION_STRATEGIES.iter().find_map(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).ok().map(|params| (strategy, params))) else { return };
     if strategy.id != StrategyId::CONTRACTION_TILED {
@@ -548,7 +498,7 @@ pub(crate) fn hooks_epilogue_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f
     if attrs.half {
         return false;
     }
-    let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
+    let view = ContractionView { lhs, rhs, attrs, location, epilogue: None };
     let subject = Subject::Contraction(&view);
     if let Some(id) = ctx.strategy_override(FamilyTag::Contraction) {
         return takes_epilogue(id);
@@ -563,7 +513,7 @@ const CHAIN_MIN_SIDE: u32 = 128;
 /// Whether the product is too narrow for its consumers to read the expression of its absorbed epilogue where a shader kernel applies it
 /// (see `ContractionRun::narrow`): one of its sides is under [`CHAIN_MIN_SIDE`].
 pub(crate) fn narrow_product(lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, location: &'static Location<'static>) -> bool {
-    let view = ContractionView { lhs, rhs, attrs, location, epilogue: None, partners: &[] };
+    let view = ContractionView { lhs, rhs, attrs, location, epilogue: None };
     view.check().map_or(true, |geom| geom.m.min(geom.n) < CHAIN_MIN_SIDE)
 }
 
@@ -581,7 +531,7 @@ const fn entry(
     fits: fn(&Subject<'_>, &Context, &Residencies) -> Option<Params>,
     lower: fn(&Subject<'_>, &Params, &mut Emit<'_>) -> Result<Lowered, Failure>,
 ) -> Strategy {
-    Strategy { id, name, needs, numerics, bits: BitClass(bits), baseline: true, group, prologue: false, epilogue: takes_epilogue(id), partners: false, replayable: matches!(id.1, 1 | 4 | 7..=9), reads, fits, cost: None, split: split_global, warm: no_warm, lower: Some(lower) }
+    Strategy { id, name, needs, numerics, bits: BitClass(bits), baseline: true, group, prologue: false, epilogue: takes_epilogue(id), replayable: matches!(id.1, 1 | 4 | 7..=9), reads, fits, cost: None, split: split_global, warm: no_warm, lower: Some(lower) }
 }
 
 /// A ragged or a padded kernel: new in this part, so not a baseline (its kernel may be compiling, or over the variant budget: the
@@ -597,7 +547,6 @@ const fn cut(id: StrategyId, name: &'static str, needs: Caps, numerics: NumClass
         group,
         prologue: false,
         epilogue: takes_epilogue(id),
-        partners: false,
         // The ragged kernels are plain launches over the evaluated operands; the padded ones make copies (new nodes the plan does not know).
         replayable: matches!(id.1, 2 | 5),
         reads: FitsInputs::OPERANDS,
@@ -2668,7 +2617,7 @@ mod tests {
 
     #[track_caller]
     fn selected(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, tf32: Tf32Request) -> StrategyId {
-        let view = ContractionView { lhs, rhs, attrs: ContractionAttrs { tf32, half: false }, location: Location::caller(), epilogue: None, partners: &[] };
+        let view = ContractionView { lhs, rhs, attrs: ContractionAttrs { tf32, half: false }, location: Location::caller(), epilogue: None };
         select::select(ctx, &Subject::Contraction(&view), &Residencies::DEVICE).expect("the staged tiles always fit").id
     }
 
@@ -2734,7 +2683,7 @@ mod tests {
             }
             // A CPU context has neither the host path nor the backend's own tiles: those strategies do not apply.
             let [lhs, rhs] = operands(&ctx, (64, 12, 64), [false; 2]);
-            let view = ContractionView { lhs: &lhs, rhs: &rhs, attrs: ContractionAttrs { tf32: Tf32Request::Tf32, half: false }, location: Location::caller(), epilogue: None, partners: &[] };
+            let view = ContractionView { lhs: &lhs, rhs: &rhs, attrs: ContractionAttrs { tf32: Tf32Request::Tf32, half: false }, location: Location::caller(), epilogue: None };
             for id in [StrategyId::CONTRACTION_HOST, StrategyId::GEMM_TF32, StrategyId::GEMM_TF32_RAGGED, StrategyId::GEMM_TF32_PADDED, StrategyId::GEMM_F32, StrategyId::GEMM_F32_RAGGED, StrategyId::GEMM_F32_PADDED] {
                 let strategy = &CONTRACTION_STRATEGIES[usize::from(id.1)];
                 assert!(admit(strategy, &Subject::Contraction(&view), &ctx, &Residencies::DEVICE).is_err(), "{}", strategy.name);
@@ -2785,7 +2734,7 @@ mod tests {
         let first = cpu_with(0, None);
         let second = cpu_with(0, None);
         let attrs = ContractionAttrs { tf32: Tf32Request::Default, half: false };
-        let check = |lhs: &Array<f32>, rhs: &Array<f32>| ContractionView { lhs, rhs, attrs, location: Location::caller(), epilogue: None, partners: &[] }.check();
+        let check = |lhs: &Array<f32>, rhs: &Array<f32>| ContractionView { lhs, rhs, attrs, location: Location::caller(), epilogue: None }.check();
         let a = Array::<f32>::zeros_on(&first, [4, 3]).unwrap();
         let b = Array::<f32>::zeros_on(&first, [5, 4]).unwrap();
         assert!(matches!(check(&a, &b), Ok(Geometry { m: 3, n: 5, k: 4 })));
