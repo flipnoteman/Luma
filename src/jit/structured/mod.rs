@@ -23,6 +23,7 @@ pub(crate) mod gemm_hook;
 pub(crate) mod families;
 pub(crate) mod lazy;
 pub(crate) mod opaque;
+pub(crate) mod probing;
 pub(crate) mod select;
 pub(crate) mod sites;
 pub(crate) use sites::wants_unforced;
@@ -35,6 +36,8 @@ mod epilogue_tests;
 mod hook_tests;
 #[cfg(test)]
 mod lazy_tests;
+#[cfg(test)]
+mod probe_report;
 
 use super::comprehension::{Comprehension, OpTag};
 use super::{ElemTy, Node};

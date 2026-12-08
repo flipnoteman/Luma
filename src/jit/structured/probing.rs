@@ -1,0 +1,163 @@
+//! The break-evens of lazy-site probing (wave 5b-2, COST-MODEL §3.3): how often a call site probes, how many lone forces a lazy site
+//! takes before it goes back to eager and how far a site backs off after fruitless probes, derived from what a probe costs and what a
+//! site that absorbs gains, on the device's parameters.
+//!
+//! Whether a consumer comes is not something the model can know when a product is made, so the online machinery of [`super::sites`]
+//! stays; only its constants are functions of costs. A site that probes makes one call lazy; if a chain runs in the product's kernel the
+//! site stays lazy (and never needs another probe), otherwise the lazy product is forced alone:
+//!
+//! - **`route_ns`**, the host work of a lazy product forced alone over the eager call;
+//! - **`tail_ns`**, where a launch reaches the device when it is recorded: the product starts at its force instead of its call, and
+//!   where nothing else is queued behind it the device idles for as long as the host recorded in between, at most the product's own
+//!   device time;
+//! - **`shift_ns`**, where a launch waits for the batch's submit: the buffer the force takes late shifts the pool order of a loop, and
+//!   each launch after it binds other buffers than the iteration before, a bind group each (6cb4672b);
+//! - **`gain_ns`**, what each call of a site that absorbs saves: the pass over the product that the chain no longer makes, less the
+//!   extra host work of absorbing.
+//!
+//! A probe costs `route + tail + shift`, a lone force at a site that is already lazy `route + tail`. A site that would absorb loses
+//! `gain_ns` at every call that it is eager and a site that never does loses the probe's cost at each probe: the two losses are equal
+//! where the probe period is `ceil(probe_ns / gain_ns)` calls. A lazy site stops being lazy after the lone forces at which the loss of
+//! staying (`alone_ns` each) equals the gain of the absorbing calls it would give up: `1 + gain_ns / alone_ns` in a row (a site that
+//! absorbs one call in `n` gains where `n` calls cost less than `gain_ns`, so `n` lone forces in a row say it does not). After a
+//! fruitless probe the next waits twice as long, as many times as a probe costs more than the host work it is made of
+//! (`log2(probe_ns / route_ns)`): the perturbation and the idle device of one probe are paid for by a longer wait, and the host work
+//! alone is not.
+//!
+//! **Measured** (CPU backend, one thread, callgrind over 1000 calls of a 4x4 product; `cargo test -p luma --lib route_instructions
+//! --release -- --ignored`, `K2_MODE=lazy|eager`, `K2_CHAIN=1`): a lazy product forced alone costs 3.6k instructions over the eager call
+//! (`LONE_ROUTE_KINSTR`), a chain absorbed into a lazy product 5.8k over the eager product and its separate pass (`ABSORB_KINSTR`); the
+//! host's wall time agrees (0.3-0.7 us a probe on the CPU, 0.2-0.6 us on an RTX 3080 Laptop through CUDA). Tail: with 50 us of host
+//! work between the call and the force a lazy product that is forced alone costs the product's device time up to those 50 us (RTX 3080
+//! Laptop, CUDA: 11 us at 256^3, 34 us at 512^3, 51 us at 1024^3), and with a batch of 64 behind it nothing beyond the host work (0.6 us).
+//! Shift: 32 products of 32^3 on wgpu (RTX 3080 Laptop), one lazy and forced alone every 45 iterations: +31 us in the 39 iterations after
+//! it, about one submit's worth per launch. The report tests are in `probe_report`.
+
+use super::sites::Economy;
+use crate::jit::cost::{device_ns, Kernel};
+use luma_core::{DeviceParams, Release};
+
+/// Thousands of host instructions of a lazy product that is forced alone, over the eager call.
+const LONE_ROUTE_KINSTR: f64 = 3.6;
+/// Thousands of host instructions of a chain absorbed into a lazy product, over the eager product and the chain's own launch.
+const ABSORB_KINSTR: f64 = 5.8;
+/// Thousands of host instructions that a part of a lazy `concat` join costs over writing the join at once (a view, a comparison and a
+/// select, the nodes of each, and the conversion: 1.07 us a part at 16 parts on the CPU backend at the default H1).
+const CONCAT_PART_KINSTR: f64 = 21.0;
+
+/// The log2 of the calls between two probes of a site whose probes cost `probe_ns` and whose calls would gain `gain_ns`: the period
+/// at which the loss of waiting equals the loss of probing, rounded up to a power of two. A site that cannot gain never probes again
+/// (the longest period the table counts).
+fn period_log2(probe_ns: f64, gain_ns: f64) -> u8 {
+    if !(gain_ns > 0.0) || !probe_ns.is_finite() {
+        return Economy::MAX_PERIOD_LOG2;
+    }
+    let calls = (probe_ns / gain_ns).ceil().max(1.0);
+    if calls >= f64::from(1u32 << Economy::MAX_PERIOD_LOG2) {
+        return Economy::MAX_PERIOD_LOG2;
+    }
+    (calls as u32).next_power_of_two().ilog2() as u8
+}
+
+/// The economy of a site whose products are `outputs` elements over a contraction of `k`.
+pub(crate) fn product(p: &DeviceParams, outputs: f64, k: f64) -> Economy {
+    let route_ns = p.host_ns_per_kinstr * LONE_ROUTE_KINSTR;
+    // The product's own device time, with a square product's sides: `4 (mn + k (m + n))` bytes and `2 k mn` operations.
+    let side = outputs.sqrt();
+    let tail_ns = match p.release {
+        Release::AtRecord => device_ns(p, &Kernel::flat(4.0 * (outputs + 2.0 * k * side), 2.0 * k * outputs, outputs)),
+        Release::AtFlush => 0.0,
+    };
+    let alone_ns = route_ns + tail_ns;
+    // The probe's perturbation lasts the launches of the calls that follow it, one bind group each, until the site probes again: the
+    // period it solves for (see `shifted`).
+    let saved_ns = device_ns(p, &Kernel::flat(8.0 * outputs, 3.0 * outputs, f64::INFINITY));
+    let gain_ns = saved_ns - p.host_ns_per_kinstr * ABSORB_KINSTR;
+    let (period, probe_ns) = match p.release {
+        Release::AtRecord => (period_log2(alone_ns, gain_ns), alone_ns),
+        Release::AtFlush => shifted(p, route_ns, gain_ns),
+    };
+    let alone_limit = if gain_ns > 0.0 { (1.0 + gain_ns / alone_ns).ceil().min(255.0) as u8 } else { 1 };
+    let max_backoff = ((probe_ns / route_ns).log2().ceil().max(0.0) as u8).min(Economy::MAX_BACKOFF);
+    Economy { period_log2: period, alone_limit, max_backoff }
+}
+
+/// The period and the probe cost of a site on a device that releases launches at the flush: a probe shifts the pool order for the
+/// `period` calls after it, `submit_ns` each, so the period solves `period * gain = route + period * submit`: the site probes only
+/// where a call's gain exceeds the bind group it costs the calls after the probe.
+fn shifted(p: &DeviceParams, route_ns: f64, gain_ns: f64) -> (u8, f64) {
+    let net_ns = gain_ns - p.submit_ns;
+    let log2 = period_log2(route_ns, net_ns);
+    (log2, route_ns + p.submit_ns * f64::from(1u32 << log2))
+}
+
+/// The log2 of the calls between two probes of a `concat` call site (see `jit::stack::ConcatSites`) whose joins are `bytes` long and
+/// `parts` parts: a probe makes the join lazy (the chain of views and selects of each part) instead of writing it at once, and a join
+/// that a reader fuses saves the pass that writes it (its launch and the bytes it writes and the reader reads again) against the lazy
+/// expression's extra work, `lazy_ns` over the whole join.
+pub(crate) fn concat(p: &DeviceParams, parts: usize, bytes: f64, lazy_ns: f64, launch_ns: f64) -> u8 {
+    let probe_ns = parts as f64 * p.host_ns_per_kinstr * CONCAT_PART_KINSTR;
+    let gain_ns = launch_ns + device_ns(p, &Kernel::flat(2.0 * bytes, 0.0, f64::INFINITY)) - lazy_ns;
+    period_log2(probe_ns, gain_ns)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_site_that_cannot_gain_never_probes_again() {
+        assert_eq!(period_log2(1000.0, 0.0), Economy::MAX_PERIOD_LOG2);
+        assert_eq!(period_log2(1000.0, -5.0), Economy::MAX_PERIOD_LOG2);
+        assert_eq!(period_log2(1000.0, f64::NAN), Economy::MAX_PERIOD_LOG2);
+    }
+
+    #[test]
+    fn the_period_is_the_probe_cost_over_the_gain_rounded_up_to_a_power_of_two() {
+        assert_eq!(period_log2(1000.0, 1000.0), 0);
+        assert_eq!(period_log2(1000.0, 4000.0), 0, "a probe cheaper than a call's gain probes every call");
+        assert_eq!(period_log2(1000.0, 400.0), 2, "3 calls round up to 4");
+        assert_eq!(period_log2(1000.0, 250.0), 2);
+        assert_eq!(period_log2(1000.0, 249.0), 3);
+        assert_eq!(period_log2(1e12, 1.0), Economy::MAX_PERIOD_LOG2);
+    }
+
+    #[test]
+    fn a_bigger_product_gains_more_and_probes_no_less_often() {
+        let p = DeviceParams::TEST;
+        let mut last = u8::MAX;
+        for outputs in [1e2, 1e3, 1e4, 1e5, 1e6, 1e7] {
+            let period = product(&p, outputs, 64.0).period_log2;
+            assert!(period <= last, "{outputs} outputs: {period} after {last}");
+            last = period;
+        }
+    }
+
+    #[test]
+    fn a_join_of_more_parts_costs_more_to_probe_and_probes_less_often() {
+        let p = DeviceParams::TEST;
+        let periods: Vec<u8> = [2usize, 8, 32, 128].iter().map(|&parts| concat(&p, parts, 4e6, 0.0, p.submit_ns)).collect();
+        assert!(periods.windows(2).all(|w| w[0] <= w[1]), "{periods:?}");
+    }
+
+    #[test]
+    fn a_device_that_releases_at_the_flush_probes_only_where_a_call_gains_more_than_a_bind_group() {
+        let mut p = DeviceParams::TEST;
+        p.release = Release::AtFlush;
+        // 1e3 outputs: the saved pass is far under a submit.
+        assert_eq!(product(&p, 1e3, 64.0).period_log2, Economy::MAX_PERIOD_LOG2);
+        // Outputs whose saved pass is several submits: it probes, and backs off more than where probes do not shift anything.
+        let big = product(&p, 1e7, 64.0);
+        assert!(big.period_log2 < Economy::MAX_PERIOD_LOG2, "{big:?}");
+        p.release = Release::AtRecord;
+        assert!(product(&p, 1e7, 64.0).max_backoff >= 1);
+    }
+
+    #[test]
+    fn a_site_that_gains_more_per_call_gives_up_after_more_lone_forces() {
+        let p = DeviceParams::TEST;
+        let limits: Vec<u8> = [1e5, 1e6, 1e7].iter().map(|&outputs| product(&p, outputs, 8.0).alone_limit).collect();
+        assert!(limits.windows(2).all(|w| w[0] <= w[1]), "{limits:?}");
+        assert_eq!(product(&p, 4.0, 8.0).alone_limit, 1, "a product that cannot gain stops being lazy at its first lone force");
+    }
+}

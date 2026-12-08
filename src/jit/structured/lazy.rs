@@ -269,8 +269,12 @@ fn launch_product(lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, s
         let view = ContractionView { lhs, rhs, attrs, location, epilogue: None };
         match view.check() {
             Err(failure) => return Array::resolve(ctx, shape, Err(failure), "matmul", location),
-            Ok(geom) if !lazy_costs_more_than_it_saves(ctx, lhs, rhs, geom, slot) => return lazy_product(ctx, &view, geom, slot, shape),
-            Ok(_) => {}
+            Ok(geom) => {
+                note_probe(ctx, slot, f64::from(geom.m) * f64::from(geom.n), f64::from(geom.k));
+                if !lazy_costs_more_than_it_saves(ctx, lhs, rhs, geom, slot) {
+                    return lazy_product(ctx, &view, geom, slot, shape);
+                }
+            }
         }
     }
     Array::resolve(ctx, shape, contraction::run(lhs, rhs, attrs, location), "matmul", location)
@@ -297,6 +301,14 @@ fn lazy_costs_more_than_it_saves(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f3
     let outputs = f64::from(geom.m) * f64::from(geom.n);
     let saved_ns = cost::kernel_ns(&cost, 8.0 * outputs, 3.0 * outputs);
     saved_ns < cost.launch_us * 1e3 + cost::LAZY_ROUTE_EXTRA_NS
+}
+
+/// A probe of `slot` for a product of `outputs` elements over `k`: what it costs and what the site gains derive its constants (see
+/// [`super::probing`]). Asked of a probe only (the first call of a site and one in a period), whether or not the product ends up lazy.
+fn note_probe(ctx: &Context, slot: SiteSlot, outputs: f64, k: f64) {
+    if slot.is_probe() {
+        ctx.jit().sites.set_economy(slot, super::probing::product(&ctx.params(), outputs, k));
+    }
 }
 
 fn lazy_product(ctx: &Context, view: &ContractionView<'_>, geom: Geometry, slot: SiteSlot, shape: Shape) -> Array<f32> {
@@ -334,6 +346,7 @@ pub(crate) fn batched(lhs: &Array<f32>, rhs: &Array<f32>, g: &bmm::Geometry, sha
     if contraction::split_over_buffers(ctx, [lhs, rhs], len) {
         return fail(contraction::chunked());
     }
+    note_probe(ctx, slot, len as f64, g.k as f64);
     let kind = ContractionKind::Batched { geom: *g, launch };
     let (value, leaf) = Structured::contraction(ctx, lhs, rhs, kind, len, slot, location);
     Some(Array::from_product(ctx, out.into(), value, leaf))

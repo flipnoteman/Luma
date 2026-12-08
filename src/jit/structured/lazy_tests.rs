@@ -5,7 +5,7 @@
 
 use std::panic::Location;
 
-use super::sites::{Laziness, SiteKey, Sites};
+use super::sites::{Economy, Laziness, SiteKey, Sites};
 use crate::array::Array;
 use crate::context::{Context, ContextOptions};
 use crate::error::LumaError;
@@ -583,6 +583,8 @@ fn in_site_mode_a_site_is_lazy_once_it_has_something_to_attach_to() {
         if round == 1 {
             // What W3-U4 will write when an epilogue fuses at this site.
             ctx.jit().sites.set_attached(SiteKey::of(location), 1);
+            // ... a site that probed before, so that it has its economy: sixteen lone forces.
+            ctx.jit().sites.set_economy_of(SiteKey::of(location), Economy { period_log2: 8, alone_limit: 16, max_backoff: 3 });
         }
         assert_eq!(c.to_vec().unwrap(), host(&ha, &hb, K, M, N));
     }

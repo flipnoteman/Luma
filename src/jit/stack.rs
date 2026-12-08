@@ -159,51 +159,75 @@ pub(crate) struct ConcatPlan {
     location: &'static Location<'static>,
 }
 
-/// Calls of `concat` between two that a call site whose joins are evaluated on their own makes lazily again, to see whether its joins
-/// still are (a power of two).
-const CONCAT_PROBE_EVERY: u32 = 64;
+impl ConcatPlan {
+    /// What the period of the probes of the site that made this join derives from (see [`JoinCost::probe_period_log2`]).
+    fn cost(&self) -> JoinCost {
+        JoinCost { parts: self.parts.len(), stride: self.ty.stride() as f64, lazy_ns: self.lazy_ns, launch_ns: self.launch_ns }
+    }
+}
+
+/// A join's numbers for [`super::structured::probing::concat`].
+#[derive(Clone, Copy)]
+struct JoinCost {
+    parts: usize,
+    stride: f64,
+    lazy_ns: f64,
+    launch_ns: f64,
+}
+
+impl JoinCost {
+    /// The calls (log2) between two probes of the site that made a join of `len` elements: the break-even of what making the join lazy
+    /// costs the host against what a join that fuses into a reader saves.
+    fn probe_period_log2(self, ctx: &Context, len: usize) -> u8 {
+        super::structured::probing::concat(&ctx.params(), self.parts, len as f64 * self.stride, self.lazy_ns * len as f64, self.launch_ns)
+    }
+}
 
 /// Slots of [`ConcatSites`] (a power of two).
 const CONCAT_SITES: usize = 256;
 
 /// Per call site of `concat`, whether the last lazy join made there was evaluated on its own (written part by part when forced, see
 /// [`convert_concat`]) rather than fused into a reader: such a site writes its joins at once, without making the lazy join first,
-/// and makes one lazy again every [`CONCAT_PROBE_EVERY`] calls. One word per slot, `tag:16 | writes:1 | one_kernel:1 | calls:14`, read and written
-/// without a lock: a race costs a wrong guess (a lazy join written at its force, or a join written that a reader would have fused),
-/// never a wrong result. The word also notes that the site's lazy joins are one kernel, so they are not flattened each call to check.
+/// and makes one lazy again every `1 << period_log2` calls, a probe whose period is the break-even of what making the join lazy costs
+/// the host against what a join that fuses saves ([`super::structured::probing::concat`]). One word per slot,
+/// `tag:16 | period_log2:8 | flags:2 | calls:16`, read and written without a lock: a race costs a wrong guess (a lazy join written at its
+/// force, or a join written that a reader would have fused), never a wrong result. The word also notes that the site's lazy joins are one
+/// kernel, so they are not flattened each call to check.
 #[derive(Debug)]
 pub(crate) struct ConcatSites {
-    slots: [std::sync::atomic::AtomicU32; CONCAT_SITES],
+    slots: [std::sync::atomic::AtomicU64; CONCAT_SITES],
 }
 
 impl Default for ConcatSites {
     fn default() -> Self {
-        ConcatSites { slots: std::array::from_fn(|_| std::sync::atomic::AtomicU32::new(0)) }
+        ConcatSites { slots: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)) }
     }
 }
 
 impl ConcatSites {
-    const WRITES: u32 = 0x8000;
-    const ONE_KERNEL: u32 = 0x4000;
-    const CALLS: u32 = 0x3fff;
+    const CALLS: u64 = 0xffff;
+    const WRITES: u64 = 1 << 16;
+    const ONE_KERNEL: u64 = 1 << 17;
+    const PERIOD_AT: u32 = 24;
 
-    fn key(location: &'static Location<'static>) -> (usize, u32) {
+    fn key(location: &'static Location<'static>) -> (usize, u64) {
         let at = (std::ptr::from_ref(location) as usize as u64) >> 3;
-        (((at.wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 56) as usize % CONCAT_SITES, ((at & 0xffff) as u32) | 1)
+        (((at.wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 56) as usize % CONCAT_SITES, (at & 0xffff) | 1)
     }
 
-    /// Whether the site at `location` has `flag` set: counts the call, and answers no to every [`CONCAT_PROBE_EVERY`]th (a call that
-    /// checks again).
-    fn has(&self, location: &'static Location<'static>, flag: u32) -> bool {
+    /// Whether the site at `location` has `flag` set: counts the call, and answers no to every probe period's call (a call that checks
+    /// again).
+    fn has(&self, location: &'static Location<'static>, flag: u64) -> bool {
         use std::sync::atomic::Ordering;
         let (slot, tag) = Self::key(location);
         let word = self.slots[slot].load(Ordering::Relaxed);
-        if word >> 16 != tag || word & flag == 0 {
+        if word >> 48 != tag || word & flag == 0 {
             return false;
         }
         let calls = ((word & Self::CALLS) + 1) & Self::CALLS;
         self.slots[slot].store(word & !Self::CALLS | calls, Ordering::Relaxed);
-        !calls.is_multiple_of(CONCAT_PROBE_EVERY)
+        let period = 1u64 << ((word >> Self::PERIOD_AT) & 0xff);
+        calls & (period - 1) != 0
     }
 
     /// Whether the call at `location` writes its join at once: the last join made there was written (evaluated on its own, or one the
@@ -218,16 +242,22 @@ impl ConcatSites {
         self.has(location, Self::ONE_KERNEL)
     }
 
-    /// Notes what the join made at `location` was: written (`writes`), or lazy and one kernel (`one_kernel`).
-    fn note(&self, location: &'static Location<'static>, writes: bool, one_kernel: bool) {
+    /// Notes what the join made at `location` was: written (`writes`), or lazy and one kernel (`one_kernel`), and the period (`log2`
+    /// calls) of its probes, which `period_log2` derives only where it can have changed: a site seen first, a site whose flags changed,
+    /// or a call that probes.
+    fn note(&self, location: &'static Location<'static>, writes: bool, one_kernel: bool, period_log2: impl FnOnce() -> u8) {
         use std::sync::atomic::Ordering;
         let (slot, tag) = Self::key(location);
-        let calls = match self.slots[slot].load(Ordering::Relaxed) {
-            word if word >> 16 == tag => word & Self::CALLS,
-            _ => 0,
-        };
         let flags = if writes { Self::WRITES } else { 0 } | if one_kernel { Self::ONE_KERNEL } else { 0 };
-        self.slots[slot].store(tag << 16 | flags | calls, Ordering::Relaxed);
+        let old = self.slots[slot].load(Ordering::Relaxed);
+        let (calls, period) = if old >> 48 == tag && old & (Self::WRITES | Self::ONE_KERNEL) == flags {
+            let period = (old >> Self::PERIOD_AT) & 0xff;
+            let calls = old & Self::CALLS;
+            (calls, if calls & ((1 << period) - 1) == 0 { u64::from(period_log2()) } else { period })
+        } else {
+            (if old >> 48 == tag { old & Self::CALLS } else { 0 }, u64::from(period_log2()))
+        };
+        self.slots[slot].store(tag << 48 | period << Self::PERIOD_AT | flags | calls, Ordering::Relaxed);
     }
 }
 
@@ -241,6 +271,7 @@ pub(crate) const CONCATS_PRUNE_MIN: usize = 32;
 pub(crate) fn defer_concat(ctx: &Context, root: &Arc<Node>, parts: Vec<[u32; 4]>, axis: usize, common: u32, block: usize, ty: ElemTy, lazy_ns: f64, location: &'static Location<'static>) {
     let launch_ns = ctx.cost_model().launch_us * 1e3;
     let plan = ConcatPlan { root: Arc::downgrade(root), parts, axis, common, block, ty, lazy_ns, launch_ns, location };
+    let cost = plan.cost();
     // A join that would not be one kernel (more buffers than a kernel binds, or more values live than the tuning allows: the tests
     // evaluation cuts by) is a pass over the result per piece wherever it is read: it is written part by part now, and its call site
     // writes its joins at once from now on.
@@ -251,7 +282,7 @@ pub(crate) fn defer_concat(ctx: &Context, root: &Arc<Node>, parts: Vec<[u32; 4]>
     let small = 4 * plan.parts.len() <= ctx.jit().max_live(ctx.tuning());
     let one_kernel = recording || small || sites.one_kernel(location) || !super::launch::would_cut(root);
     if !one_kernel && let Ok(true) = written(ctx, root, &plan, true) {
-        sites.note(location, true, false);
+        sites.note(location, true, false, || cost.probe_period_log2(ctx, root.len()));
         return;
     }
     let mut concats = lock(&ctx.jit().concats);
@@ -264,7 +295,7 @@ pub(crate) fn defer_concat(ctx: &Context, root: &Arc<Node>, parts: Vec<[u32; 4]>
     }
     concats.push(plan);
     drop(concats);
-    sites.note(location, false, one_kernel && !recording);
+    sites.note(location, false, one_kernel && !recording, || cost.probe_period_log2(ctx, root.len()));
     root.mark_concat();
 }
 
@@ -281,7 +312,7 @@ pub(crate) fn convert_concat(node: &Arc<Node>) {
         return;
     }
     if let Ok(true) = written(ctx, node, &plan, false) {
-        ctx.jit().concat_sites.note(plan.location, true, false);
+        ctx.jit().concat_sites.note(plan.location, true, false, || plan.cost().probe_period_log2(ctx, node.len()));
     }
 }
 

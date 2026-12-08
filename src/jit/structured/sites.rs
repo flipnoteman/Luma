@@ -5,11 +5,16 @@
 //! GPU-bound product whose result is used late must start on the GPU while the host keeps recording, and one whose launch moves
 //! with its consumer anyway gains nothing from starting early. A call is lazy where the table below says so.
 //!
+//! Whether a consumer will come cannot be known at the call, so a site probes: it makes one call lazy and sees what runs in its
+//! kernel. How often it probes, how many lone forces it takes before it stops being lazy and how far it backs off after fruitless
+//! probes are the break-evens of what a probe costs against what a site that absorbs gains (wave 5b-2, [`super::probing`]); they are
+//! derived per site from the device parameters when a probe starts, and kept in [`Economy`].
+//!
 //! The table is one word per slot, read and written without a lock: a race only costs a wrong answer (a launch a little early or
 //! late), never a wrong result.
 
 use std::panic::Location;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use crate::numerics::Numerics;
 
@@ -28,29 +33,81 @@ pub(crate) enum Laziness {
     Lazy,
 }
 
-/// Where a call's slot is, for [`Sites::note_forced_alone`]. [`SiteSlot::NONE`] for a call that has none (a recording, numerics that want the product unforced, an `explain`).
+/// Where a call's slot is, for [`Sites::note_forced_alone`], and whether the call is the probe of its site (see [`Sites::set_economy`]).
+/// [`SiteSlot::NONE`] for a call that has none (a recording, numerics that want the product unforced, an `explain`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct SiteSlot(u16);
 
 impl SiteSlot {
     pub(crate) const NONE: SiteSlot = SiteSlot(u16::MAX);
+    /// Set on the slot of a call that probes.
+    const PROBE: u16 = 0x4000;
+    const INDEX: u16 = 0x3fff;
+
+    /// The slot's position in the table.
+    const fn index(self) -> usize {
+        (self.0 & Self::INDEX) as usize
+    }
+
+    /// Whether this call probes: the first of a site and then one every period (see [`Sites::decide_site`]).
+    pub(crate) const fn is_probe(self) -> bool {
+        self.0 != Self::NONE.0 && self.0 & Self::PROBE != 0
+    }
 }
 
 /// Slots of the table; a power of two.
 const SLOTS: usize = 1024;
-/// A lazy site that was forced with nothing absorbed this many times goes back to eager.
-const ALONE_LIMIT: u8 = 16;
-/// A lazy site probes (makes one call lazy) at its first call and every this many calls after it: a power of two, at most 256
-/// (`calls` is a byte).
-const PROBE_EVERY: u32 = 256;
 
-/// From its fourth probe on, a probe that finds nothing to attach to doubles the number of probe periods the site waits for the next one, `MAX_BACKOFF` times
-/// (a probe forces a lazy product alone, and the buffer it takes late at the force shifts the pool order of a loop of products: on
-/// wgpu every launch after it binds other buffers than the iteration before, a bind group each).
-const MAX_BACKOFF: u8 = 3;
+/// The constants of probing at one site, in the units the table counts in (see [`super::probing`] for what they derive from).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Economy {
+    /// The site probes at its first call and every `1 << period_log2` calls after it (a power of two so that the test is a mask).
+    pub(crate) period_log2: u8,
+    /// A lazy site that was forced with nothing absorbed this many times in a row goes back to eager.
+    pub(crate) alone_limit: u8,
+    /// From its fourth probe on, a probe that finds nothing to attach to doubles the number of probe periods the site waits for the
+    /// next one, this many times (a probe forces a lazy product alone, and the buffer it takes late at the force shifts the pool order
+    /// of a loop of products: on wgpu every launch after it binds other buffers than the iteration before, a bind group each).
+    pub(crate) max_backoff: u8,
+}
 
-/// One site's state, packed in a word: `tag:u16 | idle:u8 | waited:u8 | absorbed:u8 | alone:u8 | calls:u8` (low byte
-/// last). `idle` counts the probes that found nothing (up to [`MAX_BACKOFF`]) and `waited` the probe periods passed since the last.
+impl Economy {
+    /// Longest period the table counts: its calls are 16 bits.
+    pub(crate) const MAX_PERIOD_LOG2: u8 = 15;
+    /// Most doublings the table keeps: the periods waited are 7 bits.
+    pub(crate) const MAX_BACKOFF: u8 = 6;
+    /// A site that never measured its probe (its first probe was never forced): it probes at every call, commits to nothing and
+    /// backs off from nothing.
+    const UNSET: Economy = Economy { period_log2: 0, alone_limit: 1, max_backoff: 0 };
+    const SET: u32 = 1 << 31;
+
+    const fn pack(self) -> u32 {
+        Self::SET | self.period_log2 as u32 | (self.alone_limit as u32) << 8 | (self.max_backoff as u32) << 16
+    }
+
+    const fn unpack(word: u32) -> Economy {
+        if word & Self::SET == 0 {
+            return Self::UNSET;
+        }
+        Economy { period_log2: (word & 0xff) as u8, alone_limit: (word >> 8) as u8, max_backoff: (word >> 16) as u8 }
+    }
+
+    /// Calls between two probes.
+    const fn period(self) -> u32 {
+        1 << self.period_log2
+    }
+
+    /// The most `idle` counts: three probes that found nothing, then one per doubling (see [`State::IDLE`]).
+    const fn idle_cap(self) -> u8 {
+        self.max_backoff + 2
+    }
+}
+
+/// What `decide_site` is told about the probe period: tests give a fixed one, and the table reads each site's own [`Economy`].
+pub(crate) const DERIVED: u32 = u32::MAX;
+
+/// One site's state, packed in a word: `tag:u16 | idle:u8 | waited:u8 | absorbed:u8 | alone:u8 | calls:u16` (low bits
+/// last). `idle` counts the probes that found nothing (up to [`Economy::idle_cap`]) and `waited` the probe periods passed since the last.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct State(u64);
 
@@ -72,15 +129,19 @@ impl State {
     }
 
     const CALLS: u32 = 0;
-    const ALONE: u32 = 8;
-    const ABSORBED: u32 = 16;
-    const WAITED: u32 = 24;
-    const IDLE: u32 = 32;
+    const ALONE: u32 = 16;
+    const ABSORBED: u32 = 24;
+    const WAITED: u32 = 32;
+    const IDLE: u32 = 40;
     /// In the byte of `WAITED` (whose count stays far below it): a chain over a product of the site has run in the product's kernel.
     const RAN_IN_KERNEL: u8 = 0x80;
 
-    const fn calls(self) -> u8 {
-        self.byte(Self::CALLS)
+    const fn calls(self) -> u16 {
+        self.0 as u16
+    }
+
+    const fn with_calls(self, calls: u16) -> State {
+        State(self.0 & !0xffff | calls as u64)
     }
 
     /// The lone forces so far.
@@ -129,6 +190,9 @@ impl SiteKey {
 /// The per-site table of one context.
 pub(crate) struct Sites {
     slots: [AtomicU64; SLOTS],
+    /// Each slot's [`Economy`], packed: written by the probe that starts a lazy stretch, read by every call and force of the site. A
+    /// slot of another site reads the economy of the one before it until its first probe writes its own.
+    economies: [AtomicU32; SLOTS],
     /// One bit per slot: the kernel that applies an epilogue was asked for at this site (see `Sites::first_epilogue_ask`).
     asked: [AtomicU64; SLOTS / 64],
     /// `Context::explain` is running: every call that asks is lazy.
@@ -140,7 +204,7 @@ pub(crate) struct Sites {
     forced: std::sync::atomic::AtomicU8,
     /// The probe period of tests: see [`Sites::set_probe_every`].
     #[cfg(test)]
-    probe_every: std::sync::atomic::AtomicU32,
+    probe_every: AtomicU32,
 }
 
 impl std::fmt::Debug for Sites {
@@ -157,11 +221,17 @@ impl Default for Sites {
 
 impl Sites {
     pub(crate) fn new(policy: crate::context::Policy) -> Self {
-        Sites { policy, slots: std::array::from_fn(|_| AtomicU64::new(0)), asked: std::array::from_fn(|_| AtomicU64::new(0)), explaining: AtomicBool::new(false),
+        Sites {
+            policy,
+            slots: std::array::from_fn(|_| AtomicU64::new(0)),
+            economies: std::array::from_fn(|_| AtomicU32::new(0)),
+            asked: std::array::from_fn(|_| AtomicU64::new(0)),
+            explaining: AtomicBool::new(false),
             #[cfg(test)]
             forced: std::sync::atomic::AtomicU8::new(0),
             #[cfg(test)]
-            probe_every: std::sync::atomic::AtomicU32::new(PROBE_EVERY) }
+            probe_every: AtomicU32::new(DERIVED),
+        }
     }
 }
 
@@ -174,7 +244,7 @@ impl Sites {
     /// Whether the call at `location` launches now or when its value is used, and the slot to tell [`Sites::note_forced_alone`] about.
     ///
     /// A recording is always eager: a launch made for a loop body is part of the loop, and a lazy one would be recorded wherever it is
-    /// first used. Otherwise a call is lazy where the slot absorbed or partnered, and for the probe of every [`PROBE_EVERY`]-th call
+    /// first used. Otherwise a call is lazy where the slot absorbed or partnered, and for the probe of every [`Economy::period`]-th call
     /// (counted before it is incremented, so the first call of a site probes).
     ///
     /// Under numerics that let a rule reassociate or reformulate, a product (and a reduction) is lazy whatever the site says, so that
@@ -204,7 +274,7 @@ impl Sites {
         #[cfg(test)]
         let probe_every = self.probe_every.load(Ordering::Relaxed);
         #[cfg(not(test))]
-        let probe_every = PROBE_EVERY;
+        let probe_every = DERIVED;
         self.decide_site(SiteKey::of(location), probe_every)
     }
 
@@ -236,57 +306,73 @@ impl Sites {
         ctx
     }
 
-    /// Sets the probe period of tests (0: never).
+    /// Sets the probe period of tests (0: never, [`DERIVED`]: each site's own).
     #[cfg(test)]
     pub(crate) fn set_probe_every(&self, every: u32) {
         self.probe_every.store(every, Ordering::Relaxed);
     }
 
-    /// [`Sites::decide`] for the slot `key` names.
+    /// The [`Economy`] of `slot`.
+    #[inline]
+    fn economy(&self, slot: SiteSlot) -> Economy {
+        self.economies.get(slot.index()).map_or(Economy::UNSET, |word| Economy::unpack(word.load(Ordering::Relaxed)))
+    }
+
+    /// The call of `slot` that probes measured what a probe costs and what the site gains: from now on the site probes, stops being
+    /// lazy and backs off by `economy`. Not a probe's slot: nothing happens (a lazy call that is no probe changes nothing).
+    pub(crate) fn set_economy(&self, slot: SiteSlot, economy: Economy) {
+        if slot.is_probe()
+            && let Some(word) = self.economies.get(slot.index())
+        {
+            word.store(economy.pack(), Ordering::Relaxed);
+        }
+    }
+
+    /// [`Sites::decide`] for the slot `key` names; `probe_every` is a fixed period (a power of two, 0 for never) or [`DERIVED`].
     pub(crate) fn decide_site(&self, key: SiteKey, probe_every: u32) -> (Laziness, SiteSlot) {
-        let cell = &self.slots[usize::from(key.slot)];
+        let index = usize::from(key.slot);
+        let cell = &self.slots[index];
         let seen = State(cell.load(Ordering::Relaxed));
         // A slot of another site is reset: collisions cost speed, not correctness.
         let state = if seen.tag() == key.tag { seen } else { State::fresh(key.tag) };
-        let period = probe_every != 0 && u32::from(state.calls()) & (probe_every - 1) == 0;
-        // A site whose first three probes found nothing waits for every second, fourth, eighth period (see `MAX_BACKOFF`): an early
-        // probe may find the kernel of an epilogue still compiling.
+        let every = if probe_every == DERIVED { Economy::unpack(self.economies[index].load(Ordering::Relaxed)).period() } else { probe_every };
+        let period = every != 0 && u32::from(state.calls()) & (every - 1) == 0;
+        // A site whose first three probes found nothing waits for every second, fourth, eighth period (see [`Economy::max_backoff`]): an
+        // early probe may find the kernel of an epilogue still compiling.
         let waited = state.waited();
         let probe = period && u16::from(waited) + 1 >= 1 << state.byte(State::IDLE).saturating_sub(2);
         let state = if period { state.with_waited(if probe { 0 } else { waited + 1 }) } else { state };
         let lazy = state.attached() || probe;
-        cell.store(state.with(State::CALLS, state.calls().wrapping_add(1)).0, Ordering::Relaxed);
-        (if lazy { Laziness::Lazy } else { Laziness::Eager }, SiteSlot(key.slot))
+        cell.store(state.with_calls(state.calls().wrapping_add(1)).0, Ordering::Relaxed);
+        (if lazy { Laziness::Lazy } else { Laziness::Eager }, SiteSlot(key.slot | if probe { SiteSlot::PROBE } else { 0 }))
     }
 
     /// Whether this is the first time the site of `slot` asks for the kernel of its epilogue (a site without a slot always asks).
     pub(crate) fn first_epilogue_ask(&self, slot: SiteSlot) -> bool {
-        let Some(word) = self.asked.get(usize::from(slot.0) / 64) else { return true };
-        let bit = 1u64 << (slot.0 % 64);
+        let Some(word) = self.asked.get(slot.index() / 64) else { return true };
+        let bit = 1u64 << (slot.index() % 64);
         word.fetch_or(bit, Ordering::Relaxed) & bit == 0
     }
 
-    /// A lazy value of `slot` was forced with nothing absorbed into it: at [`ALONE_LIMIT`] of them the site goes back to eager.
+    /// A lazy value of `slot` was forced with nothing absorbed into it: at [`Economy::alone_limit`] of them the site goes back to eager.
     pub(crate) fn note_forced_alone(&self, slot: SiteSlot) {
-        let Some(cell) = self.slots.get(usize::from(slot.0)) else { return };
+        let Some(cell) = self.slots.get(slot.index()) else { return };
+        let economy = self.economy(slot);
         let state = State(cell.load(Ordering::Relaxed));
         let alone = state.alone().saturating_add(1);
-        // A probe that found nothing to attach to makes the next one wait longer (`MAX_BACKOFF`).
-        let state = if state.attached() { state } else { state.with(State::IDLE, state.byte(State::IDLE).saturating_add(1).min(MAX_BACKOFF + 2)) };
-        // A lazy stretch that ends this way found nothing either: the probes that start the next one back off as well.
-        let next = if alone >= ALONE_LIMIT {
-            let idle = state.byte(State::IDLE).saturating_add(1).min(MAX_BACKOFF + 2);
-            state.with(State::ALONE, 0).with(State::ABSORBED, 0).with(State::IDLE, idle)
-        } else {
-            state.with(State::ALONE, alone)
-        };
+        let limit_reached = alone >= economy.alone_limit;
+        // A probe that found nothing to attach to makes the next one wait longer (`Economy::max_backoff`), and so does a lazy stretch
+        // that ends this way (it found nothing either): the probes that start the next one back off as well.
+        let idle = if state.attached() && !limit_reached { state.byte(State::IDLE) } else { state.byte(State::IDLE).saturating_add(1).min(economy.idle_cap()) };
+        let state = state.with(State::IDLE, idle);
+        let next = if limit_reached { state.with(State::ALONE, 0).with(State::ABSORBED, 0) } else { state.with(State::ALONE, alone) };
         cell.store(next.0, Ordering::Relaxed);
     }
 
     /// A lazy value of `slot` had an epilogue absorbed into it (W3-U4): the site stays lazy.
     pub(crate) fn note_absorbed(&self, slot: SiteSlot) {
         self.bump(slot, State::ABSORBED);
-        let Some(cell) = self.slots.get(usize::from(slot.0)) else { return };
+        let Some(cell) = self.slots.get(slot.index()) else { return };
         let state = State(cell.load(Ordering::Relaxed));
         cell.store(state.with(State::WAITED, state.byte(State::WAITED) | State::RAN_IN_KERNEL).0, Ordering::Relaxed);
     }
@@ -294,26 +380,26 @@ impl Sites {
     /// A chain over a lazy product of `slot` was found to run plain for good: a later step reads a reduction of the chain itself
     /// (`s - s.max_axis(0)`), so the chain is read before it could run in the product's kernel. Where a launch reaches the device when it
     /// is recorded (`launches_on_record`), a site none of whose chains has run in a kernel yet returns to eager at once: its laziness was
-    /// only the chance [`Sites::note_chain`] gave the first chain. Waiting for the `ALONE_LIMIT` lone forces cost the first calls of such
+    /// only the chance [`Sites::note_chain`] gave the first chain. Waiting for the lone forces cost the first calls of such
     /// a program host time for nothing (cuda `attention/single` T128 first_ms 0.072 ms against 0.5.2's 0.046, RTX 3090). A site that has
     /// run a chain in a kernel is left as it is: its product's lone force is counted where it is recorded.
     pub(crate) fn note_chain_ran_plain(&self, slot: SiteSlot) {
-        let Some(cell) = self.slots.get(usize::from(slot.0)) else { return };
+        let Some(cell) = self.slots.get(slot.index()) else { return };
         let state = State(cell.load(Ordering::Relaxed));
         if state.ran_in_kernel() {
             return;
         }
-        let idle = state.byte(State::IDLE).saturating_add(1).min(MAX_BACKOFF + 2);
+        let idle = state.byte(State::IDLE).saturating_add(1).min(self.economy(slot).idle_cap());
         cell.store(state.with(State::ALONE, 0).with(State::ABSORBED, 0).with(State::IDLE, idle).0, Ordering::Relaxed);
     }
 
     /// A chain of elementwise steps was made over a lazy value of `slot` (deferred absorption, W4): a site that has not found waiting
     /// idle yet is lazy, so that the chain may run in the product's kernel, but nothing is learned. Whether it does is noted when the
     /// product is forced ([`Sites::note_absorbed`] where it did, [`Sites::note_forced_alone`] where it ran plain), so a site whose
-    /// chains keep running plain returns to eager after [`ALONE_LIMIT`] forces, as any lazy site that gains nothing; from then on
+    /// chains keep running plain returns to eager after [`Economy::alone_limit`] forces, as any lazy site that gains nothing; from then on
     /// (`idle`) its probes are single calls again, until one finds a chain that runs in a kernel.
     pub(crate) fn note_chain(&self, slot: SiteSlot) {
-        let Some(cell) = self.slots.get(usize::from(slot.0)) else { return };
+        let Some(cell) = self.slots.get(slot.index()) else { return };
         let state = State(cell.load(Ordering::Relaxed));
         if state.byte(State::ABSORBED) == 0 && state.byte(State::IDLE) == 0 {
             cell.store(state.with(State::ABSORBED, 1).0, Ordering::Relaxed);
@@ -321,7 +407,7 @@ impl Sites {
     }
 
     fn bump(&self, slot: SiteSlot, at: u32) {
-        let Some(cell) = self.slots.get(usize::from(slot.0)) else { return };
+        let Some(cell) = self.slots.get(slot.index()) else { return };
         let state = State(cell.load(Ordering::Relaxed));
         // The slot may belong to another site by now: a wrong answer costs speed, never correctness.
         cell.store(state.with(at, state.byte(at).saturating_add(1)).with(State::ALONE, 0).with(State::IDLE, 0).0, Ordering::Relaxed);
@@ -334,6 +420,12 @@ impl Sites {
         let seen = State(cell.load(Ordering::Relaxed));
         let state = if seen.tag() == key.tag { seen } else { State::fresh(key.tag) };
         cell.store(state.with(State::ABSORBED, absorbed).0, Ordering::Relaxed);
+    }
+
+    /// Gives the slot of `key` the economy `economy` (tests).
+    #[cfg(test)]
+    pub(crate) fn set_economy_of(&self, key: SiteKey, economy: Economy) {
+        self.economies[usize::from(key.slot)].store(economy.pack(), Ordering::Relaxed);
     }
 }
 
@@ -354,6 +446,16 @@ mod tests {
 
     const KEY: SiteKey = SiteKey { slot: 7, tag: 0xABCD };
 
+    /// The constants the sites had before they were derived: a probe every 256 calls, sixteen lone forces, three doublings.
+    const FIXED: Economy = Economy { period_log2: 8, alone_limit: 16, max_backoff: 3 };
+
+    /// A table whose site `KEY` has the economy `FIXED`.
+    fn keyed() -> Sites {
+        let sites = Sites::default();
+        sites.set_economy_of(KEY, FIXED);
+        sites
+    }
+
     #[test]
     fn an_unseen_site_is_eager() {
         let (laziness, slot) = sites_without_probes().decide(here(), false, &Numerics::default());
@@ -363,7 +465,7 @@ mod tests {
 
     #[test]
     fn a_site_with_absorption_is_lazy() {
-        let sites = Sites::default();
+        let sites = keyed();
         for absorbed in [1, 3] {
             sites.set_attached(KEY, absorbed);
             assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Lazy, "absorbed {absorbed}");
@@ -374,9 +476,9 @@ mod tests {
 
     #[test]
     fn a_lazy_site_forced_alone_sixteen_times_returns_to_eager() {
-        let sites = Sites::default();
+        let sites = keyed();
         sites.set_attached(KEY, 1);
-        for round in 0..ALONE_LIMIT {
+        for round in 0..FIXED.alone_limit {
             let (laziness, slot) = sites.decide_site(KEY, 0);
             assert_eq!(laziness, Laziness::Lazy, "call {round}");
             sites.note_forced_alone(slot);
@@ -388,9 +490,9 @@ mod tests {
 
     #[test]
     fn a_site_forced_alone_fewer_times_stays_lazy() {
-        let sites = Sites::default();
+        let sites = keyed();
         sites.set_attached(KEY, 1);
-        for _ in 0..ALONE_LIMIT - 1 {
+        for _ in 0..FIXED.alone_limit - 1 {
             let (_, slot) = sites.decide_site(KEY, 0);
             sites.note_forced_alone(slot);
         }
@@ -418,7 +520,7 @@ mod tests {
 
     #[test]
     fn a_colliding_location_resets_the_slot() {
-        let sites = Sites::default();
+        let sites = keyed();
         sites.set_attached(KEY, 1);
         assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Lazy);
         // Another site of the same slot starts from nothing ...
@@ -452,7 +554,7 @@ mod tests {
 
     #[test]
     fn a_recording_is_always_eager() {
-        let sites = Sites::default();
+        let sites = keyed();
         let location = here();
         sites.set_attached(SiteKey::of(location), 1);
         assert_eq!(sites.decide(location, true, &Numerics::algebraic()).0, Laziness::Eager);
@@ -460,7 +562,7 @@ mod tests {
 
     /// The calls (counted from 1) of `calls` that are lazy at a fresh site with probes every `probe_every`.
     fn lazy_calls(probe_every: u32, calls: usize) -> Vec<usize> {
-        let sites = Sites::default();
+        let sites = keyed();
         (1..=calls).filter(|_| sites.decide_site(KEY, probe_every).0 == Laziness::Lazy).collect()
     }
 
@@ -472,13 +574,16 @@ mod tests {
     }
 
     #[test]
-    fn the_call_counter_wraps_at_the_probe_period_of_256() {
+    fn the_call_counter_is_sixteen_bits_wide() {
         assert_eq!(lazy_calls(256, 600), [1, 257, 513]);
+        let sites = Sites::default();
+        let lazy = (1..=70_000u32).filter(|_| sites.decide_site(KEY, 1 << 15).0 == Laziness::Lazy).collect::<Vec<_>>();
+        assert_eq!(lazy, [1, 32_769, 65_537]);
     }
 
     #[test]
     fn a_probe_that_found_nothing_three_times_makes_the_next_ones_wait_longer_up_to_eight_periods() {
-        let sites = Sites::default();
+        let sites = keyed();
         let mut lazy = Vec::new();
         for call in 1..=130 {
             let (laziness, slot) = sites.decide_site(KEY, 4);
@@ -492,7 +597,7 @@ mod tests {
 
     #[test]
     fn a_site_whose_first_chain_ran_plain_is_eager_at_once() {
-        let sites = Sites::default();
+        let sites = keyed();
         // The first call probes and a chain is made over its product, which runs plain.
         let (laziness, slot) = sites.decide_site(KEY, 256);
         assert_eq!(laziness, Laziness::Lazy);
@@ -506,11 +611,11 @@ mod tests {
 
     #[test]
     fn a_site_whose_chain_ran_in_the_kernel_waits_for_the_lone_forces() {
-        let sites = Sites::default();
+        let sites = keyed();
         let (_, slot) = sites.decide_site(KEY, 256);
         sites.note_chain(slot);
         sites.note_absorbed(slot);
-        for call in 0..ALONE_LIMIT {
+        for call in 0..FIXED.alone_limit {
             assert_eq!(sites.decide_site(KEY, 256).0, Laziness::Lazy, "call {call}");
             sites.note_chain_ran_plain(slot);
             sites.note_forced_alone(slot);
@@ -520,7 +625,7 @@ mod tests {
 
     #[test]
     fn a_site_that_attached_probes_again_at_once() {
-        let sites = Sites::default();
+        let sites = keyed();
         for _ in 0..3 {
             let (_, slot) = sites.decide_site(KEY, 4);
             sites.note_forced_alone(slot);
