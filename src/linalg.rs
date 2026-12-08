@@ -1029,7 +1029,7 @@ mod tests {
             return if b <= 5 { vec![(1, 2), (2, 3), (33, 3), (130, 2)] } else { vec![(5, 2), (66, 2)] };
         }
         let mut sizes = if b <= 5 { vec![(33, 3)] } else { vec![(5, 2)] };
-        if matches!(b, 1 | 2 | 5) {
+        if matches!(b, 1 | 2) {
             sizes.push((2, 3));
         }
         if b == 3 {
@@ -1048,7 +1048,9 @@ mod tests {
                 // One line count and axis per size keeps the number of kernels (one per block
                 // size, size, budget and `starts`) small.
                 let axis = (n + b) % 2;
-                for starts in [false, true] {
+                // The default run has both `starts` on the small blocks and one per size on the rest.
+                let starts_of: &[bool] = if full || b <= 2 { &[false, true] } else if b % 2 == 0 { &[true] } else { &[false] };
+                for &starts in starts_of {
                     let seed = (b * 1000 + n) as u64;
                     check(&ctx, thomas(), b, n, lines, axis, starts, seed);
                     for bytes in [16 * 1024, 1024] {
@@ -1088,6 +1090,9 @@ mod tests {
     fn block_parts(full: bool) {
         let ctx = Context::new().unwrap();
         for b in 1..=6 {
+            if !full && b == 4 {
+                continue;
+            }
             let sizes: Vec<(usize, usize)> = if full {
                 vec![(1, 2), (33, 3), (130, 2)]
             } else {
@@ -1096,7 +1101,7 @@ mod tests {
                 if matches!(b, 1 | 6) {
                     v.push((1, 2));
                 }
-                if matches!(b, 2 | 5) {
+                if b == 3 {
                     v.push((130, 2));
                 }
                 v

@@ -96,16 +96,26 @@ fn large_and_multi_pass_lengths() {
     }
 }
 
-#[test]
-fn lengths_with_large_prime_factors_use_bluestein() {
+fn bluestein_check(lengths: &[usize]) {
     let ctx = Context::new().unwrap();
-    for &n in &[37usize, 41, 97, 101, 127, 257, 509, 74, 999 * 2 + 1, 1009, 1000 + 7 * 41, 4099, 10007] {
+    for &n in lengths {
         let x = signal(n, 31 + n as u64);
         let a = Array::from_slice_on(&ctx, &x, n).unwrap();
         check(&a.fft().to_vec().unwrap(), &dft(&to_z(&x), false), 1e-5, &format!("fft {n}"));
         let inv = dft(&to_z(&x), true).iter().map(|z| (z.0 / n as f64, z.1 / n as f64)).collect::<Vec<_>>();
         check(&a.ifft().to_vec().unwrap(), &inv, 1e-5, &format!("ifft {n}"));
     }
+}
+
+#[test]
+fn lengths_with_large_prime_factors_use_bluestein() {
+    bluestein_check(&[37, 97, 257, 509, 74, 999 * 2 + 1, 1000 + 7 * 41, 4099]);
+}
+
+#[test]
+#[ignore = "release/wave-end tier: every length up to 10007 (cargo nextest run --run-ignored only)"]
+fn lengths_with_large_prime_factors_use_bluestein_every_length() {
+    bluestein_check(&[37, 41, 97, 101, 127, 257, 509, 74, 999 * 2 + 1, 1009, 1000 + 7 * 41, 4099, 10007]);
 }
 
 /// Transforms every line of `x` (dims, first fastest) along `axis` with the host reference.
