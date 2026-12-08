@@ -174,6 +174,15 @@ pub(super) struct Counted {
 const COUNTED_MAGIC: [u8; 8] = *b"LUMAK3I2";
 pub(super) const COUNTED_BYTES: usize = 20 + 1 + 5 * 8;
 
+/// The tuning a count is a function of: the choices the model makes (how many elements an invocation computes, vector or scalar, whether a
+/// stencil stages) are not inputs of the kernel with one element per invocation, so a process that forces one reads the count of another.
+fn counted_tuning(mut tuning: crate::tuning::Tuning) -> crate::tuning::Tuning {
+    tuning.coarsen = crate::tuning::Coarsen::Auto;
+    tuning.vector = crate::tuning::VectorMode::Auto;
+    tuning.force_stage = None;
+    tuning
+}
+
 fn encode(counted: &Counted) -> [u8; COUNTED_BYTES] {
     let mut out = [0u8; COUNTED_BYTES];
     let inv = &counted.inv;
@@ -319,7 +328,7 @@ impl JitState {
         let env = *self.k3_env.get_or_init(|| {
             let mut hasher = FxHasher::default();
             (env!("LUMA_SRC_REVISION"), luma_core::hal::kidx::SOURCE_REVISION, disk.key()).hash(&mut hasher);
-            (ctx.tuning(), u32::try_from(ctx.segment_bytes() / 4).unwrap_or(u32::MAX), ctx.info().features, ctx.numerics(), ctx.caps().bits()).hash(&mut hasher);
+            (counted_tuning(*ctx.tuning()), u32::try_from(ctx.segment_bytes() / 4).unwrap_or(u32::MAX), ctx.info().features, ctx.numerics(), ctx.caps().bits()).hash(&mut hasher);
             hasher.finish()
         });
         let mut hasher = FxHasher::default();
