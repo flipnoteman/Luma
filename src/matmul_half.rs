@@ -130,7 +130,7 @@ pub(crate) fn product<T: HalfKind>(lhs: &Array<T>, rhs: &Array<T>, lhs_t: bool, 
         if let Some(partial) = &partial {
             let sum = ctx.builtin(Builtin::MatmulSum, "f32")?;
             let slices = [plan.slices];
-            let sum_groups = crate::ops::fold_workgroups(ctx, (m32 * n32).div_ceil(32))?;
+            let sum_groups = crate::matmul_sum::groups(ctx, m32 * n32)?;
             ctx.launch(&sum, sum_groups, [m32 * n32, 1, 1], &[RawArg::write(pin.buffer(), out_bytes), RawArg::read(partial, target_bytes), RawArg::Uniform(bytemuck::bytes_of(&slices))])?;
         }
         drop(scratch);

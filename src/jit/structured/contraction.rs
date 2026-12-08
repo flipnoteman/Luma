@@ -892,7 +892,7 @@ fn lower_gemm_f16(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -
     ctx.jit().note_decision(luma_core::Decision::new("matmul", view.location, luma_core::DecisionSite::Unit, crate::jit::comprehension::units::variant_label(&spec)));
     ctx.launch(&kernel, plan.groups, [n32, m32, 1], &[RawArg::write(target, target_bytes), RawArg::read(a.buffer(), a_bytes), RawArg::read(b.buffer(), b_bytes), RawArg::Uniform(bytemuck::cast_slice(&words))])?;
     if let Some(partial) = &partial {
-        let sum_groups = crate::ops::fold_workgroups(ctx, (m32 * n32).div_ceil(32))?;
+        let sum_groups = crate::matmul_sum::groups(ctx, m32 * n32)?;
         let sum = ctx.builtin(Builtin::MatmulSum, "f32")?;
         let slices = [plan.slices];
         ctx.launch(&sum, sum_groups, [m32 * n32, 1, 1], &[RawArg::write(out_pin.buffer(), out_bytes), RawArg::read(partial, target_bytes), RawArg::Uniform(bytemuck::bytes_of(&slices))])?;
@@ -1597,7 +1597,7 @@ fn launch(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, geom: Geometr
         }
     }
     if let Some(partial) = &partial {
-        let sum_groups = crate::ops::fold_workgroups(ctx, (m32 * n32).div_ceil(32))?;
+        let sum_groups = crate::matmul_sum::groups(ctx, m32 * n32)?;
         match epilogue {
             Some(applied) => launch_sum_applied(ctx, sum_groups, [m32, n32, plan.slices], RawArg::write(out_pin.buffer(), out_bytes), RawArg::read(partial, target_bytes), applied)?,
             None => {
