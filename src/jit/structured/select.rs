@@ -1512,7 +1512,8 @@ mod tests {
             }
         }
         // Every run of every table (the whole table, any stage of it, one entry) and its key; equal keys must be equal entries.
-        let mut seen: HashMap<(u64, usize), Vec<(StrategyId, &'static str, usize)>> = HashMap::new();
+        type Run = Vec<(StrategyId, &'static str, usize)>;
+        let mut seen: HashMap<(u64, usize), Run> = HashMap::new();
         for entries in &tables {
             for start in 0..entries.len() {
                 for end in start + 1..=entries.len() {
