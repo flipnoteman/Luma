@@ -74,8 +74,8 @@ pub(crate) fn module() -> KernelModule {
                     }
                 },
                 |f| {
-                    for j in 0..PER_THREAD as usize {
-                        f.assign_var(term[j][r as usize], zero);
+                    for lanes in &term {
+                        f.assign_var(lanes[r as usize], zero);
                     }
                 },
             );
