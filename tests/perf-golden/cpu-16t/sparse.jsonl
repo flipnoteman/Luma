@@ -7,7 +7,7 @@
 {"case":"sparse/spmv/banded_segments","size":"16384 rows 81914 nnz","pass":"cold","counters":{"launch_direct":2,"flush":1,"sync":1,"alloc":2,"pool_miss":2,"kernel_memory_hit":1}}
 {"case":"sparse/spmv/banded_segments","size":"16384 rows 81914 nnz","pass":"warm","counters":{"launch_direct":2,"flush":1,"sync":1,"pool_hit":2,"kernel_memory_hit":1}}
 {"case":"sparse/spmv/banded_segments","size":"16384 rows 81914 nnz","pass":"steady","stable":true,"counters":{"launch_direct":2,"flush":1,"sync":1,"pool_hit":2,"kernel_memory_hit":1}}
-{"case":"sparse/spmv/banded_floor","size":"16384 rows 81914 nnz","pass":"cold","counters":{"launch_direct":2,"flush":1,"sync":1,"alloc":2,"pool_miss":2,"kernel_built":1,"codegen_run":1,"kernel_compiled":2}}
+{"case":"sparse/spmv/banded_floor","size":"16384 rows 81914 nnz","pass":"cold","counters":{"launch_direct":2,"flush":1,"sync":1,"alloc":2,"pool_miss":2,"kernel_built":1,"codegen_run":1,"kernel_compiled":2,"kernel_lowered":2}}
 {"case":"sparse/spmv/banded_floor","size":"16384 rows 81914 nnz","pass":"warm","counters":{"launch_direct":2,"flush":1,"sync":1,"pool_hit":2,"kernel_memory_hit":1}}
 {"case":"sparse/spmv/banded_floor","size":"16384 rows 81914 nnz","pass":"steady","stable":true,"counters":{"launch_direct":2,"flush":1,"sync":1,"pool_hit":2,"kernel_memory_hit":1}}
 {"case":"sparse/spmv/banded_ell","size":"16384 rows 81914 nnz","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"kernel_memory_hit":1}}
@@ -135,7 +135,7 @@
 {"case":"sparse/degree/count","size":"262144 users 65536 items 2097152 edges","pass":"cold","counters":{"launch_direct":2,"flush":1,"sync":1,"alloc":2,"pool_miss":2,"kernel_memory_hit":2,"selcache_hit":2}}
 {"case":"sparse/degree/count","size":"262144 users 65536 items 2097152 edges","pass":"warm","counters":{"launch_direct":2,"flush":1,"sync":1,"pool_hit":2,"kernel_memory_hit":2,"selcache_hit":2}}
 {"case":"sparse/degree/count","size":"262144 users 65536 items 2097152 edges","pass":"steady","stable":true,"counters":{"launch_direct":2,"flush":1,"sync":1,"pool_hit":2,"kernel_memory_hit":2,"selcache_hit":2}}
-{"case":"sparse/degree/stats","size":"262144 users 65536 items 2097152 edges","pass":"cold","counters":{"launch_direct":13,"flush":1,"sync":1,"alloc":12,"pool_hit":1,"pool_miss":12,"kernel_built":1,"kernel_memory_hit":8,"codegen_run":1,"plan_miss":2,"plan_record":2,"selcache_hit":5,"kernel_compiled":1}}
+{"case":"sparse/degree/stats","size":"262144 users 65536 items 2097152 edges","pass":"cold","counters":{"launch_direct":13,"flush":1,"sync":1,"alloc":12,"pool_hit":1,"pool_miss":12,"kernel_built":1,"kernel_memory_hit":8,"codegen_run":1,"plan_miss":2,"plan_record":2,"selcache_hit":5,"kernel_compiled":1,"kernel_lowered":1}}
 {"case":"sparse/degree/stats","size":"262144 users 65536 items 2097152 edges","pass":"warm","counters":{"launch_direct":13,"flush":1,"sync":1,"pool_hit":13,"kernel_memory_hit":9,"plan_hit":2,"selcache_hit":5}}
 {"case":"sparse/degree/stats","size":"262144 users 65536 items 2097152 edges","pass":"steady","stable":true,"counters":{"launch_direct":13,"flush":1,"sync":1,"pool_hit":13,"kernel_memory_hit":9,"plan_hit":2,"selcache_hit":5}}
 {"case":"sparse/khop/multi_seed","size":"65536 nodes 524288 edges 16 seeds x3 hops","pass":"cold","counters":{"launch_direct":9,"flush":1,"sync":1,"alloc":5,"pool_miss":5,"kernel_memory_hit":3}}
@@ -165,7 +165,7 @@
 {"case":"sparse/spmm/sparse_same","size":"2048 rows 131140 nnz (3.1% dense), 64 columns","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"kernel_memory_hit":1,"selcache_hit":1}}
 {"case":"sparse/spmm/sparse_same","size":"2048 rows 131140 nnz (3.1% dense), 64 columns","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1,"selcache_hit":1}}
 {"case":"sparse/spmm/sparse_same","size":"2048 rows 131140 nnz (3.1% dense), 64 columns","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1,"selcache_hit":1}}
-{"case":"sparse/spmm/gcn_layer","size":"65536 nodes 1047831 nnz, 64 -> 16 features","pass":"cold","counters":{"launch_direct":3,"flush":1,"sync":1,"alloc":2,"pool_hit":1,"pool_miss":2,"kernel_built":1,"kernel_memory_hit":1,"codegen_run":1,"plan_miss":1,"plan_record":1,"selcache_hit":1,"kernel_compiled":1}}
+{"case":"sparse/spmm/gcn_layer","size":"65536 nodes 1047831 nnz, 64 -> 16 features","pass":"cold","counters":{"launch_direct":3,"flush":1,"sync":1,"alloc":2,"pool_hit":1,"pool_miss":2,"kernel_built":1,"kernel_memory_hit":1,"codegen_run":1,"plan_miss":1,"plan_record":1,"selcache_hit":1,"kernel_compiled":1,"kernel_lowered":1}}
 {"case":"sparse/spmm/gcn_layer","size":"65536 nodes 1047831 nnz, 64 -> 16 features","pass":"warm","counters":{"launch_direct":3,"flush":1,"sync":1,"pool_hit":3,"kernel_memory_hit":2,"plan_hit":1,"selcache_hit":1}}
 {"case":"sparse/spmm/gcn_layer","size":"65536 nodes 1047831 nnz, 64 -> 16 features","pass":"steady","stable":true,"counters":{"launch_direct":3,"flush":1,"sync":1,"pool_hit":3,"kernel_memory_hit":2,"plan_hit":1,"selcache_hit":1}}
 {"case":"sparse/spmv/banded_atomic","pass":"decisions","cold":["ScatterPlan group_sum atomic_global @spmv.rs x2"],"warm":["ScatterPlan group_sum atomic_global @spmv.rs x2"]}

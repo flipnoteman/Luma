@@ -75,7 +75,7 @@ pub const COUNTER_COUNT: usize = Counter::KernelLowered as usize + 1;
 
 impl Counter {
     /// Every counter, in declaration order.
-    pub const ALL: [Counter; COUNTER_COUNT] = [Counter::LaunchDirect, Counter::LaunchIndirect, Counter::LaunchGraph, Counter::Flush, Counter::Sync, Counter::Readback, Counter::ReadbackBytes, Counter::TransferOut, Counter::Alloc, Counter::PoolHit, Counter::PoolMiss, Counter::KernelBuilt, Counter::KernelMemoryHit, Counter::CodegenRun, Counter::PlanHit, Counter::PlanMiss, Counter::PlanRecord, Counter::FollowRecord, Counter::FollowReplay, Counter::FollowBackoff, Counter::SelcacheHit, Counter::ExploreTrial, Counter::DiskBlobHit, Counter::DiskBlobMiss, Counter::KernelDiskLoaded, Counter::KernelCompiled];
+    pub const ALL: [Counter; COUNTER_COUNT] = [Counter::LaunchDirect, Counter::LaunchIndirect, Counter::LaunchGraph, Counter::Flush, Counter::Sync, Counter::Readback, Counter::ReadbackBytes, Counter::TransferOut, Counter::Alloc, Counter::PoolHit, Counter::PoolMiss, Counter::KernelBuilt, Counter::KernelMemoryHit, Counter::CodegenRun, Counter::PlanHit, Counter::PlanMiss, Counter::PlanRecord, Counter::FollowRecord, Counter::FollowReplay, Counter::FollowBackoff, Counter::SelcacheHit, Counter::ExploreTrial, Counter::DiskBlobHit, Counter::DiskBlobMiss, Counter::KernelDiskLoaded, Counter::KernelCompiled, Counter::KernelLowered];
 
     /// The counter's name in snapshots (snake case).
     pub const fn name(self) -> &'static str {
@@ -106,6 +106,7 @@ impl Counter {
             Counter::DiskBlobMiss => "disk_blob_miss",
             Counter::KernelDiskLoaded => "kernel_disk_loaded",
             Counter::KernelCompiled => "kernel_compiled",
+            Counter::KernelLowered => "kernel_lowered",
         }
     }
 }
