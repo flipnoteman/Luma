@@ -51,6 +51,7 @@ fn const_bits(ty: ElemTy, value: f64) -> u64 {
 /// operands decide), which is what trace following relies on to skip [`rewrite`] (see
 /// `follow`). The rules of the flagged passes read any value: they are not covered, following always runs
 /// [`rewrite`] in a context whose numerics allow one of them.
+#[inline]
 pub(super) fn sensitive(ty: ElemTy, bits: u64) -> bool {
     let bits = bits & 0xffff_ffff;
     let shifts = matches!(ty, ElemTy::U32 | ElemTy::I32 | ElemTy::U8 | ElemTy::U16 | ElemTy::I8 | ElemTy::I16) && bits & 31 == 0;

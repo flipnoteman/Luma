@@ -3608,6 +3608,7 @@ impl JitState {
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .map_or(device_inputs, |limit| limit.clamp(1, device_inputs));
+        let counters: Arc<crate::counters::Counters> = Arc::default();
         JitState {
             kernels: BuildCache::default(),
             fast_kernels: Mutex::new(FxMap::default()),
@@ -3677,7 +3678,7 @@ impl JitState {
             last_inlined_len: AtomicUsize::new(0),
             loop_work: AtomicU64::new(0),
             stats: Stats::default(),
-            counters: Default::default(),
+            counters: Arc::clone(&counters),
             id: NEXT_JIT_ID.fetch_add(1, Ordering::Relaxed),
             alive: Arc::new(()),
             speculation: Mutex::new(speculate::Tracker::new(
@@ -3689,7 +3690,7 @@ impl JitState {
             plan_epoch: AtomicU64::new(0),
             plan_stats: plancache::Stats::default(),
             factor_plans: crate::dense::graph::FactorPlans::default(),
-            follow: follow::Shared::new(),
+            follow: follow::Shared::new(counters),
             plan_skip: AtomicU32::new(0),
             decisions_on: AtomicBool::new(env_records_decisions()),
             pending_nodes: std::sync::atomic::AtomicI64::new(0),

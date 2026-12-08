@@ -62,6 +62,8 @@ pub(super) struct Stats {
     diverged: AtomicU64,
     abandoned: AtomicU64,
     cuts: AtomicU64,
+    /// The event counters of the context.
+    counters: Arc<Counters>,
 }
 
 /// A snapshot of [`Stats`].
@@ -103,8 +105,8 @@ impl Shared {
         self.paused.store(paused, Ordering::Relaxed);
     }
 
-    pub(super) fn new() -> Shared {
-        Shared { #[cfg(test)] on: AtomicBool::new(true), owner: AtomicU64::new(0), shared: AtomicBool::new(false), paused: AtomicBool::new(false), stats: Arc::new(Stats::default()) }
+    pub(super) fn new(counters: Arc<Counters>) -> Shared {
+        Shared { #[cfg(test)] on: AtomicBool::new(true), owner: AtomicU64::new(0), shared: AtomicBool::new(false), paused: AtomicBool::new(false), stats: Arc::new(Stats { counters, ..Stats::default() }) }
     }
 
     #[cfg(test)]
@@ -526,8 +528,6 @@ struct State {
     jit: u64,
     /// The counters of that context.
     stats: Option<Arc<Stats>>,
-    /// The event counters of that context.
-    counters: Option<Arc<Counters>>,
     kinds: Vec<StepKind>,
     clock: u64,
     /// Steps of any kind recorded or followed in vain in a row; `QUIET` counts the steps still to leave alone because of
@@ -538,7 +538,7 @@ struct State {
 }
 
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { jit: 0, stats: None, counters: None, kinds: Vec::new(), clock: 0, streak: 0, phase: Phase::Idle }) };
+    static STATE: RefCell<State> = const { RefCell::new(State { jit: 0, stats: None, kinds: Vec::new(), clock: 0, streak: 0, phase: Phase::Idle }) };
     /// Whether the calls of this thread need to be looked at: false while the step is neither
     /// recorded nor followed, which is all a call costs then.
     static GATE: Cell<bool> = const { Cell::new(true) };
@@ -621,8 +621,8 @@ impl State {
     /// alone for a while if this keeps happening (a step that cannot be followed then costs a
     /// recording one time in 65). A tape that did not hold goes unless `keep_tape`.
     fn failed(&mut self, key: u64, keep_tape: bool) {
-        if let Some(counters) = &self.counters {
-            counters.bump(Counter::FollowBackoff);
+        if let Some(stats) = &self.stats {
+            stats.counters.bump(Counter::FollowBackoff);
         }
         let kind = self.kind(key);
         if !keep_tape {
@@ -717,7 +717,6 @@ impl State {
             self.kinds.clear();
             self.jit = jit.id;
             self.stats = Some(Arc::clone(&jit.follow.stats));
-            self.counters = Some(Arc::clone(&jit.counters));
         }
         if jit.follow.shared.load(Ordering::Relaxed) || rerun::active() || FUSION_LIMIT.with(Cell::get).is_some() {
             self.stop();
