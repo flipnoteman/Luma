@@ -134,7 +134,7 @@ pub(crate) struct Sites {
     /// `Context::explain` is running: every call that asks is lazy.
     explaining: AtomicBool,
     /// `LUMA_SAFE`: every call launches at the call (but while `explain` runs).
-    safe: bool,
+    policy: crate::context::Policy,
     /// What tests force: see [`Sites::force`].
     #[cfg(test)]
     forced: std::sync::atomic::AtomicU8,
@@ -151,13 +151,13 @@ impl std::fmt::Debug for Sites {
 
 impl Default for Sites {
     fn default() -> Self {
-        Sites::new(false)
+        Sites::new(crate::context::Policy::resolve(false))
     }
 }
 
 impl Sites {
-    pub(crate) fn new(safe: bool) -> Self {
-        Sites { safe, slots: std::array::from_fn(|_| AtomicU64::new(0)), asked: std::array::from_fn(|_| AtomicU64::new(0)), explaining: AtomicBool::new(false),
+    pub(crate) fn new(policy: crate::context::Policy) -> Self {
+        Sites { policy, slots: std::array::from_fn(|_| AtomicU64::new(0)), asked: std::array::from_fn(|_| AtomicU64::new(0)), explaining: AtomicBool::new(false),
             #[cfg(test)]
             forced: std::sync::atomic::AtomicU8::new(0),
             #[cfg(test)]
@@ -191,7 +191,7 @@ impl Sites {
         // The numerics of tier 2 want every product unforced, whatever the site says.
         // While `Context::explain` runs, products stay unforced so that the rules of tier 2 see them (a recording-only effect).
         let explaining = self.explaining.load(Ordering::Relaxed);
-        if self.safe && !explaining {
+        if !self.policy.online() && !explaining {
             return (Laziness::Eager, SiteSlot::NONE);
         }
         if wants_unforced(numerics) || explaining {
@@ -392,7 +392,7 @@ mod tests {
     fn a_safe_context_keeps_every_decision_conservative() {
         use crate::{BackendKind, Context, ContextOptions, Explore, TuneCache};
         let location = std::panic::Location::caller();
-        let sites = Sites::new(true);
+        let sites = Sites::new(crate::context::Policy::resolve(true));
         sites.set_attached(SiteKey::of(location), 1);
         assert_eq!(sites.decide(location, false, &Numerics::default()).0, Laziness::Eager, "a site that absorbs still launches at the call");
         let mut options = ContextOptions::default().backend(BackendKind::Cpu).calibrate(false).explore(Explore { every: 4, cross: true }).tune_cache(TuneCache::ReadWrite);

@@ -388,10 +388,29 @@ impl Default for ContextOptions {
     }
 }
 
-/// Whether `LUMA_SAFE` asks for the conservative path (`1`, `on`, `true`); read once per process.
-fn safe_from_env() -> bool {
-    static SAFE: OnceLock<bool> = OnceLock::new();
-    *SAFE.get_or_init(|| std::env::var("LUMA_SAFE").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true")))
+/// Which classes of decision a context may take. The one place `LUMA_SAFE` is read: every decision site asks the policy of its context.
+///
+/// The online classes (implicit trace following, the plan cache, lazy absorption at call sites, exploration, the tuning file) win by
+/// repetition and are off under SAFE. Device-only decisions (strategy, tiling, routes from the cost model) are not policy: they use
+/// the model in both modes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Policy {
+    safe: bool,
+}
+
+impl Policy {
+    /// `ContextOptions::safe` or `LUMA_SAFE` (`1`, `on`, `true`, read once per process).
+    pub(crate) fn resolve(option: bool) -> Self {
+        static SAFE: OnceLock<bool> = OnceLock::new();
+        let env = *SAFE.get_or_init(|| std::env::var("LUMA_SAFE").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true")));
+        Policy { safe: option || env }
+    }
+
+    /// Whether the online classes may decide (follow, plan cache, lazy sites, explore, tuning file).
+    #[inline(always)]
+    pub(crate) fn online(self) -> bool {
+        !self.safe
+    }
 }
 
 impl ContextOptions {
@@ -915,14 +934,14 @@ impl Context {
         }
         // The conservative path: no exploration of rival strategies, no tuning file. A persona measures nothing either: its numbers
         // are fixed, and a choice that waited for a timing would depend on the machine the snapshot runs on.
-        let safe = options.safe || safe_from_env();
+        let policy = Policy::resolve(options.safe);
         if options.persona.is_some() {
             tuning.telemetry_every = 0;
             tuning.explore_every = 0;
             tuning.explore_cross = false;
             tuning.tune_cache = TuneCache::Off;
         }
-        if safe {
+        if !policy.online() {
             tuning.explore_every = 0;
             tuning.explore_cross = false;
             tuning.tune_cache = TuneCache::Off;
@@ -949,7 +968,7 @@ impl Context {
                 reduce_counter: OnceLock::new(),
                 builtins: BuildCache::default(),
                 chirps: Mutex::new(std::collections::HashMap::new()),
-                jit: JitState::new(&limits, &options.numerics, safe),
+                jit: JitState::new(&limits, &options.numerics, policy),
                 hooked_gemms: Mutex::new(Default::default()),
                 unit_verifier: Default::default(),
                 kernels: BuildCache::default(),
