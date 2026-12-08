@@ -7,6 +7,23 @@
 
 use std::collections::HashSet;
 
+/// A hash of the text of `e`, written into the hasher as it is formatted (no string is built: the walk runs in the call that generated the
+/// kernel, and a string per operand was most of its cost).
+fn fingerprint(e: &luma_core::kir::Expr) -> u64 {
+    use std::fmt::Write;
+    use std::hash::Hasher;
+    struct Sink(crate::gpu::hash::FxHasher);
+    impl Write for Sink {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0.write(text.as_bytes());
+            Ok(())
+        }
+    }
+    let mut sink = Sink(crate::gpu::hash::FxHasher::default());
+    let _ = write!(sink, "{e:?}");
+    sink.0.finish()
+}
+
 /// What a kernel's invocation does that does not depend on the element it computes, counted from the generated Kernel IR: the operators
 /// whose operands are literals, uniform reads and the launch size only (the conversions and arithmetic on the program's scalar operands:
 /// one evaluation per invocation however many elements it computes, since the compiler shares equal ones, so each distinct one counts
@@ -30,18 +47,18 @@ impl InvOps {
 }
 
 pub(crate) fn invocation_ops(module: &luma_core::kir::KernelModule) -> InvOps {
-    use luma_core::kir::{AccessStep, Expr, IrBinOp, LValue, ScalarTy, Stmt};
+    use luma_core::kir::{AccessStep, Expr, LValue, ScalarTy, Stmt};
     const BUILTIN: u8 = 1;
     const DATA: u8 = 2;
     struct Walk<'a> {
         module: &'a luma_core::kir::KernelModule,
         deps: Vec<u8>,
-        seen: HashSet<String>,
+        seen: HashSet<u64>,
         ops: InvOps,
     }
     impl Walk<'_> {
         fn count(&mut self, e: &Expr, ty: Option<ScalarTy>) {
-            if self.seen.insert(format!("{e:?}")) {
+            if self.seen.insert(fingerprint(e)) {
                 if ty == Some(ScalarTy::F64) {
                     self.ops.wide += 1.0;
                 } else {
@@ -62,15 +79,12 @@ pub(crate) fn invocation_ops(module: &luma_core::kir::KernelModule) -> InvOps {
                     // operation of the invocation: it is counted for the trace, not in the operations. `fusion/wide_scalars` (192 scalars
                     // against 256 operations per element) ran within 2 % with 1 and with 8 elements per invocation on both GPUs and both
                     // backends, where one operation per read estimated 38 % less.
-                    if children == 0 && self.seen.insert(format!("{e:?}")) {
+                    if children == 0 && self.seen.insert(fingerprint(e)) {
                         self.ops.reads += 1;
                     }
                     children
                 }
                 Expr::Access { .. } | Expr::Swizzle { .. } | Expr::Compose { .. } | Expr::Splat { .. } => children,
-                // The last element's index, which the replicas of a coarsened kernel clamp to (`kirgen::Build::plain`): the program does
-                // not do it, its coarsening does, so a kernel counts the same whatever its elements per invocation.
-                Expr::Binary { op: IrBinOp::Sub, lhs, rhs, .. } if matches!(**lhs, Expr::GridSize(_)) && matches!(**rhs, Expr::LitU32(1)) => children,
                 Expr::Unary { ty, .. } | Expr::Binary { ty, .. } | Expr::Ternary { ty, .. } => {
                     if children == 0 {
                         self.count(e, ty.elem_scalar());

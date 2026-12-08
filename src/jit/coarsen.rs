@@ -548,9 +548,9 @@ mod tests {
     }
 
     #[test]
-    fn the_work_of_an_invocation_is_the_programs_whatever_the_elements_it_computes() {
-        // `ops_inv` is a property of the fused program (COST-MODEL §3.1): the kernel that the incumbent builds, with 1, 2, 4 or 8 elements
-        // per invocation, gives the count that the model reads for the program.
+    fn only_the_kernel_of_one_element_per_invocation_is_counted() {
+        // `ops_inv` is counted from the kernel the incumbent builds where that is the one with one element per invocation: a coarsened
+        // kernel writes the program out once per element, and walking it was most of a first call's cost on a backend that generates it.
         let counted = |count: u8| {
             let ctx = context(Coarsen::Fixed(count));
             let n = 4096;
@@ -561,14 +561,13 @@ mod tests {
             }
             z.eval().unwrap();
             let known = crate::gpu::lock(&ctx.jit().k3);
-            let found: Vec<_> = known.values().filter_map(|known| known.inv).collect();
-            assert_eq!(found.len(), 1, "one program, one count: {found:?}");
-            found[0]
+            known.values().filter_map(|known| known.inv).collect::<Vec<_>>()
         };
         let one = counted(1);
-        assert!(one.wide >= 8.0 && one.narrow >= 1.0, "{one:?}");
+        assert_eq!(one.len(), 1, "{one:?}");
+        assert!(one[0].wide >= 8.0 && one[0].narrow >= 1.0, "{one:?}");
         for count in [2, 4, 8] {
-            assert_eq!(counted(count), one, "{count} elements per invocation");
+            assert!(counted(count).is_empty(), "{count} elements per invocation");
         }
     }
 

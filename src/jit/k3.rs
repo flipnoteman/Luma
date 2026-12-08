@@ -214,8 +214,12 @@ impl JitState {
 
     /// Notes the per-invocation work of `module`, the kernel of `built` just generated (the key after parameterizing), for
     /// [`JitState::know_kernel`].
+    ///
+    /// Only the kernel with one element per invocation is counted: the walk is paid in the call that generates the kernel, and a coarsened
+    /// kernel writes the program out once per element (8 copies: 0.57 ms against 0.05 ms for `f64` chain of 16 operations). The program
+    /// whose incumbent is a coarsened kernel is left to its incumbent until a kernel of one element has been generated.
     pub(super) fn count_built(&self, built: &FusedKey, module: &luma_core::kir::KernelModule) {
-        if Self::counted_key(built).is_none() {
+        if built.coarsen != 1 || Self::counted_key(built).is_none() {
             return;
         }
         let mut counted = lock(&self.k3_built);
