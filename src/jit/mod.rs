@@ -198,6 +198,8 @@ mod tests;
 #[cfg(test)]
 mod plancache_tests;
 #[cfg(test)]
+mod kidx_tests;
+#[cfg(test)]
 mod follow_tests;
 
 use std::time::Duration;
@@ -3382,6 +3384,18 @@ type Structure = (Arc<Vec<Instr>>, Arc<Vec<Vec<Instr>>>);
 /// The key of an axis-reduction kernel: its pass, element type and workgroup size.
 type ReduceKey = (crate::scan::AxisPass, &'static str, u32);
 
+/// Where a kernel stands (see [`JitState::acquire`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code, reason = "the staging decision (W5 5a-8) asks `JitState::acquire`; the build path reads the marker itself"))]
+pub(crate) enum Acquire {
+    /// Built by this process.
+    InMemory,
+    /// Built by an earlier process, whose structural index marker is in the kernel cache.
+    OnDisk,
+    /// Neither, or a backend that keeps no binaries by name.
+    Unknown,
+}
+
 /// Per-context state of the fusion machinery.
 
 #[derive(Debug)]
@@ -3438,6 +3452,11 @@ pub(crate) struct JitState {
     axis_prefetched: Mutex<std::collections::HashSet<u64>>,
     /// The kinds of groups recorded merged whose markers are not written yet.
     axis_marks: Mutex<Vec<u64>>,
+    /// The kernels this process built whose structural index markers are not written yet (see [`JitState::acquire`]): the file name of the marker
+    /// and the kernel. Written when the context closes, like the markers of merged groups, once the kernel's binary exists.
+    kidx_pending: Mutex<Vec<(String, Arc<KernelCore>)>>,
+    /// What every key of this context is fingerprinted with besides the key (see [`JitState::index_stem`]).
+    kidx_env: OnceLock<u64>,
     /// What the first axis reduction made since the last `eval_all` reads (see [`JitState::note_axis_site`]).
     axis_first_read: Mutex<multireduce::FirstRead>,
     axis_merged: AtomicU32,
@@ -3554,7 +3573,7 @@ pub(crate) struct JitState {
 /// Counters of the fusion machinery, read by tests.
 #[derive(Debug, Default)]
 struct Stats {
-    /// Kernels generated and compiled.
+    /// Kernels generated and compiled, or loaded by the structural index.
     built: AtomicU64,
     /// Kernel lookups answered from the cache.
     hits: AtomicU64,
@@ -3633,6 +3652,8 @@ impl JitState {
             axis_plain_sites: AtomicU32::new(0),
             axis_prefetched: Mutex::new(std::collections::HashSet::new()),
             axis_marks: Mutex::new(Vec::new()),
+            kidx_pending: Mutex::new(Vec::new()),
+            kidx_env: OnceLock::new(),
             axis_first_read: Mutex::new(multireduce::FirstRead::default()),
             axis_merged: AtomicU32::new(0),
             axis_iteration: Mutex::new(Vec::new()),
@@ -4872,8 +4893,105 @@ impl JitState {
         params::apply(key, inlined.as_ref(), scalars);
     }
 
-    /// Generates and compiles the kernel of `key`.
+    /// The cache of kernel binaries the structural index of this context's backend lives in, and the file name of the marker of the kernel
+    /// `material` names in it. The name is two independent hashes of everything the kernel's source is a function of: `material` (the
+    /// program's key with its lowering, or the key or source of a library kernel, with a tag for the kind), the tuning, the segment length,
+    /// the device's features and the numerics of the context, the device and driver (the key of the cache), and the sources of the code
+    /// that generates kernels (a build whose generators differ names its markers differently). `None` where the backend keeps no binaries
+    /// by name or the cache is off.
+    fn index_stem(&self, ctx: &Context, material: &(impl std::hash::Hash + ?Sized)) -> Option<(Arc<luma_core::DiskCache>, String)> {
+        use std::hash::{Hash, Hasher};
+        let index = ctx.hal().kernel_index().filter(|disk| disk.dir().is_some())?;
+        let env = *self.kidx_env.get_or_init(|| {
+            let mut hasher = FxHasher::default();
+            (env!("LUMA_SRC_REVISION"), luma_core::hal::kidx::SOURCE_REVISION, index.key()).hash(&mut hasher);
+            (ctx.tuning(), u32::try_from(ctx.segment_bytes() / 4).unwrap_or(u32::MAX), ctx.info().features, ctx.numerics(), ctx.caps().bits()).hash(&mut hasher);
+            hasher.finish()
+        });
+        let mut first = FxHasher::default();
+        (env, material).hash(&mut first);
+        // The second hash starts from another state, so that two keys that collide in one do not in both.
+        let mut second = FxHasher::default();
+        (0x9e37_79b9_7f4a_7c15_u64, material, env.rotate_left(31)).hash(&mut second);
+        Some((Arc::clone(index), luma_core::hal::kidx::stem([first.finish(), second.finish()])))
+    }
+
+    /// Where the kernel of `key` (as [`JitState::build_kernel`] gets it: parameterized) stands: built in this process, built by an earlier
+    /// one with its binary in the kernel cache (its marker is there), or neither. A memory lookup and a stat; nothing is built, loaded or
+    /// waited for. A backend that keeps no binaries by name (wgpu: its pipeline cache is one blob of the driver's) answers `InMemory`
+    /// or `Unknown`.
+    #[cfg_attr(not(test), allow(dead_code, reason = "the staging decision (W5 5a-8) asks it; the build path reads the marker itself"))]
+    pub(crate) fn acquire(&self, ctx: &Context, key: &program::FusedKey) -> Acquire {
+        if self.kernels.get(key).is_some() {
+            return Acquire::InMemory;
+        }
+        self.acquire_indexed(ctx, &("fused", key))
+    }
+
+    /// [`JitState::acquire`] of a kernel that this process has not built.
+    #[cfg_attr(not(test), allow(dead_code, reason = "see `JitState::acquire`"))]
+    fn acquire_indexed(&self, ctx: &Context, material: &(impl std::hash::Hash + ?Sized)) -> Acquire {
+        Self::acquire_marked(self.index_stem(ctx, material).as_ref().map(|(index, stem)| (&**index, stem.as_str())))
+    }
+
+    /// [`JitState::acquire`] of a kernel not built in this process, whose marker would be `stem` in `index` (`None`: no index).
+    fn acquire_marked(index: Option<(&luma_core::DiskCache, &str)>) -> Acquire {
+        match index {
+            Some((index, stem)) if index.has_blob(stem) => Acquire::OnDisk,
+            _ => Acquire::Unknown,
+        }
+    }
+
+    /// The kernel `material` names, loaded from the kernel cache by the name its marker gives where an earlier process left it (no source
+    /// generated, nothing parsed), else made by `build`, which then gets a marker when the context closes (see [`JitState::index_take`]).
+    /// A marker that cannot be used (a stale one: its binary is gone or does not load) is deleted, and `build` runs.
+    fn indexed(&self, ctx: &Context, material: &(impl std::hash::Hash + ?Sized), label: &str, build: impl FnOnce() -> Result<Arc<KernelCore>>) -> Result<Arc<KernelCore>> {
+        let stem = self.index_stem(ctx, material);
+        if let Some((index, stem)) = &stem
+            && Self::acquire_marked(Some((index, stem))) == Acquire::OnDisk
+        {
+            let loaded = index.load_blob(stem, luma_core::hal::kidx::KERNEL_INDEX_MAGIC).and_then(|bytes| luma_core::hal::kidx::IndexedKernel::decode(&bytes)).and_then(|marker| {
+                let raw = ctx.hal().load_indexed(&marker.backend)?;
+                Some(Arc::new(marker.into_kernel(Arc::from(label), raw)))
+            });
+            match loaded {
+                Some(core) => {
+                    log::debug!("luma: loaded {label} from the structural index");
+                    return Ok(core);
+                }
+                None => index.remove_blob(stem),
+            }
+        }
+        let core = build()?;
+        if let Some((_, stem)) = stem {
+            lock(&self.kidx_pending).push((stem, Arc::clone(&core)));
+        }
+        Ok(core)
+    }
+
+    /// The kernels this process built that the structural index does not know yet (see `Inner::drop`): the file name of each marker, its content
+    /// and the backend's record of the kernel (see [`luma_core::Backend::index_store`]).
+    pub(crate) fn index_take(&self, backend: &dyn luma_core::Backend) -> Vec<(String, Vec<u8>, Vec<u8>)> {
+        let pending = std::mem::take(&mut *lock(&self.kidx_pending));
+        pending
+            .into_iter()
+            .filter_map(|(stem, core)| {
+                let record = backend.index_record(&core.raw)?;
+                Some((stem, luma_core::hal::kidx::IndexedKernel::encode(&core, &record), record))
+            })
+            .collect()
+    }
+
+    /// Generates and compiles the kernel of `key`, or loads it from the kernel cache where an earlier process left it (see [`JitState::acquire`]).
     fn build_kernel(&self, ctx: &Context, key: &program::FusedKey) -> Result<Arc<KernelCore>> {
+        let core = self.indexed(ctx, &("fused", key), &key.label(), || self.generate_kernel(ctx, key))?;
+        self.stats.built.fetch_add(1, Ordering::Relaxed);
+        self.counters.bump(Counter::KernelBuilt);
+        Ok(core)
+    }
+
+    /// Generates and compiles the kernel of `key`.
+    fn generate_kernel(&self, ctx: &Context, key: &program::FusedKey) -> Result<Arc<KernelCore>> {
         let segment_len = u32::try_from(ctx.segment_bytes() / 4).unwrap_or(u32::MAX);
         // Whatever the judgement was, the kernel runs the program as it is: `flatten_inner` cut
         // the ones the model wants cut, any other that got here is lowered in full.
@@ -4937,8 +5055,6 @@ impl JitState {
         if let Some(started) = started {
             log::debug!("luma: compiled {label} ({size}) in {:.1} ms", started.elapsed().as_secs_f64() * 1e3);
         }
-        self.stats.built.fetch_add(1, Ordering::Relaxed);
-        self.counters.bump(Counter::KernelBuilt);
         Ok(core)
     }
 
@@ -4956,7 +5072,13 @@ impl JitState {
 
     /// The stencil kernel with WGSL `source`, compiled on first use.
     pub(crate) fn stencil_kernel(&self, ctx: &Context, source: String, label: &str) -> Result<Arc<KernelCore>> {
-        let (core, built) = self.stencils.get_or_build(&source, || {
+        self.stencil_core(ctx, source, label, true)
+    }
+
+    /// [`JitState::stencil_kernel`], and whether the structural index is asked for the kernel by its source (a caller that asked it for the
+    /// key the source is a function of has done so).
+    fn stencil_core(&self, ctx: &Context, source: String, label: &str, indexed: bool) -> Result<Arc<KernelCore>> {
+        let build = || {
             let started = log::log_enabled!(log::Level::Debug).then(std::time::Instant::now);
             let key = KernelKey::new(source.clone(), "main", None);
             let core = kernel::build_core(ctx, &key, Some(label), luma_core::KernelTrust::Trusted).map(Arc::new);
@@ -4964,7 +5086,8 @@ impl JitState {
                 log::debug!("luma: compiled {label} ({} bytes of WGSL) in {:.1} ms", source.len(), started.elapsed().as_secs_f64() * 1e3);
             }
             core
-        })?;
+        };
+        let (core, built) = self.stencils.get_or_build(&source, || if indexed { self.indexed(ctx, &("stencil", &source), label, build) } else { build() })?;
         if built {
             self.stats.built.fetch_add(1, Ordering::Relaxed);
             self.counters.bump(Counter::KernelBuilt);
@@ -4975,7 +5098,7 @@ impl JitState {
     /// The scan or reduction kernel whose WGSL `source` generates is a function of `key` alone:
     /// `source` runs, and the kernel compiles, on first use of the key.
     pub(crate) fn scan_kernel(&self, ctx: &Context, key: String, label: &str, source: impl FnOnce() -> String) -> Result<Arc<KernelCore>> {
-        self.scans.get_or_build(&key, || self.stencil_kernel(ctx, source(), label)).map(|(core, _)| core)
+        self.scans.get_or_build(&key, || self.indexed(ctx, &("scan", &key), label, || self.stencil_core(ctx, source(), label, false))).map(|(core, _)| core)
     }
 
     /// [`JitState::scan_kernel`] of an operator that is never freed (`op` is its address): the kernel of `(op, pass, workgroup)`,
@@ -5005,7 +5128,7 @@ impl JitState {
         if let Some(core) = lock(&self.reduce_kernels).get(&key) {
             return Ok(Arc::clone(core));
         }
-        let core = self.stencil_kernel(ctx, source(), label)?;
+        let core = self.indexed(ctx, &("reduce", key), label, || self.stencil_core(ctx, source(), label, false))?;
         lock(&self.reduce_kernels).insert(key, Arc::clone(&core));
         Ok(core)
     }
@@ -5054,14 +5177,16 @@ impl JitState {
         build: impl FnOnce() -> Result<KernelModule>,
     ) -> Result<Arc<KernelCore>> {
         let (core, built) = self.modules.get_or_build(&key, || {
-            let started = log::log_enabled!(log::Level::Debug).then(std::time::Instant::now);
-            let module = build()?;
-            let statements = module.entry_body.len();
-            let core = kernel::build_module(ctx, module, Some(label), luma_core::KernelTrust::Trusted).map(Arc::new);
-            if let Some(started) = started {
-                log::debug!("luma: compiled {label} ({statements} statements of Kernel IR) in {:.1} ms", started.elapsed().as_secs_f64() * 1e3);
-            }
-            core
+            self.indexed(ctx, &("module", &key), label, || {
+                let started = log::log_enabled!(log::Level::Debug).then(std::time::Instant::now);
+                let module = build()?;
+                let statements = module.entry_body.len();
+                let core = kernel::build_module(ctx, module, Some(label), luma_core::KernelTrust::Trusted).map(Arc::new);
+                if let Some(started) = started {
+                    log::debug!("luma: compiled {label} ({statements} statements of Kernel IR) in {:.1} ms", started.elapsed().as_secs_f64() * 1e3);
+                }
+                core
+            })
         })?;
         if built {
             self.stats.built.fetch_add(1, Ordering::Relaxed);

@@ -309,6 +309,8 @@ struct Phases {
     /// The driver's JIT (`cuLink`: PTX to a cubin) and the module load, or just the load of a cached cubin, and the function lookup.
     load: Duration,
     ptx_bytes: usize,
+    /// The stem of the cache file the function was made from, set where it names a whole kernel (see `CudaShared::build_function`).
+    stem: Option<String>,
 }
 
 impl fmt::Display for Phases {
@@ -340,7 +342,7 @@ fn compile_native(shared: &CudaShared, module: &KernelModule, used: Option<&[boo
         translated.source.len(),
         phases
     );
-    Ok(CudaKernel { func, pick: None, workgroup: optimized.workgroup_size, shared_bytes: 0, param_abis: translated.param_abis, array_lengths: translated.array_lengths, strides })
+    Ok(CudaKernel { func, pick: None, stem: phases.stem, workgroup: optimized.workgroup_size, shared_bytes: 0, param_abis: translated.param_abis, array_lengths: translated.array_lengths, strides })
 }
 
 /// Sampled launches kept until they are drained.
@@ -423,6 +425,7 @@ fn compile_gemm_ptx(shared: &CudaShared, spec: &GemmSpec, hook: Option<&KernelMo
     Ok(CudaKernel {
         func,
         pick,
+        stem: None,
         workgroup: [threads, 1, 1],
         shared_bytes: bytes,
         param_abis: [CudaArgAbi::DevicePtr; 3]
@@ -484,18 +487,21 @@ fn upgrade_kept(ctx: &Arc<CudaContext>, disk: &Arc<DiskCache>, func: &crate::jit
     crate::jit::upgrade_later(ctx, func, image, entry, whole_program, move |upgrade| match upgrade {
         crate::jit::Upgrade::Cubin(cubin) => {
             disk.store_blob(&stem, CUBIN_MAGIC, cubin);
+            release_marker(&disk, &stem);
         }
         crate::jit::Upgrade::Module => {
             let ptx = kept.strip_suffix(&[0]).unwrap_or(&kept);
             let module_stem = format!("cumod-{}", stem.trim_start_matches("cubin-"));
             disk.remove_blob(&stem);
             disk.store_blob(&module_stem, PTX_MAGIC, ptx);
+            release_marker(&disk, &stem);
             if crate::ptxjit::available() {
                 crate::jit::run_later(
                     builds_idle,
                     Box::new(move || {
                         if let Ok(cubin) = crate::jit::compile_cubin(&ctx2, &kept, true) {
                             disk.store_blob(&stem, CUBIN_MAGIC, &cubin);
+                            release_marker(&disk, &stem);
                             disk.remove_blob(&module_stem);
                         }
                     }),
@@ -536,6 +542,9 @@ struct CudaKernel {
     /// The link's build of a plain product kernel and the table of the classes of launches it runs (see `gemm_pick`); `func` is the
     /// whole-program build then.
     pick: Option<Arc<crate::gemm_pick::Pick>>,
+    /// The stem of the cache file `func` was loaded from, for a kernel of one whole function (the structural index names it; see
+    /// [`CudaBackend::index_record`]).
+    stem: Option<String>,
     workgroup: [u32; 3],
     /// Dynamic shared memory of a workgroup.
     shared_bytes: u32,
@@ -995,7 +1004,7 @@ impl CudaShared {
             match crate::jit::load(&self.ctx, &cubin, entry) {
                 Ok(func) => {
                     self.kernels.note_kernel_loaded();
-                    return Ok((func, Phases { nvvm: None, load: started.elapsed(), ptx_bytes: 0 }));
+                    return Ok((func, Phases { nvvm: None, load: started.elapsed(), ptx_bytes: 0, stem: None }));
                 }
                 // A stale cache entry: rebuild it.
                 Err(_) => self.kernels.remove_blob(stem),
@@ -1008,7 +1017,7 @@ impl CudaShared {
             let started = Instant::now();
             if let Ok(func) = crate::jit::load_ptx(&self.ctx, &image, entry) {
                 self.kernels.note_kernel_loaded();
-                return Ok((func, Phases { nvvm: None, load: started.elapsed(), ptx_bytes: 0 }));
+                return Ok((func, Phases { nvvm: None, load: started.elapsed(), ptx_bytes: 0, stem: None }));
             }
         }
         let _building = Building::enter();
@@ -1031,6 +1040,7 @@ impl CudaShared {
                     Box::new(move || {
                         let Ok(cubin) = crate::jit::compile_cubin(&ctx, &image, whole_program) else { return };
                         disk.store_blob(&stem, CUBIN_MAGIC, &cubin);
+                        release_marker(&disk, &stem);
                         // A linked kernel: the search for a better build a process that built it at once starts (no thread waits for it).
                         if !(whole_program && crate::ptxjit::available())
                             && let Ok(first) = crate::jit::load(&ctx, &cubin, &entry)
@@ -1045,10 +1055,11 @@ impl CudaShared {
             let cubin = crate::jit::compile_cubin(&self.ctx, &image, whole_program).map_err(gpu)?;
             let func = crate::jit::load(&self.ctx, &cubin, entry).map_err(gpu)?;
             self.kernels.store_blob(stem, CUBIN_MAGIC, &cubin);
+            release_marker(&self.kernels, stem);
             self.upgrade_later(&func, image, entry, stem);
             func
         };
-        Ok((func, Phases { nvvm: Some(nvvm), load: started.elapsed(), ptx_bytes }))
+        Ok((func, Phases { nvvm: Some(nvvm), load: started.elapsed(), ptx_bytes, stem: None }))
     }
 
     /// The function `main` of the plain native GEMM kernel of `stem` (its PTX `source`), as [`CudaShared::cached_function`] makes it, and what
@@ -1184,7 +1195,7 @@ impl CudaShared {
         let revision = cuda_code_revision();
         let hash = cache::fnv1a(source.as_bytes()) ^ cache::fnv1a(&meta).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ revision.rotate_left(29) ^ self.stem_salt.rotate_left(13);
         let stem = format!("cubin-{hash:016x}");
-        self.cached_function(&stem, ENTRY, || {
+        let (func, phases) = self.cached_function(&stem, ENTRY, || {
             let started = Instant::now();
             let text = self.nvvm.compile(source, major, minor).map_err(|e| BackendError::ShaderCompile(format!("kernel `{label}`:\n{e}")))?;
             let nvvm = started.elapsed();
@@ -1196,7 +1207,8 @@ impl CudaShared {
                 let _ = std::fs::write(dir.join(format!("{stem}.label")), label);
             }
             Ok((text, nvvm))
-        })
+        })?;
+        Ok((func, Phases { stem: Some(stem), ..phases }))
     }
 
     fn open() -> Result<CudaShared, BackendError> {
@@ -1309,6 +1321,12 @@ impl Drop for CudaBackend {
 }
 
 impl CudaBackend {
+    /// Whether the cache keeps a binary (a cubin, or the PTX of a module load that beat every cubin) for the kernel of `stem`.
+    fn has_binary(&self, stem: &str) -> bool {
+        let kernels = &self.shared.kernels;
+        kernels.has_blob(stem) || kernels.has_blob(&format!("cumod-{}", stem.trim_start_matches("cubin-")))
+    }
+
     /// Opens the first CUDA device.
     pub fn new() -> Result<CudaBackend, BackendError> {
         let shared = CudaShared::acquire()?;
@@ -1877,6 +1895,53 @@ impl Backend for CudaBackend {
 
     fn disk_cache(&self) -> &Arc<DiskCache> {
         &self.shared.disk
+    }
+
+    fn kernel_index(&self) -> Option<&Arc<DiskCache>> {
+        Some(&self.shared.kernels)
+    }
+
+    fn index_record(&self, kernel: &RawKernel) -> Option<Vec<u8>> {
+        if !kernel.is_ready() {
+            return None;
+        }
+        let kernel = kernel.resolve::<CudaKernel>().ok()?;
+        let stem = kernel.stem.as_deref().filter(|stem| kernel.pick.is_none() && stem_is_plain(stem))?;
+        Some(IndexRecord { stem: stem.to_owned(), workgroup: kernel.workgroup, shared_bytes: kernel.shared_bytes, param_abis: kernel.param_abis.clone(), array_lengths: kernel.array_lengths.clone(), strides: kernel.strides.clone() }.encode())
+    }
+
+    fn index_store(&self, stem: &str, payload: Vec<u8>, record: &[u8]) {
+        let Some(record) = IndexRecord::decode(record) else { return };
+        // Parked before the binary is looked for: a worker that stores it between the two finds the marker and writes it.
+        {
+            let mut parked = lock(&PARKED_MARKERS);
+            parked.retain(|(binary, ..)| *binary != record.stem);
+            parked.push((record.stem.clone(), stem.to_owned(), payload));
+        }
+        if self.has_binary(&record.stem) {
+            release_marker(&self.shared.kernels, &record.stem);
+        }
+    }
+
+    fn load_indexed(&self, record: &[u8]) -> Option<RawKernel> {
+        let record = IndexRecord::decode(record)?;
+        let shared = &self.shared;
+        // A stat, not a load attempt: a kernel whose binary is gone is built the usual way, with nothing started.
+        if !self.has_binary(&record.stem) {
+            return None;
+        }
+        shared.ctx.bind_to_thread().ok()?;
+        let (func, _) = shared.cached_function(&record.stem, ENTRY, || Err(BackendError::ShaderCompile("the indexed kernel is gone".into()))).ok()?;
+        Some(RawKernel::new(CudaKernel {
+            func,
+            pick: None,
+            stem: Some(record.stem),
+            workgroup: record.workgroup,
+            shared_bytes: record.shared_bytes,
+            param_abis: record.param_abis,
+            array_lengths: record.array_lengths,
+            strides: record.strides,
+        }))
     }
 
     fn device_cost(&self) -> &Arc<OnceLock<CostModel>> {
@@ -2502,6 +2567,97 @@ fn is_whole_program(stem: &str) -> bool {
     !stem.starts_with("cubin-g")
 }
 
+/// The markers of the structural index whose binaries are not kept yet, by the stem of the binary: the marker's file name and content.
+static PARKED_MARKERS: Mutex<Vec<(String, String, Vec<u8>)>> = Mutex::new(Vec::new());
+
+/// Writes the marker parked for the binary `stem` (see [`CudaBackend::index_store`]), now that `disk` keeps the binary.
+fn release_marker(disk: &DiskCache, stem: &str) {
+    let mut parked = lock(&PARKED_MARKERS);
+    if let Some(at) = parked.iter().position(|(binary, ..)| binary == stem) {
+        let (_, marker, payload) = parked.swap_remove(at);
+        drop(parked);
+        disk.store_blob(&marker, luma_core::hal::kidx::KERNEL_INDEX_MAGIC, &payload);
+    }
+}
+
+/// A stem that names a file of the kernel cache and nothing else.
+fn stem_is_plain(stem: &str) -> bool {
+    stem.starts_with("cubin-") && stem.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+/// What the structural index keeps of a [`CudaKernel`] built from NVVM IR: the cache file its function is loaded from, and how it is launched.
+#[derive(Debug, PartialEq, Eq)]
+struct IndexRecord {
+    stem: String,
+    workgroup: [u32; 3],
+    shared_bytes: u32,
+    param_abis: Vec<CudaArgAbi>,
+    array_lengths: Vec<u32>,
+    strides: Vec<u32>,
+}
+
+impl IndexRecord {
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let word = |out: &mut Vec<u8>, value: u32| out.extend_from_slice(&value.to_le_bytes());
+        word(&mut out, self.stem.len() as u32);
+        out.extend_from_slice(self.stem.as_bytes());
+        for value in self.workgroup.into_iter().chain([self.shared_bytes]) {
+            word(&mut out, value);
+        }
+        word(&mut out, self.param_abis.len() as u32);
+        for abi in &self.param_abis {
+            let (tag, size) = match *abi {
+                CudaArgAbi::DevicePtr => (0, 0),
+                CudaArgAbi::InlineUniform { size } => (1, size as u32),
+                CudaArgAbi::UniformPtr => (2, 0),
+                CudaArgAbi::Texture => (3, 0),
+                CudaArgAbi::Unbound => (4, 0),
+            };
+            out.push(tag);
+            word(&mut out, size);
+        }
+        for list in [&self.array_lengths, &self.strides] {
+            word(&mut out, list.len() as u32);
+            for &value in list {
+                word(&mut out, value);
+            }
+        }
+        out
+    }
+
+    fn decode(bytes: &[u8]) -> Option<IndexRecord> {
+        let mut at = luma_core::hal::kidx::Reader(bytes);
+        let len = at.word()? as usize;
+        let stem = String::from_utf8(at.take(len)?.to_vec()).ok().filter(|stem| stem_is_plain(stem))?;
+        let workgroup = [at.word()?, at.word()?, at.word()?];
+        let shared_bytes = at.word()?;
+        let count = at.word()? as usize;
+        let mut param_abis = Vec::with_capacity(count.min(1 << 10));
+        for _ in 0..count {
+            let tag = at.byte()?;
+            let size = at.word()? as usize;
+            param_abis.push(match tag {
+                0 => CudaArgAbi::DevicePtr,
+                1 => CudaArgAbi::InlineUniform { size },
+                2 => CudaArgAbi::UniformPtr,
+                3 => CudaArgAbi::Texture,
+                4 => CudaArgAbi::Unbound,
+                _ => return None,
+            });
+        }
+        let mut lists = [Vec::new(), Vec::new()];
+        for list in &mut lists {
+            let count = at.word()? as usize;
+            for _ in 0..count {
+                list.push(at.word()?);
+            }
+        }
+        let [array_lengths, strides] = lists;
+        at.0.is_empty().then_some(IndexRecord { stem, workgroup, shared_bytes, param_abis, array_lengths, strides })
+    }
+}
+
 /// Revision of the code generator, a hash of the sources that emit and compile the NVVM IR.
 fn cuda_code_revision() -> u64 {
     static REVISION: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
@@ -2639,6 +2795,68 @@ mod tests {
         let (_, fourth) = shared.cached_function(&stem, "kernel_a", || Ok((ptx, Duration::ZERO))).expect("a stale entry is rebuilt");
         assert!(fourth.nvvm.is_some());
         shared.kernels.remove_blob(&stem);
+    }
+
+    #[test]
+    fn an_index_record_round_trips_and_a_damaged_one_is_refused() {
+        let record = IndexRecord {
+            stem: "cubin-00ab".into(),
+            workgroup: [64, 2, 1],
+            shared_bytes: 128,
+            param_abis: vec![CudaArgAbi::DevicePtr, CudaArgAbi::InlineUniform { size: 24 }, CudaArgAbi::UniformPtr, CudaArgAbi::Texture, CudaArgAbi::Unbound],
+            array_lengths: vec![0, 2],
+            strides: vec![4, 16],
+        };
+        let bytes = record.encode();
+        assert_eq!(IndexRecord::decode(&bytes), Some(record));
+        for cut in 0..bytes.len() {
+            assert_eq!(IndexRecord::decode(&bytes[..cut]), None, "a record cut at {cut} is refused");
+        }
+        let mut other = IndexRecord::decode(&bytes).unwrap();
+        other.stem = "../cubin-00ab".into();
+        assert_eq!(IndexRecord::decode(&other.encode()), None, "a stem that names no kernel file is refused");
+    }
+
+    #[test]
+    fn a_kernel_is_loaded_by_its_record_and_a_stale_record_loads_nothing() {
+        let Ok(backend) = open_backend() else {
+            println!("SKIPPED: no CUDA device");
+            return;
+        };
+        let shared = &backend.shared;
+        if shared.kernels.dir().is_none() {
+            println!("SKIPPED: the disk cache is off");
+            return;
+        }
+        let stem = format!("cubin-test-idx-{:016x}", cache::fnv1a(std::process::id().to_string().as_bytes()));
+        let record = IndexRecord { stem: stem.clone(), workgroup: [32, 1, 1], shared_bytes: 0, param_abis: vec![CudaArgAbi::DevicePtr], array_lengths: Vec::new(), strides: Vec::new() }.encode();
+        assert!(backend.load_indexed(&record).is_none(), "no binary, no kernel");
+        // A marker for a binary that is not kept yet waits for it.
+        let marker = format!("kidx-test-{:016x}", cache::fnv1a(stem.as_bytes()));
+        backend.index_store(&marker, b"payload".to_vec(), &record);
+        assert!(!shared.kernels.has_blob(&marker), "no marker names a binary that is not there");
+        let ptx = format!(".version 7.8\n.target sm_80\n.address_size 64\n.visible .entry {ENTRY}()\n{{\nret;\n}}\n");
+        shared.cached_function(&stem, ENTRY, || Ok((ptx, Duration::ZERO))).expect("the PTX compiles");
+        let start = Instant::now();
+        while !(backend.has_binary(&stem) && shared.kernels.has_blob(&marker)) {
+            assert!(start.elapsed() < Duration::from_secs(60), "the cubin of a lone build is never stored, or its marker is not written");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(shared.kernels.load_blob(&marker, luma_core::hal::kidx::KERNEL_INDEX_MAGIC).as_deref(), Some(&b"payload"[..]));
+        shared.kernels.remove_blob(&marker);
+        // With the binary kept, a marker is written at once.
+        backend.index_store(&marker, b"payload".to_vec(), &record);
+        assert!(shared.kernels.has_blob(&marker));
+        shared.kernels.remove_blob(&marker);
+        let raw = backend.load_indexed(&record).expect("the kernel loads by its record");
+        let kernel = raw.resolve::<CudaKernel>().unwrap();
+        assert_eq!((kernel.stem.as_deref(), kernel.workgroup, kernel.param_abis.clone()), (Some(stem.as_str()), [32, 1, 1], vec![CudaArgAbi::DevicePtr]));
+        assert_eq!(backend.index_record(&raw).as_deref(), Some(&record[..]), "a loaded kernel records as it was");
+        // A binary that is not one: the record is stale, and what is damaged is dropped.
+        assert!(shared.kernels.store_blob(&stem, CUBIN_MAGIC, b"not a cubin"));
+        assert!(backend.load_indexed(&record).is_none());
+        assert!(!shared.kernels.has_blob(&stem));
+        shared.kernels.remove_blob(&format!("cumod-{}", stem.trim_start_matches("cubin-")));
     }
 
     #[test]

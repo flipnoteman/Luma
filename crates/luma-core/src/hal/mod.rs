@@ -14,6 +14,7 @@ pub mod cache;
 pub mod copy;
 mod deferred;
 pub mod hostbytes;
+pub mod kidx;
 pub mod texture;
 mod transfer;
 pub mod topology;
@@ -1692,6 +1693,25 @@ pub trait Backend: fmt::Debug + Send + Sync + 'static {
     /// verification verdict ([`verify`]), so that a build whose kernels differ never reads another's verdict.
     fn kernel_revision(&self) -> u64 {
         0
+    }
+    /// The cache of this backend's kernel binaries, where the structural index of its kernels lives (see [`kidx`]); `None` where the backend
+    /// keeps no binary a kernel can be loaded from by name (the pipeline cache of wgpu is one opaque blob of the driver's).
+    fn kernel_index(&self) -> Option<&Arc<DiskCache>> {
+        None
+    }
+    /// What a later process needs to load `kernel` by name, with [`Backend::load_indexed`]; `None` where it cannot be loaded that way (it
+    /// is not a kernel built from source, or it is still compiling). Never waits for a kernel that is still compiling.
+    fn index_record(&self, _kernel: &RawKernel) -> Option<Vec<u8>> {
+        None
+    }
+    /// Stores the marker `stem` (with `payload` as its content, see [`kidx::IndexedKernel`]) of the kernel whose [`Backend::index_record`] is
+    /// `record` in the kernel index: at once if the binary the record names is kept, else as soon as it is (a binary that a worker makes
+    /// after the process's last call is made at its exit): a marker names no binary that is not there.
+    fn index_store(&self, _stem: &str, _payload: Vec<u8>, _record: &[u8]) {}
+    /// The kernel a record of [`Backend::index_record`] names, loaded from the kernel cache without generating anything; `None` where that
+    /// fails (the binary is gone or does not load: the record is stale).
+    fn load_indexed(&self, _record: &[u8]) -> Option<RawKernel> {
+        None
     }
     /// The device's on-disk cache.
     fn disk_cache(&self) -> &Arc<DiskCache>;

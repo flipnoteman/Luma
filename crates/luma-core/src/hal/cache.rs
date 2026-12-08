@@ -432,6 +432,11 @@ impl DiskCache {
         }
     }
 
+    /// Whether `{stem}.bin` exists (a stat: nothing is read).
+    pub fn has_blob(&self, stem: &str) -> bool {
+        self.dir.as_ref().is_some_and(|dir| dir.join(format!("{stem}.bin")).exists())
+    }
+
     /// Atomically stores `payload` as `{stem}.bin`; whether it was written.
     pub fn store_blob(&self, stem: &str, magic: [u8; 8], payload: &[u8]) -> bool {
         let Some(dir) = &self.dir else { return false };

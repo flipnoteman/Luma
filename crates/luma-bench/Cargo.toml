@@ -12,6 +12,7 @@ luma = { path = "../.." }
 luma-io.workspace = true
 libm.workspace = true
 half.workspace = true
+log.workspace = true
 
 [[bin]]
 name = "luma-bench"

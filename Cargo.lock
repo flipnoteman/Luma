@@ -1028,6 +1028,7 @@ version = "0.0.0"
 dependencies = [
  "half",
  "libm",
+ "log",
  "luma",
  "luma-io",
 ]

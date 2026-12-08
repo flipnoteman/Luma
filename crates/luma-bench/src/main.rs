@@ -20,6 +20,9 @@
 //! warm, after the timed runs (pinned `LUMA_CALIBRATE=0`, `LUMA_TELEMETRY=off`); `tools/decisiondiff`
 //! compares two such files.
 //!
+//! `LUMA_BENCH_LOG=1` prints luma's debug log on stderr (`luma: compiled ...` per generated kernel, `luma: loaded ...` per kernel the
+//! structural kernel index loaded without generating it).
+//!
 //! The backend comes from the environment (`LUMA_BACKEND=cuda|wgpu|metal|cpu`, `LUMA_DEVICE`).
 //! Every case is verified against a host reference before it is timed. `tools/benchcmp.py A B`
 //! compares two JSON files and flags regressions; `tools/benchref.sh` runs a luma ref through
@@ -28,9 +31,30 @@
 mod harness;
 mod suites;
 
+/// `LUMA_BENCH_LOG=debug`: the debug log of luma (which kernels were generated, which were loaded by the structural index) on stderr.
+struct StderrLog;
+
+impl log::Log for StderrLog {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.target().starts_with("luma")
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("{}", record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
 use luma::*;
 
 fn main() {
+    if std::env::var_os("LUMA_BENCH_LOG").is_some() {
+        let _ = log::set_logger(&StderrLog);
+        log::set_max_level(log::LevelFilter::Debug);
+    }
     let mut quick = false;
     let mut only = None;
     let mut json = None;
