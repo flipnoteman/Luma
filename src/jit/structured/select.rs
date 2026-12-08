@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use crate::counters::Counter;
-use super::strategy::{extra, table, BitClass, Boundary, FamilyTag, FitsInputs, NumClass, Output, Params, PassMode, ReduceParams, Residencies, ResClass, Strategy, StrategyId, Subject, FAMILY_COUNT, MAX_PER_FAMILY};
+use super::strategy::{extra, table, BitClass, Boundary, FamilyTag, FitsInputs, NumClass, Output, Params, PassMode, ReduceParams, Residencies, Strategy, StrategyId, Subject, FAMILY_COUNT, MAX_PER_FAMILY};
 use super::telemetry::{CellKey, ShapeClass};
 use crate::array::Failure;
 use crate::caps::Caps;
@@ -26,9 +26,6 @@ use crate::gpu::hash::{FxHasher, FxMap};
 use crate::gpu::lock;
 use crate::numerics::Numerics;
 use crate::profile::{Decision, Verdict};
-
-/// Rankings kept per context before the cache is cleared whole.
-const SELECTIONS_LIMIT: usize = 4096;
 
 // -- Override --
 
@@ -127,28 +124,6 @@ pub(crate) fn admit(strategy: &Strategy, subject: &Subject<'_>, ctx: &Context, r
     (strategy.fits)(subject, ctx, res).ok_or(Skip::Shape)
 }
 
-// -- The ranking cache --
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) struct SelKey {
-    family: FamilyTag,
-    /// The family signature: Reduce: op list, element type, packed or not, axis flag.
-    sig: u64,
-    shape: ShapeClass,
-    res: ResClass,
-    forced: u32,
-}
-
-/// What the cache keeps: the cost order of the fitting entries, valid while the same entries fit and no measurement changed.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Ranked {
-    fit_mask: u32,
-    order: [u8; MAX_PER_FAMILY],
-    epoch: u64,
-}
-
-pub(crate) type SelectionCache = Mutex<FxMap<SelKey, Ranked>>;
-
 pub(crate) fn signature(subject: &Subject<'_>) -> u64 {
     let mut hasher = FxHasher::default();
     match subject {
@@ -186,8 +161,7 @@ pub(crate) fn signature(subject: &Subject<'_>) -> u64 {
 // Each strategy's `reads` says which of these its `fits` has; the union over the family's table is what `cacheable` and the tests
 // check. The cache is a per-thread table of 64 slots, direct mapped, overwritten on collision: no lock, and the context's gate,
 // generation and params epoch are the only shared reads. A miss runs the full `fits`; a table that ranks by cost or gates variants
-// ranks on a miss through `select_in`, whose ranking has a cache of its own (`SelectionCache`: it keeps the cost order across calls
-// whose shape class is the same).
+// ranks on a miss through `select_in`.
 
 /// `LUMA_SELCACHE`: `on` (default), `off`, or `verify`, which runs the full `fits` on every hit and panics on a different answer
 /// (debug builds do that on 1 hit in 16 under `on`).
@@ -511,28 +485,34 @@ pub(crate) fn last_was_hit() -> bool {
 #[inline(always)]
 pub(crate) fn first_fit_boundary(ctx: &Context, boundary: &Boundary<'_>, entries: &'static [Strategy]) -> Option<(StrategyId, Params)> {
     let state = &ctx.jit().selcache;
-    if state.gate.load(Ordering::Relaxed) == 0 {
-        let key = state.key(Words::new(entries, boundary.dims, boundary.key));
-        if let Some(slot) = probe(&key) {
-            let found = (entries[usize::from(slot.at.get())].id, slot.answer.get());
-            boundary.from_cache.set(true);
-            ctx.jit().counters.bump(Counter::SelcacheHit);
-            #[cfg(test)]
-            LAST_HIT.with(|hit| hit.set(true));
-            if cfg!(debug_assertions) && sampled() {
-                verify(ctx, &Subject::Boundary(boundary), entries, found);
-            }
-            return Some(found);
+    if state.gate.load(Ordering::Relaxed) == 0
+        && let Some(slot) = probe(&state.key(Words::new(entries, boundary.dims, boundary.key)))
+    {
+        let found = hit(ctx, boundary, entries, slot);
+        if cfg!(debug_assertions) && sampled() {
+            verify(ctx, &Subject::Boundary(boundary), entries, found);
         }
+        return Some(found);
     }
     boundary.from_cache.set(false);
-    first_fit_slow(ctx, &Subject::Boundary(boundary), entries)
+    first_fit_slow(ctx, boundary, entries)
+}
+
+/// The answer of a slot that holds `boundary`'s key, noted as a hit.
+#[inline(always)]
+fn hit(ctx: &Context, boundary: &Boundary<'_>, entries: &[Strategy], slot: &Slot) -> (StrategyId, Params) {
+    boundary.from_cache.set(true);
+    ctx.jit().counters.bump(Counter::SelcacheHit);
+    #[cfg(test)]
+    LAST_HIT.with(|hit| hit.set(true));
+    (entries[usize::from(slot.at.get())].id, slot.answer.get())
 }
 
 /// Everything but the hit: the full `fits` where the cache is not to be used (the mode is `off`, a recording is open, the family is
 /// not cacheable), the check of a hit under `verify`, and the full `fits` of a miss, kept for the next call that asks the same.
 #[inline(never)]
-fn first_fit_slow(ctx: &Context, subject: &Subject<'_>, entries: &'static [Strategy]) -> Option<(StrategyId, Params)> {
+fn first_fit_slow(ctx: &Context, boundary: &Boundary<'_>, entries: &'static [Strategy]) -> Option<(StrategyId, Params)> {
+    let subject = &Subject::Boundary(boundary);
     #[cfg(test)]
     LAST_HIT.with(|hit| hit.set(false));
     let state = &ctx.jit().selcache;
@@ -540,25 +520,15 @@ fn first_fit_slow(ctx: &Context, subject: &Subject<'_>, entries: &'static [Strat
     if crate::linalg::tuning_forced() {
         return first_fit_live(ctx, subject, entries);
     }
-    let gate = state.gate.load(Ordering::Relaxed);
-    if state.mode == CacheMode::Off || gate & !GATE_MODE != 0 || !cacheable(subject.family()) {
+    if state.mode == CacheMode::Off || state.recordings_open() || !cacheable(boundary.family) {
         return first_fit_live(ctx, subject, entries);
     }
-    let key = match subject {
-        Subject::Boundary(boundary) => state.key(Words::new(entries, boundary.dims, boundary.key)),
-        Subject::Contraction(_) | Subject::Comp(_) | Subject::Form(..) => return first_fit_live(ctx, subject, entries),
-    };
+    let key = state.key(Words::new(entries, boundary.dims, boundary.key));
     if state.mode == CacheMode::Verify
         && let Some(slot) = probe(&key)
     {
-        let found = (entries[usize::from(slot.at.get())].id, slot.answer.get());
+        let found = hit(ctx, boundary, entries, slot);
         verify(ctx, subject, entries, found);
-        ctx.jit().counters.bump(Counter::SelcacheHit);
-        #[cfg(test)]
-        LAST_HIT.with(|hit| hit.set(true));
-        if let Subject::Boundary(boundary) = subject {
-            boundary.from_cache.set(true);
-        }
         return Some(found);
     }
     let live = first_fit_live(ctx, subject, entries);
@@ -728,7 +698,7 @@ pub(crate) struct Selection {
 }
 
 /// The strategy of the table of `subject`'s family that runs it, with the candidates after it.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn select(ctx: &Context, subject: &Subject<'_>, res: &Residencies) -> Option<Selection> {
     select_in(table(subject.family()), ctx, subject, res, ctx.strategy_override(subject.family()))
 }
@@ -853,7 +823,7 @@ fn stage(entries: &'static [Strategy], ctx: &Context, subject: &Subject<'_>, res
     if fitted == 1 {
         order[0] = fit_mask.trailing_zeros() as u8;
     } else {
-        rank(entries, ctx, subject, res, &params, fit_mask, forced, &mut order);
+        rank(entries, ctx, subject, res, &params, fit_mask, &mut order);
         if measured && forced.is_none() {
             ctx.jit().explorer.reorder(ctx, subject, entries, fitted, &mut order);
         }
@@ -952,8 +922,7 @@ fn assemble(entries: &'static [Strategy], staged: &Staged, at: usize, skipped: &
 }
 
 /// Ranks the entries of `fit_mask` into `order`: blocks of one `group` by cost, groups in table order.
-#[allow(clippy::too_many_arguments)]
-fn rank(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &Residencies, params: &[Option<Params>; MAX_PER_FAMILY], fit_mask: u32, forced: Option<StrategyId>, order: &mut [u8; MAX_PER_FAMILY]) {
+fn rank(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &Residencies, params: &[Option<Params>; MAX_PER_FAMILY], fit_mask: u32, order: &mut [u8; MAX_PER_FAMILY]) {
     // The fitting entries in table order, on the stack: a product ranks at every call (products are not staged unless their operands
     // are stored), so this part runs per matmul.
     let mut fit_at = [0usize; MAX_PER_FAMILY];
@@ -965,7 +934,7 @@ fn rank(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &Reside
         }
     }
     let fitting = &fit_at[..fit_len];
-    // Nothing to learn from costs unless some block of at least two entries has them all: table order, no cache.
+    // Nothing to learn from costs unless some block of at least two entries has them all: table order.
     let costed = fitting.chunk_by(|&a, &b| entries[a].group == entries[b].group).any(|block| block.len() > 1 && block.iter().all(|&at| entries[at].cost.is_some()));
     if !costed {
         for (slot, &at) in fitting.iter().enumerate() {
@@ -974,24 +943,9 @@ fn rank(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &Reside
         return;
     }
     let telemetry = &ctx.jit().telemetry;
-    let key = SelKey {
-        family: subject.family(),
-        sig: signature(subject),
-        shape: ShapeClass::of(subject.dims()),
-        res: res.class,
-        forced: forced.map_or(0, |id| u32::from(id.1) + 1),
-    };
-    let epoch = telemetry.epoch();
-    if let Some(ranked) = lock(&ctx.jit().selections).get(&key)
-        && ranked.fit_mask == fit_mask
-        && ranked.epoch == epoch
-    {
-        *order = ranked.order;
-        return;
-    }
     let min = ctx.tuning().telemetry_min;
     let numerics = ctx.numerics();
-    let shape = key.shape;
+    let shape = ShapeClass::of(subject.dims());
     let mut slot = 0;
     let mut start = 0;
     while start < fitting.len() {
@@ -1038,11 +992,6 @@ fn rank(entries: &[Strategy], ctx: &Context, subject: &Subject<'_>, res: &Reside
         }
         start = end;
     }
-    let mut cache = lock(&ctx.jit().selections);
-    if cache.len() >= SELECTIONS_LIMIT {
-        cache.clear();
-    }
-    cache.insert(key, Ranked { fit_mask, order: *order, epoch });
 }
 
 // -- Execution --
@@ -1655,24 +1604,20 @@ mod tests {
     }
 
     static FLAG_C: AtomicBool = AtomicBool::new(false);
-    static COST_CALLS: AtomicU32 = AtomicU32::new(0);
 
     fn fits_flag_c(_: &Subject<'_>, _: &Context, _: &Residencies) -> Option<Params> {
         FLAG_C.load(Ordering::Relaxed).then(params)
     }
 
     fn cost_a(_: &Subject<'_>, _: &Params, _: &Context, _: &Residencies) -> Estimate {
-        COST_CALLS.fetch_add(1, Ordering::Relaxed);
         Estimate { ns: 300.0, measured: false }
     }
 
     fn cost_b(_: &Subject<'_>, _: &Params, _: &Context, _: &Residencies) -> Estimate {
-        COST_CALLS.fetch_add(1, Ordering::Relaxed);
         Estimate { ns: 100.0, measured: false }
     }
 
     fn cost_c(_: &Subject<'_>, _: &Params, _: &Context, _: &Residencies) -> Estimate {
-        COST_CALLS.fetch_add(1, Ordering::Relaxed);
         Estimate { ns: 200.0, measured: false }
     }
 
@@ -1688,15 +1633,10 @@ mod tests {
         let first = select_of(&RANKED, &ctx, None);
         assert_eq!(ranking(&first), vec![1, 0], "by ascending cost");
         assert_eq!(first.id, id(1));
-        assert_eq!(COST_CALLS.load(Ordering::Relaxed), 2);
-        // The same entries fit: the cached ranking is used, `cost` is not called again.
-        select_of(&RANKED, &ctx, None);
-        assert_eq!(COST_CALLS.load(Ordering::Relaxed), 2);
         // Another entry fits now: ranked again.
         FLAG_C.store(true, Ordering::Relaxed);
         let third = select_of(&RANKED, &ctx, None);
         assert_eq!(ranking(&third), vec![1, 2, 0]);
-        assert_eq!(COST_CALLS.load(Ordering::Relaxed), 5);
     }
 
     // -- measured costs --

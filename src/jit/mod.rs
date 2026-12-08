@@ -3474,8 +3474,6 @@ pub(crate) struct JitState {
     loop_tunes: Mutex<FxMap<u64, multireduce::LoopTune>>,
     /// What the rewrite engine decided when the context opened, and the programs its normaliser remembers (see [`rules`]).
     pub(crate) rules: rules::RulesState,
-    /// Strategy rankings by subject (see [`structured::select`]).
-    pub(crate) selections: structured::select::SelectionCache,
     /// The contraction orders `einsum` searched under `numerics.reassociate`, by spec, shapes and numerics.
     pub(crate) einsum_paths: crate::einsum::PathMemo,
     /// What the selection cache of the strategy registry needs of the context (see [`structured::select`]).
@@ -3666,7 +3664,6 @@ impl JitState {
             axis_loop: AtomicU64::new(0),
             axis_seen: AtomicBool::new(false),
             loop_tunes: Mutex::new(FxMap::default()),
-            selections: Mutex::new(FxMap::default()),
             einsum_paths: Mutex::new(FxMap::default()),
             rules: rules::RulesState::new(numerics),
             selcache: structured::select::SelState::new(),
