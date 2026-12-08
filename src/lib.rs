@@ -202,6 +202,7 @@ mod linalg;
 mod bmm;
 mod matmul;
 mod matmul_half;
+mod matmul_sum;
 mod nan;
 mod numerics;
 mod ops;

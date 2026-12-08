@@ -41,7 +41,7 @@ use crate::tuning::Tuning;
 use self::reduce::{reduce, reduce_bits};
 use self::conv::conv1d_tiled;
 use self::tridiagonal::tridiagonal;
-use self::modules::{conv1d_module, fill_bits_module, fill_module, matmul_sum_module, non_finite_module, until_gate_module};
+use self::modules::{conv1d_module, fill_bits_module, fill_module, non_finite_module, until_gate_module};
 
 /// Workgroup size of the reduction kernels.
 pub(crate) const REDUCE_WORKGROUP: u32 = 256;
@@ -250,8 +250,8 @@ impl Builtin {
             Builtin::MatmulEpilogueTri { tile, aligned, split, form } => wgsl(crate::matmul::builtin_epilogue_source(tile, aligned, split, true, form)),
             Builtin::Bmm(kernel) => wgsl(crate::bmm::source(kernel)),
             Builtin::MatmulBatch { tile, aligned } => wgsl(crate::matmul::batch_source(tile, aligned)),
-            Builtin::MatmulSum => BuiltinKernel::Module(matmul_sum_module()),
-            Builtin::MatmulSumEpilogue { form } => wgsl(crate::matmul::sum_epilogue_source(form)),
+            Builtin::MatmulSum => BuiltinKernel::Module(crate::matmul_sum::module()),
+            Builtin::MatmulSumEpilogue { form } => wgsl(crate::matmul_sum::epilogue_source(form)),
             Builtin::FilterCount => wgsl(crate::filter::count_source()),
             Builtin::FilterScatter { words, index } => wgsl(crate::filter::scatter_source(words, index)),
             Builtin::Transpose => wgsl(crate::jit::transpose::source(ty)),
