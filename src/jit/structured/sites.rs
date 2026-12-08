@@ -132,6 +132,8 @@ impl State {
     const ABSORBED: u32 = 24;
     const WAITED: u32 = 32;
     const IDLE: u32 = 40;
+    /// In the byte of `IDLE` (whose count stays far below it): the last probe has told the site nothing yet (no force, no absorption).
+    const PENDING: u8 = 0x80;
     /// In the byte of `WAITED` (whose count stays far below it): a chain over a product of the site has run in the product's kernel.
     const RAN_IN_KERNEL: u8 = 0x80;
 
@@ -141,6 +143,22 @@ impl State {
 
     const fn with_calls(self, calls: u16) -> State {
         State(self.0 & !0xffff | calls as u64)
+    }
+
+    /// The probes in a row that found nothing (up to [`Economy::idle_cap`]).
+    const fn idle(self) -> u8 {
+        self.byte(Self::IDLE) & !Self::PENDING
+    }
+
+    /// Whether the last probe has told the site nothing: a product that a fused reduce or a rule consumed is never forced as a
+    /// product, so it reports neither an absorption nor a lone force. The next probe counts it as one that found nothing.
+    const fn pending(self) -> bool {
+        self.byte(Self::IDLE) & Self::PENDING != 0
+    }
+
+    /// `IDLE` set to `idle`, with nothing pending.
+    const fn with_idle(self, idle: u8) -> State {
+        self.with(Self::IDLE, idle)
     }
 
     /// The lone forces so far.
@@ -334,13 +352,17 @@ impl Sites {
         let seen = State(cell.load(Ordering::Relaxed));
         // A slot of another site is reset: collisions cost speed, not correctness.
         let state = if seen.tag() == key.tag { seen } else { State::fresh(key.tag) };
-        let (probing, mask) = if probe_every == DERIVED { (true, self.economies[index].load(Ordering::Relaxed) & 0xffff) } else { (probe_every != 0, probe_every.wrapping_sub(1)) };
+        let economy_word = self.economies[index].load(Ordering::Relaxed);
+        let (probing, mask) = if probe_every == DERIVED { (true, economy_word & 0xffff) } else { (probe_every != 0, probe_every.wrapping_sub(1)) };
         let period = probing && u32::from(state.calls()) & mask == 0;
+        // The last probe told the site nothing: it found nothing, as far as the site can know.
+        let state = if period && state.pending() { state.with_idle(state.idle().saturating_add(1).min(Economy::unpack(economy_word).idle_cap())) } else { state };
         // A site whose first three probes found nothing waits for every second, fourth, eighth period (see [`Economy::max_backoff`]): an
         // early probe may find the kernel of an epilogue still compiling.
         let waited = state.waited();
-        let probe = period && u16::from(waited) + 1 >= 1 << state.byte(State::IDLE).saturating_sub(2);
+        let probe = period && u16::from(waited) + 1 >= 1 << state.idle().saturating_sub(2);
         let state = if period { state.with_waited(if probe { 0 } else { waited + 1 }) } else { state };
+        let state = if probe { state.with(State::IDLE, state.byte(State::IDLE) | State::PENDING) } else { state };
         let lazy = state.attached() || probe;
         cell.store(state.with_calls(state.calls().wrapping_add(1)).0, Ordering::Relaxed);
         (if lazy { Laziness::Lazy } else { Laziness::Eager }, SiteSlot(key.slot | if probe { SiteSlot::PROBE } else { 0 }))
@@ -377,8 +399,8 @@ impl Sites {
         let limit_reached = alone >= limit;
         // A probe that found nothing to attach to makes the next one wait longer (`Economy::max_backoff`), and so does a lazy stretch
         // that ends this way (it found nothing either): the probes that start the next one back off as well.
-        let idle = if state.attached() && !limit_reached { state.byte(State::IDLE) } else { state.byte(State::IDLE).saturating_add(1).min(economy.idle_cap()) };
-        let state = state.with(State::IDLE, idle);
+        let idle = if state.attached() && !limit_reached { state.idle() } else { state.idle().saturating_add(1).min(economy.idle_cap()) };
+        let state = state.with_idle(idle);
         let next = if limit_reached { state.with(State::ALONE, 0).with(State::ABSORBED, 0) } else { state.with(State::ALONE, alone) };
         cell.store(next.0, Ordering::Relaxed);
     }
@@ -403,7 +425,7 @@ impl Sites {
         if state.ran_in_kernel() {
             return;
         }
-        let idle = state.byte(State::IDLE).saturating_add(1).min(self.economy(slot).idle_cap());
+        let idle = state.idle().saturating_add(1).min(self.economy(slot).idle_cap());
         cell.store(state.with(State::ALONE, 0).with(State::ABSORBED, 0).with(State::IDLE, idle).0, Ordering::Relaxed);
     }
 
@@ -415,7 +437,7 @@ impl Sites {
     pub(crate) fn note_chain(&self, slot: SiteSlot) {
         let Some(cell) = self.slots.get(slot.index()) else { return };
         let state = State(cell.load(Ordering::Relaxed));
-        if state.byte(State::ABSORBED) == 0 && state.byte(State::IDLE) == 0 {
+        if state.byte(State::ABSORBED) == 0 && state.idle() == 0 {
             cell.store(state.with(State::ABSORBED, 1).0, Ordering::Relaxed);
         }
     }
@@ -610,7 +632,7 @@ mod tests {
     fn the_probe_fires_on_the_first_call_and_every_n_calls() {
         assert_eq!(lazy_calls(16, 40), [1, 17, 33]);
         assert_eq!(lazy_calls(0, 40), Vec::<usize>::new());
-        assert_eq!(lazy_calls(1, 40).len(), 40);
+        assert_eq!(lazy_calls(1, 3), [1, 2, 3], "a site that is never told what its probes found backs off from the fourth");
     }
 
     #[test]
@@ -632,6 +654,14 @@ mod tests {
                 sites.note_forced_alone(slot);
             }
         }
+        assert_eq!(lazy, [1, 5, 9, 17, 33, 65, 97, 129]);
+    }
+
+    #[test]
+    fn a_probe_that_reports_nothing_counts_as_one_that_found_nothing() {
+        // A product that a fused reduce or a rule consumes is never forced as a product (`rules/diag_product`): no note comes back.
+        let sites = keyed();
+        let lazy: Vec<usize> = (1..=130).filter(|_| sites.decide_site(KEY, 4).0 == Laziness::Lazy).collect();
         assert_eq!(lazy, [1, 5, 9, 17, 33, 65, 97, 129]);
     }
 
