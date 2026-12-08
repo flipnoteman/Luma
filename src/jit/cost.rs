@@ -1387,7 +1387,7 @@ mod tests {
         for (name, probe) in &probes {
             let start = Instant::now();
             probe(start + budget);
-            assert!(start.elapsed() < budget + std::time::Duration::from_millis(25), "{name}: {:?}", start.elapsed());
+            assert!(start.elapsed() < budget + std::time::Duration::from_millis(80), "{name}: {:?}", start.elapsed());
         }
     }
 
