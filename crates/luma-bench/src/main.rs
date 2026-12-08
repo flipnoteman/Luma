@@ -92,6 +92,7 @@ fn main() {
                     std::process::exit(2);
                 }));
             }
+            "--skip-null-excluded" => null::apply_everywhere(),
             "--counters" => counters = Some(args.next().expect("--counters takes a path")),
             "--group" => groups = args.next().map(|s| s.split(',').map(str::to_string).collect()),
             "--list" => {

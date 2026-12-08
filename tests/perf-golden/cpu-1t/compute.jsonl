@@ -145,7 +145,7 @@
 {"case":"compute/imageops/medfilt2_3x3","size":"480x270","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_compiled":1}}
 {"case":"compute/imageops/medfilt2_3x3","size":"480x270","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
 {"case":"compute/imageops/medfilt2_3x3","size":"480x270","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
-{"case":"compute/imageops/medfilt2_5x5","size":"480x270","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1}}
+{"case":"compute/imageops/medfilt2_5x5","size":"480x270","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
 {"case":"compute/imageops/medfilt2_5x5","size":"480x270","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
 {"case":"compute/imageops/medfilt2_5x5","size":"480x270","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
 {"case":"compute/imageops/medfilt2_7x7","size":"480x270","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_compiled":1}}

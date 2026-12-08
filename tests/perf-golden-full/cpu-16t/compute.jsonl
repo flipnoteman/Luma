@@ -406,7 +406,7 @@
 {"case":"compute/imageops/medfilt2_3x3","size":"480x270","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_compiled":1}}
 {"case":"compute/imageops/medfilt2_3x3","size":"480x270","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
 {"case":"compute/imageops/medfilt2_3x3","size":"480x270","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
-{"case":"compute/imageops/medfilt2_5x5","size":"480x270","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1}}
+{"case":"compute/imageops/medfilt2_5x5","size":"480x270","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
 {"case":"compute/imageops/medfilt2_5x5","size":"480x270","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
 {"case":"compute/imageops/medfilt2_5x5","size":"480x270","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"selcache_hit":1}}
 {"case":"compute/imageops/medfilt2_7x7","size":"480x270","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_compiled":1}}
@@ -1129,7 +1129,7 @@
 {"case":"compute/dense/lstsq","size":"512x256, 1 rhs","pass":"cold","counters":{"launch_direct":88,"flush":1,"sync":1,"pool_hit":125,"kernel_memory_hit":18,"selcache_hit":15}}
 {"case":"compute/dense/lstsq","size":"512x256, 1 rhs","pass":"warm","counters":{"launch_direct":88,"flush":1,"sync":1,"pool_hit":125,"kernel_memory_hit":18,"selcache_hit":15}}
 {"case":"compute/dense/lstsq","size":"512x256, 1 rhs","pass":"steady","stable":false,"counters":{"launch_direct":88,"flush":1,"sync":1,"pool_hit":125,"kernel_memory_hit":18,"follow_backoff":1,"selcache_hit":15}}
-{"case":"compute/dense/lu","size":"512x512","pass":"cold","counters":{"launch_direct":112,"flush":1,"sync":1,"pool_hit":112,"kernel_memory_hit":59,"follow_backoff":1,"selcache_hit":22}}
+{"case":"compute/dense/lu","size":"512x512","pass":"cold","counters":{"launch_direct":112,"flush":1,"sync":1,"pool_hit":112,"kernel_memory_hit":59,"follow_backoff":1,"selcache_hit":21}}
 {"case":"compute/dense/lu","size":"512x512","pass":"warm","counters":{"launch_direct":113,"flush":1,"sync":1,"pool_hit":113,"kernel_memory_hit":60}}
 {"case":"compute/dense/lu","size":"512x512","pass":"steady","stable":false,"counters":{"launch_direct":113,"flush":1,"sync":1,"pool_hit":38}}
 {"case":"compute/dense/solve","size":"512x512, 1 rhs","pass":"cold","counters":{"launch_direct":173,"flush":1,"sync":1,"pool_hit":159,"kernel_built":6,"kernel_memory_hit":84,"codegen_run":6,"follow_backoff":1,"kernel_compiled":6}}
@@ -1139,14 +1139,14 @@
 {"case":"compute/dense/inverse","size":"512x512","pass":"warm","counters":{"launch_direct":179,"flush":1,"sync":1,"pool_hit":40}}
 {"case":"compute/dense/inverse","size":"512x512","pass":"steady","stable":true,"counters":{"launch_direct":179,"flush":1,"sync":1,"pool_hit":40,"selcache_hit":1}}
 {"case":"compute/dense/det","size":"512x512","pass":"cold","counters":{"launch_direct":119,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"alloc":2,"pool_hit":116,"pool_miss":2,"kernel_memory_hit":65}}
-{"case":"compute/dense/det","size":"512x512","pass":"warm","counters":{"launch_direct":119,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"pool_hit":118,"kernel_memory_hit":65,"follow_backoff":1,"selcache_hit":23}}
-{"case":"compute/dense/det","size":"512x512","pass":"steady","stable":false,"counters":{"launch_direct":119,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"pool_hit":118,"kernel_memory_hit":65,"selcache_hit":23}}
+{"case":"compute/dense/det","size":"512x512","pass":"warm","counters":{"launch_direct":119,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"pool_hit":118,"kernel_memory_hit":65,"follow_backoff":1,"selcache_hit":21}}
+{"case":"compute/dense/det","size":"512x512","pass":"steady","stable":false,"counters":{"launch_direct":119,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"pool_hit":118,"kernel_memory_hit":65,"selcache_hit":21}}
 {"case":"compute/dense/qr","size":"1024x512","pass":"cold","counters":{"launch_direct":198,"flush":1,"sync":1,"alloc":16,"pool_hit":359,"pool_miss":16,"kernel_memory_hit":30}}
 {"case":"compute/dense/qr","size":"1024x512","pass":"warm","counters":{"launch_direct":198,"flush":1,"sync":1,"alloc":1,"pool_hit":61,"pool_miss":1}}
 {"case":"compute/dense/qr","size":"1024x512","pass":"steady","stable":true,"counters":{"launch_direct":198,"flush":1,"sync":1,"pool_hit":62,"selcache_hit":1}}
-{"case":"compute/dense/lstsq","size":"1024x512, 1 rhs","pass":"cold","counters":{"launch_direct":214,"flush":1,"sync":1,"pool_hit":369,"kernel_memory_hit":36,"plan_miss":1,"plan_record":1,"selcache_hit":23}}
-{"case":"compute/dense/lstsq","size":"1024x512, 1 rhs","pass":"warm","counters":{"launch_direct":214,"flush":1,"sync":1,"pool_hit":369,"kernel_memory_hit":36,"follow_backoff":1,"selcache_hit":23}}
-{"case":"compute/dense/lstsq","size":"1024x512, 1 rhs","pass":"steady","stable":false,"counters":{"launch_direct":214,"flush":1,"sync":1,"pool_hit":369,"kernel_memory_hit":36,"selcache_hit":23}}
+{"case":"compute/dense/lstsq","size":"1024x512, 1 rhs","pass":"cold","counters":{"launch_direct":214,"flush":1,"sync":1,"pool_hit":369,"kernel_memory_hit":36,"plan_miss":1,"plan_record":1,"selcache_hit":21}}
+{"case":"compute/dense/lstsq","size":"1024x512, 1 rhs","pass":"warm","counters":{"launch_direct":214,"flush":1,"sync":1,"pool_hit":369,"kernel_memory_hit":36,"follow_backoff":1,"selcache_hit":21}}
+{"case":"compute/dense/lstsq","size":"1024x512, 1 rhs","pass":"steady","stable":false,"counters":{"launch_direct":214,"flush":1,"sync":1,"pool_hit":369,"kernel_memory_hit":36,"selcache_hit":21}}
 {"case":"compute/dense/lu_batched","size":"16384 x 8x8","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":2}}
 {"case":"compute/dense/lu_batched","size":"16384 x 8x8","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":2}}
 {"case":"compute/dense/lu_batched","size":"16384 x 8x8","pass":"steady","stable":false,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":2}}

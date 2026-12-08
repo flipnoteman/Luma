@@ -142,9 +142,9 @@
 {"case":"sparse/convert/csr_to_coo","size":"2M rows 16002377 nnz","pass":"cold","counters":{"launch_direct":1,"flush":1,"sync":1,"alloc":1,"pool_miss":1,"kernel_memory_hit":1,"plan_miss":1,"plan_record":1}}
 {"case":"sparse/convert/csr_to_coo","size":"2M rows 16002377 nnz","pass":"warm","counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1,"plan_hit":1}}
 {"case":"sparse/convert/csr_to_coo","size":"2M rows 16002377 nnz","pass":"steady","stable":true,"counters":{"launch_direct":1,"flush":1,"sync":1,"pool_hit":1,"kernel_memory_hit":1,"plan_hit":1}}
-{"case":"sparse/convert/csr_transpose","size":"2M rows 16002377 nnz","pass":"cold","counters":{"launch_direct":11,"flush":1,"sync":1,"alloc":9,"pool_hit":2,"pool_miss":9,"kernel_memory_hit":3,"plan_miss":2,"plan_record":2,"selcache_hit":1}}
-{"case":"sparse/convert/csr_transpose","size":"2M rows 16002377 nnz","pass":"warm","counters":{"launch_direct":11,"flush":1,"sync":1,"pool_hit":11,"kernel_memory_hit":3,"plan_hit":2,"selcache_hit":1}}
-{"case":"sparse/convert/csr_transpose","size":"2M rows 16002377 nnz","pass":"steady","stable":true,"counters":{"launch_direct":11,"flush":1,"sync":1,"pool_hit":11,"kernel_memory_hit":3,"plan_hit":2,"selcache_hit":1}}
+{"case":"sparse/convert/csr_transpose","size":"2M rows 16002377 nnz","pass":"cold","counters":{"launch_direct":11,"flush":1,"sync":1,"alloc":9,"pool_hit":2,"pool_miss":9,"kernel_memory_hit":3,"plan_miss":2,"plan_record":2,"selcache_hit":3}}
+{"case":"sparse/convert/csr_transpose","size":"2M rows 16002377 nnz","pass":"warm","counters":{"launch_direct":11,"flush":1,"sync":1,"pool_hit":11,"kernel_memory_hit":3,"plan_hit":2,"selcache_hit":3}}
+{"case":"sparse/convert/csr_transpose","size":"2M rows 16002377 nnz","pass":"steady","stable":true,"counters":{"launch_direct":11,"flush":1,"sync":1,"pool_hit":11,"kernel_memory_hit":3,"plan_hit":2,"selcache_hit":3}}
 {"case":"sparse/convert/csr_prune","excluded":"filter: the kept count is read back and sizes the result"}
 {"case":"sparse/pagerank/push_random","size":"1M nodes 8M edges x20","pass":"cold","counters":{"launch_direct":22,"flush":1,"sync":1,"alloc":3,"pool_hit":20,"pool_miss":3,"kernel_memory_hit":22,"plan_miss":1,"plan_record":1,"selcache_hit":18}}
 {"case":"sparse/pagerank/push_random","size":"1M nodes 8M edges x20","pass":"warm","counters":{"launch_direct":22,"flush":1,"sync":1,"pool_hit":23,"kernel_memory_hit":22,"plan_hit":1,"selcache_hit":18}}

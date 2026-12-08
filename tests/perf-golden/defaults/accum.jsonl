@@ -47,8 +47,8 @@
 {"case":"accum/topk/k100_push","size":"32x1048576","pass":"warm","counters":{"launch_direct":126,"flush":1,"sync":1,"pool_hit":120,"kernel_memory_hit":10,"plan_hit":2,"plan_miss":1,"selcache_hit":36}}
 {"case":"accum/topk/k100_push","size":"32x1048576","pass":"steady","stable":true,"counters":{"launch_direct":126,"flush":1,"sync":1,"pool_hit":120,"kernel_memory_hit":10,"plan_hit":2,"plan_miss":2,"selcache_hit":36}}
 {"case":"accum/topk/k100_concat","size":"32x1048576","pass":"cold","counters":{"launch_direct":30,"flush":1,"sync":1,"alloc":12,"pool_hit":13,"pool_miss":12,"kernel_memory_hit":2,"plan_miss":2,"plan_record":2,"selcache_hit":9}}
-{"case":"accum/topk/k100_concat","size":"32x1048576","pass":"warm","counters":{"launch_direct":30,"flush":1,"sync":1,"pool_hit":25,"kernel_memory_hit":2,"plan_hit":2,"selcache_hit":13}}
-{"case":"accum/topk/k100_concat","size":"32x1048576","pass":"steady","stable":false,"counters":{"launch_direct":30,"flush":1,"sync":1,"pool_hit":25,"kernel_memory_hit":2,"plan_hit":2,"selcache_hit":13}}
+{"case":"accum/topk/k100_concat","size":"32x1048576","pass":"warm","counters":{"launch_direct":30,"flush":1,"sync":1,"pool_hit":25,"kernel_memory_hit":2,"plan_hit":2,"selcache_hit":11}}
+{"case":"accum/topk/k100_concat","size":"32x1048576","pass":"steady","stable":false,"counters":{"launch_direct":30,"flush":1,"sync":1,"pool_hit":25,"kernel_memory_hit":2,"plan_hit":2,"selcache_hit":11}}
 {"case":"accum/group/meanvar_push","size":"32x64x4096","pass":"cold","counters":{"launch_direct":121,"flush":1,"sync":1,"alloc":46,"pool_hit":82,"pool_miss":46,"kernel_built":2,"kernel_memory_hit":105,"codegen_run":2,"plan_hit":4,"plan_miss":7,"plan_record":4,"selcache_hit":96,"kernel_compiled":2}}
 {"case":"accum/group/meanvar_push","size":"32x64x4096","pass":"warm","counters":{"launch_direct":121,"flush":1,"sync":1,"pool_hit":128,"kernel_memory_hit":107,"plan_hit":8,"plan_miss":3,"selcache_hit":96}}
 {"case":"accum/group/meanvar_push","size":"32x64x4096","pass":"steady","stable":true,"counters":{"launch_direct":121,"flush":1,"sync":1,"pool_hit":128,"kernel_memory_hit":107,"plan_hit":8,"plan_miss":3,"selcache_hit":96}}

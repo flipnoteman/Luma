@@ -253,7 +253,7 @@ impl Harness {
     /// On a persona's run: whether `full` is one of the cases the null backend leaves out (see [`crate::null`]); the first time it is asked
     /// the exclusion is announced, and written to the counters file.
     fn note_excluded(&self, full: &str) -> bool {
-        if crate::verify::on() {
+        if crate::verify::on() && !crate::null::applies_everywhere() {
             return false;
         }
         let Some(why) = crate::null::excluded(full) else { return false };
