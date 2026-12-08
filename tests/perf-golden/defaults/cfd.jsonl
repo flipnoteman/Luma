@@ -226,7 +226,7 @@
 {"case":"cfd/implicit/3d_step","size":"48x40x24","pass":"cold","counters":{"launch_direct":29,"flush":1,"sync":1,"readback":1,"readback_bytes":4,"pool_hit":271,"kernel_memory_hit":21,"selcache_hit":3}}
 {"case":"cfd/implicit/3d_step","size":"48x40x24","pass":"warm","counters":{"launch_direct":26,"flush":1,"sync":1,"pool_hit":268,"kernel_memory_hit":19,"selcache_hit":6}}
 {"case":"cfd/implicit/3d_step","size":"48x40x24","pass":"steady","stable":true,"counters":{"launch_direct":26,"flush":1,"sync":1,"pool_hit":268,"kernel_memory_hit":19,"selcache_hit":6}}
-{"case":"cfd/implicit/3d_step_sub1","size":"48x40x12","pass":"cold","counters":{"launch_direct":22,"flush":1,"sync":1,"pool_hit":245,"kernel_memory_hit":18,"selcache_hit":3}}
+{"case":"cfd/implicit/3d_step_sub1","size":"48x40x12","pass":"cold","counters":{"launch_direct":22,"flush":1,"sync":1,"pool_hit":245,"kernel_memory_hit":18,"selcache_hit":2}}
 {"case":"cfd/implicit/3d_step_sub1","size":"48x40x12","pass":"warm","counters":{"launch_direct":22,"flush":1,"sync":1,"pool_hit":245,"kernel_memory_hit":18,"selcache_hit":3}}
 {"case":"cfd/implicit/3d_step_sub1","size":"48x40x12","pass":"steady","stable":false,"counters":{"launch_direct":22,"flush":1,"sync":1,"pool_hit":245,"kernel_memory_hit":18,"selcache_hit":3}}
 {"case":"cfd/implicit/3d_coeffs","size":"48x40x12","pass":"cold","counters":{"launch_direct":18,"flush":1,"sync":1,"pool_hit":222,"kernel_memory_hit":17}}
