@@ -8,6 +8,10 @@
 # different count of minor page faults, on one GPU and not on the next, whatever its name, position or cache dir), which would be a bias of one side. So neither side owns a file:
 # the two binaries run from two tmpfs slot files, x and y, and the slot alternates along the four runs of a step (A in x, B in y, B in
 # x, A in y; B A A B likewise), so each side runs from each file once per step (SLOTS=off: from bin/a and bin/b as shipped).
+# The cost model is frozen: every process exits with a probe that adds a sample to the calibration file of its cache dir, and a field is
+# adopted by the processes that open after three of them, so each side's model would drift on its own measurements (a plan near a
+# threshold then differs between two sides running the same code: side b wgpu first_ms 4-6 ms against 0.6 on one row of an A/A). Before
+# every run the side's cache gets the model calibrate_once measured back (BENCHAB_MODEL=live: no reset).
 # Rounds are adaptive: every unit runs MIN_ROUNDS rounds (default 2: four samples a side), then `benchcmp.py --open` says which rows
 # are not settled (flagged beyond their spread, or inside half of the band a change must leave to be flagged) and only the units with
 # such a row run another round, up to ROUNDS. BUDGET (seconds of job time, 0 = none) caps the extra rounds: a backend gets its share
@@ -85,6 +89,7 @@ sample_run() {
   case $WARM in process) warm=1 ;; off) ;; *) [ $((t0 - last_end)) -gt 1500 ] && warm=1 ;; esac
   [ -n "$units" ] && { sel=(--group "$units"); [ $warm = 1 ] && sel+=(--warm); }
   local cache; cache=$(cache_of "$side")
+  [ -z "${MODEL:-}" ] || cp "$MODEL"/cost-*.bin "$MODEL"/fma-*.bin "$cache"/ 2>/dev/null   # the frozen model, not what the last exit added
   # CACHE=fresh: every run starts from an empty cache (cold first calls), with the job's cost model only.
   if [ "${CACHE:-}" = fresh ]; then cache=$tmp/cache; mkdir -p "$cache"; cp "$(cache_of "$side")"/cost-*.bin "$(cache_of "$side")"/fma-*.bin "$cache"/ 2>/dev/null; fi
   LUMA_BACKEND=$be LUMA_CACHE_DIR=$cache LUMA_BENCH_REF=$lab "${pin[@]}" "${flt[@]}" "$RUN_BIN" --suite "$suite" "${extra[@]}" "${sel[@]}" \
@@ -113,12 +118,13 @@ sample_run() {
 # fixed fallback numbers (LUMA_CALIBRATE=0).
 calibrate_once() {
   local cs t0; t0=$(ms)
-  cs=$(mktemp -d)
+  cs=$(mktemp -d); MODEL=""
   rm -f "$CA"/cost-*.bin "$CA"/contended-*.bin "$CA"/fma-*.bin "$CB"/cost-*.bin "$CB"/contended-*.bin "$CB"/fma-*.bin
   LUMA_BACKEND=$1 LUMA_CACHE_DIR=$cs "$B" --suite none --warm >/dev/null 2>>out/stderr-b.log \
     || LUMA_BACKEND=$1 LUMA_CACHE_DIR=$cs "$B" --suite none >/dev/null 2>>out/stderr-b.log
   if compgen -G "$cs/cost-*.bin" >/dev/null; then
     cp "$cs"/cost-*.bin "$cs"/fma-*.bin "$CA"/ 2>/dev/null; cp "$cs"/cost-*.bin "$cs"/fma-*.bin "$CB"/ 2>/dev/null
+    if [ "${MODEL_MODE:-frozen}" != live ]; then MODEL=$(mktemp -d); cp "$cs"/cost-*.bin "$cs"/fma-*.bin "$MODEL"/ 2>/dev/null; fi
     echo "$(date +%T) $1: one cost model for both sides ($(ls "$cs" | tr '\n' ' '))"
   else
     export LUMA_CALIBRATE=0

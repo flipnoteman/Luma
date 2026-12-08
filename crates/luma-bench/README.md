@@ -45,7 +45,7 @@ changed nothing submits no job. Rounds are adaptive: every unit gets `--min-roun
 `benchcmp.py --open` does not call settled run another, up to `--rounds` (5), and no extra round starts once `--budget` (540 s of job
 time, split between the backends) is spent. Runs are not warmed when the GPU is already at clocks from the run before
 (`BENCHAB_WARM=process` warms every run). The job log ends with where the time went (calibration, listing, runs, judging), and
-`out/runs.tsv` has the wall time, minor page faults and slot of every luma-bench process. A binary's first calls time differently by the file it runs from (identical copies: first_ms 0.165 vs 0.195 ms), so both sides run from two tmpfs slot files, alternating along a step's four runs (`BENCHAB_SLOTS=off` runs the shipped files).
+`out/runs.tsv` has the wall time, minor page faults and slot of every luma-bench process. A binary's first calls time differently by the file it runs from (identical copies: first_ms 0.165 vs 0.195 ms), so both sides run from two tmpfs slot files, alternating along a step's four runs (`BENCHAB_SLOTS=off` runs the shipped files). The cost model is frozen too: before every run a side's cache gets back the model the job measured, because the probes a process runs at exit would otherwise drift each side's model on its own (`BENCHAB_MODEL=live` keeps them).
 
 `benchcmp.py` flags REGRESSION / IMPROVED (median AND min beyond the threshold; with several samples per side also every
 pair of samples agreeing in direction and the change exceeding the spread of a side's samples, else NOISY), first-call
