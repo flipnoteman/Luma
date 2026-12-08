@@ -90,6 +90,9 @@ fn up<C: HasCtx, T: GpuType>(c: &C, data: &[T]) -> Array<T> {
 }
 
 fn exact<T: PartialEq + Debug>(name: &str, got: &[T], want: &[T]) {
+    if !crate::verify::on() {
+        return;
+    }
     assert_eq!(got.len(), want.len(), "{name}: length");
     if let Some(i) = got.iter().zip(want).position(|(g, w)| g != w) {
         panic!("{name}: index {i}: got {:?}, want {:?}", got[i], want[i]);
@@ -150,6 +153,9 @@ fn fingerprint(keys: &[u32]) -> (u64, u64) {
 }
 
 fn check_sorted(name: &str, got: &[u32], input: &[u32]) {
+    if !crate::verify::on() {
+        return;
+    }
     assert_eq!(got.len(), input.len(), "{name}: length");
     if let Some(i) = got.windows(2).position(|w| w[0] > w[1]) {
         panic!("{name}: not sorted at {i}");
@@ -159,6 +165,9 @@ fn check_sorted(name: &str, got: &[u32], input: &[u32]) {
 
 /// A permutation that orders the keys stably is unique, so these three checks are exact.
 fn check_argsort(name: &str, idx: &[u32], keys: &[u32]) {
+    if !crate::verify::on() {
+        return;
+    }
     let n = keys.len();
     assert_eq!(idx.len(), n, "{name}: length");
     let mut seen = vec![false; n];
@@ -1866,7 +1875,7 @@ fn column_sweep(h: &mut Harness) {
     let n: usize = if h.quick { 1 << 20 } else { 1 << 22 };
     let columns = 12;
     let budget = (n * 4 * columns / 4) as u64;
-    let ctx = Context::with_options(ContextOptions::from_env().memory_budget(budget)).expect("no device");
+    let ctx = Context::with_options(crate::harness::options().memory_budget(budget)).expect("no device");
     let cols: Vec<Array<f32>> = (0..columns).map(|k| Array::from_slice_on(&ctx, &values(n, 300 + k as u64, -1.0, 1.0), n).unwrap()).collect();
     let sweep = || {
         let sums: Vec<f32> = cols.iter().map(|c| (c * 2.0).sum().item().unwrap()).collect();
@@ -1891,7 +1900,7 @@ fn recompute_sweep(h: &mut Harness) {
     let n: usize = if h.quick { 1 << 20 } else { 1 << 22 };
     let steps = 12;
     let total = n * 4 * (steps + 2);
-    let ctx = Context::with_options(ContextOptions::from_env().memory_budget((total * 2 / 3) as u64)).expect("no device");
+    let ctx = Context::with_options(crate::harness::options().memory_budget((total * 2 / 3) as u64)).expect("no device");
     let a = Array::from_slice_on(&ctx, &values(n, 400, -1.0, 1.0), n).unwrap();
     let b = Array::from_slice_on(&ctx, &values(n, 401, -1.0, 1.0), n).unwrap();
     let held: Vec<Array<f32>> = (0..steps)

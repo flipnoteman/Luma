@@ -155,7 +155,7 @@ pub fn run(h: &mut Harness) {
         // of the cases above come from the on-disk cache, not from the compiler. `newctx_empty`
         // is the opening plus one tiny kernel, `newctx_kernels` adds the `k` kernels of
         // `warm_chain12`.
-        let opts = ContextOptions::from_env();
+        let opts = crate::harness::options();
         {
             let c = Context::with_options(opts).unwrap();
             let (xa, ya) = (A::from_slice_on(&c, &xh[..n], n).unwrap(), A::from_slice_on(&c, &yh[..n], n).unwrap());

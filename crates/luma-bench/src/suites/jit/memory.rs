@@ -119,7 +119,7 @@ pub fn run(h: &mut Harness) {
         for (mode, name) in Mode::ALL {
             // Footprint on a context of its own, so that nothing else is in its pool.
             let tag = {
-                let fresh = Context::new().unwrap();
+                let fresh = Context::with_options(crate::harness::options()).unwrap();
                 let (state, _) = make_state(&fresh, n);
                 fresh.sync().unwrap();
                 let mut cache = None;
@@ -143,7 +143,7 @@ pub fn run(h: &mut Harness) {
     // Nothing may stay resident after the loops and their results are dropped.
     h.guarded("memory_leak", |h| {
         let _ = h;
-        let fresh = Context::new().unwrap();
+        let fresh = Context::with_options(crate::harness::options()).unwrap();
         let m = 32;
         let base = {
             fresh.sync().unwrap();

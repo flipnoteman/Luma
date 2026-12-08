@@ -7,7 +7,7 @@ use luma::*;
 
 /// A context with a memory budget of `budget` bytes (segments of `budget / 8`).
 fn context(budget: u64) -> Context {
-    Context::with_options(ContextOptions::from_env().memory_budget(budget)).expect("a device is available")
+    Context::with_options(crate::harness::options().memory_budget(budget)).expect("a device is available")
 }
 
 type Row = fn(&A, usize) -> A;

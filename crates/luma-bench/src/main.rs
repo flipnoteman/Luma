@@ -11,6 +11,11 @@
 //! one per line, and runs nothing; `--group` runs only those units; `--warm` keeps the GPU busy for 250 ms before the context opens (so that a calibration measures a warm GPU) and 400 ms after.
 //! `tools/benchab.sh` uses them to alternate two binaries unit by unit.
 //!
+//! `--persona <name>` opens the plan-only null backend of a device persona (`luma::Persona`) instead of a device: nothing runs, results are
+//! not verified, and cases whose control flow reads device data run a fixed number of loop steps. `--counters <path>` writes the event counters
+//! (`luma::Counter`) of each case's first four calls as JSONL instead of timing it; `tools/perfsnap` runs both with and without
+//! `LUMA_BENCH_DECISIONS`, in separate processes.
+//!
 //! `--tune` runs the selected cases inside `Context::tune` (the tuning file of W4-U7 is written to the cache dir).
 //!
 //! `--iters N` times every selected case with exactly N calls (no calibration, no profile run); it is for
@@ -28,7 +33,10 @@
 //! compares two JSON files and flags regressions; `tools/benchref.sh` runs a luma ref through
 //! the GPU queue.
 
+#[macro_use]
+mod verify;
 mod harness;
+mod null;
 mod suites;
 
 /// `LUMA_BENCH_LOG=debug`: the debug log of luma (which kernels were generated, which were loaded by the structural index) on stderr.
@@ -64,6 +72,8 @@ fn main() {
     let mut list_groups = false;
     let mut warm = false;
     let mut tune = false;
+    let mut persona: Option<luma::Persona> = None;
+    let mut counters: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -75,6 +85,14 @@ fn main() {
             "--list-groups" => list_groups = true,
             "--warm" => warm = true,
             "--tune" => tune = true,
+            "--persona" => {
+                let name = args.next().unwrap_or_default();
+                persona = Some(luma::Persona::parse(&name).unwrap_or_else(|| {
+                    eprintln!("unknown persona {name:?}; one of: {}", luma::Persona::ALL.map(luma::Persona::name).join(", "));
+                    std::process::exit(2);
+                }));
+            }
+            "--counters" => counters = Some(args.next().expect("--counters takes a path")),
             "--group" => groups = args.next().map(|s| s.split(',').map(str::to_string).collect()),
             "--list" => {
                 for (name, _) in suites::ALL {
@@ -102,14 +120,21 @@ fn main() {
         let ctx = Context::with_options(ContextOptions::from_env().calibrate(false)).expect("no device");
         harness::warm_gpu(&ctx, 250);
     }
-    let ctx = Context::with_options(ContextOptions::from_env()).expect("no device");
+    let mut options = ContextOptions::from_env();
+    if let Some(persona) = persona {
+        // Nothing runs: no result to verify, and a kernel asked for ahead is built where it is asked for.
+        verify::disable();
+        options = options.persona(persona).synchronous_builds(true);
+    }
+    harness::set_options(options);
+    let ctx = Context::with_options(options).expect("no device");
     let banner = format!("luma-bench: backend {:?}, device {}, quick {quick}", ctx.backend(), ctx.device_name());
     if list_groups {
         eprintln!("{banner}");
     } else {
         println!("{banner}");
     }
-    if decisions.is_some() {
+    if decisions.is_some() || counters.is_some() {
         // Whether `eval` postpones follows how busy the GPU is, so which steps fuse into one kernel
         // would follow its timing: treat the GPU as idle, whatever it does (a busy GPU would leave
         // the arrays the cases drop uncomputed).
@@ -121,6 +146,9 @@ fn main() {
     h.iters = iters;
     h.groups = groups;
     h.list = list_groups;
+    if let Some(path) = &counters {
+        h.count_events(path);
+    }
     if warm {
         h.warm_up();
     }

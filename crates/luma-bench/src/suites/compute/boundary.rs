@@ -56,12 +56,14 @@ pub fn run(h: &mut Harness) {
         assert!(got.iter().zip(&ints_host).all(|(&g, &v)| g == v.div_ceil(4).min(256)), "boundary/searchsorted_small");
         h.case("boundary/searchsorted_small", &tag, Work::Bytes(8.0 * n as f64), &mut || sorted.searchsorted(&keys, Side::Left).eval().unwrap());
 
-        let mask = x.gt(0.5f32);
-        let kept = x.filter(&mask).unwrap().map(|kept| host(&kept)).unwrap_or_default();
-        assert_eq!(kept, data.iter().copied().filter(|&v| v > 0.5).collect::<Vec<_>>(), "boundary/filter_small");
-        h.case("boundary/filter_small", &tag, Work::Bytes(8.0 * n as f64), &mut || {
-            let _ = x.filter(&mask).unwrap();
-        });
+        if h.want("boundary/filter_small") {
+            let mask = x.gt(0.5f32);
+            let kept = x.filter(&mask).unwrap().map(|kept| host(&kept)).unwrap_or_default();
+            assert_eq!(kept, data.iter().copied().filter(|&v| v > 0.5).collect::<Vec<_>>(), "boundary/filter_small");
+            h.case("boundary/filter_small", &tag, Work::Bytes(8.0 * n as f64), &mut || {
+                let _ = x.filter(&mask).unwrap();
+            });
+        }
 
         // W2-U3b: the dense and line-solve boundaries. Matrices of 16 and lines of 64, so the host dominates.
         let m = 16usize;
@@ -77,14 +79,16 @@ pub fn run(h: &mut Harness) {
         let (lo, diag, up, line_rhs) = (coef(-1.0), coef(4.0), coef(-1.0), coef(1.0));
         h.case("boundary/solve_tridiag_small", "64 lines of 64", Work::None, &mut || solve_tridiagonal(0, &lo, &diag, &up, &line_rhs).eval().unwrap());
 
-        let a = Array::<u32>::from_slice_on(&h.ctx, &(0..512u32).map(|i| i * 2).collect::<Vec<_>>(), 512usize).unwrap();
-        let b = Array::<u32>::from_slice_on(&h.ctx, &(0..512u32).map(|i| i * 3).collect::<Vec<_>>(), 512usize).unwrap();
-        let mut want: Vec<u32> = (0..512u32).map(|i| i * 2).chain((0..512u32).map(|i| i * 3)).collect();
-        want.sort_unstable();
-        want.dedup();
-        assert_eq!(a.set_union(&b, true).unwrap().to_vec().unwrap(), want, "boundary/merge_small");
-        h.case("boundary/merge_small", &tag, Work::Bytes(8.0 * n as f64), &mut || {
-            let _ = a.set_union(&b, true).unwrap();
-        });
+        if h.want("boundary/merge_small") {
+            let a = Array::<u32>::from_slice_on(&h.ctx, &(0..512u32).map(|i| i * 2).collect::<Vec<_>>(), 512usize).unwrap();
+            let b = Array::<u32>::from_slice_on(&h.ctx, &(0..512u32).map(|i| i * 3).collect::<Vec<_>>(), 512usize).unwrap();
+            let mut want: Vec<u32> = (0..512u32).map(|i| i * 2).chain((0..512u32).map(|i| i * 3)).collect();
+            want.sort_unstable();
+            want.dedup();
+            assert_eq!(a.set_union(&b, true).unwrap().to_vec().unwrap(), want, "boundary/merge_small");
+            h.case("boundary/merge_small", &tag, Work::Bytes(8.0 * n as f64), &mut || {
+                let _ = a.set_union(&b, true).unwrap();
+            });
+        }
     });
 }

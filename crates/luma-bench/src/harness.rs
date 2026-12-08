@@ -14,6 +14,27 @@ use std::time::Instant;
 
 use luma::*;
 
+/// The options every context of the run opens with: the environment's, and on a persona's run the persona's (see `--persona`). A case that
+/// opens a context of its own (a fresh one, a budget, a numerics policy) must start from these, or it would open a real device.
+pub fn options() -> ContextOptions {
+    OPTIONS.get().copied().unwrap_or_else(ContextOptions::from_env)
+}
+
+/// Sets what [`options`] returns.
+pub fn set_options(options: ContextOptions) {
+    let _ = OPTIONS.set(options);
+}
+
+/// [`Context::cpu`], or on a persona's run the CPU persona `cpu-16t` (the host a GPU persona's host executor stands for).
+pub fn cpu_context() -> Result<Context> {
+    match OPTIONS.get().and_then(|options| options.persona) {
+        Some(_) => Context::with_options(options().persona(Persona::Cpu16t)),
+        None => Context::cpu(),
+    }
+}
+
+static OPTIONS: std::sync::OnceLock<ContextOptions> = std::sync::OnceLock::new();
+
 /// The last panic message, so a failed case is reported instead of aborting the run.
 pub static PANIC: Mutex<String> = Mutex::new(String::new());
 
@@ -80,6 +101,12 @@ pub struct Harness {
     /// `LUMA_BENCH_DECISIONS`: the decision log (see [`Harness::log_decisions`]).
     decisions: Option<std::io::BufWriter<std::fs::File>>,
     header_printed: bool,
+    /// `--counters`: the event counts of every case are written here instead of timing it (see [`Harness::count_events`]).
+    counters: Option<std::io::BufWriter<std::fs::File>>,
+    /// The cases a persona's run left out, announced once (see [`Harness::note_excluded`]).
+    excluded_seen: std::cell::RefCell<Vec<String>>,
+    /// Where those are listed: a second handle on the counters file.
+    excluded_log: std::cell::RefCell<Option<std::io::BufWriter<std::fs::File>>>,
 }
 
 impl Harness {
@@ -90,13 +117,52 @@ impl Harness {
             let loc = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
             *PANIC.lock().unwrap() = format!("{msg}{loc}");
         }));
-        Harness { ctx, quick, only, suite: String::new(), records: Vec::new(), skipped: Vec::new(), iters: None, groups: None, list: false, listed: Default::default(), selected: 0, in_group: false, warmed: false, json, decisions: None, header_printed: false }
+        Harness { ctx, quick, only, suite: String::new(), records: Vec::new(), skipped: Vec::new(), iters: None, groups: None, list: false, listed: Default::default(), selected: 0, in_group: false, warmed: false, json, decisions: None, header_printed: false, counters: None, excluded_seen: Default::default(), excluded_log: Default::default() }
     }
 
     /// Writes the decision log of every case that runs from now on to `path` (see
     /// [`Harness::record_decisions`]).
     pub fn log_decisions(&mut self, path: &str) {
         self.decisions = Some(std::io::BufWriter::new(std::fs::File::create(path).expect("cannot create the decision log")));
+    }
+
+    /// Counts the events of every case that runs from now on instead of timing it, and writes them to `path` (see [`Harness::count_events_of`]).
+    pub fn count_events(&mut self, path: &str) {
+        let file = std::fs::File::create(path).expect("cannot create the counter file");
+        *self.excluded_log.borrow_mut() = Some(std::io::BufWriter::new(file.try_clone().expect("cannot share the counter file")));
+        self.counters = Some(std::io::BufWriter::new(file));
+    }
+
+    /// The counters pass of one case (`--counters`): four calls on the harness context, each followed by a sync, with the events of
+    /// each call written as one JSONL line: `cold` (the first call: nothing built, nothing planned), `warm` (the second), and `steady`
+    /// (the third, with `stable` saying whether the fourth counted the same). No decision is recorded in this pass (recording turns off
+    /// plan replay and exploration, see COST-MODEL §5.1), and nothing is timed.
+    fn count_events_of(&mut self, case: &str, size: &str, f: &mut dyn FnMut()) {
+        let ctx = self.ctx.clone();
+        ctx.set_counting(true);
+        let mut previous = ctx.counts();
+        let mut calls = Vec::with_capacity(4);
+        for _ in 0..4 {
+            f();
+            ctx.sync().expect("sync");
+            let now = ctx.counts();
+            calls.push(Counter::ALL.map(|c| now.get(c) - previous.get(c)));
+            previous = now;
+        }
+        ctx.set_counting(false);
+        let name = self.full(case);
+        let stable = calls[2] == calls[3];
+        let mut lines = String::new();
+        for (pass, at) in [("cold", 0), ("warm", 1), ("steady", 2)] {
+            let counts: Vec<String> = Counter::ALL.iter().zip(&calls[at]).filter(|(_, n)| **n != 0).map(|(c, n)| format!("\"{}\":{n}", c.name())).collect();
+            let extra = if at == 2 { format!(",\"stable\":{stable}") } else { String::new() };
+            let _ = writeln!(lines, "{{\"case\":\"{}\",\"size\":\"{}\",\"pass\":\"{pass}\"{extra},\"counters\":{{{}}}}}", esc(&name), esc(size), counts.join(","));
+        }
+        println!("{:<40} {:>14} {}", name, size, if stable { "stable" } else { "UNSTABLE" });
+        if let Some(out) = self.counters.as_mut() {
+            let _ = out.write_all(lines.as_bytes());
+            let _ = out.flush();
+        }
     }
 
     /// Records the decisions of `f` on the harness context, after the timed runs: with the plan cache
@@ -178,7 +244,29 @@ impl Harness {
             self.note_unit(Self::unit_of(&full));
             return false;
         }
-        self.in_group || self.groups.as_ref().is_none_or(|g| g.iter().any(|g| g == Self::unit_of(&full)))
+        if !(self.in_group || self.groups.as_ref().is_none_or(|g| g.iter().any(|g| g == Self::unit_of(&full)))) {
+            return false;
+        }
+        !self.note_excluded(&full)
+    }
+
+    /// On a persona's run: whether `full` is one of the cases the null backend leaves out (see [`crate::null`]); the first time it is asked
+    /// the exclusion is announced, and written to the counters file.
+    fn note_excluded(&self, full: &str) -> bool {
+        if crate::verify::on() {
+            return false;
+        }
+        let Some(why) = crate::null::excluded(full) else { return false };
+        let mut seen = self.excluded_seen.borrow_mut();
+        if !seen.iter().any(|name| name == full) {
+            seen.push(full.to_string());
+            println!("EXCLUDED: {full}: {why}");
+            if let Some(out) = self.excluded_log.borrow_mut().as_mut() {
+                let _ = writeln!(out, "{{\"case\":\"{}\",\"excluded\":\"{}\"}}", esc(full), esc(why));
+                let _ = out.flush();
+            }
+        }
+        true
     }
 
     /// Whether `--only` selects the group `group` of the current suite. A filter selects a group by (a substring of) its
@@ -207,12 +295,19 @@ impl Harness {
             self.note_unit(&name);
             return;
         }
+        if self.note_excluded(&name) {
+            return;
+        }
         if self.groups.as_ref().is_some_and(|g| !g.contains(&name)) {
             return;
         }
         let outer = std::mem::replace(&mut self.in_group, true);
+        let started = Instant::now();
         let result = catch_unwind(AssertUnwindSafe(|| f(self)));
         self.in_group = outer;
+        if self.counters.is_some() {
+            println!("-- {name}: {:.2} s", started.elapsed().as_secs_f64());
+        }
         if result.is_err() {
             let msg = PANIC.lock().unwrap().clone().replace('\n', " | ");
             println!("SKIPPED: {name}: {msg}");
@@ -276,6 +371,10 @@ impl Harness {
             return;
         }
         self.selected += 1;
+        if self.counters.is_some() {
+            self.count_events_of(case, size, f);
+            return;
+        }
         self.header();
         let ctx = self.ctx.clone();
         // (the call and its sync, the call alone: what the host spent recording and submitting)
@@ -413,7 +512,8 @@ impl Harness {
 /// Keeps the GPU busy for `ms` milliseconds so that what follows does not time its clock ramp-up. The kernel shares nothing with
 /// the cases (so their first-call costs stay theirs).
 pub fn warm_gpu(ctx: &Context, ms: u64) {
-    if ctx.is_cpu() {
+    // Nothing runs on a persona's null device, and a loop that lasts `ms` of wall-clock time would make as many steps as the host manages.
+    if ctx.is_cpu() || !crate::verify::on() {
         return;
     }
     let x = Array::<f32>::linspace_on(ctx, 0.0, 1.0, 1 << 24).unwrap();
@@ -492,6 +592,9 @@ pub fn ints(n: usize, seed: u64, m: u32) -> Vec<u32> {
 
 /// Panics unless every `got[i]` is within `max(abs, rel * |want[i]|)` of `want[i]`.
 pub fn check(name: &str, got: &[f32], want: &[f32], rel: f32, abs: f32) {
+    if !crate::verify::on() {
+        return;
+    }
     assert_eq!(got.len(), want.len(), "{name}: length");
     for (i, (g, w)) in got.iter().zip(want).enumerate() {
         let tol = abs.max(rel * w.abs());
@@ -501,5 +604,8 @@ pub fn check(name: &str, got: &[f32], want: &[f32], rel: f32, abs: f32) {
 
 /// Panics unless `got` is within `rel` (relative) of `want`.
 pub fn check_scalar(name: &str, got: f64, want: f64, rel: f64) {
+    if !crate::verify::on() {
+        return;
+    }
     assert!((got - want).abs() <= rel * want.abs().max(1e-30), "{name}: got {got}, want {want} (rel {rel})");
 }

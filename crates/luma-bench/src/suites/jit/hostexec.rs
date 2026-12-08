@@ -181,7 +181,7 @@ fn spilled(h: &mut Harness) {
     let mibs: &[usize] = if h.quick { &[16] } else { &[16, 64] };
     for &mib in mibs {
         let seg = (mib as u64) << 20;
-        let options = luma::ContextOptions::from_env().chunk_bytes(seg).memory_budget(seg * 5 / 2);
+        let options = crate::harness::options().chunk_bytes(seg).memory_budget(seg * 5 / 2);
         let Ok(ctx) = luma::Context::with_options(options) else { continue };
         let n = (seg / 4) as usize;
         let xh = values(n, 24, 0.5, 1.5);
@@ -207,7 +207,7 @@ fn spilled(h: &mut Harness) {
 
 pub fn run(h: &mut Harness) {
     h.guarded("hostexec", |h| {
-        let cpu = match luma::Context::cpu() {
+        let cpu = match crate::harness::cpu_context() {
             Ok(c) => c,
             Err(e) => {
                 println!("hostexec: no CPU context ({e})");

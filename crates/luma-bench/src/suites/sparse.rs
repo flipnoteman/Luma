@@ -118,6 +118,9 @@ fn case_trim(h: &mut Harness, name: &str, size: &str, work: Work, f: &mut dyn Fn
 }
 
 fn exact<T: PartialEq + Debug>(name: &str, got: &[T], want: &[T]) {
+    if !crate::verify::on() {
+        return;
+    }
     assert_eq!(got.len(), want.len(), "{name}: length");
     if let Some(i) = got.iter().zip(want).position(|(g, w)| g != w) {
         panic!("{name}: index {i}: got {:?}, want {:?}", got[i], want[i]);

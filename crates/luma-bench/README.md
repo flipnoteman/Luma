@@ -7,7 +7,15 @@ The `sparse` suite covers sparse linear algebra and graph workloads (SpMV, CG, f
 PageRank, BFS, connected components, shortest paths, SpMM); `LUMA_BENCH_KERNELS=1` lists the kernels
 of one call under each of its rows. The other `LUMA_BENCH_*` variables are in the guide's environment variables page.
 
+`--persona <name>` runs the cases on the plan-only null backend of a device persona (`defaults`, `rtx3090-cuda`, `rtx3090-wgpu`,
+`rtx3080l-cuda`, `rtx3080l-wgpu`, `cpu-1t`, `cpu-16t`, `generic-wgpu`): nothing executes, results are not verified, and
+`--counters <path>` writes the event counters of each case's first four calls (cold, warm, steady) instead of timing it. The cases that read
+a count from the device and shape the next step from it are left out with a reason (`src/null.rs`). `tools/perfsnap` runs both with and
+without decision logging and compares them with the snapshots in `tests/perf-golden/`.
+
 ## Tools
+
+`tools/perfsnap bless|check|regret`: counter snapshots of the planner's choices per persona (see its `--help`).
 
 Run a luma ref through the GPU queue (or locally on CPU) and compare two runs:
 

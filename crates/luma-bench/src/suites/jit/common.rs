@@ -43,6 +43,10 @@ impl Rng {
 /// A seed that differs between processes: kernels built from "fresh" recipes were never compiled
 /// before, not even by an earlier run of this benchmark (compiled kernels are cached on disk).
 fn salt() -> u64 {
+    // A persona's null device has no disk cache to be fresh against, and snapshots must not depend on the time of the run.
+    if !crate::verify::on() {
+        return 0x5eed_5a17_c0ff_ee01;
+    }
     static SALT: AtomicU64 = AtomicU64::new(0);
     let s = SALT.load(Ordering::Relaxed);
     if s != 0 {

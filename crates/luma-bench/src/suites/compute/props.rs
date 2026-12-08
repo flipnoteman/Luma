@@ -68,7 +68,7 @@ pub fn run(h: &mut Harness) {
 
         // Banded products: the fused sum of shifts under exact_finite against the dense product of the evaluated matrix. The
         // harness context is swapped for one with the algebraic numerics (the profile follows `h.ctx`).
-        let saved = std::mem::replace(&mut h.ctx, Context::with_options(ContextOptions::from_env().numerics(Numerics::algebraic())).unwrap());
+        let saved = std::mem::replace(&mut h.ctx, Context::with_options(crate::harness::options().numerics(Numerics::algebraic())).unwrap());
         // Rows of the product, columns of the right-hand side, half-width of the band: the widths and sizes the cost model of the
         // route (`dense::route::banded_shifts_win`) is calibrated on.
         let shapes: &[(usize, usize, usize)] = if cpu { &[(1024, 64, 1), (1024, 64, 4), (1024, 64, 16), (512, 64, 4)] } else { &[(4096, 64, 1), (4096, 64, 4), (4096, 64, 16), (1024, 64, 4), (4096, 512, 4)] };
@@ -92,7 +92,7 @@ pub fn run(h: &mut Harness) {
         // Gram products: `xᵀ x` through the half-work strategy against the full product of an equal copy (so not recognised as a
         // Gram product), on the `f32` kernels (strict numerics) and with the default numerics (TF32 where the device has tensor cores).
         for (tag, numerics) in [("", Numerics::strict()), ("_tf32", Numerics::default())] {
-            let saved = std::mem::replace(&mut h.ctx, Context::with_options(ContextOptions::from_env().numerics(numerics)).unwrap());
+            let saved = std::mem::replace(&mut h.ctx, Context::with_options(crate::harness::options().numerics(numerics)).unwrap());
             let shapes: &[(usize, usize)] = if cpu { &[(512, 1024), (1024, 512)] } else { &[(1024, 4096), (4096, 1024)] };
             for &(cols, rows) in shapes {
                 let data = values(rows * cols, 790, -1.0, 1.0);
@@ -121,7 +121,7 @@ pub fn run(h: &mut Harness) {
         for (tag, base) in [("", Numerics::strict()), ("_tf32", Numerics::default())] {
             let mut numerics = base;
             numerics.exact_finite = true;
-            let saved = std::mem::replace(&mut h.ctx, Context::with_options(ContextOptions::from_env().numerics(numerics)).unwrap());
+            let saved = std::mem::replace(&mut h.ctx, Context::with_options(crate::harness::options().numerics(numerics)).unwrap());
             let n: usize = if cpu { 1024 } else { pick(h, 2048, 4096) };
             let a = upload(h, &values(n * n, 800, -1.0, 1.0), [n, n]);
             let b = upload(h, &values(n * n, 810, -1.0, 1.0), [n, n]);

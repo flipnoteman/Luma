@@ -121,7 +121,7 @@ pub(super) fn run(h: &mut Harness) {
     let budget = bytes / 4;
     let input = scratch("in");
     write_file(&input.0, n);
-    let ctx = Context::with_options(ContextOptions::from_env().memory_budget(budget)).expect("no device");
+    let ctx = Context::with_options(crate::harness::options().memory_budget(budget)).expect("no device");
     let x = Array::<f32>::open_on(&ctx, &input.0, FileOptions::raw().shape(n)).unwrap();
     let size = format!("{}MiB/{}MiB", bytes >> 20, budget >> 20);
     let ramp: f64 = (0..1usize << 20).map(|i| f64::from((i % 1021) as f32 * 0.125)).sum::<f64>() * (n >> 20) as f64;
@@ -178,7 +178,7 @@ pub(super) fn run(h: &mut Harness) {
         let pieces = n / piece;
         // A context of its own: the file segments the rows before left resident in `ctx` would be evicted by every piece (3-6x slower than a bare upload, for the
         // read side alone as for the write side), which is not the ceiling this row stands for.
-        let bare = Context::with_options(ContextOptions::from_env().memory_budget(budget)).expect("no device");
+        let bare = Context::with_options(crate::harness::options().memory_budget(budget)).expect("no device");
         h.transfer_case("file/h2d_pinned", &size, Work::Bytes((pieces * piece * 4) as f64), &mut || {
             for _ in 0..pieces {
                 Array::from_slice_on(&bare, &host, piece).unwrap().eval().unwrap();

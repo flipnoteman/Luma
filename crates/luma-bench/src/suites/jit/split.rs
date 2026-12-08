@@ -32,7 +32,7 @@ fn mib(bytes: u64) -> u64 {
 }
 
 fn context(budget: u64, chunk: u64) -> Option<Context> {
-    Context::with_options(ContextOptions::from_env().memory_budget(budget).chunk_bytes(chunk)).ok()
+    Context::with_options(crate::harness::options().memory_budget(budget).chunk_bytes(chunk)).ok()
 }
 
 /// What a row moved per call (`StreamStats` deltas, in MiB).
@@ -178,7 +178,7 @@ fn cpu_blocking(h: &mut Harness) {
         let xs = fill(n);
         {
             let label = "auto";
-            let Ok(ctx) = Context::with_options(ContextOptions::from_env().chunk_bytes((array_mib << 20) / 16)) else { return };
+            let Ok(ctx) = Context::with_options(crate::harness::options().chunk_bytes((array_mib << 20) / 16)) else { return };
             let x = A::from_slice_on(&ctx, &xs, n).unwrap();
             ctx.sync().unwrap();
             let before = snapshot(&ctx);

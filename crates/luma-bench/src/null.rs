@@ -1,0 +1,30 @@
+//! The cases a run on the plan-only null backend (`--persona`) leaves out, each with its reason.
+//!
+//! The null backend reads zeros. A case whose control flow only decides when a loop ends runs with a fixed outcome (the readback is
+//! still made, as on a device), which changes how many steps it takes and nothing about the launches of a step. A case that reads
+//! a count from the device and builds the next shape from it would plan something else with a zero in that place, so it is
+//! excluded: the run does not execute it, and the counters file lists it with the reason. Wall-clock A/B runs cover them.
+//!
+//! A name is the full name of a case or group (`suite/group/case`); it also excludes everything below it.
+
+/// `(name, reason)`.
+pub const EXCLUDED: &[(&str, &str)] = &[
+    ("sparse/bfs/frontier", "the edge count and the next frontier are read back per level and set the shapes of the next level"),
+    ("sparse/convert/csr_prune", "filter: the kept count is read back and sizes the result"),
+    ("datasci/factorize", "factorize and unique: the distinct count is read back and sizes the result"),
+    ("datasci/group/multikey_sum_mean", "factorize: the distinct count is read back and sizes the group table"),
+    ("datasci/filter", "filter and nonzero: the kept count is read back and sizes the result"),
+    ("datasci/small/filter_10k", "filter: the kept count is read back and sizes the result"),
+    ("datasci/pipeline", "the pipelines filter and factorize: output sizes come from the device"),
+    ("compute/boundary/filter_small", "filter: the kept count is read back and sizes the result"),
+    ("compute/boundary/merge_small", "set_union: the merged length is read back and sizes the result"),
+    ("compute/visionops/corners", "harris and susan: the number of corners is read back and sizes the result"),
+    ("compute/visionops/descriptors", "orb and sift: the number of keypoints is read back and sizes the descriptors"),
+    ("jit/threads/shared4", "four threads share one context: which of them records, follows or allocates first is the scheduler's, and the counters follow it"),
+    ("compute/visionops/fast", "fast: the number of corners is read back and sizes the result"),
+];
+
+/// Why `full` (a case or group name) is excluded, if it is.
+pub fn excluded(full: &str) -> Option<&'static str> {
+    EXCLUDED.iter().find(|(name, _)| full == *name || full.strip_prefix(name).is_some_and(|rest| rest.starts_with('/'))).map(|(_, why)| *why)
+}

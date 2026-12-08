@@ -94,7 +94,8 @@ fn complete<T>(kem: &mut Kem, op: impl Fn(&Kem) -> Checked<T>, evaluate: impl Fn
     loop {
         let result = op(kem);
         evaluate(&result.value).unwrap();
-        if result.complete.item().unwrap() >= 256 {
+        // The count is read back as it is on a device; a run that executes nothing reads zeros and would double the blocks forever.
+        if result.complete.item().unwrap() >= 256 || !crate::verify::on() {
             return result.value;
         }
         kem.blocks *= 2;

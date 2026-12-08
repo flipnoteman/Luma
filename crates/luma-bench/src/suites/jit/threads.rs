@@ -59,7 +59,7 @@ pub fn run(h: &mut Harness) {
 
         let alone = vec![h.ctx.clone()];
         let shared: Vec<Context> = (0..threads).map(|_| h.ctx.clone()).collect();
-        let private: Vec<Context> = (0..threads).map(|_| Context::new().unwrap()).collect();
+        let private: Vec<Context> = (0..threads).map(|_| Context::with_options(crate::harness::options()).unwrap()).collect();
         for (name, ctxs) in [("alone", &alone), ("shared", &shared), ("private", &private)] {
             check("threads", &work(&ctxs[0], &uh, side, steps), &want, 1e-3, 1e-3);
             let t = ctxs.len();
