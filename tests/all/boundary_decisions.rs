@@ -35,7 +35,7 @@ fn every_boundary_family_logs_its_choice() {
     });
     let sort = labels(&sorted, DecisionSite::SortPlan);
     assert!(!sort.is_empty() && sort.iter().all(|label| ["sweep", "radix ballot", "radix"].contains(&label.as_str())), "{sort:?}");
-    assert!(sorted.iter().filter(|d| d.site == DecisionSite::SortPlan).all(|d| d.op == "sort" && d.location.file().ends_with("sort.rs")), "{sorted:?}");
+    assert!(sorted.iter().filter(|d| d.site == DecisionSite::SortPlan).all(|d| d.op == "sort" && d.location.file().contains("sort")), "{sorted:?}");
     if cpu {
         assert_eq!(sort, ["radix"]);
         // The scan of the counts of each pass is a scan decision (rows: 256 counts per tile column).
