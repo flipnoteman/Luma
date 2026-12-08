@@ -104,8 +104,8 @@ sparse/spmv/banded_floor|16384 rows 81914 nnz|s|=
 sparse/spmv/banded_floor|262144 rows 1310714 nnz|c|ld=2 fl=1 sy=1 al=2
 sparse/spmv/banded_floor|262144 rows 1310714 nnz|w|ld=2 fl=1 sy=1
 sparse/spmv/banded_floor|262144 rows 1310714 nnz|s|=
-sparse/spmv/banded_running||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; ScanPlan scan chunk_three_pass @scan.rs x3 ; ScanPlan scan rows @scan.rs x2
-sparse/spmv/banded_running||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; PlanReplay sub replay @spmv.rs x2 ; ScanPlan scan chunk_three_pass @scan.rs x3 ; ScanPlan scan rows @scan.rs x2
+sparse/spmv/banded_running||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; ScanPlan scan chunk_three_pass @axis.rs x2 ; ScanPlan scan chunk_three_pass @run.rs ; ScanPlan scan rows @run.rs x2
+sparse/spmv/banded_running||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; PlanReplay sub replay @spmv.rs x2 ; ScanPlan scan chunk_three_pass @axis.rs x2 ; ScanPlan scan chunk_three_pass @run.rs ; ScanPlan scan rows @run.rs x2
 sparse/spmv/banded_running|16384 rows 81914 nnz|c|ld=5 fl=1 sy=1 al=5
 sparse/spmv/banded_running|16384 rows 81914 nnz|w|ld=5 fl=1 sy=1
 sparse/spmv/banded_running|16384 rows 81914 nnz|s|=
@@ -125,8 +125,8 @@ sparse/spmv/emptyrows_atomic|16384 rows 104.3K nnz|s|=
 sparse/spmv/emptyrows_ell|16384 rows 104.3K nnz|c|ld=1 fl=1 sy=1 al=1
 sparse/spmv/emptyrows_ell|16384 rows 104.3K nnz|w|ld=1 fl=1 sy=1
 sparse/spmv/emptyrows_ell|16384 rows 104.3K nnz|s|=
-sparse/spmv/emptyrows_running||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; ScanPlan scan chunk_three_pass @scan.rs ; ScanPlan scan rows @scan.rs
-sparse/spmv/emptyrows_running||dw|PlanReplay mul replay @spmv.rs ; PlanReplay sub replay @spmv.rs ; ScanPlan scan chunk_three_pass @scan.rs ; ScanPlan scan rows @scan.rs
+sparse/spmv/emptyrows_running||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; ScanPlan scan chunk_three_pass @axis.rs ; ScanPlan scan rows @run.rs
+sparse/spmv/emptyrows_running||dw|PlanReplay mul replay @spmv.rs ; PlanReplay sub replay @spmv.rs ; ScanPlan scan chunk_three_pass @axis.rs ; ScanPlan scan rows @run.rs
 sparse/spmv/emptyrows_running|16384 rows 104.3K nnz|c|ld=5 fl=1 sy=1 al=5
 sparse/spmv/emptyrows_running|16384 rows 104.3K nnz|w|ld=5 fl=1 sy=1
 sparse/spmv/emptyrows_running|16384 rows 104.3K nnz|s|=
@@ -151,8 +151,8 @@ sparse/spmv/powerlaw_floor|16384 rows 179340 nnz (longest row 2212)|s|=
 sparse/spmv/powerlaw_floor|262144 rows 2930767 nnz (longest row 5594)|c|ld=2 fl=1 sy=1 al=2
 sparse/spmv/powerlaw_floor|262144 rows 2930767 nnz (longest row 5594)|w|ld=2 fl=1 sy=1
 sparse/spmv/powerlaw_floor|262144 rows 2930767 nnz (longest row 5594)|s|=
-sparse/spmv/powerlaw_running||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; ScanPlan scan chunk_three_pass @scan.rs x3 ; ScanPlan scan rows @scan.rs x2
-sparse/spmv/powerlaw_running||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; PlanReplay sub replay @spmv.rs x2 ; ScanPlan scan chunk_three_pass @scan.rs x3 ; ScanPlan scan rows @scan.rs x2
+sparse/spmv/powerlaw_running||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; ScanPlan scan chunk_three_pass @axis.rs x2 ; ScanPlan scan chunk_three_pass @run.rs ; ScanPlan scan rows @run.rs x2
+sparse/spmv/powerlaw_running||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; PlanReplay sub replay @spmv.rs x2 ; ScanPlan scan chunk_three_pass @axis.rs x2 ; ScanPlan scan chunk_three_pass @run.rs ; ScanPlan scan rows @run.rs x2
 sparse/spmv/powerlaw_running|16384 rows 179340 nnz (longest row 2212)|c|ld=5 fl=1 sy=1 al=5
 sparse/spmv/powerlaw_running|16384 rows 179340 nnz (longest row 2212)|w|ld=5 fl=1 sy=1
 sparse/spmv/powerlaw_running|16384 rows 179340 nnz (longest row 2212)|s|=
@@ -192,8 +192,8 @@ sparse/spmv/uniform_floor|16384 rows 262711 nnz|s|=
 sparse/spmv/uniform_floor|262144 rows 4195152 nnz|c|ld=2 fl=1 sy=1 al=2
 sparse/spmv/uniform_floor|262144 rows 4195152 nnz|w|ld=2 fl=1 sy=1
 sparse/spmv/uniform_floor|262144 rows 4195152 nnz|s|=
-sparse/spmv/uniform_running||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; ScanPlan scan chunk_single @scan.rs ; ScanPlan scan chunk_three_pass @scan.rs x3 ; ScanPlan scan rows @scan.rs
-sparse/spmv/uniform_running||dw|PlanReplay mul replay @spmv.rs x2 ; PlanReplay sub replay @spmv.rs x2 ; ScanPlan scan chunk_single @scan.rs ; ScanPlan scan chunk_three_pass @scan.rs x3 ; ScanPlan scan rows @scan.rs
+sparse/spmv/uniform_running||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; ScanPlan scan chunk_single @run.rs ; ScanPlan scan chunk_three_pass @axis.rs x2 ; ScanPlan scan chunk_three_pass @run.rs ; ScanPlan scan rows @run.rs
+sparse/spmv/uniform_running||dw|PlanReplay mul replay @spmv.rs x2 ; PlanReplay sub replay @spmv.rs x2 ; ScanPlan scan chunk_single @run.rs ; ScanPlan scan chunk_three_pass @axis.rs x2 ; ScanPlan scan chunk_three_pass @run.rs ; ScanPlan scan rows @run.rs
 sparse/spmv/uniform_running|16384 rows 262711 nnz|c|ld=5 fl=1 sy=1 al=5
 sparse/spmv/uniform_running|16384 rows 262711 nnz|w|ld=5 fl=1 sy=1
 sparse/spmv/uniform_running|16384 rows 262711 nnz|s|=

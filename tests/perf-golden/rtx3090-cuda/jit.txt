@@ -52,7 +52,7 @@ jit/explore/argsort||dc|SortPlan sort sweep @radix.rs
 jit/explore/argsort|n=1048576|c|ld=6 fl=2 sy=2 al=3 kc=4
 jit/explore/argsort|n=1048576|w|ld=6 fl=2 sy=2
 jit/explore/argsort|n=1048576|s|=
-jit/explore/cumsum||dc|ScanPlan scan chunk_single @scan.rs ; ScanPlan scan chunk_three_pass @scan.rs
+jit/explore/cumsum||dc|ScanPlan scan chunk_single @run.rs ; ScanPlan scan chunk_three_pass @axis.rs
 jit/explore/cumsum|n=1048576|c|ld=3 fl=2 sy=2 kb=3 kc=3
 jit/explore/cumsum|n=1048576|w|ld=3 fl=2 sy=2
 jit/explore/cumsum|n=1048576|s|=

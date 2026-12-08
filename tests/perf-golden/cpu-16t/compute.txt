@@ -26,7 +26,7 @@ compute/boundary/chol_small||dc|FactorPlan cholesky chol_small @boundary.rs
 compute/boundary/chol_small|n=16|c|ld=1 fl=1 sy=1 kc=1
 compute/boundary/chol_small|n=16|w|ld=1 fl=1 sy=1
 compute/boundary/chol_small|n=16|s|=
-compute/boundary/cumsum_small||dc|ScanPlan scan chunk_single @scan.rs
+compute/boundary/cumsum_small||dc|ScanPlan scan chunk_single @axis.rs
 compute/boundary/cumsum_small|n=1024|c|ld=1 fl=1 sy=1
 compute/boundary/cumsum_small|n=1024|w|=
 compute/boundary/cumsum_small|n=1024|s|=
@@ -423,7 +423,7 @@ compute/imageops/grad||dc|WindowPlan grad tiled @imageops.rs
 compute/imageops/grad|480x270|c|ld=1 fl=1 sy=1 kc=1
 compute/imageops/grad|480x270|w|ld=1 fl=1 sy=1
 compute/imageops/grad|480x270|s|=
-compute/imageops/hist_equal||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Inline take inline @imageops.rs ; OpaquePlan hist_equal opaque::image_hist_equal @imageops.rs ; ReducePlan min merged @imageops.rs ; ScanPlan scan chunk_single @scan.rs ; Staging take direct @imageops.rs
+compute/imageops/hist_equal||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Inline take inline @imageops.rs ; OpaquePlan hist_equal opaque::image_hist_equal @imageops.rs ; ReducePlan min merged @imageops.rs ; ScanPlan scan chunk_single @axis.rs ; Staging take direct @imageops.rs
 compute/imageops/hist_equal|480x270|c|ld=4 fl=1 sy=1 al=2 kb=4 kc=4
 compute/imageops/hist_equal|480x270|w|ld=4 fl=1 sy=1
 compute/imageops/hist_equal|480x270|s|=

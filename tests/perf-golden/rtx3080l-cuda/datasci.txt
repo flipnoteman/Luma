@@ -328,8 +328,8 @@ datasci/rolling/diff2||dw|PlanReplay add replay @selection.rs
 datasci/rolling/diff2|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/rolling/diff2|10000000|w|ld=1 fl=1 sy=1
 datasci/rolling/diff2|10000000|s|=
-datasci/rolling/mean_cumsum_w16||dc|Coarsen elementwise coarsen 2 @launch.rs ; ScanPlan scan chunk_single @scan.rs ; ScanPlan scan chunk_three_pass @scan.rs
-datasci/rolling/mean_cumsum_w16||dw|PlanReplay div replay @selection.rs ; ScanPlan scan chunk_single @scan.rs ; ScanPlan scan chunk_three_pass @scan.rs
+datasci/rolling/mean_cumsum_w16||dc|Coarsen elementwise coarsen 2 @launch.rs ; ScanPlan scan chunk_single @run.rs ; ScanPlan scan chunk_three_pass @axis.rs
+datasci/rolling/mean_cumsum_w16||dw|PlanReplay div replay @selection.rs ; ScanPlan scan chunk_single @run.rs ; ScanPlan scan chunk_three_pass @axis.rs
 datasci/rolling/mean_cumsum_w16|1000000|c|ld=4 fl=1 sy=1 al=4
 datasci/rolling/mean_cumsum_w16|1000000|w|ld=4 fl=1 sy=1
 datasci/rolling/mean_cumsum_w16|1000000|s|=
@@ -353,39 +353,39 @@ datasci/rolling/std_w32||dw|PlanReplay sqrt replay @selection.rs
 datasci/rolling/std_w32|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/rolling/std_w32|10000000|w|ld=1 fl=1 sy=1
 datasci/rolling/std_w32|10000000|s|=
-datasci/scan/cummax_f32||dc|ScanPlan scan lookback @scan.rs
+datasci/scan/cummax_f32||dc|ScanPlan scan lookback @axis.rs
 datasci/scan/cummax_f32|10000000|c|ld=2 fl=1 sy=1 al=2
 datasci/scan/cummax_f32|10000000|w|ld=2 fl=1 sy=1
 datasci/scan/cummax_f32|10000000|s|=
-datasci/scan/cumprod_f32||dc|ScanPlan scan chunk_single @scan.rs ; ScanPlan scan chunk_three_pass @scan.rs
+datasci/scan/cumprod_f32||dc|ScanPlan scan chunk_single @run.rs ; ScanPlan scan chunk_three_pass @axis.rs
 datasci/scan/cumprod_f32|1000000|c|ld=3 fl=1 sy=1 al=3 kb=3 kc=3
 datasci/scan/cumprod_f32|1000000|w|ld=3 fl=1 sy=1
 datasci/scan/cumprod_f32|1000000|s|=
-datasci/scan/cumsum_axis0||dc|ScanPlan scan warp @scan.rs
+datasci/scan/cumsum_axis0||dc|ScanPlan scan warp @axis.rs
 datasci/scan/cumsum_axis0|1024x4096|c|ld=1 fl=1 sy=1 al=1
 datasci/scan/cumsum_axis0|1024x4096|w|ld=1 fl=1 sy=1
 datasci/scan/cumsum_axis0|1024x4096|s|=
-datasci/scan/cumsum_axis1||dc|ScanPlan scan fold_walk @scan.rs ; ScanPlan scan seq @scan.rs
+datasci/scan/cumsum_axis1||dc|ScanPlan scan fold_walk @axis.rs ; ScanPlan scan seq @run.rs
 datasci/scan/cumsum_axis1|4096x1024|c|ld=3 fl=1 sy=1 al=3
 datasci/scan/cumsum_axis1|4096x1024|w|ld=3 fl=1 sy=1
 datasci/scan/cumsum_axis1|4096x1024|s|=
-datasci/scan/cumsum_f32_10m||dc|ScanPlan scan chunk_three_pass @scan.rs x2 ; ScanPlan scan rows @scan.rs
+datasci/scan/cumsum_f32_10m||dc|ScanPlan scan chunk_three_pass @axis.rs ; ScanPlan scan chunk_three_pass @run.rs ; ScanPlan scan rows @run.rs
 datasci/scan/cumsum_f32_10m|10000000|c|ld=5 fl=1 sy=1 al=5
 datasci/scan/cumsum_f32_10m|10000000|w|ld=5 fl=1 sy=1
 datasci/scan/cumsum_f32_10m|10000000|s|=
-datasci/scan/cumsum_f32_1k||dc|ScanPlan scan chunk_single @scan.rs
+datasci/scan/cumsum_f32_1k||dc|ScanPlan scan chunk_single @axis.rs
 datasci/scan/cumsum_f32_1k|1000|c|ld=1 fl=1 sy=1 al=1
 datasci/scan/cumsum_f32_1k|1000|w|ld=1 fl=1 sy=1
 datasci/scan/cumsum_f32_1k|1000|s|=
-datasci/scan/cumsum_f32_1m||dc|ScanPlan scan chunk_single @scan.rs ; ScanPlan scan chunk_three_pass @scan.rs
+datasci/scan/cumsum_f32_1m||dc|ScanPlan scan chunk_single @run.rs ; ScanPlan scan chunk_three_pass @axis.rs
 datasci/scan/cumsum_f32_1m|1000000|c|ld=3 fl=1 sy=1 al=3
 datasci/scan/cumsum_f32_1m|1000000|w|ld=3 fl=1 sy=1
 datasci/scan/cumsum_f32_1m|1000000|s|=
-datasci/scan/cumsum_len16||dc|ScanPlan scan rows @scan.rs
+datasci/scan/cumsum_len16||dc|ScanPlan scan rows @axis.rs
 datasci/scan/cumsum_len16|16x262144|c|ld=1 fl=1 sy=1 al=1
 datasci/scan/cumsum_len16|16x262144|w|ld=1 fl=1 sy=1
 datasci/scan/cumsum_len16|16x262144|s|=
-datasci/scan/cumsum_u32||dc|ScanPlan scan lookback @scan.rs
+datasci/scan/cumsum_u32||dc|ScanPlan scan lookback @axis.rs
 datasci/scan/cumsum_u32|10000000|c|ld=2 fl=1 sy=1 al=2
 datasci/scan/cumsum_u32|10000000|w|ld=2 fl=1 sy=1
 datasci/scan/cumsum_u32|10000000|s|=
@@ -398,7 +398,7 @@ datasci/small/corr_1kx16||dc|Epilogue epilogue absorbed 1 ops @small.rs ; Epilog
 datasci/small/corr_1kx16|1000x16|c|ld=2 fl=1 sy=1 al=4
 datasci/small/corr_1kx16|1000x16|w|ld=2 fl=1 sy=1
 datasci/small/corr_1kx16|1000x16|s|=
-datasci/small/cumsum_10k||dc|ScanPlan scan chunk_three_pass @scan.rs ; ScanPlan scan rows @scan.rs
+datasci/small/cumsum_10k||dc|ScanPlan scan chunk_three_pass @axis.rs ; ScanPlan scan rows @run.rs
 datasci/small/cumsum_10k|10000|c|ld=3 fl=1 sy=1 al=3
 datasci/small/cumsum_10k|10000|w|ld=3 fl=1 sy=1
 datasci/small/cumsum_10k|10000|s|=
