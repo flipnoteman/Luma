@@ -2922,6 +2922,8 @@ struct JudgementEntry {
     /// Whether the cost model has challenged the staging choice (see [`inline::StageDevice::params`]): at the second judgement of a
     /// program with a staged kernel, never at the first, which no call may pay for twice (see `k3`). True where nothing is to challenge.
     challenged: bool,
+    /// Judgements so far (saturating): the model's first look is at the third.
+    seen: u8,
 }
 
 /// Hash of what makes two lazy operations the same value: the operation, the length and the
@@ -3813,9 +3815,12 @@ impl JitState {
         let device = |params| inline::StageDevice { l2_gbs: ctx.memory_model().map(|memory| memory.l2_gbs), compute_units: ctx.units(), params };
         let staging_on = ctx.tuning().staging && self.staging_enabled();
         let (judgement, estimates) = match entries.iter().position(|entry| same(entry)) {
-            Some(at) if entries[at].challenged => (Arc::clone(&entries[at].judgement), entries[at].estimates),
+            Some(at) if entries[at].challenged || entries[at].seen < 2 => {
+                entries[at].seen = entries[at].seen.saturating_add(1);
+                (Arc::clone(&entries[at].judgement), entries[at].estimates)
+            }
             Some(at) => {
-                // The second judgement of a program that a staged kernel could run: the model challenges the incumbent rule's choice.
+                // The third judgement of a program that a staged kernel could run: the model challenges the incumbent rule's choice.
                 let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), device(Some(ctx.params())), ctx.tuning(), staging_on);
                 let judgement = Arc::new(judgement);
                 let entry = &mut entries[at];
@@ -3837,6 +3842,7 @@ impl JitState {
                     judgement: Arc::clone(&judgement),
                     estimates,
                     challenged: estimates.staged_ns.is_none(),
+                    seen: 1,
                 });
                 (judgement, estimates)
             }

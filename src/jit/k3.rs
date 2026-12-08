@@ -131,14 +131,14 @@ pub(crate) fn challenge<T: Copy>(p: &DeviceParams, batch: BatchState, margin: f6
 #[derive(Debug)]
 pub(super) enum Described {
     /// Launched once: the incumbent ran it, nothing was built for the model.
-    Seen,
+    Seen(u8),
     /// Described at the second launch (`None`: the program cannot be described).
     Work(Option<Arc<ProgramWork>>),
 }
 
 impl JitState {
     /// The work of one element of the plain store kernel of `key` and of one of its invocations (see [`ProgramWork`]), found once per
-    /// program, at its second launch: `None` at the first (the incumbent decides the first call: building the Kernel IR here would cost
+    /// program, at its third launch: `None` at the first (the incumbent decides the first call: building the Kernel IR here would cost
     /// every first call, disk-warm ones included, the 0.1-0.5 ms of a code generation that the kernel index spares them), and where the
     /// program does not lower to one kernel or the code generator gives no Kernel IR for it.
     ///
@@ -149,12 +149,17 @@ impl JitState {
             let mut cache = lock(&self.k3_work);
             match cache.get(key) {
                 Some(Described::Work(found)) => return found.clone(),
-                Some(Described::Seen) => {}
+                Some(Described::Seen(n)) if *n >= 2 => {}
+                Some(Described::Seen(n)) => {
+                    let n = *n + 1;
+                    cache.insert(key.clone(), Described::Seen(n));
+                    return None;
+                }
                 None => {
                     if cache.len() >= 4096 {
                         cache.clear();
                     }
-                    cache.insert(key.clone(), Described::Seen);
+                    cache.insert(key.clone(), Described::Seen(1));
                     return None;
                 }
             }
