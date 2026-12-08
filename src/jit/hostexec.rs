@@ -259,7 +259,7 @@ pub(super) fn try_store(ctx: &Context, fused: &Fused, len: usize, name: &'static
     } else {
         None
     };
-    let rates = if ctx.zero_copy() { Rates::UNIFIED } else { Rates::PCIE };
+    let rates = Rates::of(ctx);
     let dev = ctx.cost_model();
     let touched = (in_bytes + out_bytes) as f64;
     let kernel_ns = (touched / dev.bandwidth_gbs).max(work.weight * len as f64 / dev.f32_ops_per_ns);

@@ -66,6 +66,18 @@ impl Rates {
     /// `HostBytes` is: measured on the 3090 over PCIe by `jit/hostexec/upload` (9.5 to 11.9 GB/s up) and `_dev_rb` (3.7 to 6 GB/s down).
     /// Pinned memory goes 14 to 25 GB/s (`luma-cuda/src/backend.rs`).
     pub(crate) const PCIE: Rates = Rates { h2d_gbs: 10.0, d2h_gbs: 5.0, overlap_derate: 1.0, file_gbs: 3.0 };
+    /// The rates of `ctx`'s host data: unified memory moves nothing; where the device's transfer lanes were measured (CUDA,
+    /// `MemoryModel.transfer`) their h2d and d2h and the share the host keeps while a transfer runs (`1 - overlap_derate`); else
+    /// [`Rates::PCIE`].
+    pub(crate) fn of(ctx: &crate::Context) -> Rates {
+        if ctx.zero_copy() {
+            return Rates::UNIFIED;
+        }
+        match ctx.memory_model().and_then(|memory| memory.transfer) {
+            Some(lanes) => Rates { h2d_gbs: lanes.h2d_gbs, d2h_gbs: lanes.d2h_gbs, overlap_derate: 1.0 - lanes.overlap_derate, ..Rates::PCIE },
+            None => Rates::PCIE,
+        }
+    }
     /// The spec's example rates (pinned transfers).
     #[cfg(test)]
     pub(crate) const PCIE_PINNED: Rates = Rates { h2d_gbs: 20.0, d2h_gbs: 20.0, overlap_derate: 1.0, file_gbs: 3.0 };

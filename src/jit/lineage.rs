@@ -32,13 +32,22 @@ use super::cost::{kernel_ns, op_weight};
 use super::launch::{params, pin_inputs, InPin};
 use super::program::{FusedKey, Tail};
 
-/// Bytes per nanosecond (12 GB/s) at which a readback or an upload is assumed to move data. A
-/// conservative constant (PCIe 3.0 x16 reaches 12-13 GB/s pinned, 25 GB/s on 4.0): it stays
-/// until the transfer lanes are calibrated (see P2b and U6).
+/// Bytes per nanosecond (12 GB/s) at which a readback or an upload is assumed to move data where the device's transfer lanes were
+/// not measured (every backend but CUDA, or a calibration that was off or failed): a conservative constant (PCIe 3.0 x16 reaches
+/// 12-13 GB/s pinned, 25 GB/s on 4.0). Where `MemoryModel.transfer` is present, [`transfer_ns`] uses its measured rates.
 pub(crate) const TRANSFER_BYTES_PER_NS: f64 = 12.0;
 
+/// The time to move `bytes` off the device and back: at the measured rates of the transfer lanes where the device has them, else at
+/// [`TRANSFER_BYTES_PER_NS`] both ways.
+fn transfer_ns(ctx: &Context, bytes: u64) -> f64 {
+    match ctx.memory_model().and_then(|memory| memory.transfer) {
+        Some(lanes) => bytes as f64 / lanes.d2h_gbs + bytes as f64 / lanes.h2d_gbs,
+        None => 2.0 * bytes as f64 / TRANSFER_BYTES_PER_NS,
+    }
+}
+
 /// Bytes below which no lineage is kept: recomputing beats a transfer only when the transfer
-/// (2 x bytes / [`TRANSFER_BYTES_PER_NS`]) outweighs a kernel launch, which is at least 2 us on
+/// ([`transfer_ns`]) outweighs a kernel launch, which is at least 2 us on
 /// any device the cost model knows, so an output under 12 KiB never pays. Keeping lineage costs
 /// host time on every store of a context under a budget, which a launch-bound loop of small
 /// arrays would feel.
@@ -212,8 +221,7 @@ impl Snapshot {
         let weight: f64 = self.key.instrs.iter().chain(self.key.subs.iter().flatten()).map(|instr| op_weight(&instr.op, &cost)).sum();
         let traffic = bytes as f64 + inputs.iter().map(|input| input.byte_len() as f64).sum::<f64>();
         let recompute_ns = kernel_ns(&cost, traffic, weight * self.len as f64);
-        let transfer_ns = 2.0 * bytes as f64 / TRANSFER_BYTES_PER_NS;
-        (recompute_ns < transfer_ns).then_some(inputs)
+        (recompute_ns < transfer_ns(ctx, bytes)).then_some(inputs)
     }
 }
 
