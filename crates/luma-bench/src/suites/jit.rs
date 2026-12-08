@@ -52,6 +52,7 @@ pub fn run(h: &mut Harness) {
         ("split", split::run),
         ("ext", ext::run),
         ("explore", explore::run),
+        ("fusion_f64", fusion::run_f64),
     ];
     let start = Instant::now();
     for &(name, group) in groups {

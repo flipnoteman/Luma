@@ -324,3 +324,59 @@ pub fn run(h: &mut Harness) {
         });
     });
 }
+
+/// A chain of 16 `f64` operations over 2^20 elements, whatever the size of the run: 8 waves of a large GPU, between the coarsening rule's
+/// gate and its full count, where the cost model challenges the rule (`jit::k3`) and one element per invocation runs 3-4 times slower than
+/// eight. Run after every other group of the suite, so that the plan state it leaves does not change the counters of the cases after it.
+pub fn run_f64(h: &mut Harness) {
+    h.guarded("fusion_f64", |h| {
+        if !h.ctx.features().contains(Features::SHADER_F64) {
+            return;
+        }
+        let ctx = h.ctx.clone();
+        let n = 1usize << 20;
+        let xs: Vec<f64> = values(n, 24, 0.5, 1.5).into_iter().map(f64::from).collect();
+        let x = Array::<f64>::from_slice_on(&ctx, &xs, n).unwrap();
+        x.eval().unwrap();
+        let step = |i: usize| -> (f64, f64) {
+            match i % 4 {
+                0 => (0.999 - 0.0001 * (i % 7) as f64, 0.0),
+                1 => (1.0, 0.01 * (1 + i % 5) as f64),
+                2 => (0.5, 0.0),
+                _ => (1.0, -0.005 * (1 + i % 3) as f64),
+            }
+        };
+        let chain16 = |x: &Array<f64>| {
+            let mut z = x.clone();
+            for i in 0..16usize {
+                let (scale, shift) = step(i);
+                z = match i % 4 {
+                    0 => &z * scale,
+                    1 | 3 => &z + shift,
+                    _ => z.abs() * scale,
+                };
+            }
+            z
+        };
+        let want: Vec<f64> = xs
+            .iter()
+            .map(|&v| {
+                (0..16usize).fold(v, |v, i| {
+                    let (scale, shift) = step(i);
+                    match i % 4 {
+                        0 => v * scale,
+                        1 | 3 => v + shift,
+                        _ => v.abs() * scale,
+                    }
+                })
+            })
+            .collect();
+        let got = chain16(&x).to_vec().unwrap();
+        assert!(got.iter().zip(&want).all(|(g, w)| (g - w).abs() <= 1e-13 * w.abs().max(1.0)), "fusion/chain16_f64");
+        h.case("fusion/chain16_f64", &format!("16op f64 n={n}"), Work::Bytes(16.0 * n as f64), &mut || {
+            let z = chain16(&x);
+            z.eval().unwrap();
+            ctx.sync().unwrap();
+        });
+    });
+}
