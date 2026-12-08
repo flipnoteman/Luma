@@ -5,8 +5,6 @@
 //! and `#[cfg(test)]` items are left out, so an edit that cannot change what a generator emits does not change it. Strings are kept as
 //! they are (a kernel's source text lives in them).
 
-#![allow(dead_code, reason = "each user of this file calls part of it")]
-
 use std::path::{Path, PathBuf};
 
 /// The start of the hash: FNV-1a, 64 bits.
@@ -50,6 +48,30 @@ pub fn revision(files: &[PathBuf]) -> u64 {
         hash = fold(hash, &[0]);
     }
     hash
+}
+
+/// The sources under `root/src` that are outside the scope of a revision (`in_scope`, by path from `root`, `/`-separated) and yet hold
+/// something that generates kernels: one of `markers` in their normalised text (tests and comments do not count). Each is a source that a
+/// revision should cover and does not, as when a module is split and a part of it lands outside the scope; a crate's test asserts there are none.
+#[cfg(test)]
+pub fn uncovered(root: &Path, in_scope: &dyn Fn(&str) -> bool, markers: &[&str]) -> Vec<String> {
+    let mut files = Vec::new();
+    walk(&root.join("src"), &mut files);
+    files.sort();
+    let mut found = Vec::new();
+    for file in files {
+        let relative = file.strip_prefix(root).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+        if in_scope(&relative) {
+            continue;
+        }
+        let mut text = Vec::new();
+        normalize(&std::fs::read_to_string(&file).unwrap_or_default(), &mut text);
+        let text = String::from_utf8_lossy(&text);
+        if let Some(marker) = markers.iter().find(|marker| text.contains(**marker)) {
+            found.push(format!("{relative} holds `{marker}`"));
+        }
+    }
+    found
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -346,11 +368,19 @@ mod tests {
         assert_eq!(norm("fn g() { #[cfg(test)] if a { b } else { c } d(); }"), norm("fn g() { d(); }"));
     }
 
-    /// The three build scripts that compute revisions include one file; `luma` and `luma-cuda` carry a copy of it.
+    /// What an edit does to the revision of a file: a comment, a reflow and a test do nothing, a change of code changes it.
     #[test]
-    fn the_copies_in_the_build_scripts_are_this_file() {
-        let this = include_str!("srcrev.rs");
-        assert_eq!(this, include_str!("../../../build/srcrev.rs"), "build/srcrev.rs of `luma` differs: copy crates/luma-core/src/srcrev.rs over it");
-        assert_eq!(this, include_str!("../../luma-cuda/build/srcrev.rs"), "build/srcrev.rs of `luma-cuda` differs: copy crates/luma-core/src/srcrev.rs over it");
+    fn a_revision_follows_code_only() {
+        let dir = std::env::temp_dir().join(format!("luma-srcrev-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("generator.rs");
+        let of = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            revision(std::slice::from_ref(&file))
+        };
+        let base = of("fn emit() -> &'static str { \"@compute\" }\n");
+        assert_eq!(base, of("/// Emits.\nfn emit() -> &'static str {\n    // the entry\n    \"@compute\"\n}\n#[cfg(test)]\nmod tests { fn t() {} }\n"));
+        assert_ne!(base, of("fn emit() -> &'static str { \"@compute @workgroup_size(1)\" }\n"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

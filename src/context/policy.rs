@@ -8,14 +8,23 @@ use std::sync::OnceLock;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Policy {
     safe: bool,
+    verify_index: bool,
 }
 
 impl Policy {
-    /// `ContextOptions::safe` or `LUMA_SAFE` (`1`, `on`, `true`, read once per process).
+    /// `ContextOptions::safe` or `LUMA_SAFE` (`1`, `on`, `true`, read once per process); `LUMA_KIDX_VERIFY` (`1`, `on`, `true`; `0`, `off`,
+    /// `false`), on in the unit tests of the crate if unset.
     pub(crate) fn resolve(option: bool) -> Self {
-        static SAFE: OnceLock<bool> = OnceLock::new();
-        let env = *SAFE.get_or_init(|| std::env::var("LUMA_SAFE").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true")));
-        Policy { safe: option || env }
+        static ENV: OnceLock<(bool, bool)> = OnceLock::new();
+        let on = |value: &str| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true");
+        let (safe, verify_index) = *ENV.get_or_init(|| (std::env::var("LUMA_SAFE").is_ok_and(|v| on(&v)), std::env::var("LUMA_KIDX_VERIFY").map_or(cfg!(test), |v| on(&v))));
+        Policy { safe: option || safe, verify_index }
+    }
+
+    /// Whether a kernel loaded from the structural index is checked against a fresh build (see `JitState::verify_indexed`). It costs a build of
+    /// every kernel an index load returns: a check for tests, not for production runs.
+    pub(crate) fn verify_index(self) -> bool {
+        self.verify_index
     }
 
     /// Whether the online classes may decide (follow, plan cache, lazy sites, explore, tuning file).

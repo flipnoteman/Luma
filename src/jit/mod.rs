@@ -221,17 +221,6 @@ use crate::kernel::{self, KernelCore, KernelKey};
 use crate::profile::{Decision, DecisionSite, SplitReason, Verdict as DecisionVerdict};
 use luma_core::kir::KernelModule;
 
-/// Whether a context verifies the kernels it loads from the structural index: `LUMA_KIDX_VERIFY` (`1`, `on`, `true`; `0`, `off`, `false`
-/// switch it off, read once per process), on in the unit tests of the crate. It costs a build of every kernel an index load returns, so it is
-/// a check for tests and not for production runs.
-fn kidx_verify_default() -> bool {
-    static VERIFY: OnceLock<bool> = OnceLock::new();
-    *VERIFY.get_or_init(|| match std::env::var("LUMA_KIDX_VERIFY") {
-        Ok(value) => matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"),
-        Err(_) => cfg!(test),
-    })
-}
-
 use inline::{inline, Judgement, Lowered, Verdict};
 use looped::LoopPlan;
 pub(crate) use program::{AtomicOp, Instr, Ref};
@@ -3675,7 +3664,7 @@ impl JitState {
             kidx_pending: Mutex::new(Vec::new()),
             kidx_env: OnceLock::new(),
             disk_loads: cost::DiskLoads::default(),
-            kidx_verify: AtomicBool::new(kidx_verify_default()),
+            kidx_verify: AtomicBool::new(policy.verify_index()),
             axis_first_read: Mutex::new(multireduce::FirstRead::default()),
             axis_merged: AtomicU32::new(0),
             axis_iteration: Mutex::new(Vec::new()),

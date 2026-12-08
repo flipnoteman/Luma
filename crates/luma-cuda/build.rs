@@ -3,31 +3,22 @@
 //! whitespace, lint attributes and `#[cfg(test)]` items are not part of them. They name the disk cache of kernels, so a build whose emitter
 //! differs never reads another's binaries or structural index.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+#[path = "build/scope.rs"]
+mod scope;
 #[path = "build/srcrev.rs"]
 mod srcrev;
-
-const CODE: &[&str] = &[
-    "src/codegen/mod.rs",
-    "src/codegen/ops.rs",
-    "src/codegen/fb.rs",
-    "src/codegen/conv.rs",
-    "src/nvvm.rs",
-    "src/ptxjit.rs",
-    "src/ptx.rs",
-    "src/jit.rs",
-    "src/backend.rs",
-];
-
-const GEMM: &[&str] = &["src/tensor.rs", "src/tensor16.rs", "src/sgemm.rs", "src/gemm_copy.rs"];
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build/srcrev.rs");
+    println!("cargo:rerun-if-changed=build/scope.rs");
+    let mut all: Vec<PathBuf> = Vec::new();
+    srcrev::walk(Path::new("src"), &mut all);
     let mut out = String::new();
-    for (name, files) in [("CODE_REVISION", CODE), ("GEMM_REVISION", GEMM)] {
-        let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+    for (name, modules) in [("CODE_REVISION", scope::CODE), ("GEMM_REVISION", scope::GEMM)] {
+        let files: Vec<PathBuf> = all.iter().filter(|file| scope::in_modules(modules, &file.to_string_lossy().replace('\\', "/"))).cloned().collect();
         for file in &files {
             println!("cargo:rerun-if-changed={}", file.display());
         }

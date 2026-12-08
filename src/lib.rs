@@ -232,6 +232,8 @@ mod texture;
 #[allow(dead_code)]
 mod trace;
 #[cfg(test)]
+mod scope_tests;
+#[cfg(test)]
 mod trace_tests;
 mod tuning;
 mod until;

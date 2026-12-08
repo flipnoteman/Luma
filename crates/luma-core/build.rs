@@ -8,32 +8,19 @@
 
 use std::path::{Path, PathBuf};
 
+#[path = "build/scope.rs"]
+mod scope;
 #[path = "src/srcrev.rs"]
 mod srcrev;
-
-/// Modules of `src/hal` that decide nothing about the source of a kernel.
-const HOST_ONLY: &[&str] = &[
-    "src/hal/cache.rs",
-    "src/hal/copy.rs",
-    "src/hal/deferred.rs",
-    "src/hal/hostbytes.rs",
-    "src/hal/null.rs",
-    "src/hal/params.rs",
-    "src/hal/persona.rs",
-    "src/hal/texture.rs",
-    "src/hal/topology.rs",
-    "src/hal/transfer.rs",
-    "src/hal/verify.rs",
-    "src/srcrev.rs",
-];
 
 fn main() {
     let mut files: Vec<PathBuf> = Vec::new();
     srcrev::walk(Path::new("src"), &mut files);
-    files.retain(|file| !HOST_ONLY.contains(&file.to_string_lossy().replace('\\', "/").as_str()));
+    files.retain(|file| scope::in_scope(&file.to_string_lossy().replace('\\', "/")));
     files.sort();
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/srcrev.rs");
+    println!("cargo:rerun-if-changed=build/scope.rs");
     for file in &files {
         println!("cargo:rerun-if-changed={}", file.display());
     }

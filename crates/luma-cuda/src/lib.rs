@@ -15,6 +15,9 @@ pub mod codegen;
 mod gemm_copy;
 mod gemm_pick;
 mod jit;
+mod markers;
+#[cfg(test)]
+mod scope_tests;
 mod nvvm;
 mod ptxjit;
 mod sgemm;

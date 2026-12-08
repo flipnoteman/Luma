@@ -1,6 +1,8 @@
 pub mod hal;
 pub mod kir;
 #[cfg(test)]
+mod scope_tests;
+#[cfg(test)]
 mod srcrev;
 
 pub use hal::{
