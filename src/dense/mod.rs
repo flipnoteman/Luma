@@ -24,6 +24,7 @@ use crate::kernel::KernelArg;
 use crate::shape::Shape;
 
 pub(crate) mod chol;
+pub(crate) mod chol_tiled;
 pub(crate) mod eigh;
 pub(crate) mod graph;
 pub(crate) mod lu;

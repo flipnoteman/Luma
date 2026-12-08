@@ -130,6 +130,8 @@ struct Inner {
     assume_busy: std::sync::atomic::AtomicBool,
     /// Report the GPU as idle regardless of the queue (see `Context::set_assume_idle`).
     assume_idle: std::sync::atomic::AtomicBool,
+    /// The Cholesky route of a matrix bigger than one workgroup takes (see `Context::set_chol_tiled`): 0 `LUMA_CHOL_TILED`, 1 the tiled kernel, 2 the blocked one.
+    chol_route: std::sync::atomic::AtomicU8,
     /// Tests: bytes of device buffers created so far (see [`Context::created_bytes`]).
     #[cfg(test)]
     created_bytes: std::sync::atomic::AtomicU64,
@@ -976,6 +978,7 @@ impl Context {
                 persona: options.persona,
                 assume_busy: std::sync::atomic::AtomicBool::new(false),
                 assume_idle: std::sync::atomic::AtomicBool::new(false),
+                chol_route: std::sync::atomic::AtomicU8::new(0),
                 #[cfg(test)]
                 created_bytes: std::sync::atomic::AtomicU64::new(0),
                 max_buffer_bytes,
@@ -1166,6 +1169,28 @@ impl Context {
     pub fn set_counting(&self, on: bool) {
         self.inner.jit.counters.set_counting(on);
         self.hal().disk_cache().set_counting(on);
+    }
+
+    /// Forces the Cholesky of matrices bigger than one workgroup onto the tiled one-launch kernel (`Some(true)`), onto the blocked
+    /// route (`Some(false)`), or back to `LUMA_CHOL_TILED` (`None`, off when unset). Takes effect on the operations recorded afterwards
+    /// (plans the plan cache recorded earlier keep their route: switch the cache off to compare routes).
+    #[doc(hidden)]
+    pub fn set_chol_tiled(&self, route: Option<bool>) {
+        let v = match route {
+            None => 0,
+            Some(true) => 1,
+            Some(false) => 2,
+        };
+        self.inner.chol_route.store(v, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The route set by [`Context::set_chol_tiled`].
+    pub(crate) fn chol_tiled_forced(&self) -> Option<bool> {
+        match self.inner.chol_route.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
+        }
     }
 
     /// Whether events are being counted.

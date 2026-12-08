@@ -109,6 +109,7 @@ mod vision_edges;
 mod vision_regions;
 mod vision_descriptors;
 mod cholesky;
+mod cholesky_tiled;
 mod lu;
 mod svd;
 mod eigh;
