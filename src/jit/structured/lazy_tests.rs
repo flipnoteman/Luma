@@ -571,7 +571,7 @@ fn in_site_mode_a_site_is_lazy_once_it_has_something_to_attach_to() {
         (a.matmul(b), Location::caller())
     }
     let ctx = {
-        let ctx = Context::with_tuning(options(), |_| {}).unwrap();
+        let ctx = Sites::where_lazy_pays(Context::with_tuning(options(), |_| {}).unwrap());
         ctx.jit().sites.set_probe_every(0);
         ctx
     };
@@ -594,7 +594,7 @@ fn in_site_mode_a_site_is_lazy_once_it_has_something_to_attach_to() {
 #[test]
 fn in_site_mode_the_probe_makes_the_first_call_and_every_nth_lazy() {
     let ctx = {
-        let ctx = Context::with_tuning(options(), |_| {}).unwrap();
+        let ctx = Sites::where_lazy_pays(Context::with_tuning(options(), |_| {}).unwrap());
         ctx.jit().sites.set_probe_every(4);
         ctx
     };

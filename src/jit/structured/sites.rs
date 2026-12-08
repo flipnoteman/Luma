@@ -227,6 +227,15 @@ impl Sites {
         ctx
     }
 
+    /// `ctx` on a device whose kernels are slow enough that a product of any size saves more by staying lazy than the lazy route costs the
+    /// host (see `lazy_costs_more_than_it_saves`: a product of a few elements on a GPU, whose launch is the whole of its cost, launches at
+    /// the call, which is what the tests of the site's own decision are not about).
+    #[cfg(test)]
+    pub(crate) fn where_lazy_pays(ctx: crate::context::Context) -> crate::context::Context {
+        ctx.set_cost_model(ctx.cost_model().with(|model| model.bandwidth_gbs = 1e-3));
+        ctx
+    }
+
     /// Sets the probe period of tests (0: never).
     #[cfg(test)]
     pub(crate) fn set_probe_every(&self, every: u32) {

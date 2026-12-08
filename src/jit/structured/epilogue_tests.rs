@@ -193,7 +193,7 @@ fn a_write_to_a_bias_after_creation_does_not_change_the_product() {
 #[test]
 fn an_absorbing_site_stays_lazy() {
     let ctx = {
-        let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), |_| {}).unwrap();
+        let ctx = Sites::where_lazy_pays(Context::with_tuning(ContextOptions::from_env().calibrate(false), |_| {}).unwrap());
         ctx.jit().sites.set_probe_every(1);
         ctx
     };
@@ -219,7 +219,7 @@ fn an_absorbing_site_stays_lazy() {
 #[test]
 fn a_site_whose_chains_run_plain_returns_to_eager() {
     // Probes every 256 calls, as by default: the first call probes, and none of the others here does.
-    let ctx = Context::with_options(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default())).unwrap();
+    let ctx = Sites::where_lazy_pays(Context::with_options(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default())).unwrap());
     let (a, b) = operands(&ctx);
     let mut eager_late = 0;
     for call in 0..48 {
@@ -271,7 +271,7 @@ fn a_chain_over_a_product_that_stays_alive_runs_the_plain_product_once() {
     // Pinned to the default numerics: under `algebraic()`/`fast()` every product is lazy whatever the mode and no site is tracked
     // (`Sites::decide` gives `SiteSlot::NONE`), so there is no slot to learn from.
     let ctx = {
-        let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default()), |_| {}).unwrap();
+        let ctx = Sites::where_lazy_pays(Context::with_tuning(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default()), |_| {}).unwrap());
         ctx.jit().sites.set_probe_every(1);
         ctx
     };
