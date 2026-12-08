@@ -462,7 +462,7 @@ struct Analysis {
 fn build(ctx: &Context, analysis: Analysis) -> Result<Program, LumaError> {
     let Analysis { map, out_ty, bound, sized, source, label } = analysis;
     let key = KernelKey::trusted(source, &label);
-    let (core, _) = ctx.kernel_cache().get_or_build(&key, || kernel::build_core(ctx, &key, Some(&label), KernelTrust::Trusted).map(Arc::new))?;
+    let (core, _) = ctx.kernel_cache().get_or_build(&key, || ctx.jit().indexed(ctx, &("kernel", &key), &label, || kernel::build_core(ctx, &key, Some(&label), KernelTrust::Trusted).map(Arc::new)))?;
     Ok(Program { core, map, out_ty, bound, sized })
 }
 

@@ -1394,9 +1394,9 @@ impl Context {
         if let Some(core) = cached {
             return Ok(crate::Kernel::from_core(self, core));
         }
-        let kernel = self.kernel(&source()).entry(entry).build()?;
-        self.inner.module_kernels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, kernel.core());
-        Ok(kernel)
+        let core = self.jit().indexed(self, &("module", name, variant, entry), entry, || Ok(self.kernel(&source()).entry(entry).build_keyed()?.core()))?;
+        self.inner.module_kernels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, Arc::clone(&core));
+        Ok(crate::Kernel::from_core(self, core))
     }
 
     /// The kernel of source `make()` that `key` names (the key must determine the source), built
@@ -1404,7 +1404,7 @@ impl Context {
     /// context and holds the compiled kernels only, never a handle to a context, so it dies with
     /// it and a finished context gives its device back to the pool.
     pub(crate) fn keyed_kernel(&self, key: &str, label: &str, make: impl FnOnce() -> String) -> Result<crate::Kernel> {
-        self.keyed_kernel_with(key, make, |source| self.kernel(source).label(label).build())
+        self.keyed_kernel_with(key, label, false, make, |source| self.kernel(source).label(label).build_keyed())
     }
 
     /// [`Context::keyed_kernel`] for a kernel whose every access is in bounds by construction: built
@@ -1415,17 +1415,19 @@ impl Context {
     /// The caller vouches that every storage and workgroup access of the kernel is in bounds.
     pub(crate) unsafe fn keyed_kernel_unchecked(&self, key: &str, label: &str, make: impl FnOnce() -> String) -> Result<crate::Kernel> {
         // SAFETY: the caller vouches for the bounds of every access of the kernel.
-        self.keyed_kernel_with(key, make, |source| unsafe { self.kernel(source).label(label).unchecked_bounds() }.build())
+        self.keyed_kernel_with(key, label, true, make, |source| unsafe { self.kernel(source).label(label).unchecked_bounds() }.build_keyed())
     }
 
-    fn keyed_kernel_with(&self, key: &str, make: impl FnOnce() -> String, build: impl FnOnce(&str) -> Result<crate::Kernel>) -> Result<crate::Kernel> {
+    /// The kernel `key` names: in this context's memory, else (`indexed`) in the structural index of an earlier process, else built from
+    /// `make()` by `build` (which does not ask the index again).
+    fn keyed_kernel_with(&self, key: &str, label: &str, unchecked: bool, make: impl FnOnce() -> String, build: impl FnOnce(&str) -> Result<crate::Kernel>) -> Result<crate::Kernel> {
         let cached = self.inner.keyed_kernels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(key).cloned();
         if let Some(core) = cached {
             return Ok(crate::Kernel::from_core(self, core));
         }
-        let kernel = build(&make())?;
-        self.inner.keyed_kernels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key.to_owned(), kernel.core());
-        Ok(kernel)
+        let core = self.jit().indexed(self, &("keyed", key, unchecked), label, || Ok(build(&make())?.core()))?;
+        self.inner.keyed_kernels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key.to_owned(), Arc::clone(&core));
+        Ok(crate::Kernel::from_core(self, core))
     }
 
     /// The compiled product kernel `make()` builds for `spec` (`None`: there is none), kept by this context. Keyed by the spec itself:
@@ -1465,8 +1467,13 @@ impl Context {
     #[inline(never)]
     fn build_builtin(&self, op: Builtin, ty: &'static str) -> Result<Arc<KernelCore>> {
             let label = format!("{op:?} {ty}");
+            self.jit().indexed(self, &("builtin", op, ty), &label, || self.generate_builtin(op, ty, &label))
+    }
+
+    /// The kernel of `op` on `ty`, generated and compiled (see [`Context::build_builtin`]).
+    fn generate_builtin(&self, op: Builtin, ty: &'static str, label: &str) -> Result<Arc<KernelCore>> {
             match op.kernel(ty, &self.inner.tuning) {
-                BuiltinKernel::Module(module) => kernel::build_module(self, module, Some(&label), KernelTrust::Trusted),
+                BuiltinKernel::Module(module) => kernel::build_module(self, module, Some(label), KernelTrust::Trusted),
                 BuiltinKernel::Wgsl(source) => {
                     // A product with a triangular operand is a spec of its own: its kernel reads the word `tri`.
                     let tri = matches!(op, Builtin::MatmulTri { .. });
@@ -1491,7 +1498,7 @@ impl Context {
                         Builtin::Bmm(_) if self.inner.tuning.native_gemm > 0 => Some(kernel::Native::BatchedMatmul),
                         _ => op.line_solve().filter(|_| self.inner.tuning.native_solve).map(kernel::Native::LineSolve),
                     };
-                    kernel::build_core_native(self, &KernelKey::new(source.into_owned(), "main", None), Some(&label), KernelTrust::Trusted, native)
+                    kernel::build_core_native(self, &KernelKey::new(source.into_owned(), "main", None), Some(label), KernelTrust::Trusted, native)
                 }
             }
             .map(Arc::new)

@@ -169,6 +169,17 @@ impl<'a> KernelBuilder<'a> {
     /// Parses and validates the shader, reflects its bindings and creates (or fetches from the
     /// context's cache) the compute pipeline.
     pub fn build(self) -> Result<Kernel> {
+        self.build_core(true)
+    }
+
+    /// [`KernelBuilder::build`] for a caller that has asked the structural index for the kernel by a key of its own (see
+    /// [`Context::cached_kernel`]): the source is not the index's key then.
+    pub(crate) fn build_keyed(self) -> Result<Kernel> {
+        self.build_core(false)
+    }
+
+    /// Builds the kernel, taking it from the structural index (see [`crate::jit::JitState::indexed`]) by its key when `indexed`.
+    fn build_core(self, indexed: bool) -> Result<Kernel> {
         let key = KernelKey {
             source: self.source,
             entry: self.entry,
@@ -177,7 +188,10 @@ impl<'a> KernelBuilder<'a> {
             trust: self.trust,
         };
         let label = key.label.as_deref();
-        let (core, _) = self.ctx.kernel_cache().get_or_build(&key, || build_core(self.ctx, &key, label, key.trust).map(Arc::new))?;
+        let build = || build_core(self.ctx, &key, label, key.trust).map(Arc::new);
+        let (core, _) = self.ctx.kernel_cache().get_or_build(&key, || {
+            if indexed { self.ctx.jit().indexed(self.ctx, &("kernel", &key), label.unwrap_or(&key.entry), build) } else { build() }
+        })?;
         Ok(Kernel { ctx: self.ctx.clone(), core, reach: self.reach })
     }
 }
@@ -218,6 +232,7 @@ pub(crate) fn build_core_native(
     trust: KernelTrust,
     native: Option<Native>,
 ) -> Result<KernelCore> {
+    ctx.count(crate::counters::Counter::KernelLowered);
     let info = ctx.info();
     let limits = &info.limits;
     if let Some(dir) = std::env::var_os("LUMA_WGPU_DUMP").filter(|v| !v.is_empty()) {
@@ -288,6 +303,7 @@ pub(crate) fn build_module(
     label: Option<&str>,
     trust: KernelTrust,
 ) -> Result<KernelCore> {
+    ctx.count(crate::counters::Counter::KernelLowered);
     let (declared, used) = kir::used_bindings(&module);
     let bindings = module
         .bindings

@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use super::program::{FusedKey, Instr, Ref, Tail, shape_of};
 use super::{Acquire, ElemTy, JitState, Op, OpKind};
-use crate::builtin::UnOp;
+use crate::builtin::{Builtin, UnOp};
+use crate::kernel::KernelKey;
 use crate::context::{Context, ContextOptions};
 use crate::counters::Counter;
 use crate::jit::cost::CostModel;
@@ -40,6 +41,10 @@ fn negate(salt: usize) -> FusedKey {
         vec: 1,
     }
 }
+
+const KEYED_SOURCE: &str = "@group(1) @binding(0) var<storage, read_write> y: array<f32>;\n@compute @workgroup_size(16) fn main(@builtin(global_invocation_id) g: vec3<u32>) { y[g.x] = 2.0; }";
+const CACHED_SOURCE: &str = "@group(1) @binding(0) var<storage, read_write> y: array<f32>;\n@compute @workgroup_size(32) fn main(@builtin(global_invocation_id) g: vec3<u32>) { y[g.x] = 3.0; }";
+const USER_SOURCE: &str = "@group(1) @binding(0) var<storage, read_write> y: array<f32>;\n@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3<u32>) { y[g.x] = 4.0; }";
 
 const SCAN_SOURCE: &str = "@group(1) @binding(0) var<storage, read_write> y: array<f32>;\n@compute @workgroup_size(8) fn main(@builtin(global_invocation_id) g: vec3<u32>) { y[g.x] = 1.0; }";
 
@@ -118,34 +123,56 @@ fn a_second_process_loads_a_kernel_it_does_not_generate_and_a_stale_marker_falls
         // And a library kernel, keyed by a string (its source is not generated when it is loaded).
         let scan = ctx.jit().scan_kernel(ctx, "kidx-test-scan".into(), "KidxScan", || SCAN_SOURCE.to_owned()).unwrap();
         scan.raw.resolve_any().unwrap();
+        // The other ways a kernel is acquired: a built-in of the context (Kernel IR and WGSL), a keyed and a cached library kernel, a
+        // kernel of the caller's. None of them is lowered by a process that finds its marker.
+        ctx.builtin(Builtin::Fill, "u32").unwrap().raw.resolve_any().unwrap();
+        ctx.builtin(Builtin::Conv1dTiled(1, 2), "f32").unwrap().raw.resolve_any().unwrap();
+        ctx.keyed_kernel("kidx-test-keyed", "KidxKeyed", || KEYED_SOURCE.to_owned()).unwrap().core().raw.resolve_any().unwrap();
+        ctx.cached_kernel("kidx-test-cached", 3, "main", || CACHED_SOURCE.to_owned()).unwrap().core().raw.resolve_any().unwrap();
+        ctx.kernel(USER_SOURCE).build().unwrap().core().raw.resolve_any().unwrap();
         let after = ctx.counts();
-        (core, key, after.get(Counter::CodegenRun) - before.get(Counter::CodegenRun), after.get(Counter::KernelDiskLoaded) - before.get(Counter::KernelDiskLoaded))
+        let delta = |counter| after.get(counter) - before.get(counter);
+        (core, key, delta(Counter::CodegenRun), delta(Counter::KernelDiskLoaded), delta(Counter::KernelLowered))
     };
+    // The kernels `run` acquires besides the fused one and the scan kernel.
+    const LIBRARY: u64 = 5;
 
     let first = open();
     assert!(first.hal().kernel_index().is_some_and(|disk| disk.dir().is_some()), "the test's cache is on");
-    let (core, key, generated, loaded) = run(&first);
+    let (core, key, generated, loaded, lowered) = run(&first);
     assert_eq!((generated, loaded), (1, 0), "the first process generates the kernel (the library kernel is built from its key: no codegen run counted)");
+    assert_eq!(lowered, 2 + LIBRARY, "and lowers every kernel it acquires");
     let (index, stem) = first.jit().index_stem(&first, &("fused", &key)).unwrap();
     let scan_stem = first.jit().index_stem(&first, &("scan", &String::from("kidx-test-scan"))).unwrap().1;
+    let markers = [
+        first.jit().index_stem(&first, &("builtin", Builtin::Fill, "u32")).unwrap().1,
+        first.jit().index_stem(&first, &("builtin", Builtin::Conv1dTiled(1, 2), "f32")).unwrap().1,
+        first.jit().index_stem(&first, &("keyed", "kidx-test-keyed", false)).unwrap().1,
+        first.jit().index_stem(&first, &("module", "kidx-test-cached", 3usize, "main")).unwrap().1,
+        first.jit().index_stem(&first, &("kernel", &KernelKey::new(USER_SOURCE.to_owned(), "main", None))).unwrap().1,
+    ];
     // A marker is written once the binary it names is kept (a worker stores it when the builds are quiet, or at exit).
     assert!(!index.has_blob(&stem), "nothing is written before the context closes");
     drop(first);
-    wait_for_marker(&index, &stem);
-    wait_for_marker(&index, &scan_stem);
+    let wait_for_all = || {
+        for stem in [&stem, &scan_stem].into_iter().chain(&markers) {
+            wait_for_marker(&index, stem);
+        }
+    };
+    wait_for_all();
 
     let second = open();
     assert_eq!(second.jit().acquire(&second, &key), Acquire::OnDisk);
-    let (_, _, generated, loaded) = run(&second);
-    assert_eq!((generated, loaded), (0, 2), "the second process generates nothing and loads both from disk");
+    let (_, _, generated, loaded, lowered) = run(&second);
+    assert_eq!((generated, loaded, lowered), (0, 2 + LIBRARY, 0), "the second process generates and lowers nothing and loads every kernel from disk");
     drop(second);
     assert!(index.has_blob(&stem), "a kernel that was loaded keeps its marker");
 
     // A marker that says nothing usable is deleted, and the kernel is generated again (and marked again).
     assert!(index.store_blob(&stem, KERNEL_INDEX_MAGIC, b"not a marker"));
     let third = open();
-    let (_, _, generated, loaded) = run(&third);
-    assert_eq!((generated, loaded), (1, 2), "a damaged marker is not trusted: the kernel is generated (its cubin is still loaded), the other kernel loads by its marker");
+    let (_, _, generated, loaded, lowered) = run(&third);
+    assert_eq!((generated, loaded, lowered), (1, 2 + LIBRARY, 1), "a damaged marker is not trusted: the kernel is generated (its cubin is still loaded), the other kernels load by their markers");
     assert!(!index.has_blob(&stem), "and is deleted");
     drop(third);
     wait_for_marker(&index, &stem);
@@ -153,12 +180,27 @@ fn a_second_process_loads_a_kernel_it_does_not_generate_and_a_stale_marker_falls
     // A marker whose record of the binary is not the backend's: the same.
     assert!(index.store_blob(&stem, KERNEL_INDEX_MAGIC, &IndexedKernel::encode(&core, b"a record no backend wrote")));
     let fourth = open();
-    let (_, _, generated, loaded) = run(&fourth);
-    assert_eq!((generated, loaded), (1, 2), "a record the backend cannot load is stale");
+    let (_, _, generated, loaded, lowered) = run(&fourth);
+    assert_eq!((generated, loaded, lowered), (1, 2 + LIBRARY, 1), "a record the backend cannot load is stale");
     drop(fourth);
+
+    // A library kernel whose marker is good but whose binary is gone (the cache was pruned): only that kernel is lowered again, from its key.
+    for (what, marker) in [("keyed", &markers[2]), ("built-in", &markers[1]), ("user", &markers[4])] {
+        let record = IndexedKernel::decode(&index.load_blob(marker, KERNEL_INDEX_MAGIC).expect("the marker is there")).expect("a marker").backend;
+        let len = u32::from_le_bytes(record[..4].try_into().unwrap()) as usize;
+        let binary = std::str::from_utf8(&record[4..4 + len]).unwrap().to_owned();
+        assert!(index.has_blob(&binary) || index.has_blob(&format!("cumod-{}", binary.trim_start_matches("cubin-"))), "the {what} kernel's binary is kept");
+        index.remove_blob(&binary);
+        index.remove_blob(&format!("cumod-{}", binary.trim_start_matches("cubin-")));
+        let ctx = open();
+        let (_, _, _, loaded, lowered) = run(&ctx);
+        assert_eq!((loaded, lowered), (1 + LIBRARY, 1), "the {what} kernel whose binary is gone is lowered again, the others load");
+        drop(ctx);
+        wait_for_all();
+    }
     let fifth = open();
-    let (_, _, generated, loaded) = run(&fifth);
-    assert_eq!((generated, loaded), (0, 2), "the rewritten marker works");
+    let (_, _, generated, loaded, lowered) = run(&fifth);
+    assert_eq!((generated, loaded, lowered), (0, 2 + LIBRARY, 0), "the rewritten markers work");
     drop(fifth);
     let _ = std::fs::remove_dir_all(&dir);
 }

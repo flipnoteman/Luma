@@ -4963,7 +4963,7 @@ impl JitState {
     /// The kernel `material` names, loaded from the kernel cache by the name its marker gives where an earlier process left it (no source
     /// generated, nothing parsed), else made by `build`, which then gets a marker when the context closes (see [`JitState::index_take`]).
     /// A marker that cannot be used (a stale one: its binary is gone or does not load) is deleted, and `build` runs.
-    fn indexed(&self, ctx: &Context, material: &(impl std::hash::Hash + ?Sized), label: &str, build: impl FnOnce() -> Result<Arc<KernelCore>>) -> Result<Arc<KernelCore>> {
+    pub(crate) fn indexed(&self, ctx: &Context, material: &(impl std::hash::Hash + ?Sized), label: &str, build: impl FnOnce() -> Result<Arc<KernelCore>>) -> Result<Arc<KernelCore>> {
         let stem = self.index_stem(ctx, material);
         if let Some((index, stem)) = &stem
             && Self::acquire_marked(Some((index, stem))) == Acquire::OnDisk

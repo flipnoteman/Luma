@@ -65,10 +65,13 @@ pub enum Counter {
     KernelDiskLoaded,
     /// Kernels a backend compiled from source (device-level; wgpu counts every pipeline it creates, its driver cache is not visible).
     KernelCompiled,
+    /// Kernels this process lowered to a backend kernel from their source (WGSL parsed, or Kernel IR handed to the backend) because the
+    /// structural index did not supply them: a disk-warm start of a program that ran before counts none.
+    KernelLowered,
 }
 
 /// The number of counters.
-pub const COUNTER_COUNT: usize = Counter::KernelCompiled as usize + 1;
+pub const COUNTER_COUNT: usize = Counter::KernelLowered as usize + 1;
 
 impl Counter {
     /// Every counter, in declaration order.
