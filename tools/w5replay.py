@@ -128,6 +128,9 @@ def job(args):
                     continue
                 names = list(alts)
                 names = names[rnd % len(names):] + names[:rnd % len(names)]
+                # The one-element kernel runs first: the model counts a program from the kernel with one element per invocation (`jit/k3.rs`),
+                # and a process that runs a coarsened kernel reads that count from the kernel cache.
+                names.sort(key=lambda alt: alt != "c1")
                 for alt in names:
                     base = f"{rid}__{alt}__r{rnd}"
                     jobs.append((rid, alt, [str(rows_ex), "--row", f"{kind}:{n}"], {**base_env, **alts[alt]}, d / base, rnd))

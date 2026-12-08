@@ -5036,7 +5036,6 @@ impl JitState {
         let started = log::log_enabled!(log::Level::Debug).then(std::time::Instant::now);
         let (core, size) = match built {
             codegen::Built::Module(module) => {
-                w5trace::built(&label, &module, cost.f64_factor.unwrap_or(32.0));
                 self.count_built(key, &module, lowered.as_ref(), &cost);
                 let statements = format!("{} statements of Kernel IR", module.entry_body.len());
                 (kernel::build_module(ctx, module, Some(&label), luma_core::KernelTrust::Trusted)?, statements)

@@ -69,10 +69,8 @@ pub(crate) fn profile(profile: &luma_core::Profile) {
     eprintln!("W5T profile-end");
 }
 
-/// The per-invocation work of the kernel `module` as built (see [`super::invops::invocation_ops`]), by label.
-pub(crate) fn built(label: &str, module: &luma_core::kir::KernelModule, f64_factor: f64) {
-    if enabled() {
-        let counted = super::invops::invocation_ops(module);
-        emit(format!("built\t{:.1}\t{}\t{label}", counted.ops(f64_factor), counted.reads));
-    }
+/// The per-invocation work the model knows of the kernel labelled `label` (that of its program's kernel with one element per invocation,
+/// see [`super::k3`]), by label.
+pub(crate) fn built(label: &str, counted: super::invops::InvOps, f64_factor: f64) {
+    emit(format!("built\t{:.1}\t{}\t{label}", counted.ops(f64_factor), counted.reads));
 }

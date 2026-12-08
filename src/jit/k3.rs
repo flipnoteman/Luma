@@ -280,11 +280,12 @@ impl JitState {
     pub(super) fn know_kernel(&self, ctx: &Context, planned: FusedKey, built: &FusedKey, coarsen: u8) {
         let generated = lock(&self.k3_built).get(built).copied();
         let stem = generated.and_then(|_| self.counted_stem(ctx, &planned));
-        let mut known = lock(&self.k3);
-        if known.len() >= 4096 {
-            known.clear();
+        let mut map = lock(&self.k3);
+        if map.len() >= 4096 {
+            map.clear();
         }
-        let known = known.entry(planned).or_default();
+        let traced = super::w5trace::enabled().then(|| planned.clone());
+        let known = map.entry(planned).or_default();
         known.acquired |= 1 << coarsen.min(15);
         if let (Some(counted), None) = (generated, known.inv) {
             (known.inv, known.element) = (Some(counted.inv), counted.element);
@@ -292,6 +293,13 @@ impl JitState {
                 lock(&self.k3_pending).push((stem, encode(&counted)));
             }
             self.k3_counted.fetch_add(1, Ordering::Release);
+        }
+        drop(map);
+        if let Some(planned) = traced {
+            // (The replay reads the work of every kernel it launches, whether this process generated it or not.)
+            if let Some(inv) = self.invocation_ops(ctx, &planned) {
+                super::w5trace::built(&built.label(), inv, ctx.cost_model().f64_factor.unwrap_or(32.0));
+            }
         }
     }
 
