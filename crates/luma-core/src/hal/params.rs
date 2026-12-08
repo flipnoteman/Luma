@@ -21,6 +21,10 @@ pub mod field {
     pub const ALU_PARALLELISM: u16 = 6;
     /// H8: loading a built kernel from the disk index, nanoseconds (not measured until the index exists).
     pub const DISK_LOAD_NS: u16 = 7;
+    /// Diagnostic, not a parameter: how long the last exit measurement ran (thread, sync, probes), nanoseconds.
+    pub const LAST_EXIT_NS: u16 = 8;
+    /// Diagnostic: the time the exit's jobs had left when that measurement started, nanoseconds. `LAST_EXIT_NS` never exceeds it.
+    pub const LAST_EXIT_BUDGET_NS: u16 = 9;
     /// The fields the exit measurement fills, in the order it takes them (one per exit).
     pub const MEASURED_AT_EXIT: [u16; 6] = [SUBMIT_NS, FLUSH_NS, SYNC_NS, GAP_NS, MEM_PARALLELISM, ALU_PARALLELISM];
     /// The id of the field that counts the exits that contributed to field `id`: a field the exit measurement fills holds the mean of

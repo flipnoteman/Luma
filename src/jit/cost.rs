@@ -814,18 +814,26 @@ mod exit_probe {
         kernel_source("", "f32", "in0[i]", "x = x * 1.0001 + 0.5;", "x")
     }
 
-    fn median(mut samples: Vec<f64>) -> f64 {
+    /// The median of `samples` and their interquartile range.
+    fn median_spread(mut samples: Vec<f64>) -> (f64, f64) {
         samples.sort_by(f64::total_cmp);
-        samples[samples.len() / 2]
+        let n = samples.len();
+        (samples[n / 2], samples[n * 3 / 4] - samples[n / 4])
     }
 
-    /// The median of `rep` over up to `max` repetitions, stopping at `deadline`; `None` with fewer than `min` of them.
-    fn sample(deadline: Instant, min: usize, max: usize, mut rep: impl FnMut() -> Result<f64>) -> Option<f64> {
+    /// The median of `rep` over up to `max` repetitions, stopping at `deadline`, and the interquartile range of them; `None` with fewer
+    /// than `min` of them.
+    fn sample_spread(deadline: Instant, min: usize, max: usize, mut rep: impl FnMut() -> Result<f64>) -> Option<(f64, f64)> {
         let mut samples = Vec::with_capacity(max);
         while samples.len() < max && Instant::now() < deadline {
             samples.push(rep().ok()?);
         }
-        (samples.len() >= min).then(|| median(samples))
+        (samples.len() >= min).then(|| median_spread(samples))
+    }
+
+    /// [`sample_spread`] without the spread.
+    fn sample(deadline: Instant, min: usize, max: usize, rep: impl FnMut() -> Result<f64>) -> Option<f64> {
+        sample_spread(deadline, min, max, rep).map(|(median, _)| median)
     }
 
     /// `count` launches of the rig's kernel and a wait: the host nanoseconds until the last is recorded, and until the wait returns.
@@ -891,18 +899,31 @@ mod exit_probe {
         .map(|ns| ns.max(1.0))
     }
 
-    /// D8: the time between dependent kernels of one batch, as the C1 fit has it: a kernel of about 20 us (its device time `d` taken from
-    /// the calibrated bandwidth) has the slope `d + g` over dependent launches released at record. A slope within 10 % of `d` (the
-    /// bandwidth's own error) is no gap that can be told from none: 1 ns.
+    /// D8, as the C1 fit has it: the time between dependent kernels of one batch, released at record. The slope of the wall over dependent
+    /// launches is `d + g` for a kernel of device time `d`, and `d` grows with the size of the kernel: two sizes (about 10 and 20 us) give
+    /// the intercept `2 s1 - s2` = the kernel's fixed device time plus `g`, and the slope of dependent tiny launches (the floor) is that
+    /// fixed time plus `g` too, so `g` is what the intercept is above the floor. Nothing here needs the bandwidth. The repetitions' spread
+    /// is the probe's resolution: a `g` within it is no gap that can be told from none (1 ns), which is what C1 read on CUDA.
     pub(super) fn gap(ctx: &Context, dram_gbs: f64, deadline: Instant) -> Option<f64> {
-        const D_NS: f64 = 20_000.0;
         let cap = u32::try_from(ctx.max_buffer_bytes() / 4).unwrap_or(u32::MAX);
-        let n = ((D_NS * dram_gbs / 8.0) as u32).clamp(4096, (1 << 24).min(cap));
-        let d = 8.0 * f64::from(n) / dram_gbs;
-        let rig = Rig::new(ctx, copy(), "CostCopy", n, n).ok()?;
-        let over = if Instant::now() < deadline { sample(deadline, MIN_REPS, MAX_REPS, || Ok(slope(ctx, &rig)? - d)) } else { None };
-        rig.release(ctx);
-        over.map(|g| if g > 0.1 * d { g } else { 1.0 })
+        let n1 = ((10_000.0 * dram_gbs / 8.0) as u32).clamp(4096, (1 << 23).min(cap));
+        let n2 = n1.saturating_mul(2).min(cap);
+        let (small, large) = (Rig::new(ctx, copy(), "CostCopy", n1, n1).ok()?, Rig::new(ctx, copy(), "CostCopy", n2, n2).ok()?);
+        let tiny = Rig::new(ctx, copy(), "CostLaunch", 1, 1).ok()?;
+        let fast = |rig: &Rig| -> Result<f64> {
+            let (_, few) = run(ctx, rig, 0, 2)?;
+            let (_, many) = run(ctx, rig, 0, 8)?;
+            Ok((many - few) / 6.0)
+        };
+        let over = if Instant::now() < deadline {
+            sample_spread(deadline, MIN_REPS, MAX_REPS, || Ok(2.0 * fast(&small)? - fast(&large)? - fast(&tiny)?))
+        } else {
+            None
+        };
+        for rig in [small, large, tiny] {
+            rig.release(ctx);
+        }
+        over.map(|(g, spread)| if g > spread { g } else { 1.0 })
     }
 
     /// The knee of a kernel's throughput over its invocations: the smallest of 2^10 .. 2^22 whose throughput is within 90 % of the best
@@ -992,15 +1013,17 @@ pub(crate) fn register_exit_measurement(ctx: &Context) {
     }
     let weak = ctx.downgrade();
     ctx.run_at_exit(Box::new(move |deadline| {
+        use luma_core::hal::params::field;
+        let Some(ctx) = weak.upgrade() else { return };
+        let (start, budget) = (Instant::now(), deadline.saturating_duration_since(Instant::now()));
         // The exit handlers run on the main thread after its thread-locals were destroyed, and luma's launch path uses them: the
         // measurement runs on a thread of its own, which the handler waits for (a panic there is the measurement's, not an abort).
-        let measure = move || {
-            if let Some(ctx) = weak.upgrade() {
-                measure_at_exit(&ctx, deadline);
-            }
-        };
-        if let Ok(thread) = std::thread::Builder::new().name("luma-exit-measure".into()).spawn(measure) {
-            let _ = thread.join();
+        let on_thread = ctx.clone();
+        let measured = std::thread::Builder::new().name("luma-exit-measure".into()).spawn(move || measure_at_exit(&on_thread, deadline)).ok().and_then(|thread| thread.join().ok()).flatten();
+        if measured.is_some() {
+            // What the job cost against what it was given, for whoever checks that an exit stays inside its budget.
+            let elapsed = start.elapsed().as_nanos() as f64;
+            ctx.disk_cache().store_fields(&[(field::LAST_EXIT_NS, elapsed), (field::LAST_EXIT_BUDGET_NS, budget.as_nanos() as f64)]);
         }
     }));
 }
