@@ -3397,21 +3397,9 @@ pub(crate) struct JitState {
     /// Pre-parameterized keys mapped straight to their compiled kernel and appended uniform words,
     /// so repeating a step skips lowering and rewriting `key` on every launch.
     fast_kernels: Mutex<FxMap<u64, Vec<FastKernel>>>,
-    /// What the cost model knows of the kernels of this context's programs (see [`k3::Known`]).
-    k3: Mutex<k3::Programs>,
-    /// The kernels whose per-invocation work was counted in this process and is not in the kernel cache yet: the name of the file and its
-    /// content. Written when the context closes (see [`JitState::k3_take`]).
-    k3_pending: Mutex<Vec<(String, [u8; k3::COUNTED_BYTES])>>,
-    /// The per-invocation work of the kernels generated in this process, by their keys as built (see [`JitState::know_kernel`]).
-    k3_built: Mutex<FxMap<program::FusedKey, k3::Counted>>,
-    /// What every key of `k3` is fingerprinted with besides the key.
-    k3_env: OnceLock<u64>,
-    /// How many kernels have been counted: a judgement that lacked a count looks again once this has moved.
-    k3_counted: AtomicU64,
-    /// How many times the batch has been flushed: a call ends in one, and the model looks at a kernel only in a later call than the one that acquired it.
-    k3_epoch: AtomicU64,
-    /// The `LUMA_W5_TRACE` lines this context printed (see `w5trace`).
-    w5_seen: Mutex<std::collections::HashSet<String>>,
+    /// What the cost model knows of this context's kernels, and the trace's printed lines (see [`k3::State`]); one allocation, so that the fields the
+    /// launch path reads keep their places.
+    k3: Box<k3::State>,
     /// Kernels being built on the compile pool for a call that runs another route meanwhile (see [`JitState::kernel_ahead`]), by
     /// the fast hash of their key.
     ahead: Mutex<FxMap<u64, Ahead>>,
@@ -3642,13 +3630,7 @@ impl JitState {
         JitState {
             kernels: BuildCache::default(),
             fast_kernels: Mutex::new(FxMap::default()),
-            k3: Mutex::default(),
-            k3_pending: Mutex::new(Vec::new()),
-            k3_built: Mutex::new(FxMap::default()),
-            k3_env: OnceLock::new(),
-            k3_counted: AtomicU64::new(0),
-            k3_epoch: AtomicU64::new(0),
-            w5_seen: Mutex::default(),
+            k3: Box::default(),
             ahead: Mutex::new(FxMap::default()),
             synchronous_builds: std::sync::atomic::AtomicBool::new(false),
             timers_pinned: std::sync::atomic::AtomicBool::new(false),

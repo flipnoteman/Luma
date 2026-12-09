@@ -2,42 +2,27 @@
 //! `params`, each store kernel a launch is recorded with (`launch`: the work the cost model of COST-MODEL §3.1 needs, in the units
 //! of [`super::k3::Work`]), each built kernel's per-invocation work (`built`, from [`super::invops`]) and every finished profile
 //! (`profiled`: launches and device time per kernel label). Identical lines print once per context, except the profiles. The
-//! alternatives the replay compares are forced with `LUMA_FORCE` (`stage:staged|direct`), `LUMA_COARSEN` and `LUMA_VECTOR`. With the
-//! variable unset the cost is one load of the tuning per launch.
-
-use std::sync::Arc;
+//! alternatives the replay compares are forced with `LUMA_FORCE` (`stage:staged|direct`), `LUMA_COARSEN` and `LUMA_VECTOR`. Built with the
+//! `w5-trace` feature only: without it the launch path carries no code for the trace.
 
 use crate::context::Context;
 
-/// Whether `LUMA_W5_TRACE` is on for `ctx`.
+/// Whether `LUMA_W5_TRACE` is on for `ctx` (always off without the `w5-trace` feature).
 pub(crate) fn enabled(ctx: &Context) -> bool {
-    ctx.tuning().w5_trace != 0
+    cfg!(feature = "w5-trace") && ctx.tuning().w5_trace != 0
 }
 
 /// Prints `line` to stderr unless the context printed it before.
 fn emit(ctx: &Context, line: String) {
-    if ctx.jit().w5_seen.lock().unwrap_or_else(|e| e.into_inner()).insert(line.clone()) {
+    if ctx.jit().k3.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(line.clone()) {
         eprintln!("W5T {line}");
     }
 }
 
-/// `core`, the kernel a launch of `key` over `len` cells is run with, passed on; with the trace on, recorded (see [`launch`]). Off, a test of
-/// one field of the tuning per launch.
-#[inline(always)]
-pub(crate) fn launched<E>(core: Result<Arc<crate::kernel::KernelCore>, E>, ctx: &Context, key: &super::program::FusedKey, len: usize) -> Result<Arc<crate::kernel::KernelCore>, E> {
-    if let Ok(core) = &core
-        && enabled(ctx)
-    {
-        launch(ctx, key, len, core);
-    }
-    core
-}
-
 /// The store kernel `core` that a launch of `key` over `len` cells is recorded with, and its work.
-#[cold]
-#[inline(never)]
-fn launch(ctx: &Context, key: &super::program::FusedKey, len: usize, core: &crate::kernel::KernelCore) {
-    if !matches!(key.tail, super::program::Tail::Store) {
+#[cfg_attr(not(feature = "w5-trace"), allow(dead_code, reason = "the launch path records only in a build with the trace"))]
+pub(super) fn launch(ctx: &Context, key: &super::program::FusedKey, len: usize, core: &crate::kernel::KernelCore) {
+    if !enabled(ctx) || !matches!(key.tail, super::program::Tail::Store) {
         return;
     }
     let params = ctx.params();

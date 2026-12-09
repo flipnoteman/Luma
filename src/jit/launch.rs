@@ -1795,12 +1795,17 @@ fn staged_or_direct(ctx: &crate::context::Context, key: &mut FusedKey, scalars: 
         (direct.coarsen, direct.vec) = super::coarsen::plan(ctx, &direct, single, len);
         if jit.kernel_known(ctx, &direct, scalars) {
             if let Some(core) = jit.kernel_ahead(ctx, key, scalars)? {
+                #[cfg(feature = "w5-trace")]
+                super::w5trace::launch(ctx, key, len, &core);
                 return Ok(core);
             }
             *key = direct;
         }
     }
-    Ok(jit.kernel(ctx, key, scalars)?)
+    let core = jit.kernel(ctx, key, scalars)?;
+    #[cfg(feature = "w5-trace")]
+    super::w5trace::launch(ctx, key, len, &core);
+    Ok(core)
 }
 
 /// Runs the store kernel of `fused` over `len` elements, one new buffer per output. A single
@@ -1866,7 +1871,7 @@ fn run_store_planned(ctx: &crate::context::Context, len: usize, fused: Fused) ->
     let single = Storage::segment_count_of(ctx, len, ElemTy::F32.layout()) == 1 && inputs.iter().all(|input| input.as_seg().segment_count() == 1);
     (key.coarsen, key.vec) = super::coarsen::plan(ctx, &key, single, len);
     note_coarsen(ctx, &key, origin);
-    let core = super::w5trace::launched(staged_or_direct(ctx, &mut key, &mut scalars, shifted.is_none(), single, len), ctx, &key, len)?;
+    let core = staged_or_direct(ctx, &mut key, &mut scalars, shifted.is_none(), single, len)?;
 
     let taken_over = reused.is_some();
     let outputs = match reused {
@@ -1940,7 +1945,7 @@ pub(crate) fn evaluate_into(node: &Arc<Node>, target: &Arc<Storage>) -> Result<(
     let single = target.as_seg().segment_count() == 1 && inputs.iter().all(|input| input.as_seg().segment_count() == 1);
     (key.coarsen, key.vec) = super::coarsen::plan(ctx, &key, single, node.len());
     note_coarsen(ctx, &key, origin);
-    let core = super::w5trace::launched(staged_or_direct(ctx, &mut key, &mut scalars, shifted.is_none(), single, node.len()), ctx, &key, node.len())?;
+    let core = staged_or_direct(ctx, &mut key, &mut scalars, shifted.is_none(), single, node.len())?;
     if split::deferred(ctx, &key, &[&**target], &inputs) {
         let step = split::Recorded { core, key, outputs: &[&**target], inputs: &inputs, scalars, shifted, name: origin.0, location: origin.1 };
         split::record_store(ctx, step)?;

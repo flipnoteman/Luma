@@ -148,6 +148,27 @@ pub(crate) fn challenge<T: Copy>(p: &DeviceParams, batch: BatchState, margin: f6
     }
 }
 
+/// What a context keeps for the cost model of K3, and for the trace of `w5trace`.
+#[derive(Debug, Default)]
+pub(super) struct State {
+    /// What the model knows of each program.
+    pub(super) programs: std::sync::Mutex<Programs>,
+    /// The kernels whose per-invocation work was counted in this process and is not in the kernel cache yet: the name of the file and its
+    /// content. Written when the context closes (see [`JitState::k3_store`]).
+    pending: std::sync::Mutex<Vec<(String, [u8; COUNTED_BYTES])>>,
+    /// The per-invocation work of the kernels generated in this process, by their keys as built (see [`JitState::know_kernel`]).
+    built: std::sync::Mutex<crate::gpu::hash::FxMap<FusedKey, Counted>>,
+    /// What every key of the counts is fingerprinted with besides the key.
+    env: std::sync::OnceLock<u64>,
+    /// How many kernels have been counted: a judgement that lacked a count looks again once this has moved.
+    counted: std::sync::atomic::AtomicU64,
+    /// How many times the batch has been flushed: a call ends in one, and the model looks at a kernel only in a later call than the one that
+    /// acquired it.
+    epoch: std::sync::atomic::AtomicU64,
+    /// The `LUMA_W5_TRACE` lines this context printed (see `w5trace`).
+    pub(super) seen: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
 /// What the process knows of one kernel's per-invocation work and of the program's [`ProgramWork`].
 #[derive(Debug, Default)]
 pub(super) struct Known {
@@ -161,7 +182,7 @@ pub(super) struct Known {
     /// The elements per invocation (bit `c`) of the kernels of this program that this process has acquired: built, or found built or on
     /// disk (see [`JitState::know_kernel`]).
     acquired: u16,
-    /// `JitState::k3_epoch` when `acquired` last gained a kernel: the model looks at the program from a later call on, so that a first call
+    /// `State::epoch` when `acquired` last gained a kernel: the model looks at the program from a later call on, so that a first call
     /// (and the kernel cache's file it would read) is the incumbent's alone.
     since: u64,
 }
@@ -287,13 +308,13 @@ impl JitState {
     /// for the incumbent's kernel, which is acquired anyway.
     pub(super) fn invocation_ops(&self, ctx: &Context, key: &FusedKey) -> Option<InvOps> {
         debug_assert!(key.coarsen == 1 && key.vec == 1, "a count is of the kernel with one element per invocation");
-        if let Some(known) = lock(&self.k3).get(key)
+        if let Some(known) = lock(&self.k3.programs).get(key)
             && (known.inv.is_some() || known.checked)
         {
             return known.inv;
         }
         let loaded = self.counted_stem(ctx, key).and_then(|stem| ctx.hal().disk_cache().load_blob(&stem, COUNTED_MAGIC)).and_then(|bytes| decode(&bytes));
-        let mut programs = lock(&self.k3);
+        let mut programs = lock(&self.k3.programs);
         let known = programs.slot(key);
         // (A kernel of the program may have been counted since the lookup.)
         known.checked = true;
@@ -306,18 +327,18 @@ impl JitState {
     /// [`JitState::invocation_ops`] for a judgement: `None` (the incumbent decides) until a kernel of the program has been acquired in an
     /// earlier call (see [`Known::since`]).
     pub(super) fn look(&self, ctx: &Context, key: &FusedKey) -> Option<InvOps> {
-        let seen = lock(&self.k3).get(key).is_some_and(|known| known.acquired != 0 && known.since < self.k3_epoch.load(Ordering::Acquire));
+        let seen = lock(&self.k3.programs).get(key).is_some_and(|known| known.acquired != 0 && known.since < self.k3.epoch.load(Ordering::Acquire));
         if seen { self.invocation_ops(ctx, key) } else { None }
     }
 
     /// A call ends (the batch is flushed): what was acquired until now may be looked at (see [`Known::since`]).
     pub(crate) fn k3_call_ended(&self) {
-        self.k3_epoch.fetch_add(1, Ordering::Release);
+        self.k3.epoch.fetch_add(1, Ordering::Release);
     }
 
     /// What a judgement that lacked a count is compared with to see whether it may know more: the kernels counted and the calls ended.
     pub(super) fn k3_clock(&self) -> u64 {
-        self.k3_counted.load(Ordering::Acquire) + self.k3_epoch.load(Ordering::Acquire)
+        self.k3.counted.load(Ordering::Acquire) + self.k3.epoch.load(Ordering::Acquire)
     }
 
     /// The key the model knows the kernel of `key` by (one element per invocation), if it is one the model compares: a plain store that
@@ -356,7 +377,7 @@ impl JitState {
                 },
             }
         };
-        let mut counted = lock(&self.k3_built);
+        let mut counted = lock(&self.k3.built);
         if counted.len() >= 4096 {
             counted.clear();
         }
@@ -370,23 +391,23 @@ impl JitState {
     pub(super) fn know_kernel(&self, ctx: &Context, planned: FusedKey, built: &FusedKey, coarsen: u8) {
         // (What this process generated is taken once: the lookup hashes the whole key, which a launch that finds its kernel built need not.)
         let generated = {
-            let mut counted = lock(&self.k3_built);
+            let mut counted = lock(&self.k3.built);
             if counted.is_empty() { None } else { counted.remove(built) }
         };
         let stem = generated.and_then(|_| self.counted_stem(ctx, &planned));
-        let mut map = lock(&self.k3);
+        let mut map = lock(&self.k3.programs);
         let traced = super::w5trace::enabled(ctx).then(|| planned.clone());
         let known = map.slot(&planned);
         if known.acquired & (1 << coarsen.min(15)) == 0 {
             known.acquired |= 1 << coarsen.min(15);
-            known.since = self.k3_epoch.load(Ordering::Acquire);
+            known.since = self.k3.epoch.load(Ordering::Acquire);
         }
         if let (Some(counted), None) = (generated, known.inv) {
             (known.inv, known.element) = (Some(counted.inv), counted.element);
             if let Some(stem) = stem {
-                lock(&self.k3_pending).push((stem, encode(&counted)));
+                lock(&self.k3.pending).push((stem, encode(&counted)));
             }
-            self.k3_counted.fetch_add(1, Ordering::Release);
+            self.k3.counted.fetch_add(1, Ordering::Release);
         }
         drop(map);
         if let Some(planned) = traced {
@@ -399,7 +420,7 @@ impl JitState {
 
     /// Writes the counts this process made to the kernel cache `disk`, where a later process finds them (when the context closes).
     pub(crate) fn k3_store(&self, disk: &luma_core::DiskCache) {
-        for (stem, counted) in std::mem::take(&mut *lock(&self.k3_pending)) {
+        for (stem, counted) in std::mem::take(&mut *lock(&self.k3.pending)) {
             disk.store_blob(&stem, COUNTED_MAGIC, &counted);
         }
     }
@@ -410,7 +431,7 @@ impl JitState {
         use std::hash::{Hash, Hasher};
         let disk = ctx.hal().disk_cache();
         disk.dir()?;
-        let env = *self.k3_env.get_or_init(|| {
+        let env = *self.k3.env.get_or_init(|| {
             let mut hasher = FxHasher::default();
             (env!("LUMA_SRC_REVISION"), luma_core::hal::kidx::SOURCE_REVISION, disk.key()).hash(&mut hasher);
             (counted_tuning(*ctx.tuning()), u32::try_from(ctx.segment_bytes() / 4).unwrap_or(u32::MAX), ctx.info().features, ctx.numerics(), ctx.caps().bits()).hash(&mut hasher);
@@ -429,9 +450,9 @@ impl JitState {
     pub(super) fn program_work(&self, ctx: &Context, key: &FusedKey, incumbent: u8) -> Option<ProgramWork> {
         // (One lookup of the key: it is the cost of a look once the count is known.)
         let counted: Option<(InvOps, Work)> = {
-            let programs = lock(&self.k3);
+            let programs = lock(&self.k3.programs);
             let known = programs.get(key)?;
-            if known.acquired & (1 << incumbent.min(15)) == 0 || known.since >= self.k3_epoch.load(Ordering::Acquire) {
+            if known.acquired & (1 << incumbent.min(15)) == 0 || known.since >= self.k3.epoch.load(Ordering::Acquire) {
                 return None;
             }
             if known.inv.is_some() || known.checked {
@@ -446,7 +467,7 @@ impl JitState {
             // (Reads the kernel cache's file once if no kernel of the program was generated here.)
             None => {
                 let inv = self.invocation_ops(ctx, key)?;
-                (inv, lock(&self.k3).get(key)?.element?)
+                (inv, lock(&self.k3.programs).get(key)?.element?)
             }
         };
         Some(ProgramWork { element, ops_inv: inv.ops(ctx.cost_model().f64_factor.unwrap_or(32.0)) })

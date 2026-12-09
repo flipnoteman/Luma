@@ -560,7 +560,7 @@ mod tests {
                 z = if i % 2 == 0 { &z * (0.999 - 0.01 * i as f64) } else { &z + 0.01 * i as f64 };
             }
             z.eval().unwrap();
-            let known = crate::gpu::lock(&ctx.jit().k3);
+            let known = crate::gpu::lock(&ctx.jit().k3.programs);
             known.values().filter_map(|known| known.inv).collect::<Vec<_>>()
         };
         let one = counted(1);

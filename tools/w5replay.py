@@ -12,7 +12,7 @@ with the measured times: estimated vs measured, rank agreement of the alternativ
     tools/w5replay.py decisions --csv a.csv b.csv --params a.json b.json [--field wall3|wall3a]  wrong pairs, m_class (COST-MODEL §3.3 rev 3), the margin rule
     tools/w5replay.py c1 LOG -o c1.json                                                       H2, H4, H5, D8, release policy, floor, profiler overhead
 
-`job` needs `cargo build --release -p luma-bench -p luma --example w5replay_rows --example bench_pde` first (the gpuq command in
+`job` needs `cargo build --release --features luma/w5-trace -p luma-bench -p luma --example w5replay_rows --example bench_pde` first (the gpuq command in
 REPLAY.md does it). Each (row, alternative, backend) is one process with `LUMA_W5_TRACE=1` (the work of every kernel the judgement or
 the coarsening plan chose, printed by luma on stderr: `src/jit/w5trace.rs`) and `LUMA_FORCE` / `LUMA_COARSEN` / `LUMA_VECTOR` set for the alternative.
 

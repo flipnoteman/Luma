@@ -67,6 +67,9 @@ metal = ["dep:luma-metal"]
 cuda = ["dep:luma-cuda"]
 # Counts the firings of the simplification rules per thread (tests and tooling; costs a thread-local access per rewrite).
 rule-trace = []
+# `LUMA_W5_TRACE=1` prints the work of each launched store kernel and the finished profiles, for `tools/w5replay.py`; without the feature the
+# launch path carries no code for it.
+w5-trace = []
 
 [dependencies]
 luma-core.workspace = true

@@ -91,7 +91,7 @@ LUMA_TUNE	tuning	W4-U7	never	off (off|use|rw: the tuning file of measured strate
 LUMA_TUNING	tuning	W0	never	auto by device
 LUMA_VARIANT_BUDGET	user	W2-U2	never	48 (kernels of non-baseline strategies a family may build per context)
 LUMA_VECTOR	user	W4-RESPEC	never	off (off | auto | 4: vec4 loads and stores of eligible plain elementwise kernels)
-LUMA_W5_TRACE	diagnostic	W5-K3	never	unset (1: print the work of each launched store kernel and the finished profiles to stderr, for tools/w5replay.py)
+LUMA_W5_TRACE	diagnostic	W5-K3	never	unset (1: print the work of each launched store kernel and the finished profiles to stderr, for tools/w5replay.py; only in a build with the w5-trace feature)
 LUMA_WGPU_DUMP	user	W0	never	unset
 LUMA_TEST_WIDE	test	W2-P5a	never	unset
 LUMA_DBG_NOPTXJIT	diagnostic	w4-culink	never	unset (set: CUDA compiles PTX through cuLink as before, not the driver's PTX JIT compiler library; a debugging aid)
