@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::jit::structured::strategy::{FamilyTag, FitsInputs, Params, PassMode, ReduceParams, Strategy, StrategyId, FAMILY_COUNT};
 
-use super::Staged;
+use super::selection::Staged;
 
 
 /// `LUMA_SELCACHE`: `on` (default), `off`, or `verify`, which runs the full `fits` on every hit and panics on a different answer

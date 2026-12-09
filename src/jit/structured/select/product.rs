@@ -19,7 +19,7 @@ use crate::context::Context;
 use crate::gpu::hash::FxHasher;
 
 use super::cache::{claim, probe, SelectKey, Words, KIND_RANKED};
-use super::Staged;
+use super::selection::Staged;
 
 /// The key of a product's selection of `kind`, or none where it is not cached (see above).
 #[inline(always)]
