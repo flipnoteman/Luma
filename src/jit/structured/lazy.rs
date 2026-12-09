@@ -295,8 +295,8 @@ fn lazy_costs_more_than_it_saves(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f3
     }
     let cost = ctx.cost_model();
     let outputs = f64::from(geom.m) * f64::from(geom.n);
-    let saved_ns = cost::kernel_ns(&cost, 8.0 * outputs, 3.0 * outputs);
-    saved_ns < cost.launch_us * 1e3 + cost::LAZY_ROUTE_EXTRA_NS
+    let saved_ns = cost::kernel_ns(&cost, ctx.launch_ns(), 8.0 * outputs, 3.0 * outputs);
+    saved_ns < ctx.launch_ns() + cost::LAZY_ROUTE_EXTRA_NS
 }
 
 fn lazy_product(ctx: &Context, view: &ContractionView<'_>, geom: Geometry, slot: SiteSlot, shape: Shape) -> Array<f32> {

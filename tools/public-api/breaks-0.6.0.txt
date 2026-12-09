@@ -2,6 +2,8 @@
 # Each is in CHANGELOG.md [0.6.0] ### Breaking (B1, B2, B7). Added lines are not listed (luma +737, luma-hal-core +854, luma-hal-cpu +20, luma-hal-cuda +34, luma-hal-wgpu +30; luma-io is new).
 # luma_cpu::exec::CostHint(_) -> CostHint(_, _) gained a private field: not a break. cargo semver-checks check-release agrees (same breaks plus the new public fields of MatmulSpec, KernelModule, GemmSpec and CudaTranslated).
 ## luma
+- pub luma::CostModel::launch_us: f64
+- pub const fn luma::CostModel::new(f64, f64, f64, f64, core::option::Option<f64>) -> luma::CostModel
 - pub fn luma::ContextOptions::fast_math(self, bool) -> Self
 - pub fn luma::ContextOptions::tf32_matmul(self, bool) -> Self
 - pub fn luma::Context::tf32_matmul(&self) -> bool

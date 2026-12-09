@@ -176,7 +176,7 @@ mod tests {
 
     /// The calibration of the device the constants were fitted on (RTX 3080 Laptop).
     fn params() -> DeviceParams {
-        let mut p = DeviceParams::from_cost(&crate::CostModel { launch_us: 1.3, bandwidth_gbs: 353.0, f32_ops_per_ns: 14_736.0, df32_factor: 23.0, f64_factor: None });
+        let mut p = DeviceParams::from_cost(&crate::CostModel { bandwidth_gbs: 353.0, f32_ops_per_ns: 14_736.0, df32_factor: 23.0, f64_factor: None }, 1300.0);
         p.latency_ns = Some(36.4);
         p
     }

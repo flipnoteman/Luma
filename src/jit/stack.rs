@@ -269,7 +269,7 @@ pub(crate) const CONCATS_PRUNE_MIN: usize = 32;
 /// that would not be one kernel is written now.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn defer_concat(ctx: &Context, root: &Arc<Node>, parts: Vec<[u32; 4]>, axis: usize, common: u32, block: usize, ty: ElemTy, lazy_ns: f64, location: &'static Location<'static>) {
-    let launch_ns = ctx.cost_model().launch_us * 1e3;
+    let launch_ns = ctx.launch_ns();
     let plan = ConcatPlan { root: Arc::downgrade(root), parts, axis, common, block, ty, lazy_ns, launch_ns, location };
     let cost = plan.cost();
     // A join that would not be one kernel (more buffers than a kernel binds, or more values live than the tuning allows: the tests

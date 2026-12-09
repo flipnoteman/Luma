@@ -490,7 +490,7 @@ fn contraction_order(ctx: &Context, spec: &str, operands: &[&Array<f32>], inputs
     SEARCHES.with(|searches| searches.set(searches.get() + 1));
     let masks: Vec<u64> = inputs.iter().map(|subscripts| subscripts.iter().fold(0, |mask, &label| mask | bit(label))).collect();
     let model = ctx.cost_model();
-    let costs = path::Costs { flops_per_ns: model.f32_ops_per_ns.max(1e-3), bytes_per_ns: model.bandwidth_gbs.max(1e-3), launch_ns: model.launch_us * 1000.0 };
+    let costs = path::Costs { flops_per_ns: model.f32_ops_per_ns.max(1e-3), bytes_per_ns: model.bandwidth_gbs.max(1e-3), launch_ns: ctx.launch_ns() };
     let found = Arc::new(path::search(&path::Problem { inputs: &masks, output, extent: &labels.extent }, &costs));
     lock(&ctx.jit().einsum_paths).insert(key, Arc::clone(&found));
     found

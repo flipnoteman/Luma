@@ -726,11 +726,11 @@ fn cost_cut(subject: &Subject<'_>, params: &Params, ctx: &Context, _: &Residenci
         let rate = base * f32_tile_rate((rows, cols), workgroups, ctx.tuning().compute_units, useful) * model.f32_ops_per_ns / CostModel::NVIDIA.f32_ops_per_ns;
         let flops = 2.0 * f64::from(m) * f64::from(n) * f64::from(k);
         let lanes = if is_padded(by) { 1.0 } else if is_exact(by) { RAGGED_LANE_FACTOR_F32 } else { RAGGED_LANE_FACTOR };
-        let mut ns = model.launch_us * 1e3 + flops / (rate * lanes);
+        let mut ns = ctx.launch_ns() + flops / (rate * lanes);
         let copied = copies(view, by);
         let copy_elems: u64 = [(copied[0], u64::from(m) * u64::from(k)), (copied[1], u64::from(n) * u64::from(k))].into_iter().filter(|&(copied, _)| copied).map(|(_, elems)| elems).sum();
         if copy_elems > 0 {
-            ns += model.launch_us * 1e3 + (8 * copy_elems) as f64 / model.bandwidth_gbs;
+            ns += ctx.launch_ns() + (8 * copy_elems) as f64 / model.bandwidth_gbs;
         }
         ns
     });
@@ -787,7 +787,7 @@ fn plan_ns(ctx: &Context, geom: Geometry, plan: &Plan, rate: f64) -> f64 {
     let workgroups = plan.groups.iter().fold(1u32, |all, &g| all.saturating_mul(g));
     let model = ctx.cost_model();
     let rate = rate * f32_tile_rate((rows, cols), workgroups, ctx.tuning().compute_units, useful) * model.f32_ops_per_ns / CostModel::NVIDIA.f32_ops_per_ns;
-    model.launch_us * 1e3 + 2.0 * f64::from(m) * f64::from(n) * f64::from(k) / rate
+    ctx.launch_ns() + 2.0 * f64::from(m) * f64::from(n) * f64::from(k) / rate
 }
 
 /// Whether the rounded-operand kernel is expected to beat the kernel the product would run otherwise (TF32 where the numerics ask for
@@ -809,7 +809,7 @@ fn f16_faster(view: &ContractionView<'_>, ctx: &Context, geom: Geometry, unit: G
         let tiles = f64::from(geom.m.div_ceil(128)) * f64::from(geom.n.div_ceil(128));
         let useful = f64::from(geom.m) * f64::from(geom.n) / (tiles * 128.0 * 128.0);
         let rate = SHADER_F32_RATE * f32_tile_rate((128, 128), tiles as u32, ctx.tuning().compute_units, useful) * model.f32_ops_per_ns / CostModel::NVIDIA.f32_ops_per_ns;
-        model.launch_us * 1e3 + 2.0 * f64::from(geom.m) * f64::from(geom.n) * f64::from(geom.k) / rate
+        ctx.launch_ns() + 2.0 * f64::from(geom.m) * f64::from(geom.n) * f64::from(geom.k) / rate
     } else {
         let Ok(base) = gemm_plan(geom.m, geom.n, geom.k, ctx.tuning(), GEMM_HALF_TILES_PER_SM, base_tiles, transposed, base_unit, groups, bytes) else { return false };
         plan_ns(ctx, geom, &base, UnitDesc::of(base_unit).rate)

@@ -91,7 +91,7 @@ impl Context {
             wall,
             residency: residency(memory, memory_after, &paging, &paging_after, &streams, &streams_after),
         };
-        Ok((result, collect(decisions, profile, &self.cost_model(), meta)))
+        Ok((result, collect(decisions, profile, &self.cost_model(), self.launch_ns(), meta)))
     }
 
     /// Whether `explain` can time launches (a test can hide the timestamps).

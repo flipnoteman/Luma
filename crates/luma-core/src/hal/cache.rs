@@ -597,7 +597,7 @@ impl DiskCache {
         let bytes = self.load_blob(&format!("cost-{}", self.key), COST)?;
         let (legacy, _) = split_fields(&bytes)?;
         let numbers: Vec<f64> = legacy.as_chunks::<8>().0.iter().map(|chunk| f64::from_le_bytes(*chunk)).collect();
-        let [launch_us, bandwidth_gbs, f32_ops_per_ns, df32_factor, f64_factor, l2_bytes, l2_gbs, shared_gbs, s2, s8, s32, gather, transpose, latency_ns, l2_exact, h2d, d2h, derate] = numbers[..] else { return None };
+        let [_retired, bandwidth_gbs, f32_ops_per_ns, df32_factor, f64_factor, l2_bytes, l2_gbs, shared_gbs, s2, s8, s32, gather, transpose, latency_ns, l2_exact, h2d, d2h, derate] = numbers[..] else { return None };
         let f64_factor = (!f64_factor.is_nan()).then_some(f64_factor);
         let sane = |x: f64| x.is_finite() && x > 0.0;
         // A model without memory numbers stores NaN in every one of them.
@@ -620,13 +620,13 @@ impl DiskCache {
             };
             Some(MemoryModel::new(l2_bytes.map(|bytes| bytes as u64), l2_exact == 1.0, l2_gbs, shared_gbs, [s2, s8, s32], gather, transpose, latency_ns).with_transfer(transfer))
         };
-        let model = CostModel::new(launch_us, bandwidth_gbs, f32_ops_per_ns, df32_factor, f64_factor);
-        (sane(launch_us) && sane(bandwidth_gbs) && sane(f32_ops_per_ns) && sane(df32_factor) && f64_factor.is_none_or(sane)).then_some((model, memory))
+        let model = CostModel::new(bandwidth_gbs, f32_ops_per_ns, df32_factor, f64_factor);
+        (sane(bandwidth_gbs) && sane(f32_ops_per_ns) && sane(df32_factor) && f64_factor.is_none_or(sane)).then_some((model, memory))
     }
 
-    /// Stores the cost model and the memory model measured for this device and driver.
+    /// Stores the cost model and the memory model measured for this device and driver (the first of the 18 numbers, once the launch cost, stays NaN: a reader skips it).
     pub fn store_calibration(&self, model: &CostModel, memory: Option<&MemoryModel>) {
-        let mut numbers = vec![model.launch_us, model.bandwidth_gbs, model.f32_ops_per_ns, model.df32_factor, model.f64_factor.unwrap_or(f64::NAN)];
+        let mut numbers = vec![f64::NAN, model.bandwidth_gbs, model.f32_ops_per_ns, model.df32_factor, model.f64_factor.unwrap_or(f64::NAN)];
         match memory {
             Some(m) => numbers.extend([
                 m.l2_bytes.map_or(f64::NAN, |bytes| bytes as f64),
@@ -753,7 +753,7 @@ mod tests {
     fn concurrent_writers_of_fields_lose_none() {
         let dir = scratch("fields-concurrent");
         let disk = Arc::new(DiskCache::open(Some(dir.clone()), "test-key".into()));
-        disk.store_calibration(&CostModel::new(2.0, 800.0, 20.0, 5.0, None), None);
+        disk.store_calibration(&CostModel::new(800.0, 20.0, 5.0, None), None);
         // Two caches over one directory stand for two processes: they share nothing but the files and the lock.
         let writers: Vec<_> = (0..2u16)
             .map(|w| {
@@ -960,7 +960,7 @@ mod tests {
         let dir = scratch("cost");
         let disk = DiskCache::open(Some(dir.clone()), "test-key".into());
         assert_eq!(disk.load_cost(), None);
-        let model = CostModel::new(3.5, 123.0, 456.0, 7.0, None);
+        let model = CostModel::new(123.0, 456.0, 7.0, None);
         disk.store_cost(&model);
         assert_eq!(disk.load_cost(), Some(model));
         assert_eq!(disk.load_calibration(), Some((model, None)));

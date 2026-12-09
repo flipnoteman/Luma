@@ -2706,7 +2706,7 @@ fn long_expression(x: &Array<f32>, xs: &[f32]) -> (Array<f32>, Vec<f32>) {
 #[test]
 fn prohibitive_launches_keep_a_view_read_at_three_offsets_in_one_kernel() {
     let ctx = ctx();
-    ctx.set_cost_model(CostModel::TEST.with(|m| { m.launch_us = 1e6; }));
+    ctx.set_cost_model(CostModel::TEST); ctx.set_launch_ns(1e9);
     let n = 1 << 16;
     let xs = values(n, 101, 0.5, 2.0);
     let x = f32s(&ctx, &xs);
@@ -2743,12 +2743,10 @@ fn prohibitive_arithmetic_stores_a_view_read_at_three_offsets() {
     assert_close(&got, &want, 1e-4, 1e-5);
 }
 
-/// [`arithmetic_bound`] where a launch also costs more than the halo a staged kernel computes
+/// Sets [`arithmetic_bound`] on `ctx` with a launch that also costs more than the halo a staged kernel computes
 /// twice: devices with small tiles, like the CPU's, would otherwise evaluate the padded
 /// expression first instead of staging it.
-fn halo_bound() -> CostModel {
-    arithmetic_bound().with(|m| { m.launch_us = 1000.0; })
-}
+fn set_halo_bound(ctx: &Context) { ctx.set_cost_model(arithmetic_bound()); ctx.set_launch_ns(1_000_000.0); }
 
 /// A cost model on which arithmetic is slow enough for computing an expression once per cell to
 /// beat recomputing it at every read, but a second launch still costs more than the recomputation
@@ -2799,7 +2797,7 @@ fn expression_2d(ctx: &Context, nx: usize, ny: usize, seed: u64) -> (Array<f32>,
 /// checks the kernel stages the padded expression, one launch, against the host.
 fn stencil5_staged(nx: usize, ny: usize, seed: u64) {
     let ctx = ctx();
-    ctx.set_cost_model(halo_bound());
+    set_halo_bound(&ctx);
     let (e, host) = expression_2d(&ctx, nx, ny, seed);
     let before = ctx.jit().stats();
     let got = five_point(&e, nx, ny).to_vec().unwrap();
@@ -2827,7 +2825,7 @@ fn staging_covers_tiles_that_do_not_divide_the_array() {
 #[test]
 fn a_staged_kernel_is_reused_on_another_grid_shape() {
     let ctx = ctx();
-    ctx.set_cost_model(halo_bound());
+    set_halo_bound(&ctx);
     let mut built = Vec::new();
     for (nx, ny, seed) in [(96, 60, 207), (120, 76, 208)] {
         let (e, host) = expression_2d(&ctx, nx, ny, seed);
@@ -2885,7 +2883,7 @@ fn a_df32_expression_read_at_five_offsets_is_staged() {
     use crate::view::PadMode;
     use crate::Df32;
     let ctx = ctx();
-    ctx.set_cost_model(halo_bound());
+    set_halo_bound(&ctx);
     let (nx, ny) = (64, 48);
     let xs = values(nx * ny, 204, 0.2, 1.2);
     let mut e = Array::from_slice_on(&ctx, &xs, [nx, ny]).unwrap().to_df32();
@@ -3961,7 +3959,7 @@ fn ghost_regions_are_computed_only_where_they_are_assigned() {
     // Launches prohibitively expensive: the expression stays one kernel, which staging may lay out.
     for staging in [true, false] {
         let ctx = ctx();
-        ctx.set_cost_model(CostModel::TEST.with(|m| { m.launch_us = 1e6; }));
+        ctx.set_cost_model(CostModel::TEST); ctx.set_launch_ns(1e9);
         ctx.jit().set_staging(staging);
         ctx.jit().set_max_inlined(1536);
         ctx.jit().record_splits();
@@ -4010,7 +4008,7 @@ fn a_record_assigned_over_a_region_computes_what_its_fields_share_only_there() {
             a
         };
         let ctx = ctx();
-        ctx.set_cost_model(CostModel::TEST.with(|m| { m.launch_us = 1e6; }));
+        ctx.set_cost_model(CostModel::TEST); ctx.set_launch_ns(1e9);
         ctx.jit().set_staging(staging);
         ctx.jit().set_max_inlined(1536);
         let data: Vec<Vec<f32>> = (0..N).map(|k| values(ni * nj, 120 + k as u64, 0.5, 1.5)).collect();
@@ -4068,7 +4066,7 @@ fn a_record_assigned_over_two_regions_in_a_row_branches_for_both() {
             a
         };
         let ctx = ctx();
-        ctx.set_cost_model(CostModel::TEST.with(|m| { m.launch_us = 1e6; }));
+        ctx.set_cost_model(CostModel::TEST); ctx.set_launch_ns(1e9);
         ctx.jit().set_staging(staging);
         ctx.jit().set_max_inlined(1536);
         let data: Vec<Vec<f32>> = (0..N).map(|k| values(ni * nj, 130 + k as u64, 0.5, 1.5)).collect();

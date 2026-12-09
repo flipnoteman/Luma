@@ -85,6 +85,17 @@ impl Persona {
             Persona::Rtx3080lCuda => Some([2378.0, 977.0, 693.0, 572.0]),
             Persona::Defaults | Persona::Rtx3090Wgpu | Persona::Rtx3080lWgpu | Persona::GenericWgpu => None,
         };
+        // The launch terms (H2, D8, D11) of the C1 experiment on each device (`replay-data/params-*.json` of the wave-5 spec: the host cost of a
+        // launch call, the device-side gap between dependent launches, and the empty kernel's time, which is the slope of dependent
+        // tiny launches less the gap), and, for the CPU backend, the fields its calibration file stores. `None`: the profile's default.
+        spec.launch_costs = match self {
+            Persona::Cpu1t | Persona::Cpu16t => Some([312.94, 1.0, 242.0]),
+            Persona::Rtx3090Cuda => Some([1348.5, 0.0, 1830.0]),
+            Persona::Rtx3090Wgpu => Some([785.9, 0.0, 1862.2]),
+            Persona::Rtx3080lCuda => Some([1474.0, 0.0, 1659.0]),
+            Persona::Rtx3080lWgpu => Some([2334.0, 1059.0, 2436.0]),
+            Persona::Defaults | Persona::GenericWgpu => None,
+        };
         spec
     }
 
@@ -146,6 +157,9 @@ pub struct NullSpec {
     /// What the device measured of graphs (the K8 probe, in the order of `params::field::GRAPH`): capture, capture per launch, saving per
     /// launch and replay cost, nanoseconds. `None`: the defaults.
     pub graph_costs: Option<[f64; 4]>,
+    /// What the device measured of a launch (the order of `params::field`: `SUBMIT_NS`, `GAP_NS`, `KERNEL_FLOOR_NS`), nanoseconds.
+    /// `None`: the profile's default submit cost and no gap or floor.
+    pub launch_costs: Option<[f64; 3]>,
     /// The device's cost model (stored calibration, or the profile's numbers).
     pub cost: CostModel,
     /// The device's memory model (stored calibration), if it has one.
@@ -153,9 +167,14 @@ pub struct NullSpec {
 }
 
 impl NullSpec {
-    /// The device parameters of the persona: the cost and memory models' numbers, and what it measured of graphs.
+    /// The device parameters of the persona: the cost and memory models' numbers, and what it measured of launches and graphs.
     pub fn device_params(&self) -> DeviceParams {
-        let mut params = DeviceParams::new(&self.cost, self.memory.as_ref());
+        let mut params = DeviceParams::new(&self.cost, self.memory.as_ref(), DeviceParams::default_submit_ns(self.info.profile));
+        if let Some([submit, gap, floor]) = self.launch_costs {
+            params.submit_ns = submit;
+            params.gap_ns = gap;
+            params.kernel_floor_ns = floor;
+        }
         if let Some([capture, per_launch, saved, replay]) = self.graph_costs {
             params.capture_ns = capture;
             params.capture_launch_ns = per_launch;
@@ -235,6 +254,7 @@ fn cpu_spec(persona: Persona, threads: u32, cost: CostModel, memory: Option<Memo
         ring_batch_bytes: 0,
         capture_graphs: true,
         graph_costs: None,
+        launch_costs: None,
         cost,
         memory,
     }
@@ -288,6 +308,7 @@ fn cuda_spec(persona: Persona, name: &str, multiprocessors: u32, memory_bytes: u
         ring_batch_bytes: 0,
         capture_graphs: true,
         graph_costs: None,
+        launch_costs: None,
         cost,
         memory,
     }
@@ -341,6 +362,7 @@ fn wgpu_spec(persona: Persona, name: &str, profile: TuningProfile, compute_units
         ring_batch_bytes: 0,
         capture_graphs: false,
         graph_costs: None,
+        launch_costs: None,
         cost,
         memory,
     }
@@ -349,7 +371,7 @@ fn wgpu_spec(persona: Persona, name: &str, profile: TuningProfile, compute_units
 // The calibrations stored in the cache directories of the two machines (`cost-<device>.bin`, see `DiskCache::load_calibration`).
 
 /// `cost-cuda-sm86-d9d6bd2ea9469ee6` (RTX 3090, CUDA).
-const RTX3090_CUDA_COST: CostModel = CostModel::new(1.592140625, 787.535626586085, 27736.308014207298, 22.45434937035841, Some(53.50729092670326));
+const RTX3090_CUDA_COST: CostModel = CostModel::new(787.535626586085, 27736.308014207298, 22.45434937035841, Some(53.50729092670326));
 const RTX3090_CUDA_MEMORY: MemoryModel = MemoryModel {
     l2_bytes: Some(6291456),
     l2_exact: true,
@@ -363,7 +385,7 @@ const RTX3090_CUDA_MEMORY: MemoryModel = MemoryModel {
 };
 
 /// `cost-vulkan-10de-2204-e0f487a49c786f95` (RTX 3090, wgpu).
-const RTX3090_WGPU_COST: CostModel = CostModel::new(6.30925, 555.3691475671673, 8044.019185927822, 15.569324241056462, Some(22.858118902558935));
+const RTX3090_WGPU_COST: CostModel = CostModel::new(555.3691475671673, 8044.019185927822, 15.569324241056462, Some(22.858118902558935));
 const RTX3090_WGPU_MEMORY: MemoryModel = MemoryModel {
     l2_bytes: None,
     l2_exact: false,
@@ -377,7 +399,7 @@ const RTX3090_WGPU_MEMORY: MemoryModel = MemoryModel {
 };
 
 /// `cost-cuda-sm86-018c61afcb01b1b8` (RTX 3080 Laptop, CUDA).
-const RTX3080L_CUDA_COST: CostModel = CostModel::new(1.88853125, 351.60313388428887, 12592.368573665184, 23.051780096576437, Some(52.36566523101821));
+const RTX3080L_CUDA_COST: CostModel = CostModel::new(351.60313388428887, 12592.368573665184, 23.051780096576437, Some(52.36566523101821));
 const RTX3080L_CUDA_MEMORY: MemoryModel = MemoryModel {
     l2_bytes: Some(4194304),
     l2_exact: true,
@@ -391,7 +413,7 @@ const RTX3080L_CUDA_MEMORY: MemoryModel = MemoryModel {
 };
 
 /// `cost-vulkan-10de-249c-419c64ff6a5ca43a` (RTX 3080 Laptop, wgpu).
-const RTX3080L_WGPU_COST: CostModel = CostModel::new(2.800015625, 337.4689475917341, 9242.909151948557, 25.667876826268568, Some(35.9515534446508));
+const RTX3080L_WGPU_COST: CostModel = CostModel::new(337.4689475917341, 9242.909151948557, 25.667876826268568, Some(35.9515534446508));
 const RTX3080L_WGPU_MEMORY: MemoryModel = MemoryModel {
     l2_bytes: Some(8388608),
     l2_exact: false,
@@ -406,7 +428,7 @@ const RTX3080L_WGPU_MEMORY: MemoryModel = MemoryModel {
 
 /// `cost-cpu-ec3b074e140316ad` (the development machine's CPU backend). The file is keyed by the host's instruction sets, not by the thread
 /// count, so a process on one worker thread loads this calibration too: `cpu-1t` takes it as today's binary does.
-const CPU_16T_COST: CostModel = CostModel::new(0.24470312500000002, 96.72903592194666, 98.6098204465656, 5.53012528846175, Some(2.442817164658853));
+const CPU_16T_COST: CostModel = CostModel::new(96.72903592194666, 98.6098204465656, 5.53012528846175, Some(2.442817164658853));
 const CPU_16T_MEMORY: MemoryModel = MemoryModel {
     l2_bytes: None,
     l2_exact: false,

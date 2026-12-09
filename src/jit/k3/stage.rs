@@ -117,7 +117,7 @@ pub(in crate::jit) fn decide_stage(device: &StageDevice<'_>, key: &FusedKey, len
 pub(in crate::jit) fn launch_work(ctx: &crate::context::Context, key: &FusedKey, len: usize) -> Option<Work> {
     let cost = ctx.cost_model();
     let tuning = ctx.tuning();
-    let env = Env { cap: ctx.jit().max_inlined(tuning), cost: &cost, tuning, staging_on: true, l2_gbs: ctx.memory_model().map(|memory| memory.l2_gbs), compute_units: ctx.units() };
+    let env = Env { cap: ctx.jit().max_inlined(tuning), cost: &cost, launch_ns: ctx.launch_ns(), tuning, staging_on: true, l2_gbs: ctx.memory_model().map(|memory| memory.l2_gbs), compute_units: ctx.units() };
     let plans = Plans::of(key, len, env);
     let (direct, staged) = plan_works(key, len, &plans, tuning.elementwise_workgroup);
     if key.staging.is_some() {
@@ -149,7 +149,7 @@ mod tests {
         let len = 1 << 22;
         let judged = |invocation_ops: &dyn Fn(&FusedKey) -> Option<InvOps>| {
             let device = StageDevice { l2_gbs: Some(4000.0), compute_units: Some(80), params: Some(params), invocation_ops: Some(invocation_ops) };
-            let (judgement, estimates) = inline::judge(&key, len, 1000, &cost, device, &tuning, true);
+            let (judgement, estimates) = inline::judge(&key, len, 1000, &cost, params.launch_ns(), device, &tuning, true);
             (matches!(judgement, Judgement::Run { staging: Some(_) }), estimates.modelled)
         };
         let work = |narrow: f64| Some(InvOps { narrow, ..InvOps::default() });

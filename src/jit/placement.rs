@@ -90,10 +90,12 @@ pub(crate) const PHI: f64 = 0.5;
 /// `Device` unless `Host` is cheaper by more than this share (no flipping between near-equal placements).
 pub(crate) const HYSTERESIS: f64 = 0.10;
 
-/// What the aux CPU context says it costs: its model, and a learned estimate of the kernel's time when it ran before.
+/// What the aux CPU context says it costs: its model and what one launch costs it (`DeviceParams::launch_ns`), and a learned estimate
+/// of the kernel's time when it ran before.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HostEstimate {
     pub(crate) cpu: CostModel,
+    pub(crate) launch_ns: f64,
     /// `Backend::learned_ns` of the program, nanoseconds, if known.
     pub(crate) learned_ns: Option<f64>,
 }
@@ -125,20 +127,20 @@ impl Pricing {
     }
 }
 
-/// Prices stage `w` on the device (`dev` is the device's cost model, `kernel_ns` the device's estimate of the
+/// Prices stage `w` on the device (`dev_launch_ns` is what a launch costs the device, `kernel_ns` the device's estimate of the
 /// kernel) and on the host. `refused` carries the gates the caller already knows (numerics, host budget, compile
 /// readiness, residency); a stage reading bytes only the device has is refused here (`"residency"`).
-pub(crate) fn price(dev: &CostModel, kernel_ns: f64, rates: &Rates, w: &Work, host: &HostEstimate, refused: Option<&'static str>) -> Pricing {
+pub(crate) fn price(dev_launch_ns: f64, kernel_ns: f64, rates: &Rates, w: &Work, host: &HostEstimate, refused: Option<&'static str>) -> Pricing {
     let gb = |bytes: u64, gbs: f64| bytes as f64 / gbs; // bytes / (GB/s) = ns
     let up = w.in_bytes[2] + w.in_bytes[3];
     // Device: upload what is not there (`Away` pays its file read first), launch, kernel, and the result is read back with probability phi.
-    let device_ns = gb(up, rates.h2d_gbs) + gb(w.in_bytes[3], rates.file_gbs) + dev.launch_us * 1e3 + kernel_ns + PHI * gb(w.out_bytes, rates.d2h_gbs);
+    let device_ns = gb(up, rates.h2d_gbs) + gb(w.in_bytes[3], rates.file_gbs) + dev_launch_ns + kernel_ns + PHI * gb(w.out_bytes, rates.d2h_gbs);
     // Host: launch plus the larger of the memory time and the arithmetic time (or the learned time), the result goes to the device with probability 1 - phi.
     let touched = (w.in_bytes[1] + w.in_bytes[2] + w.in_bytes[3] + w.out_bytes) as f64;
     let cpu = &host.cpu;
     let gbs = if w.reduce { cpu.bandwidth_gbs.min(CPU_REDUCE_GBS) } else { cpu.bandwidth_gbs };
     let kernel = host.learned_ns.unwrap_or_else(|| (touched / gbs).max(w.weight * w.len as f64 / cpu.f32_ops_per_ns));
-    let host_ns = cpu.launch_us * 1e3 + kernel / rates.overlap_derate.max(f64::MIN_POSITIVE) + (1.0 - PHI) * gb(w.out_bytes, rates.h2d_gbs) + gb(w.in_bytes[3], rates.file_gbs);
+    let host_ns = host.launch_ns + kernel / rates.overlap_derate.max(f64::MIN_POSITIVE) + (1.0 - PHI) * gb(w.out_bytes, rates.h2d_gbs) + gb(w.in_bytes[3], rates.file_gbs);
     let refused = refused.or((w.device_only_bytes() > 0).then_some("residency"));
     Pricing { device_ns, host_ns, refused }
 }
@@ -158,23 +160,23 @@ mod tests {
     }
 
     fn est() -> HostEstimate {
-        HostEstimate { cpu: cpu(), learned_ns: None }
+        HostEstimate { cpu: cpu(), launch_ns: 32_000.0, learned_ns: None }
     }
 
     /// Roughly the 3090: 740 GB/s, launch 2.9 us, kernel at bandwidth.
-    fn gpu(bytes: u64) -> (CostModel, f64) {
-        (CostModel::NVIDIA, bytes as f64 / 740.0)
+    fn gpu(bytes: u64) -> (f64, f64) {
+        (2900.0, bytes as f64 / 740.0)
     }
 
     #[test]
     fn a_light_map_over_a_gib_of_host_data_is_cheaper_on_the_host() {
         // The spec's example at pinned rates and phi = 1: device 54 ms up + 3 ms + 54 ms down = 111 ms, host 69 ms.
         let (dev, kernel) = gpu(2 * GIB);
-        let p = price(&dev, kernel, &Rates::PCIE_PINNED, &work(GIB, GIB, 2.0), &est(), None);
+        let p = price(dev, kernel, &Rates::PCIE_PINNED, &work(GIB, GIB, 2.0), &est(), None);
         assert!((p.device_ns / 1e6 - (53.7 + 2.9 + 0.5 * 53.7)).abs() < 5.0, "{p:?}");
         assert!((p.host_ns / 1e6 - (69.3 + 0.5 * 53.7)).abs() < 5.0, "{p:?}");
         // At the rates measured for pageable memory the host wins by more.
-        let q = price(&dev, kernel, &Rates::PCIE, &work(GIB, GIB, 2.0), &est(), None);
+        let q = price(dev, kernel, &Rates::PCIE, &work(GIB, GIB, 2.0), &est(), None);
         assert!(q.host_wins() && q.host_ns < 0.7 * q.device_ns, "{q:?}");
     }
 
@@ -182,19 +184,19 @@ mod tests {
     fn a_sum_of_a_gib_stays_on_the_device_because_the_cpu_reduction_is_slow() {
         // Measured: the CPU backend reduces at about 8 GB/s, so the host takes 134 ms against 107 ms of upload.
         let (dev, kernel) = gpu(GIB);
-        let p = price(&dev, kernel, &Rates::PCIE, &work(GIB, 4, 2.0), &est(), None);
+        let p = price(dev, kernel, &Rates::PCIE, &work(GIB, 4, 2.0), &est(), None);
         assert!((p.device_ns / 1e6 - 109.0).abs() < 8.0, "{p:?}");
         assert!((p.host_ns / 1e6 - 134.0).abs() < 8.0, "{p:?}");
         assert!(!p.host_wins());
         // At the spec's pinned rates a reduction would have won, which the measurement refutes.
-        let ideal = price(&dev, kernel, &Rates::PCIE_PINNED, &Work { reduce: false, ..work(GIB, 4, 2.0) }, &est(), None);
+        let ideal = price(dev, kernel, &Rates::PCIE_PINNED, &Work { reduce: false, ..work(GIB, 4, 2.0) }, &est(), None);
         assert!(ideal.host_wins());
     }
 
     #[test]
     fn a_heavy_program_stays_on_the_device() {
         let (dev, kernel) = gpu(2 * GIB);
-        let p = price(&dev, kernel, &Rates::PCIE, &work(GIB, GIB, 200.0), &est(), None);
+        let p = price(dev, kernel, &Rates::PCIE, &work(GIB, GIB, 200.0), &est(), None);
         assert!(!p.host_wins(), "{p:?}");
     }
 
@@ -211,7 +213,7 @@ mod tests {
         // With a result that is always read back on the host (phi = 1 for the device), the device pays the download in full.
         let (dev, kernel) = gpu(2 * GIB);
         let w = work(GIB, GIB, 2.0);
-        let p = price(&dev, kernel, &Rates::PCIE, &w, &est(), None);
+        let p = price(dev, kernel, &Rates::PCIE, &w, &est(), None);
         let device_down_half = 0.5 * GIB as f64 / Rates::PCIE.d2h_gbs;
         assert!(p.device_ns > device_down_half && p.host_ns > 0.5 * GIB as f64 / Rates::PCIE.h2d_gbs);
     }
@@ -219,7 +221,7 @@ mod tests {
     #[test]
     fn nothing_crosses_a_unified_memory_link_so_a_large_step_stays_on_the_device() {
         let (dev, kernel) = gpu(2 * GIB);
-        let p = price(&dev, kernel, &Rates::UNIFIED, &work(GIB, GIB, 2.0), &est(), None);
+        let p = price(dev, kernel, &Rates::UNIFIED, &work(GIB, GIB, 2.0), &est(), None);
         assert!(!p.host_wins(), "{p:?}");
     }
 
@@ -227,7 +229,7 @@ mod tests {
     fn device_only_bytes_refuse_the_host() {
         let (dev, kernel) = gpu(GIB);
         let w = Work { in_bytes: [GIB, 0, 0, 0], out_bytes: 4, len: GIB / 4, weight: 2.0, reduce: true };
-        let p = price(&dev, kernel, &Rates::PCIE, &w, &est(), None);
+        let p = price(dev, kernel, &Rates::PCIE, &w, &est(), None);
         assert_eq!(p.refused, Some("residency"));
         assert!(!p.host_wins());
         assert_eq!(p.candidates()[1].1, Verdict::Rejected("residency"));
@@ -237,7 +239,7 @@ mod tests {
     fn a_learned_time_replaces_the_model() {
         let (dev, kernel) = gpu(GIB);
         let w = work(GIB, 4, 2.0);
-        let slow = price(&dev, kernel, &Rates::PCIE, &w, &HostEstimate { cpu: cpu(), learned_ns: Some(1e9) }, None);
+        let slow = price(dev, kernel, &Rates::PCIE, &w, &HostEstimate { cpu: cpu(), launch_ns: 32_000.0, learned_ns: Some(1e9) }, None);
         assert!(!slow.host_wins());
         assert!(slow.host_ns > 1e9);
     }

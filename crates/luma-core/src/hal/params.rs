@@ -2,7 +2,7 @@
 //! model may read, with the value today's code implies as its default, so that a model on all
 //! defaults reproduces today's estimates bit for bit.
 
-use super::{CostModel, MemoryModel, TransferModel};
+use super::{CostModel, MemoryModel, TransferModel, TuningProfile};
 
 /// Ids of the fields the calibration file keeps beyond the legacy cost and memory numbers
 /// (FORMAT 3, see [`DiskCache::load_fields`](super::DiskCache::load_fields)). Ids are never reused.
@@ -60,7 +60,7 @@ pub enum Release {
 pub struct DeviceParams {
     /// H1: nanoseconds per thousand instructions of luma's host work.
     pub host_ns_per_kinstr: f64,
-    /// H2: host cost of one launch call, nanoseconds. Default: `launch_us * 1e3`.
+    /// H2: host cost of one launch call, nanoseconds. Default: [`DeviceParams::default_submit_ns`].
     pub submit_ns: f64,
     /// H4: host cost of a flush, nanoseconds.
     pub flush_ns: f64,
@@ -134,11 +134,21 @@ impl DeviceParams {
     /// is that many replays' saving.
     pub const DEFAULT_PAYING_REPLAYS: f64 = 8.0;
 
-    /// Every parameter at its default for a device of `cost`'s numbers: what today's code implies.
-    pub const fn from_cost(cost: &CostModel) -> DeviceParams {
+    /// The H2 default of a tuning profile, nanoseconds: the launch cost its fixed numbers had (2.9 us on NVIDIA, 32 us on the software
+    /// device, 2 us elsewhere), used where the device's submit cost was not measured (calibration off, or no probe result).
+    pub const fn default_submit_ns(profile: TuningProfile) -> f64 {
+        match profile {
+            TuningProfile::Nvidia => 2900.0,
+            TuningProfile::Cpu => 32_000.0,
+            _ => 2000.0,
+        }
+    }
+
+    /// Every parameter at its default for a device of `cost`'s numbers whose launch call costs the host `submit_ns`.
+    pub const fn from_cost(cost: &CostModel, submit_ns: f64) -> DeviceParams {
         DeviceParams {
             host_ns_per_kinstr: Self::HOST_NS_PER_KINSTR,
-            submit_ns: cost.launch_us * 1e3,
+            submit_ns,
             flush_ns: 0.0,
             sync_ns: 0.0,
             h2d_gbs: 10.0,
@@ -170,8 +180,8 @@ impl DeviceParams {
     }
 
     /// [`DeviceParams::from_cost`] with the memory model's numbers.
-    pub fn new(cost: &CostModel, memory: Option<&MemoryModel>) -> DeviceParams {
-        let mut params = DeviceParams::from_cost(cost);
+    pub fn new(cost: &CostModel, memory: Option<&MemoryModel>, submit_ns: f64) -> DeviceParams {
+        let mut params = DeviceParams::from_cost(cost, submit_ns);
         if let Some(memory) = memory {
             params.l2_gbs = Some(memory.l2_gbs);
             params.l2_bytes = memory.l2_bytes;
@@ -186,12 +196,26 @@ impl DeviceParams {
         params
     }
 
-    /// The numbers of [`CostModel::TEST`] with every other parameter at its default: for tests.
-    pub const TEST: DeviceParams = DeviceParams::from_cost(&CostModel::TEST);
+    /// The numbers of [`CostModel::TEST`] with every other parameter at its default (a launch call of 2.9 us): for tests.
+    pub const TEST: DeviceParams = DeviceParams::from_cost(&CostModel::TEST, 2900.0);
+
+    /// These parameters with `change` applied.
+    pub fn with(mut self, change: impl FnOnce(&mut DeviceParams)) -> DeviceParams {
+        change(&mut self);
+        self
+    }
 
     /// The cost model these parameters carry.
     pub fn cost_model(&self) -> CostModel {
-        CostModel::new(self.submit_ns / 1e3, self.dram_gbs, self.f32_ops_per_ns, self.df32_factor, self.f64_factor)
+        CostModel::new(self.dram_gbs, self.f32_ops_per_ns, self.df32_factor, self.f64_factor)
+    }
+
+    /// What one launch costs in a stream of launches of kernels that do nothing, nanoseconds: the recurrence's steady state
+    /// (COST-MODEL §3.2). The host records a launch every `submit_ns`; the device finishes one every `gap_ns` plus the empty kernel's
+    /// time; the slower of the two paces the stream. It is the per-launch term of a kernel's estimate (`kernel_ns`) and of the rules that
+    /// weigh launches against traffic.
+    pub fn launch_ns(&self) -> f64 {
+        self.submit_ns.max(self.gap_ns + self.kernel_floor_ns)
     }
 
     /// Bandwidth of data that stays on the chip, GB/s: workgroup memory where known, else DRAM's.

@@ -318,20 +318,20 @@ impl BatchState {
     }
 }
 
-/// Estimated nanoseconds of one kernel moving `bytes` and doing `ops` f32-operation units of work: a launch call and the kernel, which
-/// is what [`BatchState`] gives for a batch of one on a device at its defaults (`launch_us` of host, no gap, no flush, no wait), without
-/// building the batch: the planner asks per node.
+/// Estimated nanoseconds of one kernel moving `bytes` and doing `ops` f32-operation units of work: a launch in a stream of launches
+/// (`launch_ns`, [`DeviceParams::launch_ns`]: the recurrence's steady state of the host's `submit_ns` and the device's gap and empty-kernel
+/// time) and the kernel's work on a device at its defaults, without building a [`BatchState`]: the planner asks per node.
 #[inline]
-pub(crate) fn kernel_ns(cost: &CostModel, bytes: f64, ops: f64) -> f64 {
-    cost.launch_us * 1e3 + device_core(&Rates::of_cost(cost), &Kernel::flat(bytes, ops, f64::INFINITY))
+pub(crate) fn kernel_ns(cost: &CostModel, launch_ns: f64, bytes: f64, ops: f64) -> f64 {
+    launch_ns + device_core(&Rates::of_cost(cost), &Kernel::flat(bytes, ops, f64::INFINITY))
 }
 
 /// [`kernel_ns`] for a kernel that runs `invocations` invocations: one that runs fewer than the arithmetic units need to be saturated
 /// leaves them idle (a kernel of 20 000 cells does not run at the throughput calibration measures over a million, and a kernel that staged
 /// a region in workgroup tiles of 512 cells has half the invocations of one of 256; see [`alu_eff`]).
 #[inline]
-pub(crate) fn kernel_ns_on(cost: &CostModel, bytes: f64, ops: f64, invocations: f64) -> f64 {
-    cost.launch_us * 1e3 + device_core(&Rates::of_cost(cost), &Kernel::flat(bytes, ops, invocations))
+pub(crate) fn kernel_ns_on(cost: &CostModel, launch_ns: f64, bytes: f64, ops: f64, invocations: f64) -> f64 {
+    launch_ns + device_core(&Rates::of_cost(cost), &Kernel::flat(bytes, ops, invocations))
 }
 
 /// The 2-D reads of a kernel that could go through the texture units, as the decision of
@@ -425,7 +425,7 @@ fn choose_read_path(ctx: &Context, read: &TextureRead) -> ReadPath {
     let pos_bytes = if read.pattern == ReadPattern::Positions { read.outputs as f64 * 8.0 } else { 0.0 };
     let work_ns = (read.src_bytes as f64 + out_bytes + pos_bytes) / cost.bandwidth_gbs;
     let saving_ns = gather_saving(read.pattern, read.taps) * work_ns;
-    let view_ns = if read.zero_copy { 0.0 } else { cost.launch_us * 1e3 + 2.0 * read.src_bytes as f64 / cost.bandwidth_gbs };
+    let view_ns = if read.zero_copy { 0.0 } else { ctx.launch_ns() + 2.0 * read.src_bytes as f64 / cost.bandwidth_gbs };
     if saving_ns > view_ns && saving_ns > 0.0 { ReadPath::Texture } else { ReadPath::Plain }
 }
 
@@ -490,23 +490,23 @@ mod tests {
 
     #[test]
     fn kernel_time_is_launch_plus_the_slower_of_memory_and_arithmetic() {
-        let cost = CostModel::TEST.with(|m| { m.launch_us = 5.0; m.bandwidth_gbs = 100.0; m.f32_ops_per_ns = 1000.0; });
-        assert_eq!(kernel_ns(&cost, 1e6, 0.0), 5000.0 + 1e4);
-        assert_eq!(kernel_ns(&cost, 1e3, 1e8), 5000.0 + 1e5);
+        let cost = CostModel::TEST.with(|m| { m.bandwidth_gbs = 100.0; m.f32_ops_per_ns = 1000.0; });
+        assert_eq!(kernel_ns(&cost, 5000.0, 1e6, 0.0), 5000.0 + 1e4);
+        assert_eq!(kernel_ns(&cost, 5000.0, 1e3, 1e8), 5000.0 + 1e5);
     }
 
     /// The model before it was one: `kernel_ns` and `kernel_ns_on` as they were.
-    fn old_kernel_ns(cost: &CostModel, bytes: f64, ops: f64) -> f64 {
-        cost.launch_us * 1e3 + (bytes / cost.bandwidth_gbs).max(ops / cost.f32_ops_per_ns)
+    fn old_kernel_ns(cost: &CostModel, launch_ns: f64, bytes: f64, ops: f64) -> f64 {
+        launch_ns + (bytes / cost.bandwidth_gbs).max(ops / cost.f32_ops_per_ns)
     }
 
     fn old_busy(cost: &CostModel, invocations: f64) -> f64 {
         (invocations / (2.0 * cost.f32_ops_per_ns)).clamp(1e-3, 1.0)
     }
 
-    fn old_kernel_ns_on(cost: &CostModel, bytes: f64, ops: f64, invocations: f64) -> f64 {
+    fn old_kernel_ns_on(cost: &CostModel, launch_ns: f64, bytes: f64, ops: f64, invocations: f64) -> f64 {
         let busy = old_busy(cost, invocations);
-        cost.launch_us * 1e3 + (bytes / cost.bandwidth_gbs).max(ops / (cost.f32_ops_per_ns * busy))
+        launch_ns + (bytes / cost.bandwidth_gbs).max(ops / (cost.f32_ops_per_ns * busy))
     }
 
     /// A deterministic stream of numbers in [0, 1).
@@ -526,17 +526,19 @@ mod tests {
     fn the_model_at_its_defaults_is_the_old_kernel_time_bit_for_bit() {
         let mut rng = Lcg(7);
         for _ in 0..10_000 {
-            let cost = CostModel::new(rng.log(0.1, 100.0), rng.log(5.0, 3000.0), rng.log(10.0, 60_000.0), 30.0, None);
+            let cost = CostModel::new(rng.log(5.0, 3000.0), rng.log(10.0, 60_000.0), 30.0, None);
+            let launch_ns = rng.log(100.0, 100_000.0);
             let bytes = if rng.next() < 0.1 { 0.0 } else { rng.log(1.0, 1e11) };
             let ops = if rng.next() < 0.1 { 0.0 } else { rng.log(1.0, 1e12) };
             let invocations = if rng.next() < 0.1 { 0.0 } else { rng.log(1.0, 1e9) };
-            let params = DeviceParams::from_cost(&cost);
-            assert_eq!(kernel_ns(&cost, bytes, ops).to_bits(), old_kernel_ns(&cost, bytes, ops).to_bits(), "{cost:?} {bytes} {ops}");
+            let params = DeviceParams::from_cost(&cost, launch_ns);
+            assert_eq!(params.launch_ns(), launch_ns, "at its defaults the launch is the host's call");
+            assert_eq!(kernel_ns(&cost, params.launch_ns(), bytes, ops).to_bits(), old_kernel_ns(&cost, launch_ns, bytes, ops).to_bits(), "{cost:?} {bytes} {ops}");
             // ... and what a batch of one gives through the recurrence.
             let batch = |inv: f64| BatchState::new(0.0).push(&params, &Kernel::flat(bytes, ops, inv), 0.0);
-            assert_eq!(batch(f64::INFINITY).to_bits(), kernel_ns(&cost, bytes, ops).to_bits());
-            assert_eq!(batch(invocations).to_bits(), kernel_ns_on(&cost, bytes, ops, invocations).to_bits());
-            assert_eq!(kernel_ns_on(&cost, bytes, ops, invocations).to_bits(), old_kernel_ns_on(&cost, bytes, ops, invocations).to_bits(), "{cost:?} {bytes} {ops} {invocations}");
+            assert_eq!(batch(f64::INFINITY).to_bits(), kernel_ns(&cost, launch_ns, bytes, ops).to_bits());
+            assert_eq!(batch(invocations).to_bits(), kernel_ns_on(&cost, launch_ns, bytes, ops, invocations).to_bits());
+            assert_eq!(kernel_ns_on(&cost, launch_ns, bytes, ops, invocations).to_bits(), old_kernel_ns_on(&cost, launch_ns, bytes, ops, invocations).to_bits(), "{cost:?} {bytes} {ops} {invocations}");
             // D7c at its default of 2 f32 rates: the efficiency is today's `busy`.
             assert_eq!(alu_eff(&params, invocations).to_bits(), old_busy(&cost, invocations).to_bits(), "{cost:?} {invocations}");
             // The arithmetic and memory terms of a flat kernel, the way the old formula had them.
@@ -548,7 +550,7 @@ mod tests {
     #[test]
     fn a_launch_costs_host_plus_device_and_a_batch_follows_the_critical_path() {
         let cost = CostModel::TEST;
-        let mut p = DeviceParams::from_cost(&cost);
+        let mut p = DeviceParams::from_cost(&cost, 2900.0);
         p.units = None;
         let big = Kernel::flat(7.4e6, 0.0, f64::INFINITY); // 10 us on the device
         let tiny = Kernel::flat(0.0, 0.0, f64::INFINITY);
@@ -593,7 +595,7 @@ mod tests {
 
     #[test]
     fn tail_quantisation_and_too_few_invocations_slow_a_kernel() {
-        let mut p = DeviceParams::from_cost(&CostModel::NVIDIA);
+        let mut p = DeviceParams::from_cost(&CostModel::NVIDIA, DeviceParams::default_submit_ns(luma_core::TuningProfile::Nvidia));
         // 512 tiles of 256 invocations on 82 units: 7 rounds where 6.24 would do (COST-MODEL §3.1).
         let ops = 512.0 * 256.0 * 4096.0;
         let tiles = Kernel::tiled(512, 256, 0.0, 0.0, ops, true);

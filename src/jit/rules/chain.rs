@@ -4,8 +4,6 @@
 //!
 //! [`best`] is the function `einsum`'s path search may call for a chain of two-operand products: it needs nothing but the extents.
 
-use crate::jit::cost::CostModel;
-
 /// What a link of a chain costs on a device.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LinkCosts {
@@ -15,11 +13,6 @@ pub(crate) struct LinkCosts {
 }
 
 impl LinkCosts {
-    /// The costs of the context's cost model.
-    pub(crate) fn of(model: &CostModel) -> LinkCosts {
-        LinkCosts { flops_per_ns: model.f32_ops_per_ns.max(1e-9), bytes_per_ns: model.bandwidth_gbs.max(1e-9), launch_ns: model.launch_us * 1000.0 }
-    }
-
     /// The time of `[m, k] · [k, n]`: `2mkn` flops, the three matrices once, one launch.
     pub(crate) fn link(&self, m: u64, k: u64, n: u64) -> f64 {
         let (m, k, n) = (m as f64, k as f64, n as f64);

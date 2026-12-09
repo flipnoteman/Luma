@@ -27,8 +27,8 @@ pub(super) fn launch(ctx: &Context, key: &super::program::FusedKey, len: usize, 
     }
     let params = ctx.params();
     emit(ctx, format!(
-        "params launch_us={:.4} dram_gbs={:.2} f32_ops_per_ns={:.2} l2_gbs={:.2} units={}",
-        params.submit_ns / 1e3,
+        "params launch_ns={:.1} dram_gbs={:.2} f32_ops_per_ns={:.2} l2_gbs={:.2} units={}",
+        params.launch_ns(),
         params.dram_gbs,
         params.f32_ops_per_ns,
         params.l2_gbs.unwrap_or(f64::NAN),

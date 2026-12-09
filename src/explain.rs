@@ -253,6 +253,9 @@ mod tests {
         CostModel::GENERIC
     }
 
+    /// What a launch costs the device of [`cost`] (the generic profile's 2 us).
+    const LAUNCH_NS: f64 = 2000.0;
+
     fn here() -> &'static Location<'static> {
         Location::caller()
     }
@@ -292,13 +295,13 @@ mod tests {
             hinted(Hint::PolicyBlocked { option: "tf32", factor: 1.4 }, Some(1e6)),
             hinted(Hint::ShapeCliff { dim: "k", value: 1001, pad_to: 1004, copy_bytes: big }, None),
         ];
-        let got = suggest(&all, &[], &model, &numerics, None);
+        let got = suggest(&all, &[], &model, LAUNCH_NS, &numerics, None);
         let kinds: Vec<_> = got.iter().map(|s| s.kind).collect();
         for kind in [SuggestionKind::TransposeCopy, SuggestionKind::ForbiddenRewrite, SuggestionKind::PolicyBlocked, SuggestionKind::ShapeCliff] {
             assert!(kinds.contains(&kind), "{kind:?} missing from {kinds:?}");
         }
         assert!(got.windows(2).all(|w| w[0].est_gain >= w[1].est_gain), "ordered by gain");
-        assert_eq!(got.iter().map(|s| s.message.clone()).collect::<Vec<_>>(), suggest(&all, &[], &model, &numerics, None).iter().map(|s| s.message.clone()).collect::<Vec<_>>());
+        assert_eq!(got.iter().map(|s| s.message.clone()).collect::<Vec<_>>(), suggest(&all, &[], &model, LAUNCH_NS, &numerics, None).iter().map(|s| s.message.clone()).collect::<Vec<_>>());
         assert!(got.iter().find(|s| s.kind == SuggestionKind::TransposeCopy).unwrap().how.contains("matmul_nt"));
 
         // Below the threshold a gain is dropped, except a forbidden rewrite, which is a policy the user set.
@@ -307,23 +310,23 @@ mod tests {
             hinted(Hint::PolicyBlocked { option: "tf32", factor: 1.01 }, Some(1e3)),
             hinted(Hint::ForbiddenRewrite { rule: "r", class: RuleClass::Reassociating, factor: 1.1 }, Some(100.0)),
         ];
-        let got = suggest(&small, &[], &model, &numerics, None);
+        let got = suggest(&small, &[], &model, LAUNCH_NS, &numerics, None);
         assert_eq!(got.iter().map(|s| s.kind).collect::<Vec<_>>(), vec![SuggestionKind::ForbiddenRewrite]);
         // A gain under 5% of the GPU time is dropped too.
-        let got = suggest(&all[..1], &[], &model, &numerics, Some(Duration::from_secs(10)));
+        let got = suggest(&all[..1], &[], &model, LAUNCH_NS, &numerics, Some(Duration::from_secs(10)));
         assert!(got.is_empty());
 
         // From the kernels: a run of small ones, and a model miss.
-        let launch = model.launch_us;
+        let launch = LAUNCH_NS / 1e3;
         let mut run: Vec<_> = (0..10).map(|_| kernel("small", launch, Some(launch))).collect();
         run.push(kernel("big", 5000.0, Some(100.0)));
         let gpu = run.iter().filter_map(|k| k.measured).sum();
-        let got = suggest(&[], &run, &model, &numerics, Some(gpu));
+        let got = suggest(&[], &run, &model, LAUNCH_NS, &numerics, Some(gpu));
         let kinds: Vec<_> = got.iter().map(|s| s.kind).collect();
         assert!(kinds.contains(&SuggestionKind::LaunchBound) || kinds.contains(&SuggestionKind::ModelOff), "{kinds:?}");
         assert!(kinds.contains(&SuggestionKind::ModelOff), "{kinds:?}");
         let few: Vec<_> = (0..3).map(|_| kernel("small", launch, Some(launch))).collect();
-        assert!(suggest(&[], &few, &model, &numerics, Some(Duration::from_micros(30))).is_empty(), "three small kernels are not a run");
+        assert!(suggest(&[], &few, &model, LAUNCH_NS, &numerics, Some(Duration::from_micros(30))).is_empty(), "three small kernels are not a run");
     }
 
     #[test]

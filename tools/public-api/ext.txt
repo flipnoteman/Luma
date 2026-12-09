@@ -16,7 +16,7 @@ luma::ext::ArgInfo                struct, non_exhaustive: pub elem: ElemKind, pu
 luma::ext::NumericsClass          enum, non_exhaustive: Exact | Reassociating | Reduced
 luma::ext::params_bytes           fn<T: UniformValue>(&T) -> Result<Vec<u8>>
 luma::ext::Strategy               struct, non_exhaustive: new(name, lower), needs, numerics, reach, fits, cost
-luma::ext::Fit                    struct, non_exhaustive: inputs, outputs, params, features, cost_model, numerics
+luma::ext::Fit                    struct, non_exhaustive: inputs, outputs, params, features, cost_model, launch_ns, numerics
 luma::ext::Lower                  struct, non_exhaustive: inputs, outputs, params, kernel, scratch, launch
 luma::ext::Bind                   enum, non_exhaustive: Input(usize) | Output(usize) | Scratch(ScratchId) | Uniform(Vec<u8>)
 luma::ext::ScratchId              struct (opaque)

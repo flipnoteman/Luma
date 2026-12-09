@@ -323,6 +323,7 @@ fn finish_with_edges(ctx: &Context, open: &Open, steps: std::ops::Range<usize>) 
     } else {
         let env = Env {
             cost: ctx.cost_model(),
+            launch_ns: ctx.launch_ns(),
             memory: ctx.memory_model(),
             budget: ctx.pager().budget(),
             max_buffer_bytes: ctx.max_buffer_bytes(),

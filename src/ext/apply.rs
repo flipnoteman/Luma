@@ -24,6 +24,7 @@ pub struct Fit<'a> {
     params: &'a [u8],
     features: Features,
     cost_model: CostModel,
+    launch_ns: f64,
     numerics: Numerics,
 }
 
@@ -51,6 +52,11 @@ impl Fit<'_> {
     /// The device's cost model.
     pub fn cost_model(&self) -> &CostModel {
         &self.cost_model
+    }
+
+    /// What one launch costs the device in a stream of launches, nanoseconds (`DeviceParams::launch_ns`).
+    pub fn launch_ns(&self) -> f64 {
+        self.launch_ns
     }
 
     /// The numerics policy of the context.
@@ -236,7 +242,7 @@ pub(super) fn apply(ctx: &Context, def: &Arc<OpDef>, inputs: &[&dyn AnyArray], p
     }
 
     // 3. Selection.
-    let fit = Fit { inputs: &in_infos, outputs: &out_infos, params, features: ctx.features(), cost_model: super::cost_model(ctx), numerics: ctx.numerics() };
+    let fit = Fit { inputs: &in_infos, outputs: &out_infos, params, features: ctx.features(), cost_model: super::cost_model(ctx), launch_ns: ctx.launch_ns(), numerics: ctx.numerics() };
     let mut status: Vec<Status> = def
         .strategies
         .iter()

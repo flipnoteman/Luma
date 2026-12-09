@@ -107,8 +107,8 @@ impl Plan {
         pinned.filter(|pin| seen.insert(pin.buffer().id())).map(|pin| pin.buffer().size()).sum()
     }
 
-    /// The nanoseconds the cost model gives the plan's launches, as `(launching, moving)`: a
-    /// launch each, and the bytes of the buffers they bind moved at the device's bandwidth (what the
+    /// The nanoseconds the cost model gives the plan's launches, as `(launching, moving)`: a launch each (what a
+    /// launch costs in a stream of launches, `DeviceParams::launch_ns`), and the bytes of the buffers they bind moved at the device's bandwidth (what the
     /// planner measures a kernel by, see `cost::kernel_ns`).
     pub(crate) fn modeled_ns(&self) -> (f64, f64) {
         let cost = self.context().cost_model();
@@ -121,7 +121,7 @@ impl Plan {
                 ArgRef::Uniform(_) => 0,
             })
             .sum();
-        (self.cmds.len() as f64 * cost.launch_us * 1e3, bytes as f64 / cost.bandwidth_gbs)
+        (self.cmds.len() as f64 * self.context().launch_ns(), bytes as f64 / cost.bandwidth_gbs)
     }
 
     /// Whether some command binds `buffer` writable.

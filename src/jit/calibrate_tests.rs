@@ -8,23 +8,22 @@ use crate::jit::cost::DiskLoads;
 fn only_a_measurement_much_worse_than_the_profile_counts_as_contended() {
     let reference = CostModel::NVIDIA;
     assert!(!contended(&reference, &reference));
-    let better = CostModel::new(1.0, 5000.0, 1e5, 5.0, Some(2.0));
+    let better = CostModel::new(5000.0, 1e5, 5.0, Some(2.0));
     assert!(!contended(&better, &reference), "a faster device is no sign of contention");
-    let slightly_worse = reference.with(|m| { m.launch_us = reference.launch_us * 3.9; m.bandwidth_gbs = reference.bandwidth_gbs / 3.9; });
+    let slightly_worse = reference.with(|m| { m.bandwidth_gbs = reference.bandwidth_gbs / 3.9; });
     assert!(!contended(&slightly_worse, &reference));
     let worse = |change: fn(&mut CostModel)| {
         let mut model = reference;
         change(&mut model);
         contended(&model, &reference)
     };
-    assert!(worse(|m| m.launch_us *= 4.5), "launches 4.5 times slower");
     assert!(worse(|m| m.bandwidth_gbs /= 4.5), "a quarter of the bandwidth");
     assert!(worse(|m| m.f32_ops_per_ns /= 4.5), "a quarter of the arithmetic");
     assert!(worse(|m| m.df32_factor *= 4.5), "Df32 4.5 times costlier");
     assert!(worse(|m| m.f64_factor = m.f64_factor.map(|f| f * 4.5)), "f64 4.5 times costlier");
     assert!(!worse(|m| m.f64_factor = None), "a device without f64 has nothing to compare");
     // The spread HangHunt saw between processes sharing one GPU.
-    let busy = reference.with(|m| { m.launch_us = 57.9; m.bandwidth_gbs = 139.0; m.f32_ops_per_ns = 1282.0; });
+    let busy = reference.with(|m| { m.bandwidth_gbs = 139.0; m.f32_ops_per_ns = 1282.0; });
     assert!(contended(&busy, &reference));
 }
 
@@ -68,7 +67,7 @@ fn calibrating_a_context_with_small_chunks_leaves_it_usable() {
     let options = crate::ContextOptions::default().calibrate(false).chunk_bytes(1024);
     let ctx = Context::with_options(options).unwrap();
     let (cost, _) = calibrate(&ctx).unwrap();
-    for number in [cost.launch_us, cost.bandwidth_gbs, cost.f32_ops_per_ns, cost.df32_factor] {
+    for number in [cost.bandwidth_gbs, cost.f32_ops_per_ns, cost.df32_factor] {
         assert!(number.is_finite() && number > 0.0, "{cost:?}");
     }
     let xs: Vec<f32> = (0..1000).map(|i| i as f32 * 0.5).collect();

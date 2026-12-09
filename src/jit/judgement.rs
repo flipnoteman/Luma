@@ -68,7 +68,7 @@ impl JitState {
                 (Arc::clone(&entries[at].judgement), entries[at].estimates)
             }
             Some(at) => {
-                let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), device(), ctx.tuning(), staging_on);
+                let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), ctx.launch_ns(), device(), ctx.tuning(), staging_on);
                 let judgement = Arc::new(judgement);
                 let entry = &mut entries[at];
                 (entry.judgement, entry.estimates, entry.modelled, entry.counted, entry.awaiting) = (Arc::clone(&judgement), estimates, estimates.modelled, counted, missed.take());
@@ -76,7 +76,7 @@ impl JitState {
             }
             None => {
                 cached = false;
-                let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), device(), ctx.tuning(), staging_on);
+                let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), ctx.launch_ns(), device(), ctx.tuning(), staging_on);
                 let judgement = Arc::new(judgement);
                 entries.push(JudgementEntry {
                     cap,

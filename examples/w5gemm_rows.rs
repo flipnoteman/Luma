@@ -80,7 +80,7 @@ fn main() -> Result<()> {
     if params {
         let ctx = Context::with_options(options("", ""))?;
         let cost = ctx.cost_model();
-        println!("PARAMS device=\"{}\" backend={} units={:?} launch_us={:.4} dram_gbs={:.2} f32_ops_per_ns={:.2}", ctx.device_name(), ctx.backend(), ctx.params().units, cost.launch_us, cost.bandwidth_gbs, cost.f32_ops_per_ns);
+        println!("PARAMS device=\"{}\" backend={} units={:?} launch_ns={:.1} dram_gbs={:.2} f32_ops_per_ns={:.2}", ctx.device_name(), ctx.backend(), ctx.params().units, ctx.params().launch_ns(), cost.bandwidth_gbs, cost.f32_ops_per_ns);
         println!("DEVICE_PARAMS {:?}", ctx.params());
         return Ok(());
     }

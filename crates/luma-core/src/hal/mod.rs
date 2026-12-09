@@ -215,8 +215,6 @@ bit_ops!(BufferUsage);
 /// Throughputs of a device, measured when a context opens or taken from a profile.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CostModel {
-    /// Host + GPU time of one dispatch of a tiny kernel, microseconds.
-    pub launch_us: f64,
     /// Device memory bandwidth, GB/s (read + write bytes per second / 1e9).
     pub bandwidth_gbs: f64,
     /// Simple f32 operations (add or mul) per nanosecond.
@@ -311,8 +309,8 @@ impl fmt::Display for MemoryModel {
 
 impl CostModel {
     /// A cost model of the given measurements.
-    pub const fn new(launch_us: f64, bandwidth_gbs: f64, f32_ops_per_ns: f64, df32_factor: f64, f64_factor: Option<f64>) -> CostModel {
-        CostModel { launch_us, bandwidth_gbs, f32_ops_per_ns, df32_factor, f64_factor }
+    pub const fn new(bandwidth_gbs: f64, f32_ops_per_ns: f64, df32_factor: f64, f64_factor: Option<f64>) -> CostModel {
+        CostModel { bandwidth_gbs, f32_ops_per_ns, df32_factor, f64_factor }
     }
 
     /// This model with `change` applied.
@@ -322,14 +320,14 @@ impl CostModel {
     }
 
     /// RTX 3090 (Vulkan), measured by calibration (best of several runs).
-    pub const NVIDIA: CostModel = CostModel::new(2.9, 740.0, 16000.0, 27.0, Some(41.0));
+    pub const NVIDIA: CostModel = CostModel::new(740.0, 16000.0, 27.0, Some(41.0));
     /// Every other GPU, measured on a RADV Raphael iGPU (best of 5 runs).
-    pub const GENERIC: CostModel = CostModel::new(2.0, 62.0, 370.0, 44.0, Some(11.0));
+    pub const GENERIC: CostModel = CostModel::new(62.0, 370.0, 44.0, Some(11.0));
     /// Mesa llvmpipe on a Ryzen 9 7950X (best of 5 runs).
-    pub const CPU: CostModel = CostModel::new(32.0, 31.0, 30.0, 2.3, Some(1.1));
+    pub const CPU: CostModel = CostModel::new(31.0, 30.0, 2.3, Some(1.1));
     /// The numbers tests pin so that kernel counts do not depend on the machine.
     #[doc(hidden)]
-    pub const TEST: CostModel = CostModel::new(2.9, 740.0, 16000.0, 36.0, Some(41.0));
+    pub const TEST: CostModel = CostModel::new(740.0, 16000.0, 36.0, Some(41.0));
 
     /// The fixed numbers of a tuning profile, used when calibration is off or fails.
     pub fn fallback(profile: TuningProfile) -> CostModel {

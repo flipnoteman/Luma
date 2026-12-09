@@ -220,7 +220,7 @@ impl Snapshot {
         let cost = ctx.cost_model();
         let weight: f64 = self.key.instrs.iter().chain(self.key.subs.iter().flatten()).map(|instr| op_weight(&instr.op, &cost)).sum();
         let traffic = bytes as f64 + inputs.iter().map(|input| input.byte_len() as f64).sum::<f64>();
-        let recompute_ns = kernel_ns(&cost, traffic, weight * self.len as f64);
+        let recompute_ns = kernel_ns(&cost, ctx.launch_ns(), traffic, weight * self.len as f64);
         (recompute_ns < transfer_ns(ctx, bytes)).then_some(inputs)
     }
 }

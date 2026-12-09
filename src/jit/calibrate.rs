@@ -28,8 +28,6 @@ const WARM_MIN: f64 = 0.4;
 const WARM_FLAT: f64 = 0.25;
 const WARM_MAX: f64 = 2.0;
 const WARM_SETTLED: f64 = 0.01;
-/// Launches of the launch-overhead measurement.
-const LAUNCHES: u32 = 64;
 /// Invocations per workgroup of the calibration kernels.
 const WORKGROUP: u32 = 64;
 
@@ -272,8 +270,9 @@ fn with_header(body: &str) -> String {
 /// Measures how bytes move inside the device (see [`MemoryModel`]): the copy bandwidth over
 /// working sets around the L2 size, workgroup-memory bandwidth, the cost of strided, gathered and
 /// transposed reads relative to coalesced ones, and the latency of a dependent load. `dram_gbs` is
-/// the bandwidth measured over a large array and `launch_ns` the cost of an empty launch.
-fn measure_memory(ctx: &Context, dram_gbs: f64, launch_ns: f64) -> Result<MemoryModel> {
+/// the bandwidth measured over a large array. The kernels of the workgroup-memory and latency measurements are timed beside themselves with
+/// no steps (`k = 0`): what they cost of their own (a launch, the tile fill) is taken off, over the same launch shape.
+fn measure_memory(ctx: &Context, dram_gbs: f64) -> Result<MemoryModel> {
     let cpu = ctx.is_cpu();
     let cap = u32::try_from(ctx.max_buffer_bytes() / 4).unwrap_or(u32::MAX);
 
@@ -346,17 +345,19 @@ fn measure_memory(ctx: &Context, dram_gbs: f64, launch_ns: f64) -> Result<Memory
         let groups = ctx.units().unwrap_or(16).max(1);
         let threads = groups * 256;
         let rig = Rig::new(ctx, with_header(SHARED), "CostShared", threads, threads.max(4096))?;
-        let t = rig.time_steady(ctx, SHARED_STEPS, 0, BEST_OF);
+        let t = rig.time_steady(ctx, SHARED_STEPS, 0, BEST_OF).and_then(|t| Ok((t, rig.time_steady(ctx, 0, 0, BEST_OF)?)));
         rig.release(ctx);
-        let t = (t? - launch_ns).max(1.0);
+        let (t, empty) = t?;
+        let t = (t - empty).max(1.0);
         Some(f64::from(threads) * f64::from(SHARED_STEPS) * 16.0 / t)
     };
 
     // Latency: one workgroup, one dependent chain per invocation.
     let rig = Rig::new(ctx, with_header(CHAIN), "CostChain", 64, 1024)?;
-    let t = rig.time_steady(ctx, CHAIN_STEPS, 0, 3);
+    let t = rig.time_steady(ctx, CHAIN_STEPS, 0, 3).and_then(|t| Ok((t, rig.time_steady(ctx, 0, 0, 3)?)));
     rig.release(ctx);
-    let latency_ns = (t? - launch_ns).max(launch_ns * 0.1) / f64::from(CHAIN_STEPS);
+    let (t, empty) = t?;
+    let latency_ns = (t - empty).max(empty * 0.1) / f64::from(CHAIN_STEPS);
 
     Ok(MemoryModel::new(l2_bytes, attribute.is_some() && l2_bytes.is_some(), l2_gbs, shared_gbs, [patterns[0], patterns[1], patterns[2]], patterns[3], patterns[4], latency_ns))
 }
@@ -437,8 +438,8 @@ fn measure_transfers(ctx: &Context, lanes: Option<TransferLanes>) -> Result<Opti
     Ok(Some(luma_core::TransferModel::new(BYTES as f64 / best_in, BYTES as f64 / best_out, derate)))
 }
 
-/// Measures the device: bandwidth, simple f32 throughput, the cost of `Df32` and `f64`
-/// arithmetic relative to it, and the cost of a launch; and how bytes move inside it (the
+/// Measures the device: bandwidth, simple f32 throughput and the cost of `Df32` and `f64`
+/// arithmetic relative to it; and how bytes move inside it (the
 /// memory model, `None` if its measurement failed).
 pub(crate) fn calibrate(ctx: &Context) -> Result<(CostModel, Option<MemoryModel>)> {
     let cpu = ctx.is_cpu();
@@ -480,13 +481,7 @@ pub(crate) fn calibrate(ctx: &Context) -> Result<(CostModel, Option<MemoryModel>
         None
     };
 
-    let t_launch = {
-        let rig = Rig::new(ctx, copy(), "CostLaunch", 1, 1)?;
-        let best = rig.time(ctx, 0, 0, LAUNCHES);
-        rig.release(ctx);
-        best?
-    };
-    let memory = match measure_memory(ctx, bandwidth_gbs, t_launch) {
+    let memory = match measure_memory(ctx, bandwidth_gbs) {
         Ok(memory) => Some(memory.with_transfer(lanes.and_then(|lanes| measure_transfers(ctx, lanes)).unwrap_or_else(|err| {
             log::debug!("luma: the transfer lane calibration failed: {err}");
             None
@@ -496,7 +491,7 @@ pub(crate) fn calibrate(ctx: &Context) -> Result<(CostModel, Option<MemoryModel>
             None
         }
     };
-    Ok((CostModel::new(t_launch / 1000.0, bandwidth_gbs, f32_ops_per_ns, df32_factor, f64_factor), memory))
+    Ok((CostModel::new(bandwidth_gbs, f32_ops_per_ns, df32_factor, f64_factor), memory))
 }
 
 /// How much worse than the profile's numbers a measurement may be before it counts as taken
@@ -504,14 +499,13 @@ pub(crate) fn calibrate(ctx: &Context) -> Result<(CostModel, Option<MemoryModel>
 const CONTENDED: f64 = 4.0;
 
 /// Whether `measured` is worse than `reference` (the profile's fixed numbers) by more than
-/// [`CONTENDED`] in any number: a slower launch, less bandwidth or arithmetic throughput, or a
+/// [`CONTENDED`] in any number: less bandwidth or arithmetic throughput, or a
 /// costlier `Df32` or `f64` operation. Better than the reference is never suspicious (the
 /// reference is a typical device, not a limit).
 pub(crate) fn contended(measured: &CostModel, reference: &CostModel) -> bool {
     let slower = |m: f64, r: f64| m > r * CONTENDED;
     let lower = |m: f64, r: f64| m < r / CONTENDED;
-    slower(measured.launch_us, reference.launch_us)
-        || lower(measured.bandwidth_gbs, reference.bandwidth_gbs)
+    lower(measured.bandwidth_gbs, reference.bandwidth_gbs)
         || lower(measured.f32_ops_per_ns, reference.f32_ops_per_ns)
         || slower(measured.df32_factor, reference.df32_factor)
         || matches!((measured.f64_factor, reference.f64_factor), (Some(m), Some(r)) if slower(m, r))

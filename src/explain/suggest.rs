@@ -33,11 +33,11 @@ fn megabytes(bytes: u64) -> String {
 }
 
 /// What `explain` suggests, from the hints in the decisions and the kernels. Pure: the same inputs give the same suggestions.
-pub(crate) fn suggest(decisions: &[Decision], kernels: &[KernelExplain], cost: &CostModel, numerics: &Numerics, gpu: Option<Duration>) -> Vec<Suggestion> {
+pub(crate) fn suggest(decisions: &[Decision], kernels: &[KernelExplain], cost: &CostModel, launch_ns: f64, numerics: &Numerics, gpu: Option<Duration>) -> Vec<Suggestion> {
     let _ = numerics;
     let threshold = gpu.map_or(MIN_GAIN, |gpu| MIN_GAIN.max(gpu.mul_f64(MIN_GAIN_SHARE)));
     let mut found: Vec<Suggestion> = Vec::new();
-    let copy_time = |bytes: u64| ns(cost.launch_us * 1e3 + bytes as f64 / cost.bandwidth_gbs);
+    let copy_time = |bytes: u64| ns(launch_ns + bytes as f64 / cost.bandwidth_gbs);
     for decision in decisions {
         for hint in &decision.hints {
             let suggestion = match *hint {
@@ -102,7 +102,7 @@ pub(crate) fn suggest(decisions: &[Decision], kernels: &[KernelExplain], cost: &
 
     // Runs of small kernels, from the measured times alone.
     if let Some(gpu) = gpu.filter(|gpu| !gpu.is_zero()) {
-        let small = Duration::from_secs_f64(cost.launch_us * 1e-6 * LAUNCH_BOUND_FACTOR);
+        let small = Duration::from_secs_f64(launch_ns * 1e-9 * LAUNCH_BOUND_FACTOR);
         let mut at = 0;
         while at < kernels.len() {
             let is_small = |k: &KernelExplain| k.measured.is_some_and(|m| m < small);
@@ -115,7 +115,7 @@ pub(crate) fn suggest(decisions: &[Decision], kernels: &[KernelExplain], cost: &
             let total: Duration = run.iter().filter_map(|k| k.measured).sum();
             if run.len() >= LAUNCH_BOUND_RUN && total.as_secs_f64() >= gpu.as_secs_f64() * LAUNCH_BOUND_SHARE {
                 let mean = total / run.len() as u32;
-                let launch = Duration::from_secs_f64(cost.launch_us * 1e-6);
+                let launch = Duration::from_secs_f64(launch_ns * 1e-9);
                 let gain = (mean.saturating_sub(launch)) * run.len() as u32;
                 let first = &run[0];
                 found.push(Suggestion {

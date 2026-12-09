@@ -52,10 +52,10 @@ fn main() -> Result<()> {
         let cost = ctx.cost_model();
         let memory = ctx.memory_model();
         println!(
-            "PARAMS device=\"{}\" backend={} launch_us={:.4} dram_gbs={:.2} f32_ops_per_ns={:.2} df32_factor={:.2} f64_factor={} l2_gbs={} l2_bytes={} shared_gbs={} latency_ns={} gather_factor={}",
+            "PARAMS device=\"{}\" backend={} launch_ns={:.1} dram_gbs={:.2} f32_ops_per_ns={:.2} df32_factor={:.2} f64_factor={} l2_gbs={} l2_bytes={} shared_gbs={} latency_ns={} gather_factor={}",
             ctx.device_name(),
             ctx.backend(),
-            cost.launch_us,
+            ctx.params().launch_ns(),
             cost.bandwidth_gbs,
             cost.f32_ops_per_ns,
             cost.df32_factor,

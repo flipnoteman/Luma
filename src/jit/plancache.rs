@@ -561,7 +561,7 @@ pub(super) fn stamp(jit: &JitState, ctx: &Context) -> u64 {
         jit.max_live(ctx.tuning()) as u64,
         jit.max_inlined(ctx.tuning()) as u64,
         u64::from(ctx.fast_math()),
-        cost.launch_us.to_bits(),
+        ctx.launch_ns().to_bits(),
         cost.bandwidth_gbs.to_bits(),
         cost.f32_ops_per_ns.to_bits(),
         cost.df32_factor.to_bits(),

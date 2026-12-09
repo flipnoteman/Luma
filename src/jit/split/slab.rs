@@ -46,6 +46,8 @@ pub(super) struct Facts {
 /// What the planner reads from the context.
 pub(super) struct Env {
     pub(super) cost: CostModel,
+    /// What one launch costs in a stream of launches, nanoseconds (`DeviceParams::launch_ns`).
+    pub(super) launch_ns: f64,
     pub(super) memory: Option<MemoryModel>,
     pub(super) budget: Option<u64>,
     pub(super) max_buffer_bytes: u64,
@@ -80,7 +82,7 @@ fn upper_bound(f: &Facts, env: &Env, mem: usize) -> (usize, &'static str) {
 /// `T(L)`, nanoseconds, of a stage run in slabs of `l` (see the module documentation).
 fn estimate(f: &Facts, env: &Env, l: usize) -> f64 {
     let slabs = f.len.div_ceil(l) as f64;
-    let launches = slabs * f.steps as f64 * env.cost.launch_us * 1e3;
+    let launches = slabs * f.steps as f64 * env.launch_ns;
     // What the stage reads and writes inside its slab: transients, once written, once read.
     let live = f.transient_stride as f64 * l as f64;
     let l2 = env.memory.and_then(|memory| memory.l2_bytes.map(|bytes| (bytes, memory)));
@@ -176,7 +178,7 @@ mod tests {
     }
 
     fn env(memory: Option<MemoryModel>) -> Env {
-        Env { cost: CostModel::TEST, memory, budget: None, max_buffer_bytes: 1 << 30, pinned_bytes: 0, pinned_len: None }
+        Env { cost: CostModel::TEST, launch_ns: 2900.0, memory, budget: None, max_buffer_bytes: 1 << 30, pinned_bytes: 0, pinned_len: None }
     }
 
     fn minimiser(f: &Facts, e: &Env) -> usize {

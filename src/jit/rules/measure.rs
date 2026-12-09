@@ -37,12 +37,14 @@ const FIXED: f64 = 1024.0;
 /// The cost and memory models an estimate reads.
 pub(crate) struct Models {
     pub(crate) cost: CostModel,
+    /// What one launch costs in a stream of launches, nanoseconds (`DeviceParams::launch_ns`).
+    pub(crate) launch_ns: f64,
     pub(crate) memory: Option<MemoryModel>,
 }
 
 impl Models {
     pub(crate) fn of(ctx: &Context) -> Models {
-        Models { cost: ctx.cost_model(), memory: ctx.memory_model() }
+        Models { cost: ctx.cost_model(), launch_ns: ctx.launch_ns(), memory: ctx.memory_model() }
     }
 }
 
@@ -144,5 +146,5 @@ pub(crate) fn estimate(form: &Comprehension, models: &Models) -> f64 {
         bytes += read * factor(form, access, models.memory.as_ref()) * cost.bandwidth_gbs / bandwidth;
     }
     let invocations = form.space.iter().filter(|dim| !dim.is_reduce()).map(|dim| dim.extent as f64).product::<f64>();
-    kernel_ns_on(cost, bytes, flops, invocations)
+    kernel_ns_on(cost, models.launch_ns, bytes, flops, invocations)
 }

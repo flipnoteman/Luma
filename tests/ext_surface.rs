@@ -32,7 +32,7 @@ fn surface(ctx: &Context, kernel: &Kernel, x: &dyn AnyArray) -> Result<()> {
     .numerics(NumericsClass::Reduced)
     .reach(Reach::Elementwise)
     .fits(|fit: &Fit<'_>| fit.inputs().len() == fit.outputs().len() && fit.params().is_empty() && fit.features() == Features::NONE && fit.numerics().reassociate)
-    .cost(|fit: &Fit<'_>| fit.cost_model().launch_us);
+    .cost(|fit: &Fit<'_>| fit.launch_ns());
     let builder: OpBuilder<'_> = ctx
         .custom_op("surface")
         .input::<f32>()

@@ -102,11 +102,12 @@ offsets could be:
 3. **materialised**: written to a buffer by one kernel and read back by another.
 
 Luma picks by estimated time. [`CostModel`](https://docs.rs/luma/latest/luma/struct.CostModel.html)
-holds the device's throughputs: the cost of a launch (`launch_us`), memory bandwidth
+holds the device's throughputs: memory bandwidth
 (`bandwidth_gbs`), simple `f32` operations per nanosecond (`f32_ops_per_ns`), and the cost of a
 `Df32` or `f64` add or multiply in units of an `f32` one (`df32_factor`, `f64_factor`). Every
 operation has a weight (a divide counts 4, an `exp` 8, a view read 6, a `Df32` multiply
-`df32_factor` times the `f32` one). A kernel's estimated time is a launch plus the larger of its
+`df32_factor` times the `f32` one). A kernel's estimated time is a launch (`DeviceParams::launch_ns`,
+from the host's cost of a launch call and the device's time for an empty kernel) plus the larger of its
 memory time and its arithmetic time. The model chooses the cheapest of the three plans when it
 estimates a clear gain (staging must beat recomputing by 10%, materialising by 25%), and the
 caps below still bound everything.
@@ -117,7 +118,7 @@ use luma::*;
 // Measured when the context opens (about 150 ms on a GPU, once per machine: the result is cached).
 let ctx = Context::new()?;
 let model = ctx.cost_model();
-assert!(model.bandwidth_gbs > 0.0 && model.f32_ops_per_ns > 0.0 && model.launch_us > 0.0);
+assert!(model.bandwidth_gbs > 0.0 && model.f32_ops_per_ns > 0.0 && ctx.params().launch_ns() > 0.0);
 
 // Or fixed numbers for the kind of GPU, with no measurement:
 let fixed = Context::with_options(ContextOptions::default().calibrate(false))?;

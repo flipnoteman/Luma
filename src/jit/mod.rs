@@ -3275,7 +3275,7 @@ fn claim_recompute(node: &Node) -> bool {
     let cost = node.context().cost_model();
     let len = node.len() as f64;
     let one_more = node.weight() * len / cost.f32_ops_per_ns;
-    if one_more > cost::kernel_ns(&cost, len * node.op().out_ty().traffic() * 2.0, 0.0) {
+    if one_more > cost::kernel_ns(&cost, node.context().launch_ns(), len * node.op().out_ty().traffic() * 2.0, 0.0) {
         return false;
     }
     let mut reads = node.shifted_reads.load(Ordering::Relaxed);
@@ -3323,7 +3323,7 @@ pub(crate) fn worth_storing_over(node: &Node, weight: f64, read: usize) -> bool 
     let cost = node.context().cost_model();
     let len = node.len() as f64;
     let read = read.min(node.len()) as f64;
-    weight * read / cost.f32_ops_per_ns > cost::kernel_ns(&cost, len * node.op().out_ty().traffic() * 2.0, 0.0)
+    weight * read / cost.f32_ops_per_ns > cost::kernel_ns(&cost, node.context().launch_ns(), len * node.op().out_ty().traffic() * 2.0, 0.0)
 }
 
 /// Whether the pending expression of `node` gathers (`take`): each evaluation of it reads whole memory sectors for single
@@ -3490,9 +3490,9 @@ pub(crate) struct JitState {
     max_live: AtomicUsize,
     /// Overrides [`Tuning::max_inlined`] when not 0 (tests).
     max_inlined: AtomicUsize,
-    /// Replaces the context's cost model when set (tests).
+    /// Replaces the context's cost model and the cost of a launch when set (tests).
     #[cfg(test)]
-    cost_override: Mutex<Option<cost::CostModel>>,
+    cost_override: Mutex<Option<(cost::CostModel, f64)>>,
     /// Whether workgroup staging may be chosen (tests switch it off to compare).
     #[cfg(test)]
     staging: AtomicBool,
@@ -3895,7 +3895,7 @@ impl JitState {
         let invocations = u64::from(size[0]) * u64::from(size[1]) * u64::from(size[2]);
         let flops = LAUNCH_FLOPS.replace(0);
         let cost = ctx.cost_model();
-        let ns = cost::kernel_ns_on(&cost, bytes as f64, flops as f64, invocations as f64);
+        let ns = cost::kernel_ns_on(&cost, ctx.launch_ns(), bytes as f64, flops as f64, invocations as f64);
         let mut decision = Decision::new("?", crate::explain::unknown_location(), DecisionSite::Launch, kernel.label.to_string()).work(luma_core::LaunchWork::new(bytes, flops, invocations));
         decision.estimate_ns = Some(ns);
         self.note_decision(decision);
@@ -4016,15 +4016,15 @@ impl JitState {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_cost_override(&self, model: cost::CostModel) {
-        *lock(&self.cost_override) = Some(model);
+    pub(crate) fn set_cost_override(&self, model: cost::CostModel, launch_ns: f64) {
+        *lock(&self.cost_override) = Some((model, launch_ns));
         self.plan_epoch.fetch_add(1, Ordering::Relaxed);
         lock(&self.judgements).clear();
         lock(&self.fast_kernels).clear();
     }
 
     #[cfg(test)]
-    pub(crate) fn cost_override(&self) -> Option<cost::CostModel> {
+    pub(crate) fn cost_override(&self) -> Option<(cost::CostModel, f64)> {
         *lock(&self.cost_override)
     }
 

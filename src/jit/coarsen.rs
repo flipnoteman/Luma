@@ -459,8 +459,8 @@ mod tests {
 
     /// A device of the RTX 3090's numbers (COST-MODEL §1, REPLAY.md §2.1 `3090 cuda`), 82 units of 1536 resident threads, auto coarsening.
     fn model_context() -> Context {
-        let cost = CostModel::new(1.59, 787.5, 27_736.0, 30.0, Some(53.0));
-        let mut params = luma_core::DeviceParams::from_cost(&cost);
+        let cost = CostModel::new(787.5, 27_736.0, 30.0, Some(53.0));
+        let mut params = luma_core::DeviceParams::from_cost(&cost, 1590.0);
         params.units = Some(82);
         params.l2_bytes = Some(6 << 20);
         params.gather_factor = Some(12.0);

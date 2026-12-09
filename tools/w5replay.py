@@ -332,11 +332,13 @@ def default_params(raw, onchip="l1", gap=0.0, backend=None):
         onchip_gbs = L1_PER_L2 * l2
     else:
         onchip_gbs = raw["dram_gbs"]  # no memory model: nothing on-chip is cheaper than DRAM
+    # PARAMS lines print `launch_ns`; the stored data of earlier runs have `launch_us`.
+    launch_ns = raw["launch_ns"] if "launch_ns" in raw else raw["launch_us"] * 1e3
     c1 = raw.get("c1")
     p = {
-        "dram_gbs": raw["dram_gbs"], "f32": f32, "units": units, "onchip_gbs": onchip_gbs, "launch_ns": raw["launch_us"] * 1e3,
+        "dram_gbs": raw["dram_gbs"], "f32": f32, "units": units, "onchip_gbs": onchip_gbs, "launch_ns": launch_ns,
         "mem_parallelism": MIN_WAVES_DEFAULT * u * WG, "alu_parallelism": SATURATION * f32,
-        "gap_ns": raw["launch_us"] * 1e3 if gap == "launch" else float(gap),
+        "gap_ns": launch_ns if gap == "launch" else float(gap),
         "l2_bytes": nan(raw.get("l2_bytes")), "latency_ns": nan(raw.get("latency_ns")), "gather_factor": nan(raw.get("gather_factor")) or 1.0, "c1": c1,
         "floor_ns": (c1["floor_us"] - c1["D8_us"]) * 1e3 if c1 else 0.0, "profiler_ns": c1["profiler_overhead_us"] * 1e3 if c1 else 0.0,
     }
@@ -382,7 +384,7 @@ def device_ns(p, k, model="v1"):
 
 
 def wall_ns(p, backend, kernels, sync=True, model="v1"):
-    """COST-MODEL §3.2 for one call. v1 and v2: the §1 defaults (H2 = launch_us, D8 = 0, H4 = 27 us on wgpu and 0 on CUDA, H5 = 0, released
+    """COST-MODEL §3.2 for one call. v1 and v2: the §1 defaults (H2 = the launch cost, D8 = 0, H4 = 27 us on wgpu and 0 on CUDA, H5 = 0, released
     at record on CUDA and at the flush on wgpu). v3: the C1 numbers of the device (`c1`): H2, H4, H5, D8, the release policy."""
     seq = []
     counts = [int(round(k["launches"])) for k in kernels]
@@ -879,7 +881,7 @@ def main():
     e.add_argument("csv")
     e.add_argument("--params", default="")
     e.add_argument("--onchip", choices=["l1", "shared"], default="l1")
-    e.add_argument("--gap", default="0", help="D8: ns added to every kernel (the device-side time between dependent kernels), or `launch` for launch_us")
+    e.add_argument("--gap", default="0", help="D8: ns added to every kernel (the device-side time between dependent kernels), or `launch` for the launch cost")
     e.add_argument("--model", choices=["v1", "v2", "v3", "v3add"], default="v1", help="v1: COST-MODEL §3.1 as written; v2: phase-serial barrier kernels; v3: v2 + ops_inv + gather + occupancy + the C1 numbers")
     c = sub.add_parser("c1")
     c.add_argument("log")

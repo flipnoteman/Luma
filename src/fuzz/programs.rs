@@ -72,10 +72,12 @@ pub(super) fn engine(config: &Config) -> Option<Context> {
     jit.set_simplify(config.simplify);
     jit.set_staging(config.staging);
     ctx.set_cost_model(match config.cost {
-        CostChoice::Test => CostModel::TEST,
-        CostChoice::SlowLaunch => CostModel::TEST.with(|m| { m.launch_us = 1e6; }),
+        CostChoice::Test | CostChoice::SlowLaunch => CostModel::TEST,
         CostChoice::SlowArithmetic => CostModel::TEST.with(|m| { m.f32_ops_per_ns = 1e-6; }),
     });
+    if config.cost == CostChoice::SlowLaunch {
+        ctx.set_launch_ns(1e9);
+    }
     Some(ctx)
 }
 

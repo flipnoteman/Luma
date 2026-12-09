@@ -250,12 +250,28 @@ fn calibration_is_measured_once_per_device() {
     }
 }
 
+impl Context {
+    /// Replaces the cost model, with the launch of `DeviceParams::TEST` (a call of 2.9 us), which the tests that pin a model have always had.
+    /// The device parameters ([`Context::params`]) stay what the device measured.
+    pub(crate) fn set_cost_model(&self, model: CostModel) {
+        self.jit().set_cost_override(model, DeviceParams::TEST.launch_ns());
+    }
+
+    /// Sets what a launch costs (`DeviceParams::launch_ns`) over the cost model in force.
+    pub(crate) fn set_launch_ns(&self, launch_ns: f64) {
+        self.jit().set_cost_override(self.cost_model(), launch_ns);
+    }
+}
+
 #[test]
 fn the_cost_model_can_be_overridden_in_tests() {
     let ctx = Context::with_options(ContextOptions::from_env().calibrate(false)).unwrap();
-    let model = CostModel::TEST.with(|m| { m.launch_us = 123.0; });
+    let model = CostModel::TEST.with(|m| { m.bandwidth_gbs = 123.0; });
     ctx.set_cost_model(model);
     assert_eq!(ctx.cost_model(), model);
+    ctx.set_launch_ns(123_000.0);
+    assert_eq!(ctx.launch_ns(), 123_000.0);
+    assert_eq!(ctx.cost_model(), model, "the launch is not in the model");
 }
 
 /// Every thread that shares a context has a recording of its own: one thread recording neither stops the
@@ -824,7 +840,7 @@ mod persona {
     #[test]
     fn a_persona_prices_with_its_calibration_and_measures_nothing() {
         let ctx = on(Persona::Rtx3080lWgpu);
-        assert_eq!(ctx.cost_model().launch_us, 2.800015625);
+        assert_eq!(ctx.params().launch_ns(), 2436.0 + 1059.0, "the C1 gap and empty-kernel time of the persona");
         assert_eq!(ctx.memory_model().map(|memory| memory.l2_bytes), Some(Some(8 << 20)));
         assert_eq!(ctx.tuning().telemetry_every, 0);
         assert_eq!(ctx.tuning().explore_every, 0);

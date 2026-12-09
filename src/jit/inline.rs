@@ -947,9 +947,9 @@ fn stage(key: &FusedKey, cap: usize, cost: &CostModel, tuning: &Tuning) -> Optio
 }
 
 /// The estimated time of the kernel [`staged_work`] describes.
-fn staged_time(key: &FusedKey, staging: &Staging, programs: &StagedPrograms, elements: f64, cost: &CostModel) -> f64 {
+fn staged_time(key: &FusedKey, staging: &Staging, programs: &StagedPrograms, elements: f64, cost: &CostModel, launch_ns: f64) -> f64 {
     let work = k3::stage::staged_work(key, staging, programs, elements);
-    kernel_ns_on(cost, work.bytes, work.ops, work.groups * work.threads)
+    kernel_ns_on(cost, launch_ns, work.bytes, work.ops, work.groups * work.threads)
 }
 
 /// How many times the L2 bandwidth the caches serve the repeated input loads of a stencil at (see [`Plans::stages`]): the neighbour
@@ -979,6 +979,7 @@ const MATERIALISE_MARGIN: f64 = 0.75;
 pub(super) struct Env<'a> {
     pub(super) cap: usize,
     pub(super) cost: &'a CostModel,
+    pub(super) launch_ns: f64, // `DeviceParams::launch_ns`
     pub(super) tuning: &'a Tuning,
     pub(super) staging_on: bool,
     /// The device's L2 bandwidth (GB/s, from the memory model), which the repeated input loads of a stencil go through; `None`
@@ -1079,7 +1080,7 @@ fn pays(t: f64, run: f64) -> bool {
 /// operations and those of every sub-program it reads, counted once per distinct read (see
 /// [`recomputation`]), without the sharing of equal instructions the lowering finds, and the
 /// bytes of every input it reads.
-fn written_out_ns(key: &FusedKey, len: usize, cost: &CostModel) -> f64 {
+fn written_out_ns(key: &FusedKey, len: usize, cost: &CostModel, launch_ns: f64) -> f64 {
     let (_, alone) = recomputation(key, cost);
     let mut reads: Vec<(u32, ShiftKind)> = Vec::new();
     let mut ops = 0.0;
@@ -1093,7 +1094,7 @@ fn written_out_ns(key: &FusedKey, len: usize, cost: &CostModel) -> f64 {
         }
     }
     let bytes = input_bytes(key, key.instrs.iter().chain(key.subs.iter().flatten()).flat_map(|instr| instr.args)) + output_bytes(key);
-    kernel_ns_on(cost, len as f64 * bytes, ops * len as f64, len as f64)
+    kernel_ns_on(cost, launch_ns, len as f64 * bytes, ops * len as f64, len as f64)
 }
 
 impl Plans {
@@ -1101,19 +1102,19 @@ impl Plans {
     pub(super) fn of(key: &FusedKey, len: usize, env: Env) -> Plans {
         let elements = len as f64;
         let staged = if env.staging_on { stage(key, env.cap, env.cost, env.tuning) } else { None };
-        let staged_ns = staged.as_ref().map(|(staging, programs)| staged_time(key, staging, programs, elements, env.cost));
+        let staged_ns = staged.as_ref().map(|(staging, programs)| staged_time(key, staging, programs, elements, env.cost, env.launch_ns));
         match inline(key, env.cap, env.cost) {
             Verdict::Fits(inlined) => {
                 let reads = inlined.instrs.iter().flat_map(|flat| flat.args).chain(inlined.ctxs.iter().flat_map(|ctx| ctx.args));
                 let io_bytes = elements * (input_bytes(key, reads) + output_bytes(key));
-                let inline_ns = kernel_ns_on(env.cost, io_bytes, inlined.ops * elements, elements);
+                let inline_ns = kernel_ns_on(env.cost, env.launch_ns, io_bytes, inlined.ops * elements, elements);
                 let repeated = match (&staged, env.l2_gbs) {
                     (Some(staged), Some(_)) if env.compute_units.is_none_or(|units| staged.0.tiles() >= MIN_WAVES * units) => repeated_load_bytes(key, &inlined, staged, elements),
                     _ => (0.0, 0.0),
                 };
                 Plans { inlined: Ok(inlined), inline_ns, staged, staged_ns, repeated, unfit_ns: 0.0, forced_stage: env.tuning.force_stage == Some(true) }
             }
-            Verdict::TooBig { sub, instructions } => Plans { inlined: Err((sub, instructions)), inline_ns: f64::INFINITY, staged, staged_ns, repeated: (0.0, 0.0), unfit_ns: UNFIT_NS + written_out_ns(key, len, env.cost), forced_stage: env.tuning.force_stage == Some(true) },
+            Verdict::TooBig { sub, instructions } => Plans { inlined: Err((sub, instructions)), inline_ns: f64::INFINITY, staged, staged_ns, repeated: (0.0, 0.0), unfit_ns: UNFIT_NS + written_out_ns(key, len, env.cost, env.launch_ns), forced_stage: env.tuning.force_stage == Some(true) },
         }
     }
 
@@ -1365,7 +1366,7 @@ impl Search<'_> {
     fn evaluate_first(&mut self, key: &FusedKey, len: usize, plans: &Plans, left: u32) -> Option<(Vec<u32>, f64)> {
         let run = plans.run_ns();
         // Two launches alone cost more than the margin allows.
-        if left == 0 || 2.0 * self.env.cost.launch_us * 1e3 >= MATERIALISE_MARGIN * run {
+        if left == 0 || 2.0 * self.env.launch_ns >= MATERIALISE_MARGIN * run {
             return None;
         }
         let mut best: Option<(Vec<u32>, f64)> = None;
@@ -1434,8 +1435,9 @@ impl Search<'_> {
 ///
 /// `l2_gbs` is the device's L2 bandwidth (GB/s, from its memory model, `None` without one): the staging choice also weighs the
 /// repeated input loads a staged kernel saves (see [`Plans::stages`]).
-pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, device: StageDevice<'_>, tuning: &Tuning, staging_on: bool) -> (Judgement, Estimates) {
-    let env = Env { cap, cost, tuning, staging_on, l2_gbs: device.l2_gbs, compute_units: device.compute_units };
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, launch_ns: f64, device: StageDevice<'_>, tuning: &Tuning, staging_on: bool) -> (Judgement, Estimates) {
+    let env = Env { cap, cost, launch_ns, tuning, staging_on, l2_gbs: device.l2_gbs, compute_units: device.compute_units };
     let plans = Plans::of(key, len, env);
     let run = plans.run_ns();
     let mut search = Search { env, memo: FxMap::default() };
@@ -1510,9 +1512,12 @@ pub(super) mod tests {
     use super::*;
 
     /// [`super::judge`] without a measured L2 bandwidth.
-    fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, tuning: &Tuning, staging_on: bool) -> (Judgement, Estimates) {
-        super::judge(key, len, cap, cost, StageDevice::default(), tuning, staging_on)
+    fn judge(key: &FusedKey, len: usize, cap: usize, (cost, launch_ns): (&CostModel, f64), tuning: &Tuning, staging_on: bool) -> (Judgement, Estimates) {
+        super::judge(key, len, cap, cost, launch_ns, StageDevice::default(), tuning, staging_on)
     }
+
+    const LAUNCH_NS: f64 = 2900.0;
+    const SLOW_LAUNCH_NS: f64 = 1e9;
     use crate::builtin::{BinOp, CmpOp, UnOp};
     use crate::jit::program::Tail;
     use crate::jit::{ElemTy, Gen};
@@ -1715,32 +1720,32 @@ pub(super) mod tests {
         let key = long_difference_key();
         let len = 1 << 20;
         let tuning = Tuning::for_tests();
-        let (cheap_launch, _) = judge(&key, len, 1000, &CostModel::TEST.with(|m| { m.launch_us = 1e6; }), &tuning, true);
+        let (cheap_launch, _) = judge(&key, len, 1000, (&CostModel::TEST, SLOW_LAUNCH_NS), &tuning, true);
         assert!(matches!(cheap_launch, Judgement::Run { .. }), "{cheap_launch:?}");
-        let (cheap_memory, estimates) = judge(&key, len, 1000, &CostModel::TEST.with(|m| { m.f32_ops_per_ns = 1e-6; }), &tuning, false);
+        let (cheap_memory, estimates) = judge(&key, len, 1000, (&CostModel::TEST.with(|m| { m.f32_ops_per_ns = 1e-6; }), LAUNCH_NS), &tuning, false);
         let Judgement::Materialise { subs, reason: SplitReason::Materialised { instances: 2 } } = &cheap_memory else { panic!("{cheap_memory:?} {estimates:?}") };
         assert_eq!(subs, &[0], "{cheap_memory:?}");
         assert!(estimates.best_sub.is_some_and(|(_, t)| t < estimates.inline_ns), "{estimates:?}");
         // A short expression costs less to recompute than its two reads through views.
-        let (short, estimates) = judge(&difference_key(), len, 1000, &CostModel::TEST.with(|m| { m.f32_ops_per_ns = 1e-6; }), &tuning, false);
+        let (short, estimates) = judge(&difference_key(), len, 1000, (&CostModel::TEST.with(|m| { m.f32_ops_per_ns = 1e-6; }), LAUNCH_NS), &tuning, false);
         assert!(matches!(short, Judgement::Run { staging: None }), "{short:?} {estimates:?}");
     }
 
     #[test]
     fn a_program_over_the_cap_is_cut_whatever_the_model_says() {
-        let slow = CostModel::TEST.with(|m| { m.launch_us = 1e6; });
-        let (judgement, estimates) = judge(&difference_key(), 1 << 20, 4, &slow, &Tuning::for_tests(), false);
+        let slow = (&CostModel::TEST, SLOW_LAUNCH_NS);
+        let (judgement, estimates) = judge(&difference_key(), 1 << 20, 4, slow, &Tuning::for_tests(), false);
         assert!(matches!(judgement, Judgement::Materialise { reason: SplitReason::Inlined { limit: 4, .. }, .. }), "{judgement:?}");
         assert!(estimates.inline_ns.is_infinite());
     }
 
     #[test]
     fn a_program_over_the_cap_is_staged_when_staging_makes_it_fit() {
-        let slow = CostModel::TEST.with(|m| { m.launch_us = 1e6; });
-        let (judgement, estimates) = judge(&difference_key(), 1 << 20, 4, &slow, &Tuning::for_tests(), true);
+        let slow = (&CostModel::TEST, SLOW_LAUNCH_NS);
+        let (judgement, estimates) = judge(&difference_key(), 1 << 20, 4, slow, &Tuning::for_tests(), true);
         assert!(matches!(judgement, Judgement::Run { staging: Some(_) }), "{judgement:?} {estimates:?}");
         assert!(estimates.staged_ns.is_some() && estimates.inline_ns.is_infinite(), "{estimates:?}");
-        let (judgement, _) = judge(&difference_key(), 1 << 20, 2, &slow, &Tuning::for_tests(), true);
+        let (judgement, _) = judge(&difference_key(), 1 << 20, 2, slow, &Tuning::for_tests(), true);
         assert!(matches!(judgement, Judgement::Materialise { reason: SplitReason::Inlined { limit: 2, .. }, .. }), "{judgement:?}");
     }
 
@@ -1749,13 +1754,13 @@ pub(super) mod tests {
         // Memory-bound in the bandwidth term (arithmetic is free): the staged kernel and the direct one look alike.
         let fast = CostModel::TEST.with(|m| { m.f32_ops_per_ns = 1e6; });
         let tuning = Tuning::for_tests();
-        let (without, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, StageDevice::default(), &tuning, true);
+        let (without, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, LAUNCH_NS, StageDevice::default(), &tuning, true);
         assert!(matches!(without, Judgement::Run { staging: None }), "{without:?} {estimates:?}");
         // The direct kernel reads the input at both neighbours; the staged one once per cell.
-        let (with, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, StageDevice { l2_gbs: Some(1.0), compute_units: None, ..StageDevice::default() }, &tuning, true);
+        let (with, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, LAUNCH_NS, StageDevice { l2_gbs: Some(1.0), compute_units: None, ..StageDevice::default() }, &tuning, true);
         assert!(matches!(with, Judgement::Run { staging: Some(_) }), "{with:?} {estimates:?}");
         // A fast L2 makes the repeated loads negligible again.
-        let (fast_l2, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, StageDevice { l2_gbs: Some(1e12), compute_units: None, ..StageDevice::default() }, &tuning, true);
+        let (fast_l2, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, LAUNCH_NS, StageDevice { l2_gbs: Some(1e12), compute_units: None, ..StageDevice::default() }, &tuning, true);
         assert!(matches!(fast_l2, Judgement::Run { staging: None }), "{fast_l2:?} {estimates:?}");
     }
 
@@ -2140,11 +2145,11 @@ pub(super) mod tests {
             instr(OpKind::Binary(BinOp::Mul), [Ref::Tmp(4), Ref::Tmp(5), Ref::Unused]),
         ];
         let key = key(main, vec![first, second]);
-        let (judgement, estimates) = judge(&key, 1 << 20, 10, &CostModel::TEST, &Tuning::for_tests(), false);
+        let (judgement, estimates) = judge(&key, 1 << 20, 10, (&CostModel::TEST, LAUNCH_NS), &Tuning::for_tests(), false);
         let Judgement::Materialise { subs, reason: SplitReason::Inlined { limit: 10, .. } } = &judgement else { panic!("{judgement:?} {estimates:?}") };
         assert_eq!(subs, &[0, 1], "{estimates:?}");
         // With room for the whole program nothing is cut.
-        let (judgement, estimates) = judge(&key, 1 << 20, 100, &CostModel::TEST, &Tuning::for_tests(), false);
+        let (judgement, estimates) = judge(&key, 1 << 20, 100, (&CostModel::TEST, LAUNCH_NS), &Tuning::for_tests(), false);
         assert!(matches!(judgement, Judgement::Run { staging: None }), "{judgement:?} {estimates:?}");
     }
 }

@@ -390,7 +390,7 @@ fn cost_key(models: &Models) -> u64 {
     use std::hash::Hasher;
     let mut h = crate::gpu::hash::FxHasher::default();
     let cost = &models.cost;
-    for number in [cost.launch_us, cost.bandwidth_gbs, cost.f32_ops_per_ns, cost.df32_factor, cost.f64_factor.unwrap_or(-1.0)] {
+    for number in [models.launch_ns, cost.bandwidth_gbs, cost.f32_ops_per_ns, cost.df32_factor, cost.f64_factor.unwrap_or(-1.0)] {
         h.write_u64(number.to_bits());
     }
     if let Some(memory) = &models.memory {

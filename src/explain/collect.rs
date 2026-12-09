@@ -45,12 +45,13 @@ fn fused_ops_of(label: &str) -> u32 {
     inside.split(", ").filter(|op| !op.is_empty()).count() as u32
 }
 
-/// What bounds a launch of `bytes` and `flops` under `cost`, and the share of the peak it reached in `measured`.
-fn bound_of(cost: &CostModel, bytes: Option<u64>, flops: Option<u64>, measured: Option<Duration>) -> (Bound, Option<f64>) {
+/// What bounds a launch of `bytes` and `flops` under `cost` and a launch costing `launch_ns` (`DeviceParams::launch_ns`: the time of
+/// an empty kernel in a stream, what the measured time of a kernel is compared with), and the share of the peak it reached in `measured`.
+fn bound_of(cost: &CostModel, launch_ns: f64, bytes: Option<u64>, flops: Option<u64>, measured: Option<Duration>) -> (Bound, Option<f64>) {
     if bytes.is_none() && flops.is_none() {
         return (Bound::Unknown, None);
     }
-    let launch = cost.launch_us * 1e3;
+    let launch = launch_ns;
     let memory = bytes.map_or(0.0, |bytes| bytes as f64 / cost.bandwidth_gbs);
     let compute = flops.map_or(0.0, |flops| flops as f64 / cost.f32_ops_per_ns);
     let (bound, peak_share) = if launch >= memory && launch >= compute {
@@ -119,7 +120,7 @@ fn pair(notes: &[&Decision], timeline: &[(String, Duration)]) -> Option<Vec<Slot
 }
 
 /// Builds the report from the decisions of a computation and what the backend measured.
-pub(crate) fn collect(decisions: Vec<Decision>, profile: Option<Profile>, cost: &CostModel, meta: Meta) -> Explain {
+pub(crate) fn collect(decisions: Vec<Decision>, profile: Option<Profile>, cost: &CostModel, launch_ns: f64, meta: Meta) -> Explain {
     let notes: Vec<&Decision> = decisions.iter().filter(|d| d.site == DecisionSite::Launch).collect();
     let timeline: Vec<(String, Duration)> = profile.as_ref().map(|p| p.timeline.iter().map(|t| (t.label.to_string(), t.duration)).collect()).unwrap_or_default();
     let timed = meta.measured && profile.is_some();
@@ -150,7 +151,7 @@ pub(crate) fn collect(decisions: Vec<Decision>, profile: Option<Profile>, cost: 
         let work = note.and_then(|n| n.work);
         let bytes = work.map(|w| w.bytes).filter(|&b| b > 0);
         let flops = work.map(|w| w.flops).filter(|&f| f > 0);
-        let (bound, of_peak) = bound_of(cost, bytes, flops, slot.measured);
+        let (bound, of_peak) = bound_of(cost, launch_ns, bytes, flops, slot.measured);
         kernels.push(KernelExplain {
             seq: seq as u32,
             fused_ops: fused_ops_of(&slot.label),
@@ -226,7 +227,7 @@ pub(crate) fn collect(decisions: Vec<Decision>, profile: Option<Profile>, cost: 
     }
 
     let gpu = timed.then(|| kernels.iter().filter_map(|k| k.measured).sum());
-    let suggestions = suggest(&decisions, &kernels, cost, &meta.numerics, gpu);
+    let suggestions = suggest(&decisions, &kernels, cost, launch_ns, &meta.numerics, gpu);
     Explain {
         device: meta.device,
         backend: meta.backend,

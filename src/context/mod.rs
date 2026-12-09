@@ -1040,7 +1040,7 @@ impl Context {
         let _ = ctx.inner.cost.set(model);
         let _ = ctx.inner.memory.set(if options.calibrate && options.device_params.is_none() { ctx.disk_cache().memory_model() } else { None });
         let params = options.device_params.unwrap_or_else(|| {
-            let mut params = DeviceParams::new(&model, ctx.memory_model().as_ref());
+            let mut params = DeviceParams::new(&model, ctx.memory_model().as_ref(), DeviceParams::default_submit_ns(profile));
             params.units = ctx.info().compute_units;
             params.release = if ctx.inner.backend.launches_on_record() { Release::AtRecord } else { Release::AtFlush };
             if options.calibrate {
@@ -1064,7 +1064,14 @@ impl Context {
     /// The device parameters of the cost model (COST-MODEL §1): the cost and memory models' numbers, the compute units, and what earlier
     /// processes measured when they opened, and what real kernel loads measured. Fixed when the context opens; a process never changes them afterwards.
     pub fn params(&self) -> DeviceParams {
-        self.inner.params.get().copied().unwrap_or_else(|| DeviceParams::new(&self.cost_model(), self.inner.memory.get().and_then(Option::as_ref)))
+        self.inner.params.get().copied().unwrap_or_else(|| DeviceParams::new(&self.cost_model(), self.inner.memory.get().and_then(Option::as_ref), DeviceParams::default_submit_ns(self.inner.tuning.profile)))
+    }
+
+    /// What one launch costs in a stream of launches, nanoseconds (`DeviceParams::launch_ns`), without copying the parameters.
+    pub(crate) fn launch_ns(&self) -> f64 {
+        #[cfg(test)]
+        if let Some((_, launch_ns)) = self.jit().cost_override() { return launch_ns; }
+        self.inner.params.get().map_or_else(|| self.params().launch_ns(), DeviceParams::launch_ns)
     }
 
     /// D6, the compute units of the device (`DeviceParams::units`): the one place a rule reads them from. `None` where the backend cannot
@@ -1087,16 +1094,8 @@ impl Context {
     /// [`ContextOptions::calibrate`]), otherwise the fixed numbers of its tuning profile.
     pub fn cost_model(&self) -> CostModel {
         #[cfg(test)]
-        if let Some(model) = self.jit().cost_override() {
-            return model;
-        }
+        if let Some((model, _)) = self.jit().cost_override() { return model; }
         self.inner.cost.get().copied().unwrap_or_else(|| CostModel::fallback(self.inner.tuning.profile))
-    }
-
-    /// Replaces the cost model (tests).
-    #[cfg(test)]
-    pub(crate) fn set_cost_model(&self, model: CostModel) {
-        self.jit().set_cost_override(model);
     }
 
     /// The cost model cell of the device, shared by every context on it (tests).
