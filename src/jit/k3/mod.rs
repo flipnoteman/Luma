@@ -20,6 +20,8 @@
 //! on a backend without a structural index (wgpu) was 2.8 ms more on the first call of the `f64` chain. A staging decision made without
 //! a count is made again when another kernel has been counted.
 
+pub(super) mod stage;
+
 use luma_core::DeviceParams;
 
 use crate::context::Context;
@@ -267,10 +269,10 @@ impl JitState {
             None
         } else {
             match lowered {
-                Some(inline::Lowered::Plain(inlined)) => Some(inline::direct_work(built, inlined, 1.0, 1)),
+                Some(inline::Lowered::Plain(inlined)) => Some(stage::direct_work(built, inlined, 1.0, 1)),
                 Some(inline::Lowered::Staged(_)) => None,
                 None => match inline::inline(built, usize::MAX, cost) {
-                    Verdict::Fits(inlined) => Some(inline::direct_work(built, &inlined, 1.0, 1)),
+                    Verdict::Fits(inlined) => Some(stage::direct_work(built, &inlined, 1.0, 1)),
                     Verdict::TooBig { .. } => None,
                 },
             }

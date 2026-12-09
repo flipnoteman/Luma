@@ -32,7 +32,7 @@ use crate::profile::SplitReason;
 use crate::tuning::Tuning;
 
 use super::cost::{kernel_ns_on, op_weight, BatchState, CostModel};
-use super::k3::{self, Work};
+use super::k3;
 use super::program::{shape_of, FusedKey, Instr, Ref, Tail};
 use super::staging::{self, Staging};
 use super::{Edge, Gen, Op, OpKind, ShiftKind, ViewMap};
@@ -876,7 +876,7 @@ pub(crate) struct Estimates {
 }
 
 /// Bytes per element of the distinct inputs among the operands `refs` read.
-fn input_bytes(key: &FusedKey, refs: impl Iterator<Item = Ref>) -> f64 {
+pub(super) fn input_bytes(key: &FusedKey, refs: impl Iterator<Item = Ref>) -> f64 {
     let mut seen = vec![false; key.input_tys.len()];
     let mut bytes = 0.0;
     for reference in refs {
@@ -893,7 +893,7 @@ fn input_bytes(key: &FusedKey, refs: impl Iterator<Item = Ref>) -> f64 {
 
 /// Bytes per element the program writes: every output of a store, the value of a scatter,
 /// nothing for a reduction (its partial sums are negligible).
-fn output_bytes(key: &FusedKey) -> f64 {
+pub(super) fn output_bytes(key: &FusedKey) -> f64 {
     let bytes = |index: &u32| {
         key.instrs
             .get(*index as usize)
@@ -946,81 +946,10 @@ fn stage(key: &FusedKey, cap: usize, cost: &CostModel, tuning: &Tuning) -> Optio
     Some((staging, programs))
 }
 
-/// The bytes the `take`s of `bodies` read from `elements` cells (one element per access: random reads), and the bytes of the inputs they
-/// read, counted once each.
-fn gather_bytes<'a>(key: &FusedKey, bodies: impl Iterator<Item = &'a Inlined>, elements: f64) -> (f64, f64) {
-    let mut accesses = 0.0;
-    let mut inputs: Vec<u32> = Vec::new();
-    for body in bodies {
-        for flat in &body.instrs {
-            if let (OpKind::Shift(ShiftKind::Take { .. } | ShiftKind::ParamTake { .. }), Ref::Input(k)) = (flat.op.kind, flat.args[0]) {
-                accesses += key.input_tys.get(k as usize).map_or(0.0, |ty| ty.traffic());
-                if !inputs.contains(&k) {
-                    inputs.push(k);
-                }
-            }
-        }
-    }
-    (elements * accesses, elements * inputs.iter().map(|&k| key.input_tys.get(k as usize).map_or(0.0, |ty| ty.traffic())).sum::<f64>())
-}
-
-/// What one kernel running `programs` as `staging` lays them out over `elements` output cells moves and computes: the main program at
-/// every cell, a staged sub-program at every cell of its region rounded up to whole rounds of the workgroup (and a store and a load of
-/// the value, counted as 4 operations).
-fn staged_work(key: &FusedKey, staging: &Staging, programs: &StagedPrograms, elements: f64) -> Work {
-    let all = programs.bodies();
-    let reads = all.flat_map(|lowered| lowered.instrs.iter().flat_map(|flat| flat.args).chain(lowered.ctxs.iter().flat_map(|ctx| ctx.args)));
-    let read_bytes = elements * input_bytes(key, reads);
-    let io_bytes = read_bytes + elements * output_bytes(key);
-    let (gbytes, gin) = gather_bytes(key, programs.bodies(), elements);
-    // The workgroup computes the region in rounds of one cell per invocation, and a round costs
-    // the same however few invocations have a cell left in it: a region of 272 cells over 256
-    // invocations is two rounds, not 1.06. Every workgroup of the launch does the whole of it.
-    let per_tile: f64 = programs
-        .groups
-        .iter()
-        .filter_map(|group| {
-            let cells = staging.subs.get(*group.members.first()?)?.cells();
-            let workgroup = f64::from(super::stencil::WORKGROUP);
-            let computed = (f64::from(cells) / workgroup).ceil() * workgroup;
-            Some(computed * (group.body.ops + 4.0 * group.members.len() as f64))
-        })
-        .sum();
-    let staged_ops = f64::from(staging.tiles()) * per_tile;
-    Work { elements, bytes: io_bytes, rbytes: read_bytes, gbytes, gin, onchip: 0.0, ops: programs.main.ops * elements + staged_ops, groups: f64::from(staging.tiles()), threads: f64::from(super::stencil::WORKGROUP), uniform: true }
-}
-
 /// The estimated time of the kernel [`staged_work`] describes.
 fn staged_time(key: &FusedKey, staging: &Staging, programs: &StagedPrograms, elements: f64, cost: &CostModel) -> f64 {
-    let work = staged_work(key, staging, programs, elements);
+    let work = k3::stage::staged_work(key, staging, programs, elements);
     kernel_ns_on(cost, work.bytes, work.ops, work.groups * work.threads)
-}
-
-/// The kernel of the program written out in full over `elements` cells, in workgroups of `threads`, one cell per invocation.
-pub(super) fn direct_work(key: &FusedKey, inlined: &Inlined, elements: f64, threads: u32) -> Work {
-    let reads = inlined.instrs.iter().flat_map(|flat| flat.args).chain(inlined.ctxs.iter().flat_map(|ctx| ctx.args));
-    let read_bytes = elements * input_bytes(key, reads);
-    let (gbytes, gin) = gather_bytes(key, std::iter::once(inlined), elements);
-    let threads = f64::from(threads);
-    Work { elements, bytes: read_bytes + elements * output_bytes(key), rbytes: read_bytes, gbytes, gin, onchip: 0.0, ops: inlined.ops * elements, groups: (elements / threads).ceil(), threads, uniform: false }
-}
-
-/// The works of the direct and the staged kernel of `plans`, with the repeated loads of each in `onchip` (whatever the `MIN_WAVES`
-/// gate of [`Plans::of`] said).
-fn plan_works(key: &FusedKey, len: usize, plans: &Plans, workgroup: u32) -> (Option<Work>, Option<Work>) {
-    let elements = len as f64;
-    let mut direct = plans.inlined.as_ref().ok().map(|inlined| direct_work(key, inlined, elements, workgroup));
-    let mut staged = plans.staged.as_ref().map(|(staging, programs)| staged_work(key, staging, programs, elements));
-    if let (Ok(inlined), Some(both)) = (&plans.inlined, &plans.staged) {
-        let (on_direct, on_staged) = repeated_load_bytes(key, inlined, both, elements);
-        if let Some(work) = direct.as_mut() {
-            work.onchip = on_direct;
-        }
-        if let Some(work) = staged.as_mut() {
-            work.onchip = on_staged;
-        }
-    }
-    (direct, staged)
 }
 
 /// How many times the L2 bandwidth the caches serve the repeated input loads of a stencil at (see [`Plans::stages`]): the neighbour
@@ -1047,18 +976,18 @@ const MATERIALISE_MARGIN: f64 = 0.75;
 /// How [`judge`] weighs the ways of running a program: the instruction cap, the device's model,
 /// the tuning of workgroup staging and whether staging is allowed at all.
 #[derive(Clone, Copy)]
-struct Env<'a> {
-    cap: usize,
-    cost: &'a CostModel,
-    tuning: &'a Tuning,
-    staging_on: bool,
+pub(super) struct Env<'a> {
+    pub(super) cap: usize,
+    pub(super) cost: &'a CostModel,
+    pub(super) tuning: &'a Tuning,
+    pub(super) staging_on: bool,
     /// The device's L2 bandwidth (GB/s, from the memory model), which the repeated input loads of a stencil go through; `None`
     /// without a measured memory model (see [`Plans::stages`]).
-    l2_gbs: Option<f64>,
+    pub(super) l2_gbs: Option<f64>,
     /// The device's multiprocessors (workgroup slots are not known): below [`MIN_WAVES`] workgroups per multiprocessor the staged kernel's
     /// tile loads are not hidden by other workgroups' work and the repeated loads of the direct kernel are not what limits it (see
     /// [`Plans::of`]).
-    compute_units: Option<u32>,
+    pub(super) compute_units: Option<u32>,
 }
 
 /// The per-invocation work of the kernel of a key, where known (see [`super::JitState::invocation_ops`]).
@@ -1077,14 +1006,14 @@ pub(crate) struct StageDevice<'a> {
 }
 
 /// The ways of running a key as one kernel and what they cost over `elements` elements.
-struct Plans {
+pub(super) struct Plans {
     /// The program written out at every index its sub-programs are read at; past the
     /// cap, the sub-program that saves the most instructions when evaluated first.
-    inlined: Result<Inlined, (u32, usize)>,
+    pub(super) inlined: Result<Inlined, (u32, usize)>,
     /// One kernel running the lowered program (infinite if it exceeds the cap).
     inline_ns: f64,
     /// The workgroup staging of the sub-programs read through views and the programs it runs.
-    staged: Option<(Staging, StagedPrograms)>,
+    pub(super) staged: Option<(Staging, StagedPrograms)>,
     /// One kernel staging them, with its time.
     staged_ns: Option<f64>,
     /// Bytes the one kernel without staging loads from inputs beyond the first read of each (see [`repeated_load_bytes`]), and the
@@ -1093,7 +1022,7 @@ struct Plans {
     /// What the program that does not fit costs (see [`Plans::run_ns`]).
     unfit_ns: f64,
     /// `LUMA_FORCE=stage:staged`: the staged kernel runs whenever it exists.
-    forced_stage: bool,
+    pub(super) forced_stage: bool,
 }
 
 /// Bytes per element `program` loads from inputs: one load per input and context it is read at (a stencil reads an input at every
@@ -1116,7 +1045,7 @@ fn load_bytes(key: &FusedKey, program: &Inlined) -> f64 {
 /// The input bytes, over `elements` output cells, that the one kernel `inlined` and the staged kernel of `staged` load beyond the
 /// first read of each input per cell: the neighbour reads of a stencil, which hit the caches (the staged kernel reads a sub-program's
 /// inputs once per cell of its region and the staged values from workgroup memory).
-fn repeated_load_bytes(key: &FusedKey, inlined: &Inlined, staged: &(Staging, StagedPrograms), elements: f64) -> (f64, f64) {
+pub(super) fn repeated_load_bytes(key: &FusedKey, inlined: &Inlined, staged: &(Staging, StagedPrograms), elements: f64) -> (f64, f64) {
     let first = |program: &Inlined| input_bytes(key, program.instrs.iter().flat_map(|flat| flat.args));
     let direct = elements * (load_bytes(key, inlined) - first(inlined)).max(0.0);
     let (staging, programs) = staged;
@@ -1169,7 +1098,7 @@ fn written_out_ns(key: &FusedKey, len: usize, cost: &CostModel) -> f64 {
 
 impl Plans {
     /// Finds the plans of `key` over `len` elements.
-    fn of(key: &FusedKey, len: usize, env: Env) -> Plans {
+    pub(super) fn of(key: &FusedKey, len: usize, env: Env) -> Plans {
         let elements = len as f64;
         let staged = if env.staging_on { stage(key, env.cap, env.cost, env.tuning) } else { None };
         let staged_ns = staged.as_ref().map(|(staging, programs)| staged_time(key, staging, programs, elements, env.cost));
@@ -1200,7 +1129,7 @@ impl Plans {
     /// sees each input once, so a direct stencil that is memory-bound in the model looked no slower than its staged kernel, though
     /// the staged kernel saves the neighbour reads (`cfd/muscl/2d_iterate` 700x512: 14 % faster staged on the RTX 3080 Laptop, which
     /// the model chose only where the measured f32 rate happened to make the direct kernel compute-bound).
-    fn stages(&self, l2_gbs: Option<f64>) -> bool {
+    pub(super) fn stages(&self, l2_gbs: Option<f64>) -> bool {
         if self.forced_stage {
             return self.staged_ns.is_some();
         }
@@ -1525,61 +1454,13 @@ pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, de
             (Judgement::Materialise { subs, reason }, estimates)
         }
         _ if plans.fits() => {
-            let (stages, modelled) = decide_stage(&device, key, len, env, &plans, BatchState::new(0.0));
+            let (stages, modelled) = k3::stage::decide_stage(&device, key, len, env, &plans, BatchState::new(0.0));
             estimates.modelled = modelled;
             let staging = if stages { plans.staged.map(|(staging, _)| staging) } else { None };
             (Judgement::Run { staging }, estimates)
         }
         _ => (Judgement::Materialise { subs: vec![plans.inlined.err().map_or(0, |(sub, _)| sub)], reason: over_cap }, estimates),
     }
-}
-
-/// Whether the kernel of `plans` runs staged: today's rule ([`Plans::stages`]) is the incumbent, and the cost model (COST-MODEL §3.1
-/// revision 3) overrides it only where it estimates the other kernel below `1 - M_STAGE` times the incumbent's (see [`k3`]). The incumbent
-/// decides where either kernel does not exist, a staging is forced, or the device lacks a parameter the staged kernel's terms read: D3
-/// `shared_gbs` (without it the repeated loads would be charged at DRAM's rate) and D6 `units` (without it the phase-serial share of a
-/// barrier kernel cannot be told; REPLAY.md §5.1 found the model wrong on the 700x512 stencils without it). It also decides where the
-/// per-invocation work of either kernel is not known: no kernel is generated to count it (see [`k3::InvOps`]), so the model waits for
-/// one that has been built or loaded; the second answer is whether it had everything it needs (or nothing to challenge).
-fn decide_stage(device: &StageDevice<'_>, key: &FusedKey, len: usize, env: Env, plans: &Plans, batch: BatchState) -> (bool, bool) {
-    let incumbent = plans.stages(env.l2_gbs);
-    let (Some(params), false, Ok(_), Some((staging, _))) = (device.params.as_ref(), plans.forced_stage, &plans.inlined, &plans.staged) else {
-        return (incumbent, true);
-    };
-    if params.shared_gbs.is_none() || params.units.is_none() {
-        return (incumbent, true);
-    }
-    let workgroup = env.tuning.elementwise_workgroup;
-    let (Some(direct), Some(staged)) = plan_works(key, len, plans, workgroup) else {
-        return (incumbent, true);
-    };
-    let Some(invocation_ops) = device.invocation_ops else {
-        return (incumbent, true);
-    };
-    let f64_factor = env.cost.f64_factor.unwrap_or(32.0);
-    let mut staged_key = key.clone();
-    staged_key.staging = Some(staging.clone());
-    let (Some(direct_inv), Some(staged_inv)) = (invocation_ops(key), invocation_ops(&staged_key)) else {
-        return (incumbent, false);
-    };
-    let kernels = [direct.kernel(direct_inv.ops(f64_factor)), staged.kernel(staged_inv.ops(f64_factor))];
-    (k3::challenge(params, batch, k3::M_STAGE, (incumbent, &kernels[usize::from(incumbent)]), [(!incumbent, kernels[usize::from(!incumbent)])]), true)
-}
-
-/// `LUMA_W5_TRACE`: the work of the kernel a store launch of `key` over `len` cells runs (see `w5trace`): the staged kernel of
-/// `key.staging`, else the program written out, with the invocations of its coarsening.
-pub(super) fn launch_work(ctx: &crate::context::Context, key: &FusedKey, len: usize) -> Option<Work> {
-    let cost = ctx.cost_model();
-    let tuning = ctx.tuning();
-    let env = Env { cap: ctx.jit().max_inlined(tuning), cost: &cost, tuning, staging_on: true, l2_gbs: ctx.memory_model().map(|memory| memory.l2_gbs), compute_units: ctx.units() };
-    let plans = Plans::of(key, len, env);
-    let (direct, staged) = plan_works(key, len, &plans, tuning.elementwise_workgroup);
-    if key.staging.is_some() {
-        return staged;
-    }
-    let mut work = direct?;
-    work.groups = (len as f64 / f64::from(key.per_invocation()) / work.threads).ceil();
-    Some(work)
 }
 
 /// Checks the structure the code generator relies on in a lowered program of `key`'s kernel
@@ -1625,7 +1506,7 @@ pub(super) fn validate_inlined(inlined: &Inlined, inputs: usize, staged: bool) -
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// [`super::judge`] without a measured L2 bandwidth.
@@ -1811,7 +1692,7 @@ mod tests {
     }
 
     /// `e.slice(1..) - e.slice(..n - 1)` over a long array.
-    fn difference_key() -> FusedKey {
+    pub(in crate::jit) fn difference_key() -> FusedKey {
         let main = vec![
             shift(slice(1 << 20, 1, (1 << 20) - 1), 0),
             shift(slice(1 << 20, 0, (1 << 20) - 1), 0),
@@ -1876,38 +1757,6 @@ mod tests {
         // A fast L2 makes the repeated loads negligible again.
         let (fast_l2, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, StageDevice { l2_gbs: Some(1e12), compute_units: None, ..StageDevice::default() }, &tuning, true);
         assert!(matches!(fast_l2, Judgement::Run { staging: None }), "{fast_l2:?} {estimates:?}");
-    }
-
-    #[test]
-    fn the_model_challenges_the_staging_choice_only_with_the_work_of_both_kernels() {
-        use crate::jit::k3::InvOps;
-        let mut params = DeviceParams::TEST;
-        (params.shared_gbs, params.units) = (Some(8000.0), Some(80));
-        let tuning = Tuning::for_tests();
-        let cost = CostModel::TEST;
-        let key = difference_key();
-        let len = 1 << 22;
-        let judged = |invocation_ops: &dyn Fn(&FusedKey) -> Option<InvOps>| {
-            let device = StageDevice { l2_gbs: Some(4000.0), compute_units: Some(80), params: Some(params), invocation_ops: Some(invocation_ops) };
-            let (judgement, estimates) = super::judge(&key, len, 1000, &cost, device, &tuning, true);
-            (matches!(judgement, Judgement::Run { staging: Some(_) }), estimates.modelled)
-        };
-        let work = |narrow: f64| Some(InvOps { narrow, ..InvOps::default() });
-        // Both kernels counted and alike: the incumbent decides, and the model had everything.
-        let (alike, modelled) = judged(&|_| work(3.0));
-        assert!(modelled);
-        // A kernel whose count is not known (nothing generates it): the incumbent decides, and the judgement is to be made again.
-        let (unknown, modelled) = judged(&|key| if key.staging.is_some() { None } else { work(3.0) });
-        assert!(!modelled);
-        assert_eq!(unknown, alike, "without the staged kernel's count the incumbent decides as it does with equal counts");
-        let (unknown, modelled) = judged(&|key| if key.staging.is_some() { work(3.0) } else { None });
-        assert!(!modelled && unknown == alike);
-        // The direct kernel doing a thousand times the work per invocation of the staged one moves the choice to staging, whatever the incumbent.
-        let (staged, modelled) = judged(&|key| if key.staging.is_some() { work(3.0) } else { work(3.0e6) });
-        assert!(modelled && staged, "{alike}");
-        // And the reverse never stages.
-        let (direct, modelled) = judged(&|key| if key.staging.is_some() { work(3.0e6) } else { work(3.0) });
-        assert!(modelled && !direct);
     }
 
     /// `select(coordinate >= s0, e read through a clamped view of a 4-cell array, input)` over 64

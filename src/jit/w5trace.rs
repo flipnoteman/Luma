@@ -38,7 +38,7 @@ pub(crate) fn launch(ctx: &crate::context::Context, key: &super::program::FusedK
         params.l2_gbs.unwrap_or(f64::NAN),
         params.units.map_or(-1, i64::from)
     ));
-    if let Some(work) = super::inline::launch_work(ctx, key, len) {
+    if let Some(work) = super::k3::stage::launch_work(ctx, key, len) {
         emit(format!(
             "launch\t{len}\t{}\t{}\t{}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{}\t{:.0}\t{:.0}\t{:.0}\t{}",
             u8::from(key.staging.is_some()),
