@@ -425,8 +425,15 @@ impl Sites {
         if state.ran_in_kernel() {
             return;
         }
-        let idle = state.idle().saturating_add(1).min(self.economy(slot).idle_cap());
+        let economy = self.economy(slot);
+        let idle = state.idle().saturating_add(1).min(economy.idle_cap());
         cell.store(state.with(State::ALONE, 0).with(State::ABSORBED, 0).with(State::IDLE, idle).0, Ordering::Relaxed);
+        // Nothing of the site's chains can run in the product's kernel (a later step reads a reduction of the chain itself): no probe
+        // can find a consumer that gains, so none is made until the call counter wraps (the table counts 16 bits) and the site is
+        // measured again.
+        if let Some(word) = self.economies.get(slot.index()) {
+            word.store(Economy { period_log2: Economy::MAX_PERIOD_LOG2, ..economy }.pack(), Ordering::Relaxed);
+        }
     }
 
     /// A chain of elementwise steps was made over a lazy value of `slot` (deferred absorption, W4): a site that has not found waiting
@@ -663,6 +670,19 @@ mod tests {
         let sites = keyed();
         let lazy: Vec<usize> = (1..=130).filter(|_| sites.decide_site(KEY, 4).0 == Laziness::Lazy).collect();
         assert_eq!(lazy, [1, 5, 9, 17, 33, 65, 97, 129]);
+    }
+
+    #[test]
+    fn a_site_whose_chains_cannot_run_in_the_kernel_is_not_probed_again() {
+        let sites = keyed();
+        sites.set_economy_of(KEY, Economy { period_log2: 0, alone_limit: 16, max_backoff: 3 });
+        let (laziness, slot) = sites.decide_site(KEY, DERIVED);
+        assert_eq!(laziness, Laziness::Lazy);
+        sites.note_chain(slot);
+        sites.note_chain_ran_plain(slot);
+        for call in 1..100 {
+            assert_eq!(sites.decide_site(KEY, DERIVED).0, Laziness::Eager, "call {call}: a period of one call would probe it again");
+        }
     }
 
     #[test]
