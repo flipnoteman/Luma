@@ -11,6 +11,7 @@ use crate::jit::{self, Node, Operator};
 use crate::ops::Outcome;
 
 use super::{target_threads, AxisEpilogue, Bound, Cells, Input, Lines, MIN_BLOCK, ROWS_TILE, SHORT_STRIDED, WIDE_LINES};
+#[cfg(feature = "layout-force")]
 use crate::layout_force::StridedForce;
 use crate::tuning::Tuning;
 use super::api::add;
@@ -18,7 +19,8 @@ use super::api::add;
 /// The cells one invocation walks in a blocked pass over strided lines, or `None` when the lines
 /// are short or numerous enough for one invocation each.
 pub(crate) fn strided_block(n: u32, lines: u32, tuning: &Tuning) -> Option<u32> {
-    match tuning.forced(|f| f.scan_strided) {
+    #[cfg(feature = "layout-force")]
+    match tuning.force_layout.scan_strided {
         Some(StridedForce::Seq) => return None,
         Some(StridedForce::Block(k)) => return (n > 1).then(|| k.min(n)),
         None => {}
@@ -44,7 +46,8 @@ const FEW_LINES_MIN_CELLS: u32 = 64;
 
 /// [`strided_block`] for a reduction: blocked also for short lines when there are few of them.
 pub(super) fn reduce_block(n: u32, lines: u32, tuning: &Tuning) -> Option<u32> {
-    if tuning.forced(|f| f.scan_strided).is_some() {
+    #[cfg(feature = "layout-force")]
+    if tuning.force_layout.scan_strided.is_some() {
         return strided_block(n, lines, tuning);
     }
     strided_block(n, lines, tuning).or_else(|| {
@@ -58,7 +61,7 @@ pub(super) fn reduce_block(n: u32, lines: u32, tuning: &Tuning) -> Option<u32> {
 /// 64-invocation workgroup holds twice the invocations of 32 for the same workgroup memory, which is
 /// what bounds the resident invocations of a multiprocessor), longer lines for fewer.
 pub(super) fn rows_width(n: u32, tuning: &Tuning) -> u32 {
-    tuning.forced(|f| f.scan_rows).unwrap_or(if n < 128 { 64 } else { 32 })
+    crate::tuning::forced!(tuning, scan_rows, u32).unwrap_or(if n < 128 { 64 } else { 32 })
 }
 
 /// Lines of `n` cells a workgroup of the short-line pass stages at once (each row is padded to

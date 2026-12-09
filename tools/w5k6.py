@@ -4,7 +4,8 @@
     tools/w5k6.py job  --backend cuda [--only ID,ID] [--family sum,sumaxis,...] [--rounds 3]   run every row with every alternative (on the GPU host)
     tools/w5k6.py eval LOG... --params params.json --gpu 3090 --backend cuda                  estimates vs measured and m per class
 
-Rows are one op each (`examples/w5k6_rows.rs`, one process per row measures every alternative rotated in contexts of its own). An
+Build the harness with the layout classes: `cargo build --release --features layout-force --example w5k6_rows` (without the feature a
+layout class is an unknown `LUMA_FORCE` alternative). Rows are one op each (`examples/w5k6_rows.rs`, one process per row measures every alternative rotated in contexts of its own). An
 alternative is a `LUMA_FORCE` string of the layout classes (`src/layout_force.rs`) and an optional `LUMA_STRATEGY` (`force@strategy`).
 """
 

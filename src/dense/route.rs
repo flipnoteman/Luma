@@ -123,9 +123,9 @@ impl Array<f32> {
             Some("batch or shape the line solver does not take")
         } else if width > 8 {
             Some("band wider than 8")
-        } else if ctx.tuning().forced(|f| f.banded_solve) == Some(false) {
+        } else if crate::tuning::forced!(ctx.tuning(), banded_solve, bool) == Some(false) {
             Some("forced dense (LUMA_FORCE banded-solve:dense)")
-        } else if ctx.tuning().forced(|f| f.banded_solve).is_none() && width > 1 && d.rows.saturating_mul(wide * wide) >= d.rows.saturating_mul(d.rows).saturating_mul(d.rows) / 3 {
+        } else if crate::tuning::forced!(ctx.tuning(), banded_solve, bool).is_none() && width > 1 && d.rows.saturating_mul(wide * wide) >= d.rows.saturating_mul(d.rows).saturating_mul(d.rows) / 3 {
             Some("band too wide for its size (dense is no slower)")
         } else {
             None
@@ -324,7 +324,7 @@ pub(crate) fn route_product(lhs: &Array<f32>, rhs: &Array<f32>, location: &'stat
     }
     let (lo, hi) = props.band?;
     let (lo, hi) = (lo as usize, hi as usize);
-    if lo >= k || hi >= k || !banded_shifts_win(lo + hi + 1, k, ctx.tuning().forced(|f| f.banded_shifts)) {
+    if lo >= k || hi >= k || !banded_shifts_win(lo + hi + 1, k, crate::tuning::forced!(ctx.tuning(), banded_shifts, bool)) {
         return None;
     }
     note_route(ctx, "matmul", location, "banded-shifts");

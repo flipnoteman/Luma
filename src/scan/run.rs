@@ -157,7 +157,7 @@ impl<'a> Lines<'a> {
     /// The first pass over `cells`: its kernel, its geometry and the number of partial results per line it leaves (1: it finishes).
     fn first_pass(&self, cells: Cells, ops: ReduceList) -> (Pass, [u32; 5], u32) {
         let Cells { n, stride, lines } = cells;
-        if stride == 1 && n <= short_line(self.ctx.tuning().forced(|f| f.reduce_short)) {
+        if stride == 1 && n <= short_line(crate::tuning::forced!(self.ctx.tuning(), reduce_short, u32)) {
             let tuning = self.ctx.tuning();
             return (Pass::Rows { fold: true, width: rows_width(n, tuning) }, [n, 1, lines, rows_per_group(n, root_count(&ops), tuning), n], 1);
         }

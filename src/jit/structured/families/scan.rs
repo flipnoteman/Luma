@@ -66,13 +66,13 @@ fn twice(a: &ScanAttrs) -> bool {
 /// `stride == 1 && n <= 255`.
 fn fits_rows(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let (n, stride, _, a) = shape(subject);
-    (!a.by_key && stride == 1 && n <= short_line(ctx.tuning().forced(|f| f.scan_short))).then_some(Params::Scan(ScanParams { fused: single(&a), ..ScanParams::NONE }))
+    (!a.by_key && stride == 1 && n <= short_line(crate::tuning::forced!(ctx.tuning(), scan_short, u32))).then_some(Params::Scan(ScanParams { fused: single(&a), ..ScanParams::NONE }))
 }
 
 /// `stride == 1 && lines >= scaled(128) && subgroup32`; `vec` is 4, 2 or 1 by what divides `n`.
 fn fits_warp(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let (n, stride, lines, a) = shape(subject);
-    if a.by_key || stride != 1 || lines < ctx.tuning().forced(|f| f.scan_warp).unwrap_or_else(|| ctx.tuning().scaled(WARP_MIN_LINES)) || !ctx.tuning().subgroup32 {
+    if a.by_key || stride != 1 || lines < crate::tuning::forced!(ctx.tuning(), scan_warp, u32).unwrap_or_else(|| ctx.tuning().scaled(WARP_MIN_LINES)) || !ctx.tuning().subgroup32 {
         return None;
     }
     Some(Params::Scan(ScanParams { vec: if n.is_multiple_of(4) { 4 } else if n.is_multiple_of(2) { 2 } else { 1 }, nb: 1, k: 0, fused: single(&a) }))
@@ -82,8 +82,8 @@ fn fits_warp(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Pa
 fn fits_lookback(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let (n, stride, _, a) = shape(subject);
     let tuning = ctx.tuning();
-    (!a.by_key && stride == 1 && tuning.lookback_scan && tuning.forced(|f| f.scan_lookback) != Some(false) && n > LOOKBACK_CHUNK && a.grouping_free)
-        .then(|| Params::Scan(ScanParams { vec: 0, nb: n.div_ceil(LOOKBACK_CHUNK), k: 0, fused: lookback_fused(&a, n as usize, tuning.forced(|f| f.scan_lookback_fused)) }))
+    (!a.by_key && stride == 1 && tuning.lookback_scan && crate::tuning::forced!(tuning, scan_lookback, bool) != Some(false) && n > LOOKBACK_CHUNK && a.grouping_free)
+        .then(|| Params::Scan(ScanParams { vec: 0, nb: n.div_ceil(LOOKBACK_CHUNK), k: 0, fused: lookback_fused(&a, n as usize, crate::tuning::forced!(tuning, scan_lookback_fused, u32)) }))
 }
 
 /// `stride == 1`, one chunk of 1024 cells.

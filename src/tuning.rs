@@ -116,6 +116,7 @@ pub(crate) enum LineSolver {
 }
 
 pub(crate) use luma_core::TuningProfile;
+#[cfg(feature = "layout-force")]
 use crate::layout_force::LayoutForce;
 use luma_core::{BackendKind, DeviceInfo, DeviceLimits, Features};
 
@@ -216,8 +217,9 @@ pub(crate) struct Tuning {
     /// matrix product (see [`ChainForce`]).
     pub(crate) force_chain: ChainForce,
     /// `LUMA_FORCE` classes of the layout decisions (reduce, scan, scatter, convolution, banded routes; see [`LayoutForce`]).
-    /// Kept behind a pointer (made once when a class is forced) so that `Tuning`, which is copied, stays small and the hot decision paths test one word.
-    pub(crate) force_layout: Option<&'static LayoutForce>,
+    /// The forced layout alternatives (feature `layout-force`; without it there is no such code on the decision paths).
+    #[cfg(feature = "layout-force")]
+    pub(crate) force_layout: LayoutForce,
     /// Whether the device's `fma` is a fused multiply-add (one rounding), so that the library's
     /// `Df32` products take the exact error of a product from it instead of splitting the
     /// factors. Measured when the device opens (see `gpu::fma`) or forced with
@@ -344,6 +346,32 @@ const REFERENCE_RESIDENT_THREADS: u32 = 1536;
 /// were measured.
 pub(crate) const REFERENCE_COMPUTE_UNITS: u32 = 82;
 
+/// `Tuning.force_layout.<field>` where the feature `layout-force` is on, and `None` (nothing forced, no code) where it is off.
+#[cfg(feature = "layout-force")]
+macro_rules! forced {
+    ($tuning:expr, $field:ident, $ty:ty) => {
+        $tuning.force_layout.$field
+    };
+}
+#[cfg(not(feature = "layout-force"))]
+macro_rules! forced {
+    ($tuning:expr, $field:ident, $ty:ty) => {
+        {
+            let _ = || $tuning;
+            None::<$ty>
+        }
+    };
+}
+pub(crate) use forced;
+
+fn unknown(class: &str, alternative: &str) -> String {
+    #[cfg(feature = "layout-force")]
+    let layout = format!(", {}", crate::layout_force::CLASSES);
+    #[cfg(not(feature = "layout-force"))]
+    let layout = String::new();
+    format!("LUMA_FORCE: unknown alternative `{class}:{alternative}` (stage:staged|direct, lazy:auto|on|off, read:auto|buffer|fuse, epilogue:auto|long, chol:auto|tiled|blocked, chol-tile:auto|16|32|64, coarsen:off|auto|1|2|4|8, vector:off|auto|4, gemm-tile:auto|<rows>x<cols>, gemm-split:auto|<slices>, gemm-route:auto|aligned|ragged|padded, reduce-groups:<n>, reduce-per-thread:<n>, axis-defer:<cells>{layout})")
+}
+
 impl Tuning {
     /// Applies the forced alternatives of `LUMA_FORCE` (`class:alternative[,class:alternative...]`) to these parameters, to measure each
     /// alternative of a decision with the same binary. The classes:
@@ -360,8 +388,7 @@ impl Tuning {
     ///
     /// An alternative that does not fit a launch is not forced on it (the default selection runs).
     pub(crate) fn force(&mut self, text: &str) -> Result<(), String> {
-        let mut layout = self.force_layout.copied().unwrap_or(LayoutForce::NONE);
-        for item in text.split(',').map(str::trim).filter(|item| !item.is_empty()) {
+                for item in text.split(',').map(str::trim).filter(|item| !item.is_empty()) {
             let (class, alternative) = item.split_once(':').ok_or_else(|| format!("LUMA_FORCE: `{item}` is not `class:alternative`"))?;
             match (class.trim(), alternative.trim()) {
                 ("stage", "staged") => {
@@ -412,20 +439,14 @@ impl Tuning {
                     self.axis_defer_cells = n.parse().unwrap_or(0);
                     self.axis_defer_weight = 0;
                 }
-                (class, alternative) => match layout.apply(class, alternative) {
+                #[cfg(feature = "layout-force")]
+                (class, alternative) => match self.force_layout.apply(class, alternative) {
                     Some(result) => result?,
-                    None => {
-                        return Err(format!(
-                            "LUMA_FORCE: unknown alternative `{class}:{alternative}` (stage:staged|direct, lazy:auto|on|off, read:auto|buffer|fuse, epilogue:auto|long, chol:auto|tiled|blocked, chol-tile:auto|16|32|64, coarsen:off|auto|1|2|4|8, vector:off|auto|4, gemm-tile:auto|<rows>x<cols>, gemm-split:auto|<slices>, gemm-route:auto|aligned|ragged|padded, reduce-groups:<n>, reduce-per-thread:<n>, axis-defer:<cells>, {})",
-                            crate::layout_force::CLASSES
-                        ));
-                    }
+                    None => return Err(unknown(class, alternative)),
                 },
+                #[cfg(not(feature = "layout-force"))]
+                (class, alternative) => return Err(unknown(class, alternative)),
             }
-        }
-        if layout != LayoutForce::NONE {
-            // Set once when a context opens: the diagnostic leaks one small struct.
-            self.force_layout = Some(Box::leak(Box::new(layout)));
         }
         Ok(())
     }
@@ -440,21 +461,6 @@ impl Tuning {
     /// A count of workgroups or lines tuned on the reference device ([`REFERENCE_COMPUTE_UNITS`]),
     /// for this device: proportional to its multiprocessors, rounded to nearest, at least 1 for a
     /// nonzero count and unchanged at the reference.
-    /// The forced alternative `pick` names, `None` when nothing is forced (one test of a bool on the hot path).
-    #[inline(always)]
-    pub(crate) fn forced<T>(&self, pick: fn(&LayoutForce) -> Option<T>) -> Option<T> {
-        match self.force_layout {
-            None => None,
-            Some(force) => Tuning::forced_slow(force, pick),
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn forced_slow<T>(force: &LayoutForce, pick: fn(&LayoutForce) -> Option<T>) -> Option<T> {
-        pick(force)
-    }
-
     pub(crate) fn scaled(&self, reference: u32) -> u32 {
         let units = u64::from(self.compute_units.max(1));
         let scaled = (u64::from(reference) * units + u64::from(REFERENCE_COMPUTE_UNITS) / 2) / u64::from(REFERENCE_COMPUTE_UNITS);
@@ -497,7 +503,8 @@ impl Tuning {
         force_gemm: GemmForce::NONE,
         force_chol: CholForce::NONE,
         force_chain: ChainForce::NONE,
-        force_layout: None,
+        #[cfg(feature = "layout-force")]
+        force_layout: LayoutForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         line_bytes: 32 * 1024,
@@ -550,7 +557,8 @@ impl Tuning {
         force_gemm: GemmForce::NONE,
         force_chol: CholForce::NONE,
         force_chain: ChainForce::NONE,
-        force_layout: None,
+        #[cfg(feature = "layout-force")]
+        force_layout: LayoutForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         // All of the 48 KiB a workgroup may have: the rows of a line that fit it need no global
@@ -605,7 +613,8 @@ impl Tuning {
         force_gemm: GemmForce::NONE,
         force_chol: CholForce::NONE,
         force_chain: ChainForce::NONE,
-        force_layout: None,
+        #[cfg(feature = "layout-force")]
+        force_layout: LayoutForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         line_bytes: 16 * 1024,

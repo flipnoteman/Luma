@@ -57,7 +57,7 @@ fn fits_plain(subject: &Subject<'_>, _: &Context, _: &Residencies) -> Option<Par
 /// `base.len() <= PRIVATE_BINS && count / PRIVATE_RATIO >= base.len()`.
 fn fits_atomic_private(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let a = attrs(subject);
-    let ratio = ctx.tuning().forced(|f| f.scatter_ratio).map_or(PRIVATE_RATIO as u64, u64::from);
+    let ratio = crate::tuning::forced!(ctx.tuning(), scatter_ratio, u32).map_or(PRIVATE_RATIO as u64, u64::from);
     (!a.host_site && a.atomic != ScatterOp::None && a.base_len <= PRIVATE_BINS as u64 && a.count / ratio >= a.base_len).then(|| params(&a))
 }
 

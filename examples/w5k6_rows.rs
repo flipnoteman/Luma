@@ -2,6 +2,8 @@
 //! alternative of its layout decision (`LUMA_FORCE` classes of `layout_force.rs` and the tuning, `LUMA_STRATEGY` families) in contexts of
 //! one process, rotated round by round.
 //!
+//! Needs `--features layout-force` (the layout classes of `LUMA_FORCE` are compiled in only with it).
+//!
 //! `w5k6_rows --params` prints the device's parameters. `w5k6_rows --op OP --alts "NAME=force@strategy;..." [--rounds R] [--backend cuda|wgpu]`
 //! times `OP` with each alternative; `OP` is `name:arg:arg..`:
 //! - `sum:N[:u32]`: the sum of N values (`f32` unless `u32`);

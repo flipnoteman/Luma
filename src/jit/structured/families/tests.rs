@@ -112,6 +112,7 @@ fn scan_fits_on_both_sides_of_every_threshold() {
     assert_eq!(first(&plain, &scan_boundary(100_000, 1, 1, true, false)), StrategyId::SCAN_CHUNK_THREE_PASS);
 }
 
+#[cfg(feature = "layout-force")]
 #[test]
 fn forced_scan_layouts_move_each_threshold() {
     use crate::layout_force::StridedForce;
@@ -137,7 +138,7 @@ fn forced_scan_layouts_move_each_threshold() {
     // `scan-strided` walks a line whole, or in blocks of the cells it names.
     assert_eq!(pick(&with("scan-strided:seq"), 4096, 2, 10), StrategyId::SCAN_SEQ);
     assert_eq!(pick(&with("scan-strided:64"), 100, 2, 100_000), StrategyId::SCAN_FOLD_WALK);
-    assert_eq!(with("scan-strided:64").tuning().forced(|f| f.scan_strided), Some(StridedForce::Block(64)));
+    assert_eq!(with("scan-strided:64").tuning().force_layout.scan_strided, Some(StridedForce::Block(64)));
     // Nothing forced: the thresholds the library has.
     assert_eq!(pick(&with("scan-short:auto"), 256, 1, 1), StrategyId::SCAN_CHUNK_SINGLE);
 }

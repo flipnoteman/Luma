@@ -70,6 +70,8 @@ rule-trace = []
 # `LUMA_W5_TRACE=1` prints the work of each launched store kernel and the finished profiles, for `tools/w5replay.py`; without the feature the
 # launch path carries no code for it.
 w5-trace = []
+# The K6 layout classes of LUMA_FORCE (scan, reduce, scatter, convolution, banded): replay tooling only, no code on the decision paths without it.
+layout-force = []
 
 [dependencies]
 luma-core.workspace = true
@@ -114,3 +116,7 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+[[example]]
+name = "w5k6_rows"
+required-features = ["layout-force"]
