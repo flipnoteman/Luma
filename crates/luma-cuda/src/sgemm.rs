@@ -72,12 +72,14 @@ impl Config {
         // 16 `k` per stage halves the copy instructions per multiply-add: faster for the tiles that
         // read `B` along `n` and for the smallest one (a short K); 8 where the transposing copies
         // of `B` or a 64-thread workgroup's registers make the deeper stage lose.
-        let bk = if (spec.rows, spec.cols) == (32, 32) || ((spec.rows, spec.cols) == (64, 128) && !spec.rhs_transposed) { 16 } else { 8 };
-        // Four stages of the eight-warp tile; two of 64 x 128 (25 KB: three workgroups a multiprocessor, where three stages of 38 KB fit two:
-        // 4096^3 6247 us against 5984 on an RTX 3090, 1024^3 262 against 242 on an RTX 3080 Laptop); three of the others.
+        let bk = if (spec.rows, spec.cols) == (32, 32) || (matches!((spec.rows, spec.cols), (64, 128) | (128, 256)) && !spec.rhs_transposed) { 16 } else { 8 };
+        // The eight-warp tile: three stages of 16 (75 KB; four of 8 had twice the barriers: 8192^3 43.9 ms against 42.6 on an RTX 3090), four
+        // of 8 where `B` is transposed (4096^3 6.56 ms against 7.17). 64 x 128 with `B` along `n`: two stages (25 KB: three workgroups a multiprocessor, where
+        // three stages of 38 KB fit two: 4096^3 6247 us against 5984 on an RTX 3090, 1024^3 262 against 242 on an RTX 3080 Laptop).
         let stages = match (spec.rows, spec.cols) {
+            (128, 256) if bk == 16 => 3,
             (128, 256) => 4,
-            (64, 128) => 2,
+            (64, 128) if bk == 16 => 2,
             _ => 3,
         };
         Config { bm: spec.rows, bn: spec.cols, tm, tn, wm, wn, stages, bk, lhs_t: spec.lhs_transposed, rhs_t: spec.rhs_transposed, group: 8, mode: Mode::of(spec.lanes), half: spec.half, batched: spec.batched, tri: spec.tri }
