@@ -60,8 +60,8 @@ pub(crate) struct State {
 /// Where a site stands on the acquisition of its kernel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Wait {
-    /// Its first call ran the chain as launches (the first call of a program is its acquisition, K7: nothing is analysed or left pending).
-    Seen,
+    /// This many calls ran the chain as launches (the first calls of a program are its acquisition, K7: nothing is analysed or left pending).
+    Seen(u8),
     /// This many more calls run as launches.
     Waiting(u32),
     /// The calls have paid for the load: the next one acquires the kernel.
@@ -103,7 +103,11 @@ fn calls_to_pay(load_ns: f64, saving_ns: f64) -> f64 {
     (load_ns / saving_ns).ceil().max(1.0)
 }
 
-/// Whether a call that has a reduction `site` left pending for a kernel does so (K7, W5 5a-8). The first call of a site runs the chain as the
+/// The calls of a site that run as the launches before any of them is analysed: the first is the program's acquisition (K7), the second is
+/// often a check of what the first computed.
+const SEEN_CALLS: u8 = 2;
+
+/// Whether a call that has a reduction `site` left pending for a kernel does so (K7, W5 5a-8). The first calls of a site run the chain as the
 /// launches it has otherwise, nothing analysed and nothing left pending; so do the calls a kernel needs to pay for its load (see
 /// [`acquisition_pays`]). The route of those calls is what it was without a row-resident kernel.
 fn proceeds(ctx: &Context, site: Site) -> bool {
@@ -111,8 +115,12 @@ fn proceeds(ctx: &Context, site: Site) -> bool {
     match waits.0.get_mut(&site) {
         None => {
             if waits.0.len() < MAX_SITES {
-                waits.0.insert(site, Wait::Seen);
+                waits.0.insert(site, Wait::Seen(1));
             }
+            false
+        }
+        Some(Wait::Seen(calls)) if *calls < SEEN_CALLS => {
+            *calls += 1;
             false
         }
         Some(Wait::Waiting(left)) => {
@@ -122,7 +130,7 @@ fn proceeds(ctx: &Context, site: Site) -> bool {
             }
             false
         }
-        Some(Wait::Seen | Wait::Ready) => true,
+        Some(Wait::Seen(_) | Wait::Ready) => true,
     }
 }
 
@@ -142,11 +150,11 @@ fn acquisition_pays(ctx: &Context, plan: &Plan, config: Config, estimate: &Estim
     let Some(load_ns) = jit.disk_loads.estimate(ctx) else { return true };
     let calls = calls_to_pay(load_ns, estimate.launches_ns - estimate.resident_ns);
     let mut waits = crate::gpu::lock(&jit.rownorm.waits);
-    if sites.iter().any(|site| waits.0.get(site) == Some(&Wait::Ready)) || calls <= 1.0 {
+    if sites.iter().any(|site| waits.0.get(site) == Some(&Wait::Ready)) || calls <= f64::from(SEEN_CALLS) {
         return true;
     }
-    // This call is the second that runs as launches.
-    let left = (calls - 2.0).max(0.0) as u32;
+    // This call is the one after the seen ones that runs as launches.
+    let left = (calls - f64::from(SEEN_CALLS) - 1.0).max(0.0) as u32;
     for site in &sites {
         waits.0.insert(*site, if left == 0 { Wait::Ready } else { Wait::Waiting(left) });
     }

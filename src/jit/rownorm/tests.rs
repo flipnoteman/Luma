@@ -378,7 +378,8 @@ fn a_site_runs_its_first_call_and_the_calls_that_pay_for_its_kernel_as_launches(
     let ctx = context();
     let site = ("rownorm_tests.rs", 1, 1, 64, 8);
     assert!(!super::proceeds(&ctx, site), "the first call of a site leaves nothing pending");
-    assert!(super::proceeds(&ctx, site), "the second asks for the kernel");
+    assert!(!super::proceeds(&ctx, site), "nor does the second");
+    assert!(super::proceeds(&ctx, site), "the third asks for the kernel");
     crate::gpu::lock(&ctx.jit().rownorm.waits).0.insert(site, super::Wait::Waiting(2));
     assert!(!super::proceeds(&ctx, site), "two calls of the launches ...");
     assert!(!super::proceeds(&ctx, site));

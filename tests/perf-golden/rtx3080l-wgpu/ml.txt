@@ -323,21 +323,21 @@ ml/norm/rmsnorm|768x8192|w|=
 ml/norm/rmsnorm|768x8192|s|=
 ml/norm/softmax||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Epilogue max_axis separate: operand shape @norm.rs x5 ; Epilogue sum_axis separate: merge @norm.rs x3 ; Epilogue sum_axis separate: operand shape @norm.rs x2 ; ReducePlan div row-resident @norm.rs x3 ; ReducePlan max_axis axis @norm.rs x2 ; ReducePlan sum_axis axis @norm.rs x2
 ml/norm/softmax||dw|Epilogue max_axis separate: operand shape @norm.rs x5 ; Epilogue sum_axis separate: merge @norm.rs x3 ; Epilogue sum_axis separate: operand shape @norm.rs x2 ; PlanReplay div replay @norm.rs x2 ; ReducePlan div row-resident @norm.rs x3 ; ReducePlan max_axis axis @norm.rs x2 ; ReducePlan sum_axis axis @norm.rs x2
-ml/norm/softmax|1024x4096|c|ld=1 fl=1 sy=1 kb=1 kc=1
-ml/norm/softmax|1024x4096|w|ld=1 fl=1 sy=1
-ml/norm/softmax|1024x4096|s|=
+ml/norm/softmax|1024x4096|c|ld=3 fl=1 sy=1
+ml/norm/softmax|1024x4096|w|ld=1 fl=1 sy=1 kb=1 kc=1
+ml/norm/softmax|1024x4096|s|ld=1 fl=1 sy=1
 ml/norm/softmax|10x524288|c|ld=3 fl=1 sy=1
 ml/norm/softmax|10x524288|w|=
 ml/norm/softmax|10x524288|s|=
 ml/norm/softmax|32768x256|c|ld=5 fl=1 sy=1
 ml/norm/softmax|32768x256|w|=
 ml/norm/softmax|32768x256|s|=
-ml/norm/softmax|4096x4096|c|ld=1 fl=1 sy=1 kb=1 kc=1
-ml/norm/softmax|4096x4096|w|ld=1 fl=1 sy=1
-ml/norm/softmax|4096x4096|s|=
-ml/norm/softmax|64x16384|c|ld=1 fl=1 sy=1 kb=1 kc=1
-ml/norm/softmax|64x16384|w|ld=1 fl=1 sy=1
-ml/norm/softmax|64x16384|s|=
+ml/norm/softmax|4096x4096|c|ld=3 fl=1 sy=1
+ml/norm/softmax|4096x4096|w|ld=1 fl=1 sy=1 kb=1 kc=1
+ml/norm/softmax|4096x4096|s|ld=1 fl=1 sy=1
+ml/norm/softmax|64x16384|c|ld=3 fl=1 sy=1
+ml/norm/softmax|64x16384|w|ld=1 fl=1 sy=1 kb=1 kc=1
+ml/norm/softmax|64x16384|s|ld=1 fl=1 sy=1
 ml/norm/softmax_axis1||dc|Coarsen elementwise coarsen 2 @launch.rs ; Epilogue max_axis separate: operand shape @norm.rs ; Epilogue sum_axis separate: operand shape @norm.rs ; ReducePlan max_axis axis @norm.rs ; ReducePlan sum_axis axis @norm.rs
 ml/norm/softmax_axis1||dw|Epilogue max_axis separate: operand shape @norm.rs ; Epilogue sum_axis separate: operand shape @norm.rs ; PlanReplay div replay @norm.rs ; ReducePlan max_axis axis @norm.rs ; ReducePlan sum_axis axis @norm.rs
 ml/norm/softmax_axis1|4096x1024|c|ld=5 fl=1 sy=1
