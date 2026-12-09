@@ -95,8 +95,15 @@ sha_of() { if [ -d "$1" ]; then git -C "$1" rev-parse --short HEAD 2>/dev/null |
 la=$(label_of "$base") lb=$(label_of "$new")
 [ -z "$aa" ] || [ "$la" != "$lb" ] || lb=$lb-aa   # --aa of one ref against itself: B gets a label of its own
 [ "$la" != "$lb" ] || { echo "benchab: BASE and NEW have the same label $la"; exit 2; }
-snap=${BENCHREF_DIR:-$HOME/.cache/luma-benchref}/ab-$la-$lb-$host
-rm -rf "$snap"; mkdir -p "$snap/a" "$snap/b"
+# Concurrent invocations (the same pair too) must not share a directory: each stages in a directory of its own, the builds into the
+# shared target dirs are serialized, and only the submission uses the pair's fixed directory (the queue keys its run dir and caches by the
+# repo path, so a fixed one per pair keeps them from piling up), under a lock.
+root=${BENCHREF_DIR:-$HOME/.cache/luma-benchref}
+mkdir -p "$root"
+snap=$(mktemp -d "$root/ab-$la-$lb-$host.XXXXXX")
+fixed=$root/ab-$la-$lb-$host
+[ "$host" = cpu ] || trap 'rm -rf "$snap"' EXIT   # a cpu A/B keeps its results in snap
+mkdir -p "$snap/a" "$snap/b"
 put() {
   if [ -d "$1" ]; then rsync -a --exclude target --exclude .git --exclude out "$1"/ "$2"/
   else git -C "$here" archive "$1" | tar -x -C "$2"; fi
@@ -132,18 +139,18 @@ build_pin=(); [ -n "$build_cpus" ] && [ "$build_cpus" != all ] && command -v tas
 for s in a b; do
   [ -z "$aa" ] || [ $s = a ] || continue   # --aa: B is A's binary, not built
   ref=$([ $s = a ] && sha_of "$base" || sha_of "$new")
-  # Fresh mtimes so the shared target dir never reuses another ref's artifacts.
-  find "$snap/$s" -type f -exec touch {} +
-  (cd "$snap/$s" && env -u CARGO_TARGET_DIR LUMA_BENCH_REF=$ref nice -n 19 "${build_pin[@]}" cargo build --release -p luma-bench --target-dir "$T/ab-$s" > "$snap/out/build-$s.log" 2>&1) \
+  # The target dir is shared by every invocation (cargo locks it, but the binary is copied out afterwards): build and copy under one lock.
+  # Fresh mtimes, taken under it, so the shared target dir never reuses another ref's artifacts.
+  mkdir -p "$T"
+  (flock 9; find "$snap/$s" -type f -exec touch {} + && cd "$snap/$s" && env -u CARGO_TARGET_DIR LUMA_BENCH_REF=$ref nice -n 19 "${build_pin[@]}" cargo build --release -p luma-bench --target-dir "$T/ab-$s" > "$snap/out/build-$s.log" 2>&1 \
+      && cp "$T/ab-$s/release/luma-bench" "$snap/bin/$s") 9>"$T/.benchab-build.lock" \
     || { tail -30 "$snap/out/build-$s.log"; echo "benchab: build $s failed"; exit 1; }
-  cp "$T/ab-$s/release/luma-bench" "$snap/bin/$s"
   rm -rf "${snap:?}/$s"
 done
 # --aa: B is a copy of the A binary, so every change the comparison shows is the noise floor of the tool itself.
 [ -z "$aa" ] || cp "$snap/bin/a" "$snap/bin/b"
 # The job: tools/benchab-job.sh (shipped in the snapshot) alternates the two binaries unit by unit; its input is the environment.
 cp "$here/tools/benchab-job.sh" "$snap/job.sh"; cp "$here/tools/benchcmp.py" "$snap/benchcmp.py"
-git -C "$snap" init -q && git -C "$snap" add -A >/dev/null && git -C "$snap" -c user.name=b -c user.email=b@b commit -qm "ab $la $lb" >/dev/null
 
 if [ -n "$only" ]; then
   # Every listed filter must select a unit by itself (a list is several filters: one that selects nothing is a lost measurement), and
@@ -171,7 +178,13 @@ if [ "$host" = cpu ]; then
   echo "results: $snap/out/"
   exit 0
 fi
-cd "$snap"
+# Submit from the pair's fixed directory, filled with this invocation's binaries; the next invocation waits for the lock (gpuq copies
+# the directory at submit, so it is free again when `submit` returns).
+exec 8>"$fixed.lock"; flock 8
+rm -rf "$fixed"; mkdir -p "$fixed"
+cp -r "$snap/bin" "$snap/job.sh" "$snap/benchcmp.py" "$fixed"/
+git -C "$fixed" init -q && git -C "$fixed" add -A >/dev/null && git -C "$fixed" -c user.name=b -c user.email=b@b commit -qm "ab $la $lb" >/dev/null
+cd "$fixed"
 id=$("$GPUQ" submit --host "$host" --prio "$PRIO" --name "ab-$la-$lb-$host" --timeout "$timeout" -- \
   env $luma_env A='bin/a' B='bin/b' LA="$la" LB="$lb" BACKENDS="$backends" SUITES="$suites" ROUNDS="$rounds" MIN_ROUNDS="$min_rounds" BUDGET="$budget" WARM="${BENCHAB_WARM:-}" SLOTS="${BENCHAB_SLOTS:-}" MODEL_MODE="${BENCHAB_MODEL:-}" CHUNK="$chunk" QUICK="$quick" ONLY="$only" PIN="${BENCHAB_PIN:-}" CACHE="${BENCHAB_CACHE:-}" DEADLINE=$((timeout - 300)) bash job.sh)
 echo "job: $id  (A $la vs B $lb, host $host, suites $suites, backends: $backends, rounds $min_rounds..$rounds, budget ${budget}s)"
