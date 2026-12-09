@@ -7,8 +7,9 @@ use crate::jit::structured::strategy::{Boundary, Params, Residencies, Strategy, 
 use crate::context::Context;
 
 #[cfg(test)]
-use super::LAST_HIT;
-use super::{admit, cacheable, CacheMode, Slot, Words, probe, store_first, HITS};
+use super::cache::LAST_HIT;
+use super::cache::{cacheable, CacheMode, Slot, Words, probe, store_first, HITS};
+use super::admit;
 
 /// The first strategy of `entries` (a table or a stage of one) that applies to `boundary`, with its parameters; the forced strategy of `LUMA_STRATEGY` first where it fits. The hit path, linear and short and inlined into the op (where the stage, the family's attributes and
 /// often the shape are constants); every other case (a miss, a mode, a recording open) is the slow one, out of line.
