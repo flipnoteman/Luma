@@ -1866,7 +1866,7 @@ fn run_store_planned(ctx: &crate::context::Context, len: usize, fused: Fused) ->
     let single = Storage::segment_count_of(ctx, len, ElemTy::F32.layout()) == 1 && inputs.iter().all(|input| input.as_seg().segment_count() == 1);
     (key.coarsen, key.vec) = super::coarsen::plan(ctx, &key, single, len);
     note_coarsen(ctx, &key, origin);
-    let core = staged_or_direct(ctx, &mut key, &mut scalars, shifted.is_none(), single, len).inspect(|core| super::w5trace::launch(ctx, &key, len, core))?;
+    let core = super::w5trace::launched(staged_or_direct(ctx, &mut key, &mut scalars, shifted.is_none(), single, len), ctx, &key, len)?;
 
     let taken_over = reused.is_some();
     let outputs = match reused {
@@ -1940,7 +1940,7 @@ pub(crate) fn evaluate_into(node: &Arc<Node>, target: &Arc<Storage>) -> Result<(
     let single = target.as_seg().segment_count() == 1 && inputs.iter().all(|input| input.as_seg().segment_count() == 1);
     (key.coarsen, key.vec) = super::coarsen::plan(ctx, &key, single, node.len());
     note_coarsen(ctx, &key, origin);
-    let core = staged_or_direct(ctx, &mut key, &mut scalars, shifted.is_none(), single, node.len()).inspect(|core| super::w5trace::launch(ctx, &key, node.len(), core))?;
+    let core = super::w5trace::launched(staged_or_direct(ctx, &mut key, &mut scalars, shifted.is_none(), single, node.len()), ctx, &key, node.len())?;
     if split::deferred(ctx, &key, &[&**target], &inputs) {
         let step = split::Recorded { core, key, outputs: &[&**target], inputs: &inputs, scalars, shifted, name: origin.0, location: origin.1 };
         split::record_store(ctx, step)?;

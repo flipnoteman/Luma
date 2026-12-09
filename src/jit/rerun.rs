@@ -150,6 +150,7 @@ thread_local! {
 }
 
 /// Whether this thread is tracing (see [`created`]).
+#[inline(always)]
 pub(super) fn active() -> bool {
     ACTIVE.with(Cell::get)
 }
@@ -175,6 +176,7 @@ pub(super) fn created(op: &Op, len: usize, args: &Args, arity: usize) -> u64 {
 }
 
 /// Records that creating a node returned `found`, an existing one.
+#[inline]
 pub(super) fn reused(found: &Node) {
     if !ACTIVE.with(Cell::get) {
         return;

@@ -5,6 +5,8 @@
 //! alternatives the replay compares are forced with `LUMA_FORCE` (`stage:staged|direct`), `LUMA_COARSEN` and `LUMA_VECTOR`. With the
 //! variable unset the cost is one load of the tuning per launch.
 
+use std::sync::Arc;
+
 use crate::context::Context;
 
 /// Whether `LUMA_W5_TRACE` is on for `ctx`.
@@ -19,9 +21,23 @@ fn emit(ctx: &Context, line: String) {
     }
 }
 
+/// `core`, the kernel a launch of `key` over `len` cells is run with, passed on; with the trace on, recorded (see [`launch`]). Off, a test of
+/// one field of the tuning per launch.
+#[inline(always)]
+pub(crate) fn launched<E>(core: Result<Arc<crate::kernel::KernelCore>, E>, ctx: &Context, key: &super::program::FusedKey, len: usize) -> Result<Arc<crate::kernel::KernelCore>, E> {
+    if let Ok(core) = &core
+        && enabled(ctx)
+    {
+        launch(ctx, key, len, core);
+    }
+    core
+}
+
 /// The store kernel `core` that a launch of `key` over `len` cells is recorded with, and its work.
-pub(crate) fn launch(ctx: &Context, key: &super::program::FusedKey, len: usize, core: &crate::kernel::KernelCore) {
-    if !enabled(ctx) || !matches!(key.tail, super::program::Tail::Store) {
+#[cold]
+#[inline(never)]
+fn launch(ctx: &Context, key: &super::program::FusedKey, len: usize, core: &crate::kernel::KernelCore) {
+    if !matches!(key.tail, super::program::Tail::Store) {
         return;
     }
     let params = ctx.params();
