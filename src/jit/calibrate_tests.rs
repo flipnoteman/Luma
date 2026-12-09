@@ -123,6 +123,9 @@ fn a_context_with_frozen_params_never_measures() {
 fn an_open_with_missing_fields_measures_them_once_and_no_later_open_does() {
     private_cache("open");
     use luma_core::hal::params::field;
+    // A probe that runs into its deadline stores nothing, so that a later open retries (the contract of `measure_fields`): what this
+    // test checks is what the probes store, so their deadlines cannot expire however loaded the machine is.
+    UNLIMITED_OPEN_BUDGET.with(|unlimited| unlimited.set(true));
     let ctx = scratch_context();
     // Start from a calibration file with no fields.
     ctx.disk_cache().store_calibration(&ctx.cost_model(), ctx.memory_model().as_ref());
@@ -232,8 +235,8 @@ fn every_probe_stops_at_its_deadline() {
         let before = launches(&ctx);
         assert_eq!(probe(Instant::now()), None, "{name}: a probe with no time left measures nothing");
         assert_eq!(launches(&ctx), before, "{name}: launched after its deadline");
-        // And the deadline is the only thing that stops it early: given a minute, the probe launches.
-        probe(Instant::now() + std::time::Duration::from_secs(60));
+        // And the deadline is the only thing that stops it early: given an hour, the probe launches.
+        probe(Instant::now() + std::time::Duration::from_secs(3600));
         assert!(launches(&ctx) > before, "{name}: a probe with time left launches");
     }
 }

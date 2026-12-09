@@ -783,11 +783,29 @@ mod probe {
 const OPEN_BUDGET: std::time::Duration = std::time::Duration::from_millis(1500);
 const OPEN_PROBE_BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
 
+#[cfg(test)]
+thread_local! {
+    /// Set by a test that checks what the probes store, not how fast the machine runs them: the budgets of [`measure_fields`] cannot
+    /// expire on this thread, so a loaded machine does not leave fields missing.
+    static UNLIMITED_OPEN_BUDGET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The budgets of [`measure_fields`]: in all, and for one probe.
+fn open_budgets() -> (std::time::Duration, std::time::Duration) {
+    #[cfg(test)]
+    if UNLIMITED_OPEN_BUDGET.with(std::cell::Cell::get) {
+        let hour = std::time::Duration::from_secs(3600);
+        return (hour, hour);
+    }
+    (OPEN_BUDGET, OPEN_PROBE_BUDGET)
+}
+
 /// Measures, for each of `ids` (of [`luma_core::hal::params::field::MEASURED_AT_OPEN`]), the median of its probe, within [`OPEN_BUDGET`]. A
 /// probe that gave no number is [`TRIED`](luma_core::hal::params::field::TRIED), so that no later open repeats it; a field the budget
 /// left no time for is not in the result.
 fn measure_fields(ctx: &Context, params: &DeviceParams, ids: &[u16]) -> Vec<(u16, f64)> {
     use luma_core::hal::params::field;
+    let (budget, probe_budget) = open_budgets();
     let start = Instant::now();
     let mut out = Vec::new();
     // One probe fills the four graph fields.
@@ -796,10 +814,10 @@ fn measure_fields(ctx: &Context, params: &DeviceParams, ids: &[u16]) -> Vec<(u16
         return out;
     }
     for &id in ids {
-        if start.elapsed() >= OPEN_BUDGET {
+        if start.elapsed() >= budget {
             break;
         }
-        let deadline = Instant::now() + OPEN_PROBE_BUDGET;
+        let deadline = Instant::now() + probe_budget;
         let sample = match id {
             field::SUBMIT_NS => probe::submit(ctx, deadline),
             field::FLUSH_NS => probe::flush(ctx, deadline),
