@@ -196,3 +196,43 @@ fn the_second_call_of_an_attention_replays_the_plan_the_first_recorded() {
         assert!(after_second.hits > after_first.hits || after_first.recorded == 0, "{after_first:?} -> {after_second:?}");
     }
 }
+
+/// `chains` chains of 100 clamps (two scalars each, every one of its own) over `x`, added up.
+fn clamped(x: &A, chains: usize) -> A {
+    let mut next = 0.0f32;
+    let mut parts: Vec<A> = (0..chains)
+        .map(|_| {
+            (0..100).fold(x.clone(), |a, _| {
+                next += 1.0;
+                a.clamp(-1000.0 - next, 1000.0 + next)
+            })
+        })
+        .collect();
+    while parts.len() > 1 {
+        parts = parts.chunks(2).map(|pair| if let [a, b] = pair { a + b } else { pair[0].clone() }).collect();
+    }
+    parts.pop().unwrap()
+}
+
+#[test]
+fn a_program_cut_on_more_scalars_than_a_uniform_holds_is_never_replayed() {
+    let ctx = ctx();
+    let words = usize::try_from(ctx.max_uniform_bytes() / 4).unwrap();
+    let over = words / 200 + 8;
+    // Under the limit the same structure is recorded once and replayed; over it, the evaluation cuts an operand by the sizes of the
+    // operands, which graphs of one key differ in, so it is no plan.
+    for (chains, planned) in [(over / 2, true), (over, false)] {
+        ctx.jit().set_plan_cache(true);
+        let before = ctx.jit().plan_stats();
+        let mut results = Vec::new();
+        for _ in 0..3 {
+            let y = clamped(&x(&ctx), chains);
+            y.eval().unwrap();
+            results.push(bits(&y.to_vec().unwrap()));
+        }
+        let after = ctx.jit().plan_stats();
+        assert!(results.windows(2).all(|pair| pair[0] == pair[1]));
+        let (recorded, hits) = (after.recorded - before.recorded, after.hits - before.hits);
+        assert_eq!((recorded > 0 && hits > 0), planned, "{chains} chains: {before:?} -> {after:?}");
+    }
+}
