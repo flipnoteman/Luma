@@ -96,30 +96,35 @@ impl CudaShared {
         upgrade_kept(&self.ctx, &self.kernels, &self.builds, func, image, entry, stem);
     }
 
-    /// The function `entry` of the cubin of `stem` in the disk cache; on a miss the PTX `ptx` yields (and its NVVM time) is compiled
-    /// and its cubin stored, so that a later process loads it and compiles nothing. Cubins are made for the device's compute capability
-    /// by the driver's compiler: `stem` names both (see `CudaShared::stem_salt`).
-    pub(super) fn cached_function(&self, stem: &str, entry: &str, ptx: impl FnOnce() -> Result<(String, Duration), BackendError>) -> Result<(crate::jit::LoadedFunction, Phases), BackendError> {
+    /// The function `entry` of the binary of `stem` the disk cache keeps (its cubin, or the PTX of a module load that beat every cubin of it, kept
+    /// until its whole-program cubin is made, or where the driver's whole-program compiler is missing: see `upgrade_kept`) and what the load
+    /// took; `None` where it has none or it does not load (a stale cubin is deleted). Nothing is built or started.
+    pub(super) fn stored_function(&self, stem: &str, entry: &str) -> Option<(crate::jit::LoadedFunction, Duration)> {
         if let Some(cubin) = self.kernels.load_blob(stem, CUBIN_MAGIC) {
             let started = Instant::now();
             match crate::jit::load(&self.ctx, &cubin, entry) {
                 Ok(func) => {
                     self.kernels.note_kernel_loaded();
-                    return Ok((func, Phases { nvvm: None, load: started.elapsed(), ptx_bytes: 0, stem: None }));
+                    return Some((func, started.elapsed()));
                 }
                 // A stale cache entry: rebuild it.
                 Err(_) => self.kernels.remove_blob(stem),
             }
         }
-        // A PTX whose module load beat every cubin of it, kept until its whole-program cubin is made, or where the driver's whole-program
-        // compiler is missing (see `upgrade_kept`): loaded as it was.
-        if let Some(mut image) = self.kernels.load_blob(&format!("cumod-{}", stem.trim_start_matches("cubin-")), PTX_MAGIC).filter(|bytes| !bytes.contains(&0)) {
-            image.push(0);
-            let started = Instant::now();
-            if let Ok(func) = crate::jit::load_ptx(&self.ctx, &image, entry) {
-                self.kernels.note_kernel_loaded();
-                return Ok((func, Phases { nvvm: None, load: started.elapsed(), ptx_bytes: 0, stem: None }));
-            }
+        let mut image = self.kernels.load_blob(&format!("cumod-{}", stem.trim_start_matches("cubin-")), PTX_MAGIC).filter(|bytes| !bytes.contains(&0))?;
+        image.push(0);
+        let started = Instant::now();
+        let func = crate::jit::load_ptx(&self.ctx, &image, entry).ok()?;
+        self.kernels.note_kernel_loaded();
+        Some((func, started.elapsed()))
+    }
+
+    /// The function `entry` of the cubin of `stem` in the disk cache; on a miss the PTX `ptx` yields (and its NVVM time) is compiled
+    /// and its cubin stored, so that a later process loads it and compiles nothing. Cubins are made for the device's compute capability
+    /// by the driver's compiler: `stem` names both (see `CudaShared::stem_salt`).
+    pub(super) fn cached_function(&self, stem: &str, entry: &str, ptx: impl FnOnce() -> Result<(String, Duration), BackendError>) -> Result<(crate::jit::LoadedFunction, Phases), BackendError> {
+        if let Some((func, load)) = self.stored_function(stem, entry) {
+            return Ok((func, Phases { nvvm: None, load, ptx_bytes: 0, stem: None }));
         }
         let _building = self.builds.enter();
         let build = self.markers.begin(stem);

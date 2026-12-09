@@ -83,28 +83,30 @@ impl JitState {
         build: impl FnOnce() -> Result<Arc<KernelCore>>,
     ) -> Result<Arc<KernelCore>> {
         let stem = self.index_stem(ctx, material);
-        if let Some((index, stem)) = &stem
-            && Self::acquire_marked(Some((index, stem))) == Acquire::OnDisk
-        {
+        if let Some((index, stem)) = &stem {
             let start = std::time::Instant::now();
             let mut timed = false;
-            let loaded = index.load_blob(stem, luma_core::hal::kidx::KERNEL_INDEX_MAGIC).and_then(|bytes| luma_core::hal::kidx::IndexedKernel::decode(&bytes)).and_then(|marker| {
-                let raw = if marker.backend == luma_core::hal::kidx::NATIVE_RECORD { native?(&marker)? } else { timed = true; ctx.hal().load_indexed(&marker.backend)? };
-                Some(Arc::new(marker.into_kernel(Arc::from(label), raw)))
-            });
-            match loaded {
-                Some(core) => {
-                    // H8 is the load of a binary through the index; a kernel made again from its spec is another cost.
-                    if timed {
-                        self.disk_loads.note(ctx, start.elapsed().as_secs_f64() * 1e9);
+            // No stat first: the marker of a kernel no process made is the common miss.
+            let found = index.find_blob(stem, luma_core::hal::kidx::KERNEL_INDEX_MAGIC);
+            if found != luma_core::hal::cache::Blob::Absent {
+                let loaded = found.found().and_then(|bytes| luma_core::hal::kidx::IndexedKernel::decode(&bytes)).and_then(|marker| {
+                    let raw = if marker.backend == luma_core::hal::kidx::NATIVE_RECORD { native?(&marker)? } else { timed = true; ctx.hal().load_indexed(&marker.backend)? };
+                    Some(Arc::new(marker.into_kernel(Arc::from(label), raw)))
+                });
+                match loaded {
+                    Some(core) => {
+                        // H8 is the load of a binary through the index; a kernel made again from its spec is another cost.
+                        if timed {
+                            self.disk_loads.note(ctx, start.elapsed().as_secs_f64() * 1e9);
+                        }
+                        if self.kidx_verify.load(Ordering::Relaxed) {
+                            self.verify_indexed(ctx, stem, label, &core, build)?;
+                        }
+                        log::debug!("luma: loaded {label} from the structural index");
+                        return Ok(core);
                     }
-                    if self.kidx_verify.load(Ordering::Relaxed) {
-                        self.verify_indexed(ctx, stem, label, &core, build)?;
-                    }
-                    log::debug!("luma: loaded {label} from the structural index");
-                    return Ok(core);
+                    None => index.remove_blob(stem),
                 }
-                None => index.remove_blob(stem),
             }
         }
         let core = build()?;

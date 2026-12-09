@@ -166,7 +166,11 @@ pub fn directory() -> Option<PathBuf> {
 /// The whole file at `path` (header included) and its checksum, if it is complete, of this
 /// format and magic, has the checksum its header states and is at most `max` bytes.
 fn read_checked(path: &Path, magic: [u8; 8], max: usize) -> Option<(Vec<u8>, u64)> {
-    let mut file = std::fs::File::open(path).ok()?;
+    read_open(std::fs::File::open(path).ok()?, magic, max)
+}
+
+/// [`read_checked`] of a file that is open.
+fn read_open(mut file: std::fs::File, magic: [u8; 8], max: usize) -> Option<(Vec<u8>, u64)> {
     // Size the buffer once: `fs::read` would too, but a file over `max` is not read at all.
     let size = usize::try_from(file.metadata().ok()?.len()).ok().filter(|&size| size <= HEADER + max)?;
     let mut bytes = Vec::with_capacity(size + 1);
@@ -381,6 +385,27 @@ pub struct DiskCache {
     counts: Arc<DiskCounts>,
 }
 
+/// What [`DiskCache::find_blob`] found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Blob {
+    /// No such file.
+    Absent,
+    /// A file that is not complete, of this format and magic, or does not hold the checksum it states.
+    Invalid,
+    /// The payload.
+    Found(Vec<u8>),
+}
+
+impl Blob {
+    /// The payload, `None` for a file that is absent or invalid.
+    pub fn found(self) -> Option<Vec<u8>> {
+        match self {
+            Blob::Found(bytes) => Some(bytes),
+            Blob::Absent | Blob::Invalid => None,
+        }
+    }
+}
+
 /// What a device's disk cache counted while counting was on (see [`DiskCache::set_counting`]).
 #[derive(Debug, Default)]
 pub struct DiskCounts {
@@ -440,6 +465,22 @@ impl DiskCache {
         let blob = self.dir.as_ref().and_then(|dir| read_blob(&dir.join(format!("{stem}.bin")), magic));
         self.counts.bump(if blob.is_some() { &self.counts.blob_hits } else { &self.counts.blob_misses });
         blob
+    }
+
+    /// [`DiskCache::load_blob`] for a file that is as often absent as not (the marker of a kernel no process has made yet): one open, with no
+    /// stat before it, and a file that is not there is no miss (an invalid one is).
+    pub fn find_blob(&self, stem: &str, magic: [u8; 8]) -> Blob {
+        let Some(path) = self.dir.as_ref().map(|dir| dir.join(format!("{stem}.bin"))) else { return Blob::Absent };
+        let blob = match std::fs::File::open(path) {
+            Ok(file) => read_open(file, magic, usize::MAX - HEADER).map(|(mut bytes, _)| {
+                bytes.drain(..HEADER);
+                bytes
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Blob::Absent,
+            Err(_) => None,
+        };
+        self.counts.bump(if blob.is_some() { &self.counts.blob_hits } else { &self.counts.blob_misses });
+        blob.map_or(Blob::Invalid, Blob::Found)
     }
 
     /// Switches the counting of blob loads and kernel builds on or off (it changes nothing else).

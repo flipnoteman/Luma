@@ -341,3 +341,21 @@ fn ptx_blobs_and_fma_round_trip() {
     assert!(!DiskCache::open(None, "k".into()).store_blob("x", PTX_MAGIC, b"y"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_blob_that_is_not_there_is_found_absent_and_no_miss_and_a_damaged_one_is_invalid_and_a_miss() {
+    let dir = scratch("find");
+    let disk = DiskCache::open(Some(dir.clone()), "test".into());
+    disk.set_counting(true);
+    assert_eq!(disk.find_blob("none", PTX_MAGIC), Blob::Absent);
+    assert_eq!(disk.counts().blob_misses, 0, "a file that is not there is no miss");
+    assert!(disk.store_blob("one", PTX_MAGIC, b"payload"));
+    assert_eq!(disk.find_blob("one", PTX_MAGIC), Blob::Found(b"payload".to_vec()));
+    assert_eq!(disk.counts().blob_hits, 1);
+    assert_eq!(disk.find_blob("one", CUBIN_MAGIC), Blob::Invalid, "another magic");
+    std::fs::write(dir.join("two.bin"), b"short").unwrap();
+    assert_eq!(disk.find_blob("two", PTX_MAGIC), Blob::Invalid);
+    assert_eq!(disk.counts().blob_misses, 2);
+    assert_eq!(DiskCache::open(None, "test".into()).find_blob("one", PTX_MAGIC), Blob::Absent);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -53,12 +53,8 @@ impl Backend for CudaBackend {
     fn load_indexed(&self, record: &[u8]) -> Option<RawKernel> {
         let record = IndexRecord::decode(record)?;
         let shared = &self.shared;
-        // A stat, not a load attempt: a kernel whose binary is gone is built the usual way, with nothing started.
-        if !self.has_binary(&record.stem) {
-            return None;
-        }
-        shared.ctx.bind_to_thread().ok()?;
-        let (func, _) = shared.cached_function(&record.stem, ENTRY, || Err(BackendError::ShaderCompile("the indexed kernel is gone".into()))).ok()?;
+        // A binary that is gone or does not load: the kernel is built the usual way, with nothing started.
+        let (func, _) = shared.stored_function(&record.stem, ENTRY)?;
         Some(RawKernel::new(CudaKernel {
             func,
             pick: None,
