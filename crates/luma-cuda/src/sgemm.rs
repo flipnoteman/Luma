@@ -73,7 +73,13 @@ impl Config {
         // read `B` along `n` and for the smallest one (a short K); 8 where the transposing copies
         // of `B` or a 64-thread workgroup's registers make the deeper stage lose.
         let bk = if (spec.rows, spec.cols) == (32, 32) || ((spec.rows, spec.cols) == (64, 128) && !spec.rhs_transposed) { 16 } else { 8 };
-        let stages = if (spec.rows, spec.cols) == (128, 256) { 4 } else { 3 };
+        // Four stages of the eight-warp tile; two of 64 x 128 (25 KB: three workgroups a multiprocessor, where three stages of 38 KB fit two:
+        // 4096^3 6247 us against 5984 on an RTX 3090, 1024^3 262 against 242 on an RTX 3080 Laptop); three of the others.
+        let stages = match (spec.rows, spec.cols) {
+            (128, 256) => 4,
+            (64, 128) => 2,
+            _ => 3,
+        };
         Config { bm: spec.rows, bn: spec.cols, tm, tn, wm, wn, stages, bk, lhs_t: spec.lhs_transposed, rhs_t: spec.rhs_transposed, group: 8, mode: Mode::of(spec.lanes), half: spec.half, batched: spec.batched, tri: spec.tri }
     }
 
