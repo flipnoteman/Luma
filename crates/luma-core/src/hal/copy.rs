@@ -294,19 +294,43 @@ pub fn copy_streaming(src: &[u8], dst: &mut [MaybeUninit<u8>]) {
 /// below 8 MiB are left to the small pages (a huge page is 2 MiB).
 #[cfg(target_os = "linux")]
 pub fn advise_huge_pages(dst: &mut [MaybeUninit<u8>]) {
-    const PAGE: usize = 4096;
-    if dst.len() < 8 << 20 {
-        return;
+    if dst.len() >= 8 << 20 {
+        madvise_pages(dst, libc::MADV_HUGEPAGE);
     }
+}
+
+/// Faults in the pages of a readback destination in one call, to be made while the transfer into the
+/// staging memory is still running: a fresh `Vec` (the allocator maps new pages for anything past its
+/// mmap threshold, and which sizes those are depends on what the process freed before) otherwise
+/// takes a page fault per 4 KiB inside the copy that follows the transfer, 0.2 to 0.7 us a page, which
+/// made a 1 MiB readback cost 400 us against 80 for a block the allocator reused. Contents are not
+/// touched, and pages that are there already cost a lookup. A destination below 32 KiB is left alone,
+/// and one from [`PARALLEL_COPY_MIN`] on too: its copy runs on several threads, which fault in
+/// parallel where this call would make them one after the other.
+#[cfg(target_os = "linux")]
+pub fn prefault(dst: &mut [MaybeUninit<u8>]) {
+    if (32 << 10..PARALLEL_COPY_MIN).contains(&dst.len()) {
+        madvise_pages(dst, libc::MADV_POPULATE_WRITE);
+    }
+}
+
+/// `madvise(advice)` on the whole 4 KiB pages inside `dst`.
+#[cfg(target_os = "linux")]
+fn madvise_pages(dst: &mut [MaybeUninit<u8>], advice: libc::c_int) {
+    const PAGE: usize = 4096;
     let start = (dst.as_mut_ptr() as usize).next_multiple_of(PAGE);
     let end = (dst.as_mut_ptr() as usize + dst.len()) & !(PAGE - 1);
-    // SAFETY: the page-aligned range lies within `dst`; `madvise` only changes how the kernel
-    // backs it, never its contents, and failure is harmless.
-    unsafe { libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_HUGEPAGE) };
+    // SAFETY: the page-aligned range lies within `dst`; `madvise` only changes how the kernel backs
+    // it (or, for the populate advice, makes its pages present), never its contents, and failure
+    // (a kernel without the advice) is harmless.
+    unsafe { libc::madvise(start as *mut libc::c_void, end.saturating_sub(start), advice) };
 }
 
 #[cfg(not(target_os = "linux"))]
 pub fn advise_huge_pages(_: &mut [MaybeUninit<u8>]) {}
+
+#[cfg(not(target_os = "linux"))]
+pub fn prefault(_: &mut [MaybeUninit<u8>]) {}
 
 #[cfg(test)]
 mod tests {
@@ -347,6 +371,19 @@ mod tests {
         let threads: Vec<_> = (0..12).map(|t| std::thread::spawn(move || (0..6).for_each(|i| check(PARALLEL_COPY_MIN * (1 + (t + i) % 5) + 17 * t)))).collect();
         for thread in threads {
             thread.join().expect("a copying thread panicked");
+        }
+    }
+
+    #[test]
+    fn prefault_leaves_the_bytes_of_the_destination_as_they_are() {
+        // A destination that is already filled (a caller's buffer for `read_into`), unaligned at both ends, in and out of the sizes it acts on.
+        for len in [1000, 32 << 10, (32 << 10) + 4099, PARALLEL_COPY_MIN - 1, PARALLEL_COPY_MIN + 4099] {
+            let mut buf: Vec<u8> = (0..len + 8192).map(|i| (i.wrapping_mul(31) ^ (i >> 8)) as u8).collect();
+            let want = buf.clone();
+            // SAFETY: initialized bytes viewed as `MaybeUninit<u8>`; nothing is written through the view.
+            let dst = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().add(5).cast::<MaybeUninit<u8>>(), len) };
+            prefault(dst);
+            assert!(buf == want, "prefault changed the bytes of a {len}-byte destination");
         }
     }
 }

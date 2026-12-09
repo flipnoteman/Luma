@@ -28,7 +28,7 @@ pub use null::NullBackend;
 pub use persona::{NullSpec, Persona};
 pub use cache::{DiskCache, DiskCountsSnapshot, TuneRecord};
 pub use params::{DeviceParams, Release};
-pub use copy::{advise_huge_pages, copy_parallel, copy_parallel_host, copy_streaming};
+pub use copy::{advise_huge_pages, copy_parallel, copy_parallel_host, copy_streaming, prefault};
 pub use texture::{TextureCaps, TextureDesc, TextureFilter, TextureFormat};
 pub use hostbytes::{set_host_pool_cap, trim_host_pool, HostBlock, HostBytes};
 pub use transfer::{NativeStage, Stage, StageDir, Ticket};

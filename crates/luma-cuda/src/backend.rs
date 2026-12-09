@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaGraph, CudaStream, DriverError, result, sys};
 use luma_core::hal::cache::{self, CUBIN_MAGIC, PTX_MAGIC};
-use luma_core::hal::{copy_parallel, size_class};
+use luma_core::hal::{copy_parallel, prefault, size_class};
 use luma_core::kir::{self, KernelModule};
 use luma_core::{
     Backend, BackendError, BackendKind, Buffer, BufferUsage, CompiledKernel, CostModel, DeviceInfo, DeviceLimits, DiskCache, MemoryNow, Dispatch, ExecGraph, Features, GraphLaunch, TextureCaps, TextureDesc, TextureFilter,

@@ -418,9 +418,8 @@ impl Backend for CudaBackend {
                     Some((at, size, pinned, event)) => (*at, *size, pinned.ptr, event.clone()),
                     None => break,
                 };
-                let Some(event) = event else {
-                    return Err(BackendError::Gpu("a readback recorded no event".into()));
-                };
+                let Some(event) = event else { return Err(BackendError::Gpu("a readback recorded no event".into())) };
+                prefault(&mut dst[at..at + size]); // the pages of a fresh destination are made while the transfer runs, not by the copy after it
                 longest = longest.max(self.wait_event(&event, spin_budget)?);
                 // SAFETY: the copy completed, so the pinned bytes are initialized; the chunk is
                 // still in `queued`.
