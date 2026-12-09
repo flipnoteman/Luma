@@ -258,6 +258,12 @@ impl Sites {
         self.explaining.store(on, Ordering::Relaxed);
     }
 
+    /// Whether a lazy call without a slot is the site's decision taken for it by `explain` (see [`Sites::decide`]), and so is subject to the cost veto of
+    /// a site's lazy product, and not a call that numerics force lazy.
+    pub(crate) fn explains_as_site(&self, numerics: &Numerics) -> bool {
+        self.explaining.load(Ordering::Relaxed) && !wants_unforced(numerics)
+    }
+
     /// Whether the call at `location` launches now or when its value is used, and the slot to tell [`Sites::note_forced_alone`] about.
     ///
     /// A recording is always eager: a launch made for a loop body is part of the loop, and a lazy one would be recorded wherever it is
@@ -276,13 +282,26 @@ impl Sites {
             return (Laziness::Lazy, SiteSlot::NONE);
         }
         // The numerics of tier 2 want every product unforced, whatever the site says.
-        // While `Context::explain` runs, products stay unforced so that the rules of tier 2 see them (a recording-only effect).
         let explaining = self.explaining.load(Ordering::Relaxed);
-        if !self.policy.online() && !explaining {
+        if !self.policy.online() {
             return (Laziness::Eager, SiteSlot::NONE);
         }
-        if wants_unforced(numerics) || explaining {
+        if wants_unforced(numerics) {
             return (Laziness::Lazy, SiteSlot::NONE);
+        }
+        // `Context::explain` observes: a call gets the decision it would get outside it (the site's, state untouched, and the cost veto of
+        // `lazy::lazy_costs_more_than_it_saves`), so that what runs, and the rounding of what it computes, is what ran without it. A product that
+        // runs eager is no form for the rules of tier 2 to see, as outside `explain`.
+        if explaining {
+            #[cfg(test)]
+            let probe_every = self.probe_every.load(Ordering::Relaxed);
+            #[cfg(not(test))]
+            let probe_every = DERIVED;
+            #[cfg(test)]
+            if self.forced.load(Ordering::Relaxed) == 1 {
+                return (Laziness::Eager, SiteSlot::NONE);
+            }
+            return (if self.peek_site(SiteKey::of(location), probe_every) { Laziness::Lazy } else { Laziness::Eager }, SiteSlot::NONE);
         }
         #[cfg(test)]
         if self.forced.load(Ordering::Relaxed) == 1 {
@@ -347,6 +366,18 @@ impl Sites {
 
     /// [`Sites::decide`] for the slot `key` names; `probe_every` is a fixed period (a power of two, 0 for never) or [`DERIVED`].
     pub(crate) fn decide_site(&self, key: SiteKey, probe_every: u32) -> (Laziness, SiteSlot) {
+        let (state, lazy, probe) = self.step_site(key, probe_every);
+        self.slots[usize::from(key.slot)].store(state.with_calls(state.calls().wrapping_add(1)).0, Ordering::Relaxed);
+        (if lazy { Laziness::Lazy } else { Laziness::Eager }, SiteSlot(key.slot | if probe { SiteSlot::PROBE } else { 0 }))
+    }
+
+    /// Whether the next call of the site would be lazy, as [`Sites::decide_site`] decides it, with nothing changed (what `explain` asks).
+    fn peek_site(&self, key: SiteKey, probe_every: u32) -> bool {
+        self.step_site(key, probe_every).1
+    }
+
+    /// The state of the site after the decision of its next call (before the call is counted), whether the call is lazy and whether it probes.
+    fn step_site(&self, key: SiteKey, probe_every: u32) -> (State, bool, bool) {
         let index = usize::from(key.slot);
         let cell = &self.slots[index];
         let seen = State(cell.load(Ordering::Relaxed));
@@ -364,8 +395,7 @@ impl Sites {
         let state = if period { state.with_waited(if probe { 0 } else { waited + 1 }) } else { state };
         let state = if probe { state.with(State::IDLE, state.byte(State::IDLE) | State::PENDING) } else { state };
         let lazy = state.attached() || probe;
-        cell.store(state.with_calls(state.calls().wrapping_add(1)).0, Ordering::Relaxed);
-        (if lazy { Laziness::Lazy } else { Laziness::Eager }, SiteSlot(key.slot | if probe { SiteSlot::PROBE } else { 0 }))
+        (state, lazy, probe)
     }
 
     /// Whether this is the first time the site of `slot` asks for the kernel of its epilogue (a site without a slot always asks).
@@ -509,6 +539,25 @@ mod tests {
 
     fn lazy_calls_of(sites: &Sites, calls: usize) -> Vec<usize> {
         (1..=calls).filter(|_| sites.decide_site(KEY, DERIVED).0 == Laziness::Lazy).collect()
+    }
+
+    #[test]
+    fn explain_takes_the_decision_a_call_would_get_and_leaves_the_site_as_it_was() {
+        let sites = Sites::default();
+        sites.set_probe_every(256);
+        let numerics = Numerics::default();
+        let site = here();
+        // Calls inside an `explain` decide as the call outside it would (the first of a site probes, then it is eager), and are not counted:
+        // the site's own calls go on as if the explained ones had not been made.
+        sites.set_explaining(true);
+        let explained: Vec<Laziness> = (0..3).map(|_| sites.decide(site, false, &numerics).0).collect();
+        assert_eq!(explained, [Laziness::Lazy; 3], "the first call of a site probes, however often it is asked inside explain");
+        sites.set_explaining(false);
+        assert_eq!(sites.decide(site, false, &numerics).0, Laziness::Lazy, "the first call outside is still the site's first");
+        assert_eq!(sites.decide(site, false, &numerics).0, Laziness::Eager);
+        sites.set_explaining(true);
+        assert_eq!(sites.decide(site, false, &numerics).0, Laziness::Eager, "and a site that is eager outside is eager inside");
+        assert_eq!(sites.decide(site, false, &numerics).1, SiteSlot::NONE, "no slot is handed out: nothing is counted");
     }
 
     #[test]

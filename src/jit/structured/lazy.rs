@@ -281,10 +281,10 @@ fn launch_product(lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, s
 /// about a launch and [`cost::LAZY_ROUTE_EXTRA_NS`] more, so where the saved kernel is shorter than that the product launches at the
 /// call (`dense/relu` 32x256x256 on an RTX 3090: 0.014 ms eager, 0.015 lazy, a product of 8192 outputs) when its operands are evaluated
 /// arrays (otherwise the product's kernel also saves their evaluation). Only where a launch reaches the device when it is recorded
-/// (`launches_on_record`, not the CPU) and for a site that is lazy by its own decision (no slot: numerics that want every product unforced).
+/// (`launches_on_record`, not the CPU) and for a site that is lazy by its own decision (no slot: numerics that want every product unforced; an `explain` takes the site's decision).
 fn lazy_costs_more_than_it_saves(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, geom: Geometry, slot: SiteSlot) -> bool {
     super::probing::note(ctx, slot, f64::from(geom.m) * f64::from(geom.n), f64::from(geom.k));
-    if slot == SiteSlot::NONE || ctx.is_cpu() || !ctx.hal().launches_on_record() {
+    if (slot == SiteSlot::NONE && !ctx.jit().sites.explains_as_site(ctx.numerics_ref())) || ctx.is_cpu() || !ctx.hal().launches_on_record() {
         return false;
     }
     // An operand that is an expression or a lazy product is read by the product's kernel instead of being evaluated first, whatever the

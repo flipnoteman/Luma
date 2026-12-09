@@ -166,7 +166,7 @@ fn contract_k1(form: &Comprehension, _: &Numerics) -> Option<Comprehension> {
     if !matches!(combiner.op, CombineOp::Single(CombinePart::Add)) || combiner.compensation != Compensation::None || form.ty != ElemTy::F32 || !matches!(form.epilogue, Epilogue::None) {
         return None;
     }
-    // A product that runs in TF32 keeps its kernel (`t1::runs_in_tf32`: an explicit one, which the rule never sees, is also refused here).
+    // An explicit tf32 product asked for the rounding of its operands: it keeps its kernel.
     if matches!(form.origin, Origin::Api(OpTag::Matmul { tf32: Some(true) })) {
         return None;
     }
@@ -241,7 +241,7 @@ pub(crate) fn diag_of_product(array: &Array<f32>, location: &'static Location<'s
         return None;
     }
     let form = run.build_form(location)?;
-    if super::t1::runs_in_tf32(&form.origin, ctx) {
+    if matches!(form.origin, Origin::Api(OpTag::Matmul { tf32: Some(true) })) {
         return None;
     }
     // Under `Numerics::algebraic`, a large product reads its right operand strided: stage the transpose (W4-R4R5c).
