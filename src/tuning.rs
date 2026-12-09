@@ -211,6 +211,9 @@ pub(crate) struct Tuning {
     pub(crate) force_gemm: GemmForce,
     /// `LUMA_FORCE=chol:tiled|blocked|auto` and `chol-tile:16|32|64|auto`: the route and the tile edge of the Cholesky of a matrix bigger than one workgroup.
     pub(crate) force_chol: CholForce,
+    /// `LUMA_FORCE=lazy:on|off|read:buffer|fuse|epilogue:long`: the alternatives of K1, the placement of an elementwise chain over a
+    /// matrix product (see [`ChainForce`]).
+    pub(crate) force_chain: ChainForce,
     /// Whether the device's `fma` is a fused multiply-add (one rounding), so that the library's
     /// `Df32` products take the exact error of a product from it instead of splitting the
     /// factors. Measured when the device opens (see `gpu::fma`) or forced with
@@ -280,6 +283,28 @@ impl CholForce {
     pub(crate) const NONE: CholForce = CholForce { tiled: None, tile: None };
 }
 
+/// The alternatives of K1, the placement of an elementwise chain over a matrix product (`LUMA_FORCE=lazy:..|read:..|epilogue:..`); `None` and
+/// `false` are the planner's own choice.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub(crate) struct ChainForce {
+    /// `lazy:on` (`Some(true)`): every product is lazy, so that a chain after it can run in its kernel; `lazy:off`: every product launches at the call.
+    pub(crate) lazy: Option<bool>,
+    /// `read:buffer` (`Some(true)`): a consumer reads the buffer the chain's product applied the chain into; `read:fuse`: the product runs plain and the
+    /// consumer's kernel computes the chain. Wherever the other route exists.
+    pub(crate) read_buffer: Option<bool>,
+    /// `epilogue:long`: the shader kernels apply a chain of any length the program format holds.
+    pub(crate) long_epilogue: bool,
+}
+
+impl ChainForce {
+    pub(crate) const NONE: ChainForce = ChainForce { lazy: None, read_buffer: None, long_epilogue: false };
+
+    /// The most instructions of an epilogue the shader kernels take: `default`, or every one the program format holds under `epilogue:long`.
+    pub(crate) fn epilogue_cap(self, default: usize) -> usize {
+        if self.long_epilogue { crate::jit::structured::epilogue::MAX_EPILOGUE_INSTRS } else { default }
+    }
+}
+
 /// The kernel family of a product on the backend's own tiles (`LUMA_FORCE=gemm-route:..`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(crate) enum GemmRoute {
@@ -322,6 +347,10 @@ impl Tuning {
     ///   or never (`LUMA_STAGING=off`);
     /// - `coarsen:off` | `coarsen:auto` | `coarsen:<n>`: the elements per invocation (`LUMA_COARSEN`);
     /// - `vector:off` | `vector:auto` | `vector:4`: the `vec4` kernels (`LUMA_VECTOR`);
+    /// - `lazy:on` | `lazy:off`: every matrix product is lazy (a chain after it can run in its kernel) or launches at the call;
+    /// - `read:buffer` | `read:fuse`: a consumer of a chain over a product reads the buffer the product applied it into, or the product
+    ///   runs plain and the consumer's kernel computes the chain;
+    /// - `epilogue:long`: the shader kernels apply a chain of any length the program format holds (not the six of the incumbent);
     /// - `gemm-tile:<rows>x<cols>`, `gemm-split:<slices>` and `gemm-route:aligned|ragged|padded`: the tile, the number of K slices (1: none)
     ///   and the kernel family (aligned, ragged 4-byte lanes, padded copies) of the backend's own matrix products (`auto` for each: the plan).
     ///
@@ -364,9 +393,17 @@ impl Tuning {
                 ("chol-tile", text) => {
                     self.force_chol.tile = Some(text.parse::<u32>().ok().filter(|t| [16, 32, 64].contains(t)).ok_or_else(|| format!("LUMA_FORCE: `chol-tile:{text}` is not `auto`, 16, 32 or 64"))?);
                 }
+                ("lazy", "auto") => self.force_chain.lazy = None,
+                ("lazy", "on") => self.force_chain.lazy = Some(true),
+                ("lazy", "off") => self.force_chain.lazy = Some(false),
+                ("read", "auto") => self.force_chain.read_buffer = None,
+                ("read", "buffer") => self.force_chain.read_buffer = Some(true),
+                ("read", "fuse") => self.force_chain.read_buffer = Some(false),
+                ("epilogue", "auto") => self.force_chain.long_epilogue = false,
+                ("epilogue", "long") => self.force_chain.long_epilogue = true,
                 (class, alternative) => {
                     return Err(format!(
-                        "LUMA_FORCE: unknown alternative `{class}:{alternative}` (stage:staged|direct, coarsen:off|auto|1|2|4|8, vector:off|auto|4, gemm-tile:auto|<rows>x<cols>, gemm-split:auto|<slices>, gemm-route:auto|aligned|ragged|padded, chol:auto|tiled|blocked, chol-tile:auto|16|32|64)"
+                        "LUMA_FORCE: unknown alternative `{class}:{alternative}` (stage:staged|direct, lazy:auto|on|off, read:auto|buffer|fuse, epilogue:auto|long, coarsen:off|auto|1|2|4|8, vector:off|auto|4, gemm-tile:auto|<rows>x<cols>, gemm-split:auto|<slices>, gemm-route:auto|aligned|ragged|padded, chol:auto|tiled|blocked, chol-tile:auto|16|32|64)"
                     ));
                 }
             }
@@ -425,6 +462,7 @@ impl Tuning {
         w5_trace: 0,
         force_gemm: GemmForce::NONE,
         force_chol: CholForce::NONE,
+        force_chain: ChainForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         line_bytes: 32 * 1024,
@@ -476,6 +514,7 @@ impl Tuning {
         w5_trace: 0,
         force_gemm: GemmForce::NONE,
         force_chol: CholForce::NONE,
+        force_chain: ChainForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         // All of the 48 KiB a workgroup may have: the rows of a line that fit it need no global
@@ -529,6 +568,7 @@ impl Tuning {
         w5_trace: 0,
         force_gemm: GemmForce::NONE,
         force_chol: CholForce::NONE,
+        force_chain: ChainForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         line_bytes: 16 * 1024,

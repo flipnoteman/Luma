@@ -297,3 +297,26 @@ fn print_the_exit_probe_curves() {
         print(&format!("alu k={k}{} (D7c)", if k == chosen { " (chosen)" } else { "" }), &curve, 2.0 * f64::from(k), "ops/ns", 0);
     }
 }
+
+/// The instructions of one chain of the H1 probe (run under callgrind with `--toggle-collect=*host_work*`, `H1_CHAINS` chains): the
+/// count `HOST_PROBE_KINSTR` stands for, per chain, once the code and the node tables are warm.
+#[test]
+#[ignore = "a callgrind report, not a check"]
+fn host_probe_instructions() {
+    let ctx = Context::with_options(crate::ContextOptions::from_env().calibrate(false)).unwrap();
+    let x = crate::Array::<f32>::from_slice_on(&ctx, &[1.0; 16], 16).unwrap();
+    let chains: usize = std::env::var("H1_CHAINS").ok().and_then(|v| v.parse().ok()).unwrap_or(1000);
+    for _ in 0..chains {
+        drop(host_work(&x));
+    }
+}
+
+/// H1: the probe of luma's host speed gives a positive number on every backend. Prints it (`--nocapture`).
+#[test]
+fn the_host_probe_gives_nanoseconds_per_thousand_instructions() {
+    private_cache("hostprobe");
+    let ctx = scratch_context();
+    let ns = probe::host(&ctx, Instant::now() + std::time::Duration::from_secs(10)).expect("the probe finishes");
+    println!("H1 on {:?}: {ns:.1} ns per thousand instructions (default {})", ctx.backend(), DeviceParams::HOST_NS_PER_KINSTR);
+    assert!(ns.is_finite() && ns > 1.0 && ns < 10_000.0);
+}

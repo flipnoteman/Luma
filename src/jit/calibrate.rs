@@ -601,6 +601,31 @@ mod probe {
         value
     }
 
+    /// H1: host nanoseconds per thousand instructions of luma's own host work. The probe times the construction of a chain of
+    /// [`HOST_PROBE_STEPS`] elementwise nodes over a small array (hash-consed nodes, their program keys and the arrays that hold them:
+    /// the work of every lazy expression, with nothing launched and nothing waited for), dropped unevaluated. Its instruction count,
+    /// [`HOST_PROBE_KINSTR`] a chain, was counted by callgrind (`host_probe_instructions`), so that time over count is luma's host
+    /// speed on this machine, the number the model prices the host work of a route with.
+    ///
+    /// Each chain is timed right after a launch and a wait on the device, which is where the host work of a call runs in a program
+    /// that uses the device: the core has idled for the wait (its clock, its caches and its predictors are not those of a hot loop:
+    /// one machine measured 67 ns per thousand instructions hot and about twice that after a wait, and the lazy route of a product
+    /// that `LAZY_ROUTE_EXTRA_NS` priced at 1 us at its 9.4k counted instructions is the second figure).
+    pub(super) fn host(ctx: &Context, deadline: Instant) -> Option<f64> {
+        let x = crate::Array::<f32>::from_slice_on(ctx, &[1.0; 16], 16).ok()?;
+        tiny(ctx, deadline, |rig| {
+            let ns = sample(deadline, HOST_PROBE_REPS.0, HOST_PROBE_REPS.1, || {
+                run(ctx, rig, 0, 1)?;
+                let start = Instant::now();
+                let chain = host_work(&x);
+                let ns = start.elapsed().as_secs_f64() * 1e9;
+                drop(chain);
+                Ok(ns)
+            })?;
+            Some(ns / HOST_PROBE_KINSTR)
+        })
+    }
+
     /// H2: host nanoseconds of one launch call: 64 launches of a one-element kernel recorded back to back, before the wait.
     pub(super) fn submit(ctx: &Context, deadline: Instant) -> Option<f64> {
         tiny(ctx, deadline, |rig| sample(deadline, MIN_REPS, MAX_REPS, || Ok(run(ctx, rig, 0, 64)?.0 / 64.0)))
@@ -778,6 +803,26 @@ mod probe {
     }
 }
 
+/// The fewest and most chains of [`host_work`] the H1 probe times (each after a wait on the device, so about 30 us a repetition).
+const HOST_PROBE_REPS: (usize, usize) = (64, 400);
+
+/// Elementwise steps of the chain [`host_work`] builds.
+pub(crate) const HOST_PROBE_STEPS: usize = 48;
+
+/// Thousands of instructions of one [`host_work`] chain (2.18k a node), counted by callgrind over 1000 and 2000 chains on the CPU backend, the
+/// difference of the two (`cargo test -p luma --lib host_probe_instructions --release -- --ignored`, one thread, `--toggle-collect=*host_work*`).
+pub(crate) const HOST_PROBE_KINSTR: f64 = 104.7;
+
+/// A chain of [`HOST_PROBE_STEPS`] lazy elementwise nodes over `x`: the host work H1 is measured on (see [`probe::host`]).
+#[inline(never)]
+pub(crate) fn host_work(x: &crate::Array<f32>) -> crate::Array<f32> {
+    let mut y = x * 1.0001;
+    for _ in 1..HOST_PROBE_STEPS {
+        y = &y + 0.5;
+    }
+    y
+}
+
 /// How long the calibration at open may spend on the missing fields in all, and on one probe: a device that cannot finish a probe in its
 /// share is marked as tried (see [`measure_fields`]); the fields left when the total is spent wait for the next open.
 const OPEN_BUDGET: std::time::Duration = std::time::Duration::from_millis(1500);
@@ -819,6 +864,7 @@ fn measure_fields(ctx: &Context, params: &DeviceParams, ids: &[u16]) -> Vec<(u16
         }
         let deadline = Instant::now() + probe_budget;
         let sample = match id {
+            field::HOST_NS_PER_KINSTR => probe::host(ctx, deadline),
             field::SUBMIT_NS => probe::submit(ctx, deadline),
             field::FLUSH_NS => probe::flush(ctx, deadline),
             field::SYNC_NS => probe::sync(ctx, deadline),

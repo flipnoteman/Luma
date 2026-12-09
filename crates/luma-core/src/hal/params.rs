@@ -21,6 +21,8 @@ pub mod field {
     pub const ALU_PARALLELISM: u16 = 6;
     /// H8: loading a built kernel from the disk index, nanoseconds: the median of the loads a process made (see `JitState::indexed`).
     pub const DISK_LOAD_NS: u16 = 7;
+    /// H1: host nanoseconds per thousand instructions of luma's own host work, from the time of a probe of known instruction count.
+    pub const HOST_NS_PER_KINSTR: u16 = 11;
     /// K8: host cost of capturing a graph that does not depend on its size, nanoseconds (the intercept of the capture time over launches).
     pub const CAPTURE_NS: u16 = 16;
     /// K8: host cost of capturing one launch into a graph, nanoseconds (the slope).
@@ -36,7 +38,7 @@ pub mod field {
     /// Retired ids, never reused: 8 and 9 were diagnostics of the exit measurement, `0x100 | id` counted its samples.
     pub const RETIRED: [u16; 2] = [8, 9];
     /// The fields the calibration at open measures, in the order it takes them (COST-MODEL §2). [`DISK_LOAD_NS`] is measured by real loads.
-    pub const MEASURED_AT_OPEN: [u16; 11] = [SUBMIT_NS, FLUSH_NS, SYNC_NS, GAP_NS, MEM_PARALLELISM, ALU_PARALLELISM, KERNEL_FLOOR_NS, CAPTURE_NS, CAPTURE_LAUNCH_NS, GRAPH_SAVED_LAUNCH_NS, GRAPH_REPLAY_NS];
+    pub const MEASURED_AT_OPEN: [u16; 12] = [HOST_NS_PER_KINSTR, SUBMIT_NS, FLUSH_NS, SYNC_NS, GAP_NS, MEM_PARALLELISM, ALU_PARALLELISM, KERNEL_FLOOR_NS, CAPTURE_NS, CAPTURE_LAUNCH_NS, GRAPH_SAVED_LAUNCH_NS, GRAPH_REPLAY_NS];
     /// What a probe that was tried and gave no number leaves as the field's value: the field is not measured again (until a number replaces
     /// it), and is not adopted.
     pub const TRIED: f64 = -1.0;
@@ -122,7 +124,7 @@ pub struct DeviceParams {
 }
 
 impl DeviceParams {
-    /// The default of H1: 1000 ns of `LAZY_ROUTE_EXTRA_NS` over about 20k instructions.
+    /// The default of H1 (what a device that did not measure it has): 50 ns per thousand instructions, a core at 20 instructions a nanosecond.
     pub const HOST_NS_PER_KINSTR: f64 = 50.0;
     /// The default of D7a.
     pub const RESIDENT_THREADS_PER_UNIT: u32 = 1536;
@@ -242,12 +244,13 @@ impl DeviceParams {
     /// Takes the stored `fields` (ids this version does not know are ignored; values that are not positive numbers are ignored).
     pub fn adopt(&mut self, fields: &[(u16, f64)]) {
         let value_of = |id: u16| fields.iter().rev().find(|f| f.0 == id).map(|f| f.1).filter(|v| v.is_finite() && *v > 0.0);
-        for id in [field::SUBMIT_NS, field::FLUSH_NS, field::SYNC_NS, field::GAP_NS, field::MEM_PARALLELISM, field::ALU_PARALLELISM, field::KERNEL_FLOOR_NS, field::DISK_LOAD_NS]
+        for id in [field::HOST_NS_PER_KINSTR, field::SUBMIT_NS, field::FLUSH_NS, field::SYNC_NS, field::GAP_NS, field::MEM_PARALLELISM, field::ALU_PARALLELISM, field::KERNEL_FLOOR_NS, field::DISK_LOAD_NS]
             .into_iter()
             .chain(field::GRAPH)
         {
             let Some(value) = value_of(id) else { continue };
             match id {
+                field::HOST_NS_PER_KINSTR => self.host_ns_per_kinstr = value,
                 field::SUBMIT_NS => self.submit_ns = value,
                 field::FLUSH_NS => self.flush_ns = value,
                 field::SYNC_NS => self.sync_ns = value,

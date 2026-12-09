@@ -105,6 +105,11 @@ pub(crate) fn op_weight(op: &Op, cost: &CostModel) -> f64 {
 /// (about 20k instructions in the first calls, measured by callgrind). `dense/relu` 32x256x256 on an RTX 3090 (a saved kernel of about
 /// 4 us) ran 1 us slower lazy than with two launches; the products that gain (16384x64x64: 0.033 -> 0.020 ms, logreg 5.0 -> 2.6 ms)
 /// save kernels of 9 us and more.
+///
+/// **K1 replay (wave 5b-1, `replay-data/k1/`)**: a model of the two routes (H1 measured at open, `ABSORB_KINSTR` counted) gives the measured sign on
+/// 29 of 30 lazy/eager pairs of the `ml/dense` rows (both GPUs, cuda), but the 3090 misses 32x256x256, 256x16384x64 and 32x4096x4096 (0.6-1.8 us,
+/// the lazy route costs more than the counted instructions), and the p90 of |est diff - measured diff| is 9-25 us (the product's own time), so under a
+/// difference margin the model never overrides this rule. The constant stays until the lazy route's cold-path host cost is modelled.
 pub(crate) const LAZY_ROUTE_EXTRA_NS: f64 = 1000.0;
 
 /// One kernel (COST-MODEL §3.1, revision 3): `groups` workgroups of `threads` invocations, whole-kernel bytes, and operations split

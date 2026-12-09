@@ -477,7 +477,7 @@ pub(crate) fn store_waste_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>
 /// and applies the program as a pass (see [`epilogue_ready`]). Nothing is compiled by the caller. Only for the tiled shader strategy; the
 /// kernel is asked for the plain launch of it (no triangle word), which is the one most products use.
 pub(crate) fn request_epilogue_kernel(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, location: &'static Location<'static>, program: &EpiProgram) {
-    if attrs.half || ctx.strategy_override(FamilyTag::Contraction).is_some() || !epilogue_fits(program) {
+    if attrs.half || ctx.strategy_override(FamilyTag::Contraction).is_some() || !epilogue_fits(program, ctx.tuning().force_chain.epilogue_cap(SHADER_EPILOGUE_INSTRS)) {
         return;
     }
     let view = ContractionView { lhs, rhs, attrs, location, epilogue: None };
@@ -1373,7 +1373,7 @@ pub(crate) fn step_fits(kind: OpKind) -> bool {
     }
 }
 
-pub(crate) fn epilogue_fits(program: &EpiProgram) -> bool {
+pub(crate) fn epilogue_fits(program: &EpiProgram, cap: usize) -> bool {
     use crate::jit::program::Instr;
     let f32_instr = |instr: &Instr| {
         let kind = match instr.op.kind {
@@ -1390,7 +1390,7 @@ pub(crate) fn epilogue_fits(program: &EpiProgram) -> bool {
         kind && args_ok && instr.op.ty == ElemTy::F32
     };
     program.outputs.len() == 1
-        && program.instrs.len() <= SHADER_EPILOGUE_INSTRS
+        && program.instrs.len() <= cap
         && program.uses_acc()
         && program.validate(0).is_ok()
         && program.instrs.iter().all(f32_instr)
@@ -1404,7 +1404,7 @@ pub(crate) fn epilogue_fits(program: &EpiProgram) -> bool {
 /// plain, for the caller to apply the program as a separate pass.
 fn epilogue_of(view: &ContractionView<'_>, geom: Geometry) -> Result<Option<Applied>, Failure> {
     let Some(program) = view.epilogue else { return Ok(None) };
-    if !epilogue_fits(program) {
+    if !epilogue_fits(program, view.lhs.context().tuning().force_chain.epilogue_cap(SHADER_EPILOGUE_INSTRS)) {
         return Ok(None);
     }
     let (m, n) = (u64::from(geom.m), u64::from(geom.n));

@@ -204,7 +204,7 @@ impl Sidecar {
             });
         }
         let program = program?;
-        contraction::epilogue_fits(&program).then_some((program, arrays, below))
+        contraction::epilogue_fits(&program, below.first()?.context().tuning().force_chain.epilogue_cap(contraction::SHADER_EPILOGUE_INSTRS)).then_some((program, arrays, below))
     }
 }
 
@@ -265,11 +265,12 @@ fn launch_product(lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, s
     // An eager call is `contraction::run`, which checks the operands itself: only a lazy one checks them here.
     // A recording makes every call eager (`Sites::decide`), asked only of a call that would be lazy: the lookup is not free.
     let (laziness, slot) = ctx.jit().sites.decide(location, false, ctx.numerics_ref());
-    if laziness == Laziness::Lazy && !ctx.recording_here() {
+    let forced = ctx.tuning().force_chain.lazy;
+    if forced.unwrap_or(laziness == Laziness::Lazy) && !ctx.recording_here() {
         let view = ContractionView { lhs, rhs, attrs, location, epilogue: None };
         match view.check() {
             Err(failure) => return Array::resolve(ctx, shape, Err(failure), "matmul", location),
-            Ok(geom) if !lazy_costs_more_than_it_saves(ctx, lhs, rhs, geom, slot) => return lazy_product(ctx, &view, geom, slot, shape),
+            Ok(geom) if forced == Some(true) || !lazy_costs_more_than_it_saves(ctx, lhs, rhs, geom, slot) => return lazy_product(ctx, &view, geom, slot, shape),
             Ok(_) => {}
         }
     }
@@ -314,7 +315,7 @@ fn lazy_product(ctx: &Context, view: &ContractionView<'_>, geom: Geometry, slot:
 pub(crate) fn batched(lhs: &Array<f32>, rhs: &Array<f32>, g: &bmm::Geometry, shape: Shape, location: &'static Location<'static>) -> Option<Array<f32>> {
     let ctx = lhs.context();
     let (laziness, slot) = ctx.jit().sites.decide(location, false, ctx.numerics_ref());
-    if laziness == Laziness::Eager || ctx.recording_here() {
+    if !ctx.tuning().force_chain.lazy.unwrap_or(laziness != Laziness::Eager) || ctx.recording_here() {
         return None;
     }
     let Ok(Some(launch)) = bmm::plan(lhs, rhs, g) else { return None };
@@ -766,7 +767,7 @@ pub(crate) fn chain_read(node: &Arc<Node>, hooked_ok: bool, reads: u32, needs: N
     let Some(value) = side.live(node) else { return ChainRead::Absent };
     let RunState::Contraction(run) = &value.comp().run else { return ChainRead::Absent };
     let hooked = run.hooked.get().copied().unwrap_or(false);
-    let wanted = if hooked { hooked_ok } else { !needs.hook_required(run) || run.store_waste.get().copied().unwrap_or(1) > reads };
+    let wanted = node.context().tuning().force_chain.read_buffer.map_or(if hooked { hooked_ok } else { !needs.hook_required(run) || run.store_waste.get().copied().unwrap_or(1) > reads }, |buffer| !buffer);
     match (wanted, preview && hooked) {
         (true, false) => ChainRead::Fuse(Arc::clone(node)),
         (true, true) => ChainRead::Absent,
@@ -797,10 +798,9 @@ pub(crate) fn reduction_wants_buffer(ctx: &Context, node: &Arc<Node>) -> bool {
     if !side.claimable(node, &value) {
         return false;
     }
+    if let Some(buffer) = ctx.tuning().force_chain.read_buffer { return buffer; }
     // CUDA's epilogue at the stores is cheaper than this expression there (`attention/block` T256 +7 % with the chain, RTX 3080 Laptop).
-    if ctx.backend() == luma_core::BackendKind::Cuda {
-        return true;
-    }
+    if ctx.backend() == luma_core::BackendKind::Cuda { return true; }
     if node.len() > REDUCTION_CHAIN_ELEMS || usize::from(side.steps) > REDUCTION_CHAIN_STEPS {
         return true;
     }
@@ -1088,7 +1088,7 @@ fn absorb<T: GpuType, O: ScalarType>(this: &Array<T>, source: Source, operand: S
             traits.in_kernel
         }
     };
-    if !in_kernel || usize::from(steps) > contraction::SHADER_EPILOGUE_INSTRS || !contraction::step_fits(kind) {
+    if !in_kernel || usize::from(steps) > ctx.tuning().force_chain.epilogue_cap(contraction::SHADER_EPILOGUE_INSTRS) || !contraction::step_fits(kind) {
         note(&|| "separate: no epilogue kernel".to_owned());
         return None;
     }
