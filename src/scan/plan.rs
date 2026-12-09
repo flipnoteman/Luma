@@ -16,8 +16,8 @@ use crate::layout_force::StridedForce;
 use crate::tuning::Tuning;
 use super::api::add;
 
-/// The cells one invocation walks in a blocked pass over strided lines, or `None` when the lines
-/// are short or numerous enough for one invocation each.
+/// The cells one invocation walks in a blocked pass over strided lines of a scan, or `None` when the lines are short or numerous
+/// enough for one invocation each.
 pub(crate) fn strided_block(n: u32, lines: u32, tuning: &Tuning) -> Option<u32> {
     #[cfg(feature = "layout-force")]
     match tuning.force_layout.scan_strided {
@@ -25,13 +25,27 @@ pub(crate) fn strided_block(n: u32, lines: u32, tuning: &Tuning) -> Option<u32> 
         Some(StridedForce::Block(k)) => return (n > 1).then(|| k.min(n)),
         None => {}
     }
-    if lines >= WIDE_LINES || n <= SHORT_STRIDED {
+    if lines >= tuning.scaled(SCAN_SEQ_LINES).min(WIDE_LINES) || n <= SHORT_STRIDED {
         return None;
     }
-    let threads = target_threads(tuning);
-    let block = (u64::from(n) * u64::from(lines)).div_ceil(threads).clamp(u64::from(MIN_BLOCK), u64::from(n));
-    Some(block as u32)
+    Some(blocked(n, lines, tuning, MIN_BLOCK))
 }
+
+/// The block of `n * lines` cells that gives each of the device's resident threads one block, at least `floor` cells.
+fn blocked(n: u32, lines: u32, tuning: &Tuning, floor: u32) -> u32 {
+    (u64::from(n) * u64::from(lines)).div_ceil(target_threads(tuning)).clamp(u64::from(floor), u64::from(n)) as u32
+}
+
+/// Lines (on the reference device, scaled to the multiprocessors of the device, see `Tuning::scaled`) from which a scan along strided lines
+/// of more than [`SHORT_STRIDED`] cells walks each line in one invocation (`Seq`) instead of folding blocks of it, scanning the block totals
+/// and walking the blocks again (`FoldWalk`: three passes over the data against two, but more invocations). Lines this many keep the
+/// memory busy with one invocation each, and the pass that reads and writes once beats the three. Measured on the RTX 3090 and the 3080 Laptop,
+/// cuda and wgpu (`w5k6` rows `cumsum_{f32,u32}_s_*`, device and wall time): at 16384 lines of 1024 cells `Seq` is 29 to 35 % faster on all
+/// 8 rows; at 4096 lines it is up to 38 % faster on cuda and on the 3080 Laptop's wgpu but 19 to 63 % slower on the 3090's wgpu, so the
+/// cutoff is above 4096 there (and the 4096 lines of the 3080 Laptop's 48 units are below the 4793 this scales to); at 1024 lines and fewer
+/// `FoldWalk` wins.
+/// A reduction along strided lines folds once either way, so it keeps [`WIDE_LINES`] (`reduce_block`).
+const SCAN_SEQ_LINES: u32 = 8192;
 
 /// Strided lines of at most [`SHORT_STRIDED`] cells are walked by one invocation each (see
 /// [`strided_block`]), which leaves the device idle when there are few of them: the bias gradient
@@ -40,20 +54,19 @@ pub(crate) fn strided_block(n: u32, lines: u32, tuning: &Tuning) -> Option<u32> 
 /// against a block of 16 cells and a second pass that folds the 16 partial results of a line. Lines
 /// of up to [`FEW_LINES_MIN_CELLS`] cells (and the many-lined ones) keep one invocation each.
 const FEW_LINES: u32 = 1024;
-// K6 (REPLAY-K6): the strided block target and these cutoffs are kept; blocks of 64 beat the target by 25-30 % at 1024x1024, and a whole-line
-// walk beats fold-walk by 21-38 % at n 257..16384 with fewer than 65536 lines, on both GPUs and backends (candidate measured retunes).
 const FEW_LINES_MIN_CELLS: u32 = 64;
 
-/// [`strided_block`] for a reduction: blocked also for short lines when there are few of them.
+/// The cells one invocation walks in a blocked pass over strided lines of a reduction: [`strided_block`]'s blocks wherever the lines
+/// are numerous or longer than [`SHORT_STRIDED`] (up to [`WIDE_LINES`] lines), and also for short lines when there are few of them.
 pub(super) fn reduce_block(n: u32, lines: u32, tuning: &Tuning) -> Option<u32> {
     #[cfg(feature = "layout-force")]
     if tuning.force_layout.scan_strided.is_some() {
         return strided_block(n, lines, tuning);
     }
-    strided_block(n, lines, tuning).or_else(|| {
-        let threads = target_threads(tuning);
-        (lines < FEW_LINES && n > FEW_LINES_MIN_CELLS).then(|| (u64::from(n) * u64::from(lines)).div_ceil(threads).clamp(u64::from(MIN_BLOCK), u64::from(n)) as u32)
-    })
+    if lines >= WIDE_LINES || n <= SHORT_STRIDED {
+        return (lines < FEW_LINES && n > FEW_LINES_MIN_CELLS).then(|| blocked(n, lines, tuning, MIN_BLOCK));
+    }
+    Some(blocked(n, lines, tuning, MIN_BLOCK))
 }
 
 /// The invocations of a workgroup of the short-line pass, which is the most lines it stages at

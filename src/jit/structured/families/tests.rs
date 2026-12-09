@@ -94,11 +94,12 @@ fn scan_fits_on_both_sides_of_every_threshold() {
     // one chunk of 1024 or several.
     assert_eq!(pick(SCAN_CHUNK, 1, 1, false), StrategyId::SCAN_CHUNK_SINGLE);
     assert_eq!(pick(SCAN_CHUNK + 1, 1, 1, false), StrategyId::SCAN_CHUNK_THREE_PASS);
-    // strided: one invocation per line up to 256 cells or from 65536 lines, blocks between.
+    // strided: one invocation per line up to 256 cells or from scaled(8192) lines, blocks between.
+    let seq_lines = ctx.tuning().scaled(8192);
     assert_eq!(pick(256, 2, 10, true), StrategyId::SCAN_SEQ);
     assert_eq!(pick(257, 2, 10, true), StrategyId::SCAN_FOLD_WALK);
-    assert_eq!(pick(1000, 2, 65_535, true), StrategyId::SCAN_FOLD_WALK);
-    assert_eq!(pick(1000, 2, 65_536, true), StrategyId::SCAN_SEQ);
+    assert_eq!(pick(1000, 2, seq_lines - 1, true), StrategyId::SCAN_FOLD_WALK);
+    assert_eq!(pick(1000, 2, seq_lines, true), StrategyId::SCAN_SEQ);
     // by key: one chunk of 4096 cells or several.
     let by_key = |n| first(&ctx, &scan_boundary(n, 1, 3, false, true));
     assert_eq!(by_key(4096), StrategyId::SCAN_BY_KEY_SINGLE);
