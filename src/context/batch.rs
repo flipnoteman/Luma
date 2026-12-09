@@ -14,6 +14,15 @@ use super::{lock, Context, RawArg};
 /// GPU, so a loop of one-kernel submissions is bound by that instead of by the kernels. Mandelbrot
 /// loop, 256 submitted iterations, best of 25 (ms) at 1024x1024 / 4096x4096: hold 8 10.9 / 168.7,
 /// 16 10.7 / 168.4, 32 10.6 / 168.2 (without holding: 15.3 / 175). 16 is within 2% of the best.
+///
+/// K11 replay (wave 5b-7, `tools/w5k9.py`, `LUMA_FORCE=submit-hold:<n>`, REPLAY-K9K11): 15 loop rows (chains of one launch a step over 2^10..2^22
+/// values, heat steps on 64^2..4096^2, escape-time steps on 256^2..4096^2, `iterate_until_all` over 2^10..2^22) on both GPUs, cuda and wgpu.
+/// Not holding costs up to 76x (the 4096^2 escape-time loop), 1.3-6x on the small chains and nothing on the until loops; holds of 1, 2 and 4
+/// lose 1-51% on the wgpu heat rows; 8, 32, 64 and 128 are inside the round-to-round spread of 16 on every row but the chains of 2^18 values and
+/// more, whose steps fuse while the GPU is busy (their wall time varies 0.1-8x between rounds at one hold). The recurrence predicts a saving
+/// from a longer hold of `launches * (flush_ns + gap_ns) * (1/32 - 1/16)` (11-340 us a loop on wgpu) that the loops do not show (measured
+/// -69..+592 us, nearly all inside the noise): a hold shortens nothing where the device is the longer chain. No alternative wins on every row,
+/// so the model cannot move the constant and 16 stays.
 pub(super) const SUBMIT_HOLD: u32 = 16;
 
 /// Whether `eval` leaves its request pending: the GPU has work to do anyway, the batch is small

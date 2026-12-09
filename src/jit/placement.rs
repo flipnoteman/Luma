@@ -86,8 +86,18 @@ impl Rates {
 }
 
 /// The prior that the result is read back on the host (named so the A/B can move it).
+///
+/// K9 replay (wave 5b-7, REPLAY-K9K11): the actual probability (1 for the rows that read back, 0 for the others) raises the model error on the
+/// host-or-device ratio (m 7.6 / 7.1 against 5.4 / 3.0 with 0.5, cuda / wgpu): the other terms dominate it. The constant stays.
 pub(crate) const PHI: f64 = 0.5;
 /// `Device` unless `Host` is cheaper by more than this share (no flipping between near-equal placements).
+///
+/// K9 replay: the model's error on the ratio of the host and device times of a spilled operand's store is m = 5.4 (cuda) and 3.0 (wgpu), so it cannot
+/// move a decision off this rule. Over 108 rows a backend (`|x - c|` and sixteen subtractions and absolute values, with and without a readback, and
+/// sixteen sines under `+host` numerics; 256 to 2^24 values) every margin from -0.5 to 0.1 loses more than 5% on the same rows (27 of 108 on cuda, 21 on
+/// wgpu) and larger margins lose on more: no retune wins on every row. What the rows lose to is the host kernel's rate at sizes where the CPU wakes
+/// helpers (the 16-op chain runs on the host up to 3.5x faster than estimated at 2^20 values) and the device route's pager traffic (3 evictions a call
+/// against 1 on the host), which are not terms of `price`.
 pub(crate) const HYSTERESIS: f64 = 0.10;
 
 /// What the aux CPU context says it costs: its model and what one launch costs it (`DeviceParams::launch_ns`), and a learned estimate
