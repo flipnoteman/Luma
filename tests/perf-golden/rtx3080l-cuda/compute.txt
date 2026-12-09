@@ -77,7 +77,7 @@ compute/comprehension/ab,cd->abcd/einsum|32^4|s|=
 compute/comprehension/ab,cd->abcd/einsum|64^4|c|ld=1 fl=1 sy=1
 compute/comprehension/ab,cd->abcd/einsum|64^4|w|=
 compute/comprehension/ab,cd->abcd/einsum|64^4|s|=
-compute/comprehension/ab,cd->abcd/hand||dc|MatmulPlan matmul tiled 128x128 split=1 @comprehension.rs x2
+compute/comprehension/ab,cd->abcd/hand||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen elementwise coarsen 2 @launch.rs ; Rewrite comprehension contract_k1 @index.rs x2
 compute/comprehension/ab,cd->abcd/hand|32^4|c|ld=1 fl=1 sy=1
 compute/comprehension/ab,cd->abcd/hand|32^4|w|=
 compute/comprehension/ab,cd->abcd/hand|32^4|s|=
@@ -1251,20 +1251,20 @@ compute/rules/chain3|4096x4096|w|ld=3 fl=1 sy=1
 compute/rules/chain3|4096x4096|s|=
 compute/rules/diag_product||dc|Coarsen elementwise coarsen 1 @launch.rs x5 ; MatmulPlan matmul gemm 128x128 split=1 @dense.rs x4 ; MatmulPlan matmul gemm 128x64 split=1 @dense.rs
 compute/rules/diag_product||dw|MatmulPlan matmul gemm 128x128 split=1 @dense.rs x4 ; MatmulPlan matmul gemm 128x64 split=1 @dense.rs ; PlanReplay diag replay @dense.rs x5
-compute/rules/diag_product|1024x1024|c|ld=2 fl=1 sy=1
-compute/rules/diag_product|1024x1024|w|=
+compute/rules/diag_product|1024x1024|c|ld=1 fl=1 sy=1 kb=1 kc=1
+compute/rules/diag_product|1024x1024|w|ld=2 fl=1 sy=1
 compute/rules/diag_product|1024x1024|s|=
 compute/rules/diag_product|1536x1536|c|ld=2 fl=1 sy=1
 compute/rules/diag_product|1536x1536|w|=
 compute/rules/diag_product|1536x1536|s|=
-compute/rules/diag_product|2048x2048|c|ld=2 fl=1 sy=1
-compute/rules/diag_product|2048x2048|w|=
+compute/rules/diag_product|2048x2048|c|ld=1 fl=1 sy=1
+compute/rules/diag_product|2048x2048|w|ld=2 fl=1 sy=1
 compute/rules/diag_product|2048x2048|s|=
 compute/rules/diag_product|3072x3072|c|ld=2 fl=1 sy=1
 compute/rules/diag_product|3072x3072|w|=
 compute/rules/diag_product|3072x3072|s|=
-compute/rules/diag_product|4096x4096|c|ld=2 fl=1 sy=1
-compute/rules/diag_product|4096x4096|w|=
+compute/rules/diag_product|4096x4096|c|ld=1 fl=1 sy=1
+compute/rules/diag_product|4096x4096|w|ld=2 fl=1 sy=1
 compute/rules/diag_product|4096x4096|s|=
 compute/rules/diag_scale||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen elementwise coarsen 2 @launch.rs ; MatmulPlan matmul gemm 128x128 split=1 @dense.rs ; MatmulPlan matmul gemm 128x64 split=1 @dense.rs
 compute/rules/diag_scale||dw|MatmulPlan matmul gemm 128x128 split=1 @dense.rs ; MatmulPlan matmul gemm 128x64 split=1 @dense.rs ; PlanReplay select replay @dense.rs x2
@@ -1305,9 +1305,9 @@ compute/rules/sum_of_product|4096x4096|c|ld=2 fl=1 sy=1 rb=1 rbb=4
 compute/rules/sum_of_product|4096x4096|w|=
 compute/rules/sum_of_product|4096x4096|s|=
 compute/rules/trace_product||dc|MatmulPlan matmul gemm 128x128 split=1 @dense.rs x4 ; MatmulPlan matmul gemm 128x64 split=1 @dense.rs
-compute/rules/trace_product|1024x1024|c|ld=2 fl=1 sy=1 rb=1 rbb=4 kb=1 kc=1
-compute/rules/trace_product|1024x1024|w|ld=2 fl=1 sy=1 rb=1 rbb=4
-compute/rules/trace_product|1024x1024|s|=
+compute/rules/trace_product|1024x1024|c|ld=2 fl=1 sy=1 rb=1 rbb=4
+compute/rules/trace_product|1024x1024|w|ld=2 fl=1 sy=1 rb=1 rbb=4 kb=1 kc=1
+compute/rules/trace_product|1024x1024|s|ld=2 fl=1 sy=1 rb=1 rbb=4
 compute/rules/trace_product|1536x1536|c|ld=2 fl=1 sy=1 rb=1 rbb=4
 compute/rules/trace_product|1536x1536|w|=
 compute/rules/trace_product|1536x1536|s|=
