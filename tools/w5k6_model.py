@@ -67,6 +67,8 @@ def device_ns(p, k, variant=()):
     t_mem = k["bytes"] / (p["dram_gbs"] * mem_eff)
     if k["onchip"]:
         t_mem += k["onchip"] / p["shared_gbs"]
+    if k.get("l2_bytes"):
+        t_mem += k["l2_bytes"] / p["l2_gbs"]
     t_alu = k["ops"] / (p["f32_ops_per_ns"] * alu_eff)
     t = max(t_mem, t_alu)
     return t + p["kernel_floor_ns"]
@@ -213,3 +215,106 @@ def reduce_full_plan(n, t, strategy, single_launch):
         ks.append(kernel(nxt, REDUCE_WORKGROUP, 4.0 * left + 4.0 * nxt, label="Reduce"))
         left = nxt
     return f"two:{g}", ks
+
+
+# -- scatter (FA5, LA6): `FusedPutAdd` --
+
+def scatter_plan(count, bins, kind, groups_cap, tune):
+    """`kind`: 'private' (workgroup bins merged into the target), 'global' (one atomic per element on the target)."""
+    if kind == "private":
+        g = max(1, min(count // (4 * max(bins, 1)), groups_cap))
+        return "private", [kernel(g, 256, 8.0 * count + 8.0 * g * bins, onchip=4.0 * count, label="FusedPutAdd")]
+    # Every element is an atomic read-modify-write at the target, through L2: its bytes move at the L2 rate (see `estimate_atomic`).
+    return "global", [kernel(math.ceil(count / 256), 256, 8.0 * count, label="FusedPutAdd") | {"l2_bytes": 8.0 * count}]
+
+
+# -- convolution (FA2, FA3) --
+
+TILE_LOG, MAX_COLUMN_STAGES = 12, 8
+
+
+def fft_plan_split(log_b, tile_log=TILE_LOG):
+    local = min(log_b, tile_log)
+    rest = log_b - local
+    return local, math.ceil(rest / MAX_COLUMN_STAGES) if rest else 0
+
+
+def fft_passes(log_b, tile_log=TILE_LOG):
+    return 1 + 2 * fft_plan_split(log_b, tile_log)[1]
+
+
+def fft_blocks_choice(kernel_len, out_len, log_n, tile_log, forced):
+    """`fft::overlap_choice`: (log_b or None, cost)."""
+    if forced == "single":
+        return None
+    full = (1 << log_n) / out_len * (fft_passes(log_n, tile_log) + math.ceil(fft_passes(log_n, tile_log) / 2))
+    smallest = max((2 * kernel_len - 1).bit_length(), tile_log)
+    best = None
+    for log_b in range(smallest, smallest + 3):
+        if log_b >= log_n:
+            continue
+        step = (1 << log_b) - (kernel_len - 1)
+        cost = (1 << log_b) / step / 2.0 * fft_passes(log_b, tile_log)
+        if best is None or cost < best[1]:
+            best = (log_b, cost)
+    if best and (forced == "blocked" or best[1] < full):
+        return best[0]
+    return None
+
+
+def fft_conv_kernels(kernel_len, out_len, forced):
+    log_n = max(out_len - 1, 0).bit_length()
+    log_b = fft_blocks_choice(kernel_len, out_len, log_n, TILE_LOG, forced)
+    if log_b is None:
+        log_b, total = log_n, 1 << log_n
+        label = "single"
+    else:
+        step = (1 << log_b) - (kernel_len - 1)
+        total = math.ceil(math.ceil(out_len / step) / 2) * (1 << log_b)
+        label = f"blocked:{log_b}"
+    cols = fft_plan_split(log_b)[1]
+    ks = []
+    for _ in range(cols + 1):  # the kernel's spectrum: one block
+        ks.append(kernel(max(1, (1 << log_b) // 1024), 256, 16.0 * (1 << log_b), label="Fft"))
+    for _ in range(2 * cols + 1):
+        ks.append(kernel(max(1, total // 1024), 256, 16.0 * total, label="Fft"))
+    return label, ks
+
+
+def convfft_plan(n, k, forced):
+    return fft_conv_kernels(k, n + k - 1, forced)
+
+
+def fir_plan(n, k, batch, which, backend_ops_note=None):
+    """`which`: 'blocks' (ceil(k / 256) direct launches summed) or 'fft' (one convolution a signal, then a concatenation)."""
+    ks = []
+    if which == "blocks":
+        nb = math.ceil(k / FIR_DIRECT_MAX)
+        for i in range(nb):
+            kb = min(FIR_DIRECT_MAX, k - i * FIR_DIRECT_MAX)
+            ks.append(kernel(math.ceil(n / FIR_TILE) * batch, 128, 8.0 * n * batch + 4.0 * kb, ops=2.0 * kb * n * batch, label="Fir"))
+            if i:
+                ks.append(kernel(math.ceil(n * batch / 256), 256, 12.0 * n * batch, label="Elementwise"))
+        return f"blocks:{nb}", ks
+    for _ in range(batch):
+        ks.append(kernel(math.ceil(n / 256), 256, 8.0 * n, label="Elementwise"))
+        label, conv = fft_conv_kernels(k, n + k - 1, None)
+        ks += conv
+    if batch > 1:
+        ks.append(kernel(math.ceil(n * batch / 256), 256, 8.0 * n * batch, label="Elementwise"))
+    return "fft", ks
+
+
+# -- banded product (DN2) --
+
+def bandmm_plan(n, width, k, which):
+    """`which`: 'shifts' (one fused kernel of `width` terms) or 'dense' (the matrix written out, then the product)."""
+    if which == "shifts":
+        return "shifts", [kernel(math.ceil(n * k / 256), 256, 4.0 * (2 * n * k + width * n), ops=2.0 * width * n * k * SHIFT_TERM_OPS, label="Fused")]
+    return "dense", [kernel(math.ceil(n * n / 256), 256, 4.0 * n * n, ops=float(n) * n * 4 * width, label="Band"), kernel(max(1, math.ceil(n / 64) * math.ceil(k / 64)), 128, 4.0 * (n * n + 2 * n * k), ops=2.0 * n * n * k / TF32_SPEEDUP, label="Gemm")]
+
+
+# The index arithmetic of a shifted, masked read in operation units (the code generator's count for a `shift_fill` term), and the
+# matrix unit's rate against the f32 units: priors the replay reports, never fitted per row.
+SHIFT_TERM_OPS, TF32_SPEEDUP = 8.0, 4.0
+MAX_SHIFT_TERMS, SHIFT_TERM_COST = 33, 60

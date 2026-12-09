@@ -68,6 +68,26 @@ def plan_of(row, alt, force, strategy, backend, params):
             ks = M.reduce_axis_plan(n, stride, lines, t)
             return "+".join(k["label"] for k in ks), ks
         return M.scan_plan(n, stride, lines, t, u32)
+    if name == "scatter":
+        count, bins = int(op[1]), int(op[2])
+        kind = "global" if strategy.endswith("global") else "private" if (strategy.endswith("private") or (not strategy and bins <= M.PRIVATE_BINS and count // M.PRIVATE_RATIO >= bins)) else "global"
+        cap = int(t.f.get("private-groups", t.scaled(M.PRIVATE_GROUPS) if u32 else 256))
+        if kind == "private" and (bins > M.PRIVATE_BINS):
+            raise ValueError("private bins")
+        return M.scatter_plan(count, bins, kind, cap, t)
+    if name == "convfft":
+        return M.convfft_plan(int(op[1]), int(op[2]), t.f.get("fft"))
+    if name == "fir":
+        n, k, batch = int(op[1]), int(op[2]), int(op[3])
+        fft_min = int(t.f.get("fir-fft", M.FIR_FFT_MIN))
+        batch_max = int(t.f.get("fir-batch", M.FIR_FFT_MAX_BATCH))
+        if k <= M.FIR_DIRECT_MAX:
+            return "direct", [M.kernel(math.ceil(n / M.FIR_TILE) * batch, 128, 8.0 * n * batch + 4.0 * k, ops=2.0 * k * n * batch, label="Fir")]
+        return M.fir_plan(n, k, batch, "blocks" if (k < fft_min or batch >= batch_max) else "fft")
+    if name == "bandmm":
+        n, width, k = int(op[1]), int(op[2]), int(op[3])
+        shifts = t.f.get("banded-matmul") == "shifts" or (t.f.get("banded-matmul") is None and width <= M.MAX_SHIFT_TERMS and width * M.SHIFT_TERM_COST < n)
+        return M.bandmm_plan(n, width, k, "shifts" if shifts else "dense")
     return None
 
 
