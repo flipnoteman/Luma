@@ -1013,10 +1013,10 @@ compute/props/band_matmul_w9_dense|[4096,4096] x [512,4096]|s|=
 compute/props/band_matmul_w9_dense|[4096,4096] x [64,4096]|c|ld=2 fl=1 sy=1
 compute/props/band_matmul_w9_dense|[4096,4096] x [64,4096]|w|=
 compute/props/band_matmul_w9_dense|[4096,4096] x [64,4096]|s|=
-compute/props/band_solve_block4||dc|Coarsen elementwise coarsen 1 @launch.rs x5 ; Inline broadcast inline @route.rs x3 ; LineSolvePlan tridiagonal cyclic block=4 workgroup=256 shift=3 @linalg.rs ; Rewrite solve_banded block-tridiagonal @props.rs ; Staging broadcast direct @route.rs x3
-compute/props/band_solve_block4||dw|Coarsen elementwise coarsen 1 @launch.rs x4 ; Inline broadcast inline @route.rs x3 ; LineSolvePlan tridiagonal cyclic block=4 workgroup=256 shift=3 @linalg.rs ; PlanReplay transpose replay @route.rs ; Rewrite solve_banded block-tridiagonal @props.rs ; Staging broadcast direct @route.rs x3
-compute/props/band_solve_block4|n=8192 band=(4,4)|c|ld=6 fl=1 sy=1 al=2 kb=2 kc=3
-compute/props/band_solve_block4|n=8192 band=(4,4)|w|ld=6 fl=1 sy=1
+compute/props/band_solve_block4||dc|Coarsen elementwise coarsen 1 @launch.rs x6 ; Cut(Shared { weight: 720 }) select shared weight 720 @route.rs ; Inline broadcast inline @route.rs x3 ; Inline select inline @route.rs ; LineSolvePlan tridiagonal cyclic block=4 workgroup=256 shift=3 @linalg.rs ; Rewrite solve_banded block-tridiagonal @props.rs ; Staging broadcast direct @route.rs x3 ; Staging select direct @route.rs
+compute/props/band_solve_block4||dw|Coarsen elementwise coarsen 1 @launch.rs x5 ; Cut(Shared { weight: 720 }) select shared weight 720 @route.rs ; Inline broadcast inline @route.rs x3 ; Inline select inline @route.rs ; LineSolvePlan tridiagonal cyclic block=4 workgroup=256 shift=3 @linalg.rs ; PlanReplay transpose replay @route.rs ; Rewrite solve_banded block-tridiagonal @props.rs ; Staging broadcast direct @route.rs x3 ; Staging select direct @route.rs
+compute/props/band_solve_block4|n=8192 band=(4,4)|c|ld=7 fl=1 sy=1 al=2 kb=3 kc=4
+compute/props/band_solve_block4|n=8192 band=(4,4)|w|ld=7 fl=1 sy=1
 compute/props/band_solve_block4|n=8192 band=(4,4)|s|=
 compute/props/band_solve_tridiagonal||dc|Inline broadcast inline @route.rs x2 ; LineSolvePlan tridiagonal cyclic parts block=1 workgroup=256 shift=3 @linalg.rs x2 ; Rewrite solve_banded tridiagonal @props.rs x2 ; Staging broadcast direct @route.rs x2
 compute/props/band_solve_tridiagonal|n=32768 rhs=1|c|ld=17 fl=1 sy=1 al=4 kb=1 kc=1

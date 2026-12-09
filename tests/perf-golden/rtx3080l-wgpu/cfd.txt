@@ -376,7 +376,7 @@ cfd/poisson/cg2d_iterate||dc|Coarsen add coarsen 1 @poisson.rs x2 ; Coarsen elem
 cfd/poisson/cg2d_iterate|156x122:30it|c|ld=155 fl=1 sy=1 al=4
 cfd/poisson/cg2d_iterate|156x122:30it|w|=
 cfd/poisson/cg2d_iterate|156x122:30it|s|=
-cfd/poisson/cg2d_iterate|700x512:30it|c|ld=155 fl=1 sy=1 al=35 kb=13 kc=13
+cfd/poisson/cg2d_iterate|700x512:30it|c|ld=155 fl=1 sy=1 al=37 kb=17 kc=17
 cfd/poisson/cg2d_iterate|700x512:30it|w|ld=155 fl=1 sy=1
 cfd/poisson/cg2d_iterate|700x512:30it|s|=
 cfd/poisson/cg2d_readback||dc|Coarsen add coarsen 1 @poisson.rs x4 ; Inline add inline @poisson.rs x4 ; Inline sum inline @poisson.rs x120 ; PlanReplay add replay @poisson.rs x56 ; Staging add direct @poisson.rs x4 ; Staging sum direct @poisson.rs x120
@@ -395,7 +395,7 @@ cfd/poisson/cg3d_device|48x40x12:30it|c|ld=150 fl=1 sy=1 kb=5 kc=5
 cfd/poisson/cg3d_device|48x40x12:30it|w|ld=150 fl=1 sy=1
 cfd/poisson/cg3d_device|48x40x12:30it|s|=
 cfd/poisson/cg3d_iterate||dc|Coarsen add coarsen 1 @poisson.rs x2 ; Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen elementwise coarsen 2 @launch.rs x3 ; Inline add inline @poisson.rs x2 ; Inline sum inline @poisson.rs x4 ; ReducePlan sum two-pass groups=12 @poisson.rs x3 ; ReducePlan sum two-pass groups=192 @poisson.rs x3 ; Staging add direct @poisson.rs x2 ; Staging sum direct @poisson.rs x4
-cfd/poisson/cg3d_iterate|128x96x32:30it|c|ld=155 fl=1 sy=1 al=37 kb=10 kc=10
+cfd/poisson/cg3d_iterate|128x96x32:30it|c|ld=155 fl=1 sy=1 al=36 kb=10 kc=10
 cfd/poisson/cg3d_iterate|128x96x32:30it|w|ld=155 fl=1 sy=1
 cfd/poisson/cg3d_iterate|128x96x32:30it|s|=
 cfd/poisson/cg3d_iterate|48x40x12:30it|c|ld=155 fl=1 sy=1
@@ -413,7 +413,7 @@ cfd/poisson/jacobi2d||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen elem
 cfd/poisson/jacobi2d|156x122:100sw|c|ld=100 fl=1 sy=1
 cfd/poisson/jacobi2d|156x122:100sw|w|=
 cfd/poisson/jacobi2d|156x122:100sw|s|=
-cfd/poisson/jacobi2d|700x512:100sw|c|ld=100 fl=1 sy=1 kb=12 kc=12
+cfd/poisson/jacobi2d|700x512:100sw|c|ld=100 fl=1 sy=1 kb=8 kc=8
 cfd/poisson/jacobi2d|700x512:100sw|w|ld=100 fl=1 sy=1
 cfd/poisson/jacobi2d|700x512:100sw|s|=
 cfd/poisson/jacobi3d||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Inline add inline @poisson.rs x2 ; Staging add direct @poisson.rs x2

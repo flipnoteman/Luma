@@ -250,11 +250,10 @@ jit/loop/iterate_stencil_big|n=1048576 x50|s|=
 jit/loop/until_stencil|n=4096 x1000|c|li=274 lg=54 fl=2 sy=2 rb=11 rbb=4360 al=113
 jit/loop/until_stencil|n=4096 x1000|w|li=274 lg=54 fl=2 sy=2 rb=11 rbb=4360
 jit/loop/until_stencil|n=4096 x1000|s|=
-jit/matmul_build||dc|MatmulPlan matmul native 32 split=1 @matmul_build.rs x10000
-jit/matmul_build||dw|MatmulPlan matmul native 32 split=1 @matmul_build.rs x9999
-jit/matmul_build|32x32 x10000|c|ld=9999 fl=1 sy=1 al=9994
-jit/matmul_build|32x32 x10000|w|ld=10000 fl=1 sy=1 al=1
-jit/matmul_build|32x32 x10000|s|ld=10000 fl=1 sy=1
+jit/matmul_build||dc|MatmulPlan matmul native 32 split=1 @matmul_build.rs x8750
+jit/matmul_build|32x32 x10000|c|ld=8750 fl=1 sy=1 al=8745
+jit/matmul_build|32x32 x10000|w|ld=8750 fl=1 sy=1
+jit/matmul_build|32x32 x10000|s|=
 jit/memory/step3d_compiled||dc|Coarsen copy coarsen 1 @function.rs
 jit/memory/step3d_compiled|64^3x5 st 5M held 25M+0M pool x10|c|ld=2 li=12 lg=1 fl=1 sy=1 rb=2 rbb=72 al=41
 jit/memory/step3d_compiled|64^3x5 st 5M held 25M+0M pool x10|w|ld=2 li=12 lg=1 fl=1 sy=1 rb=2 rbb=72
@@ -346,12 +345,12 @@ jit/trace/until30_big|30k 256x256 x10|c|ld=10 li=320 fl=2 sy=2 rb=2 rbb=76
 jit/trace/until30_big|30k 256x256 x10|w|=
 jit/trace/until30_big|30k 256x256 x10|s|=
 jit/trace/until30_rec1||dc|Coarsen elementwise coarsen 1 @launch.rs x30 ; ReducePlan max two-pass groups=4 @trace.rs
-jit/trace/until30_rec1|30k 64x64 x200|c|ld=16 li=512 lg=92 fl=2 sy=2 rb=5 rbb=944
+jit/trace/until30_rec1|30k 64x64 x200|c|ld=2 li=64 lg=99 fl=2 sy=2 rb=5 rbb=944
 jit/trace/until30_rec1|30k 64x64 x200|w|=
 jit/trace/until30_rec1|30k 64x64 x200|s|=
 jit/trace/until30_rec2||dc|Coarsen elementwise coarsen 1 @launch.rs x30 ; ReducePlan max two-pass groups=4 @trace.rs ; ReducePlan reduce two-pass groups=4 @trace.rs
-jit/trace/until30_rec2|30k 64x64 x200|c|ld=16 li=544 lg=92 fl=2 sy=2 rb=5 rbb=1744 al=87
-jit/trace/until30_rec2|30k 64x64 x200|w|ld=16 li=544 lg=92 fl=2 sy=2 rb=5 rbb=1744
+jit/trace/until30_rec2|30k 64x64 x200|c|ld=2 li=68 lg=99 fl=2 sy=2 rb=5 rbb=1744 al=87
+jit/trace/until30_rec2|30k 64x64 x200|w|ld=2 li=68 lg=99 fl=2 sy=2 rb=5 rbb=1744
 jit/trace/until30_rec2|30k 64x64 x200|s|=
 jit/trace/wide16_replay||dc|Coarsen elementwise coarsen 1 @launch.rs x16
 jit/trace/wide16_replay|16k 64x64 x200|c|ld=32 lg=99 fl=2 sy=2

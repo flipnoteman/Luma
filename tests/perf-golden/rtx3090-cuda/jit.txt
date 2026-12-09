@@ -323,7 +323,7 @@ jit/threads/private4|4 thr 64x64 x64|s|=
 jit/threads/shared4||x|four threads share one context: which of them records, follows or allocates first is the scheduler's, and the counters follow it
 jit/trace/chunked_compiled||x|a compiled until-loop that reads the history of its residual maxima back (zeros here): the run takes a different plan than the real one
 jit/trace/chunked_until||dc|Coarsen elementwise coarsen 1 @launch.rs x300 ; ReducePlan max single-pass groups=2 @trace.rs x10
-jit/trace/chunked_until|30k 64x64 10x10|c|ld=20 li=620 lg=40 fl=2 sy=2 rb=20 rbb=760
+jit/trace/chunked_until|30k 64x64 10x10|c|ld=100 li=3100 fl=2 sy=2 rb=20 rbb=760
 jit/trace/chunked_until|30k 64x64 10x10|w|=
 jit/trace/chunked_until|30k 64x64 10x10|s|=
 jit/trace/compiled30||dc|Coarsen elementwise coarsen 1 @launch.rs
@@ -351,16 +351,16 @@ jit/trace/step30_x1|30k 64x64 x1|c|ld=30 fl=2 sy=2
 jit/trace/step30_x1|30k 64x64 x1|w|=
 jit/trace/step30_x1|30k 64x64 x1|s|=
 jit/trace/until30_big||dc|Coarsen elementwise coarsen 1 @launch.rs x30 ; ReducePlan max single-pass groups=128 @trace.rs
-jit/trace/until30_big|30k 512x512 x20|c|ld=2 li=62 lg=9 fl=2 sy=2 rb=3 rbb=152
+jit/trace/until30_big|30k 512x512 x20|c|ld=16 li=496 lg=2 fl=2 sy=2 rb=3 rbb=152
 jit/trace/until30_big|30k 512x512 x20|w|=
 jit/trace/until30_big|30k 512x512 x20|s|=
 jit/trace/until30_rec1||dc|Coarsen elementwise coarsen 1 @launch.rs x30 ; ReducePlan max single-pass groups=2 @trace.rs
-jit/trace/until30_rec1|30k 64x64 x200|c|ld=2 li=62 lg=99 fl=2 sy=2 rb=5 rbb=944
+jit/trace/until30_rec1|30k 64x64 x200|c|ld=16 li=496 lg=92 fl=2 sy=2 rb=5 rbb=944
 jit/trace/until30_rec1|30k 64x64 x200|w|=
 jit/trace/until30_rec1|30k 64x64 x200|s|=
 jit/trace/until30_rec2||dc|Coarsen elementwise coarsen 1 @launch.rs x30 ; ReducePlan max single-pass groups=2 @trace.rs ; ReducePlan reduce single-pass groups=2 @trace.rs
-jit/trace/until30_rec2|30k 64x64 x200|c|ld=2 li=64 lg=99 fl=2 sy=2 rb=5 rbb=1744 al=87
-jit/trace/until30_rec2|30k 64x64 x200|w|ld=2 li=64 lg=99 fl=2 sy=2 rb=5 rbb=1744
+jit/trace/until30_rec2|30k 64x64 x200|c|ld=16 li=512 lg=92 fl=2 sy=2 rb=5 rbb=1744 al=87
+jit/trace/until30_rec2|30k 64x64 x200|w|ld=16 li=512 lg=92 fl=2 sy=2 rb=5 rbb=1744
 jit/trace/until30_rec2|30k 64x64 x200|s|=
 jit/trace/wide16_replay||dc|Coarsen elementwise coarsen 1 @launch.rs x16
 jit/trace/wide16_replay|16k 64x64 x200|c|ld=32 lg=99 fl=2 sy=2

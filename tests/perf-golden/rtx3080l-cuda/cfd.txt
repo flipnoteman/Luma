@@ -2,7 +2,7 @@ cfd/adi/heat2d||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen elementwis
 cfd/adi/heat2d|156x122:10st|c|ld=6 lg=4 fl=1 sy=1 al=1 kb=2 kc=2
 cfd/adi/heat2d|156x122:10st|w|ld=6 lg=4 fl=1 sy=1 al=1
 cfd/adi/heat2d|156x122:10st|s|=
-cfd/adi/heat2d|700x512:10st|c|ld=6 lg=4 fl=1 sy=1 al=1 kb=3 kc=3
+cfd/adi/heat2d|700x512:10st|c|ld=6 lg=4 fl=1 sy=1 al=1 kb=2 kc=2
 cfd/adi/heat2d|700x512:10st|w|ld=6 lg=4 fl=1 sy=1 al=1
 cfd/adi/heat2d|700x512:10st|s|=
 cfd/adi/heat3d||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen elementwise coarsen 2 @launch.rs ; Inline neg inline @stencils.rs x2 ; LineSolvePlan tridiagonal cyclic parts block=1 workgroup=32 shift=0 @linalg.rs x3 ; LineSolvePlan tridiagonal cyclic parts block=1 workgroup=64 shift=0 @linalg.rs ; LineSolvePlan tridiagonal thomas parts block=1 @linalg.rs x2 ; Staging neg direct @stencils.rs x2
@@ -99,7 +99,7 @@ cfd/heat/2d_replay||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen elemen
 cfd/heat/2d_replay|156x122:100st|c|ld=2 lg=49 fl=1 sy=1 al=4
 cfd/heat/2d_replay|156x122:100st|w|ld=2 lg=49 fl=1 sy=1 al=1
 cfd/heat/2d_replay|156x122:100st|s|=
-cfd/heat/2d_replay|700x512:100st|c|ld=2 lg=49 fl=1 sy=1 al=13 kb=6 kc=6
+cfd/heat/2d_replay|700x512:100st|c|ld=2 lg=49 fl=1 sy=1 al=11 kb=4 kc=4
 cfd/heat/2d_replay|700x512:100st|w|ld=2 lg=49 fl=1 sy=1 al=1
 cfd/heat/2d_replay|700x512:100st|s|=
 cfd/heat/3d_per_step||dc|Coarsen elementwise coarsen 1 @launch.rs ; Inline add inline @stencils.rs ; PlanReplay add replay @stencils.rs x49 ; Staging add direct @stencils.rs
@@ -108,7 +108,7 @@ cfd/heat/3d_per_step|48x40x12:50st|c|ld=50 fl=1 sy=1
 cfd/heat/3d_per_step|48x40x12:50st|w|=
 cfd/heat/3d_per_step|48x40x12:50st|s|=
 cfd/heat/3d_replay||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Inline add inline @stencils.rs x2 ; Staging add direct @stencils.rs x2
-cfd/heat/3d_replay|128x96x32:50st|c|ld=2 lg=24 fl=1 sy=1 al=9 kb=7 kc=7
+cfd/heat/3d_replay|128x96x32:50st|c|ld=2 lg=24 fl=1 sy=1 al=10 kb=7 kc=7
 cfd/heat/3d_replay|128x96x32:50st|w|ld=2 lg=24 fl=1 sy=1 al=1
 cfd/heat/3d_replay|128x96x32:50st|s|=
 cfd/heat/3d_replay|48x40x12:50st|c|ld=2 lg=24 fl=1 sy=1 al=4 kb=1 kc=1
@@ -377,7 +377,7 @@ cfd/poisson/cg2d_iterate||dc|Coarsen add coarsen 1 @poisson.rs x2 ; Coarsen elem
 cfd/poisson/cg2d_iterate|156x122:30it|c|ld=10 lg=14 fl=1 sy=1 al=4 kb=1 kc=1
 cfd/poisson/cg2d_iterate|156x122:30it|w|ld=10 lg=14 fl=1 sy=1 al=4
 cfd/poisson/cg2d_iterate|156x122:30it|s|=
-cfd/poisson/cg2d_iterate|700x512:30it|c|ld=10 lg=14 fl=1 sy=1 al=29 kb=16 kc=16
+cfd/poisson/cg2d_iterate|700x512:30it|c|ld=10 lg=14 fl=1 sy=1 al=29 kb=17 kc=17
 cfd/poisson/cg2d_iterate|700x512:30it|w|ld=10 lg=14 fl=1 sy=1
 cfd/poisson/cg2d_iterate|700x512:30it|s|=
 cfd/poisson/cg2d_readback||dc|Coarsen add coarsen 1 @poisson.rs x4 ; Inline add inline @poisson.rs x4 ; Inline sum inline @poisson.rs x120 ; PlanReplay add replay @poisson.rs x56 ; Staging add direct @poisson.rs x4 ; Staging sum direct @poisson.rs x120
@@ -414,7 +414,7 @@ cfd/poisson/jacobi2d||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen elem
 cfd/poisson/jacobi2d|156x122:100sw|c|ld=2 lg=49 fl=1 sy=1
 cfd/poisson/jacobi2d|156x122:100sw|w|=
 cfd/poisson/jacobi2d|156x122:100sw|s|=
-cfd/poisson/jacobi2d|700x512:100sw|c|ld=2 lg=49 fl=1 sy=1 kb=11 kc=11
+cfd/poisson/jacobi2d|700x512:100sw|c|ld=2 lg=49 fl=1 sy=1 kb=12 kc=12
 cfd/poisson/jacobi2d|700x512:100sw|w|ld=2 lg=49 fl=1 sy=1
 cfd/poisson/jacobi2d|700x512:100sw|s|=
 cfd/poisson/jacobi3d||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Inline add inline @poisson.rs x2 ; Staging add direct @poisson.rs x2

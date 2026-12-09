@@ -256,11 +256,10 @@ jit/loop/iterate_stencil_big|n=4194304 x100|s|=
 jit/loop/until_stencil|n=4096 x1000|c|li=2002 fl=2 sy=2 rb=11 rbb=4360 al=113
 jit/loop/until_stencil|n=4096 x1000|w|li=2002 fl=2 sy=2 rb=11 rbb=4360
 jit/loop/until_stencil|n=4096 x1000|s|=
-jit/matmul_build||dc|MatmulPlan matmul tiled 32x32 split=1 aligned @matmul_build.rs x10000
-jit/matmul_build||dw|MatmulPlan matmul tiled 32x32 split=1 aligned @matmul_build.rs x9999
-jit/matmul_build|32x32 x10000|c|ld=9999 fl=1 sy=1 al=9996
-jit/matmul_build|32x32 x10000|w|ld=10000 fl=1 sy=1 al=1
-jit/matmul_build|32x32 x10000|s|ld=10000 fl=1 sy=1
+jit/matmul_build||dc|MatmulPlan matmul tiled 32x32 split=1 aligned @matmul_build.rs x8750
+jit/matmul_build|32x32 x10000|c|ld=8747 fl=1 sy=1 al=8744
+jit/matmul_build|32x32 x10000|w|ld=8750 fl=1 sy=1 al=3
+jit/matmul_build|32x32 x10000|s|ld=8750 fl=1 sy=1
 jit/memory/step3d_compiled|128^3x5 st 40M held 200M+0M pool x20|c|ld=20 li=240 fl=1 sy=1 rb=3 rbb=144 al=48
 jit/memory/step3d_compiled|128^3x5 st 40M held 200M+0M pool x20|w|ld=20 li=240 fl=1 sy=1 rb=3 rbb=144
 jit/memory/step3d_compiled|128^3x5 st 40M held 200M+0M pool x20|s|=
