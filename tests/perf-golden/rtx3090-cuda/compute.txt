@@ -192,7 +192,7 @@ compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=64|c|ld=2 fl=1 sy=1
 compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=64|w|=
 compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=64|s|=
 compute/comprehension/ijk,lj->ikl/hand||dc|MatmulPlan matmul gemm 128x128 split=1 @comprehension.rs ; MatmulPlan matmul gemm 64x64 split=1 @comprehension.rs x2 ; MatmulPlan matmul gemm 64x64 split=8 @comprehension.rs
-compute/comprehension/ijk,lj->ikl/hand||dw|MatmulPlan matmul gemm 128x128 split=1 @comprehension.rs ; MatmulPlan matmul gemm 64x64 split=1 @comprehension.rs x2 ; MatmulPlan matmul gemm 64x64 split=8 @comprehension.rs ; PlanReplay permute_axes replay @comprehension.rs x4
+compute/comprehension/ijk,lj->ikl/hand||dw|MatmulPlan matmul gemm 128x128 split=1 @comprehension.rs ; MatmulPlan matmul gemm 64x64 split=1 @comprehension.rs x2 ; MatmulPlan matmul gemm 64x64 split=8 @comprehension.rs ; PlanReplay permute_axes replay @comprehension.rs x2
 compute/comprehension/ijk,lj->ikl/hand|i=k=256 j=1024|c|ld=2 fl=1 sy=1
 compute/comprehension/ijk,lj->ikl/hand|i=k=256 j=1024|w|=
 compute/comprehension/ijk,lj->ikl/hand|i=k=256 j=1024|s|=
@@ -1256,14 +1256,14 @@ compute/rules/diag_product|1024x1024|s|=
 compute/rules/diag_product|1536x1536|c|ld=2 fl=1 sy=1
 compute/rules/diag_product|1536x1536|w|=
 compute/rules/diag_product|1536x1536|s|=
-compute/rules/diag_product|2048x2048|c|ld=2 fl=1 sy=1
-compute/rules/diag_product|2048x2048|w|=
+compute/rules/diag_product|2048x2048|c|ld=1 fl=1 sy=1
+compute/rules/diag_product|2048x2048|w|ld=2 fl=1 sy=1
 compute/rules/diag_product|2048x2048|s|=
 compute/rules/diag_product|3072x3072|c|ld=2 fl=1 sy=1
 compute/rules/diag_product|3072x3072|w|=
 compute/rules/diag_product|3072x3072|s|=
-compute/rules/diag_product|4096x4096|c|ld=2 fl=1 sy=1
-compute/rules/diag_product|4096x4096|w|=
+compute/rules/diag_product|4096x4096|c|ld=1 fl=1 sy=1
+compute/rules/diag_product|4096x4096|w|ld=2 fl=1 sy=1
 compute/rules/diag_product|4096x4096|s|=
 compute/rules/diag_scale||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen elementwise coarsen 2 @launch.rs ; MatmulPlan matmul gemm 128x128 split=1 @dense.rs ; MatmulPlan matmul gemm 64x64 split=1 @dense.rs
 compute/rules/diag_scale||dw|MatmulPlan matmul gemm 128x128 split=1 @dense.rs ; MatmulPlan matmul gemm 64x64 split=1 @dense.rs ; PlanReplay select replay @dense.rs x2

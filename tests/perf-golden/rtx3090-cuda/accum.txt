@@ -20,7 +20,7 @@ accum/cov/push|32x512x1024|w|ld=46 fl=1 sy=1
 accum/cov/push|32x512x1024|s|=
 accum/cov/push_4096f||dc|Coarsen elementwise coarsen 1 @launch.rs x25 ; Coarsen elementwise coarsen 2 @launch.rs ; Inline add inline @wide.rs x6 ; Inline div inline @wide.rs ; Inline select inline @comoments.rs x2 ; Inline select inline @wide.rs x3 ; MatmulPlan matmul gemm 64x128 exact split=1 @comoments.rs x3 ; ReducePlan sum_axis axis @comoments.rs x3 ; Staging add direct @wide.rs x6 ; Staging div direct @wide.rs ; Staging select direct @comoments.rs x2 ; Staging select direct @wide.rs x3
 accum/cov/push_4096f||dw|Coarsen elementwise coarsen 1 @launch.rs x20 ; Inline add inline @wide.rs x6 ; Inline div inline @wide.rs ; Inline select inline @comoments.rs ; Inline select inline @wide.rs x2 ; MatmulPlan matmul gemm 64x128 exact split=1 @comoments.rs x3 ; PlanReplay cast replay @wide.rs x3 ; PlanReplay select replay @comoments.rs ; PlanReplay select replay @wide.rs ; PlanReplay sub replay @comoments.rs ; ReducePlan sum_axis axis @comoments.rs x3 ; Staging add direct @wide.rs x6 ; Staging div direct @wide.rs ; Staging select direct @comoments.rs ; Staging select direct @wide.rs x2
-accum/cov/push_4096f|32x4096x256|c|ld=43 fl=1 sy=1 kb=2 kc=2
+accum/cov/push_4096f|32x4096x256|c|ld=43 fl=1 sy=1 kb=4 kc=4
 accum/cov/push_4096f|32x4096x256|w|ld=43 fl=1 sy=1
 accum/cov/push_4096f|32x4096x256|s|=
 accum/group/masked_meanvar_push||dc|Coarsen add coarsen 1 @wide.rs x3 ; Coarsen elementwise coarsen 1 @launch.rs x7 ; PlanReplay cast replay @wide.rs ; ReducePlan reduce_axis axis-merged @wide.rs x17

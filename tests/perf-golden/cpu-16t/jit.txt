@@ -246,10 +246,11 @@ jit/loop/iterate_stencil_big|n=1048576 x50|s|=
 jit/loop/until_stencil|n=4096 x1000|c|li=274 lg=54 fl=2 sy=2 rb=11 rbb=4360 al=113
 jit/loop/until_stencil|n=4096 x1000|w|li=274 lg=54 fl=2 sy=2 rb=11 rbb=4360
 jit/loop/until_stencil|n=4096 x1000|s|=
-jit/matmul_build||dc|MatmulPlan matmul native 32 split=1 @matmul_build.rs x9961
-jit/matmul_build|32x32 x10000|c|ld=9960 fl=1 sy=1 al=9955
-jit/matmul_build|32x32 x10000|w|ld=9961 fl=1 sy=1 al=1
-jit/matmul_build|32x32 x10000|s|ld=9961 fl=1 sy=1
+jit/matmul_build||dc|MatmulPlan matmul native 32 split=1 @matmul_build.rs x10000
+jit/matmul_build||dw|MatmulPlan matmul native 32 split=1 @matmul_build.rs x9999
+jit/matmul_build|32x32 x10000|c|ld=9999 fl=1 sy=1 al=9994
+jit/matmul_build|32x32 x10000|w|ld=10000 fl=1 sy=1 al=1
+jit/matmul_build|32x32 x10000|s|ld=10000 fl=1 sy=1
 jit/memory/step3d_compiled||dc|Coarsen copy coarsen 1 @function.rs
 jit/memory/step3d_compiled|64^3x5 st 5M held 25M+0M pool x10|c|ld=2 li=12 lg=1 fl=1 sy=1 rb=2 rbb=72 al=41
 jit/memory/step3d_compiled|64^3x5 st 5M held 25M+0M pool x10|w|ld=2 li=12 lg=1 fl=1 sy=1 rb=2 rbb=72

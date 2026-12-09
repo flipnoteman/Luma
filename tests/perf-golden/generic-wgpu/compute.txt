@@ -225,7 +225,8 @@ compute/comprehension/ijl,ljk->ik/hand|i=k=256 j=l=32|c|ld=1 fl=1 sy=1
 compute/comprehension/ijl,ljk->ik/hand|i=k=256 j=l=32|w|=
 compute/comprehension/ijl,ljk->ik/hand|i=k=256 j=l=32|s|=
 compute/dense/svd||dc|Coarsen elementwise coarsen 1 @launch.rs x73 ; FactorPlan qr qr_recursive @svd.rs x32 ; FactorPlan qr qr_tsqr_panel @svd.rs x32 ; FactorPlan svd svd_block_jacobi @dense_svd.rs ; FactorPlan svd svd_preconditioned @dense_svd.rs ; FactorPlan svd svd_small @dense_svd.rs ; Inline slice inline @qr.rs ; Inline transpose inline @svd.rs x2 ; MatmulPlan matmul tiled 128x128 split=1 aligned @qr.rs x45 ; MatmulPlan matmul tiled 128x32 split=1 @qr.rs x7 ; MatmulPlan matmul tiled 128x32 split=1 aligned @qr.rs x16 ; MatmulPlan matmul tiled 32x32 split=1 aligned @qr.rs x121 ; QrPanel qr tsqr groups=1 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=10 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=11 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=12 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=13 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=14 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=15 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=16 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=2 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=3 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=4 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=5 bs=160 k=4 @svd.rs x2 ; QrPanel qr tsqr groups=5 bs=160 k=5 @svd.rs ; QrPanel qr tsqr groups=5 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=6 bs=192 k=3 @svd.rs x2 ; QrPanel qr tsqr groups=6 bs=192 k=4 @svd.rs x3 ; QrPanel qr tsqr groups=6 bs=192 k=5 @svd.rs x2 ; QrPanel qr tsqr groups=6 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=7 bs=224 k=3 @svd.rs ; QrPanel qr tsqr groups=7 bs=224 k=4 @svd.rs x3 ; QrPanel qr tsqr groups=7 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=8 bs=256 k=4 @svd.rs x2 ; QrPanel qr tsqr groups=8 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=9 bs=512 k=1 @svd.rs ; ReducePlan max two-pass groups=1024 @svd.rs x2 ; ReducePlan max two-pass groups=64 @svd.rs ; Staging slice direct @qr.rs ; Staging transpose direct @svd.rs x2 ; TransposeFusion elementwise generic @launch.rs x2
-compute/dense/svd|1024x1024|c|ld=1910 fl=1 sy=1 rb=2 rbb=4340 al=90
+compute/dense/svd||dw|Coarsen elementwise coarsen 1 @launch.rs x74 ; FactorPlan qr qr_recursive @svd.rs x32 ; FactorPlan qr qr_tsqr_panel @svd.rs x32 ; FactorPlan svd svd_block_jacobi @dense_svd.rs ; FactorPlan svd svd_preconditioned @dense_svd.rs ; FactorPlan svd svd_small @dense_svd.rs ; Inline slice inline @qr.rs ; Inline transpose inline @svd.rs x2 ; MatmulPlan matmul tiled 128x128 split=1 aligned @qr.rs x45 ; MatmulPlan matmul tiled 128x32 split=1 @qr.rs x7 ; MatmulPlan matmul tiled 128x32 split=1 aligned @qr.rs x16 ; MatmulPlan matmul tiled 32x32 split=1 aligned @qr.rs x121 ; QrPanel qr tsqr groups=1 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=10 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=11 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=12 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=13 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=14 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=15 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=16 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=2 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=3 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=4 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=5 bs=160 k=4 @svd.rs x2 ; QrPanel qr tsqr groups=5 bs=160 k=5 @svd.rs ; QrPanel qr tsqr groups=5 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=6 bs=192 k=3 @svd.rs x2 ; QrPanel qr tsqr groups=6 bs=192 k=4 @svd.rs x3 ; QrPanel qr tsqr groups=6 bs=192 k=5 @svd.rs x2 ; QrPanel qr tsqr groups=6 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=7 bs=224 k=3 @svd.rs ; QrPanel qr tsqr groups=7 bs=224 k=4 @svd.rs x3 ; QrPanel qr tsqr groups=7 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=8 bs=256 k=4 @svd.rs x2 ; QrPanel qr tsqr groups=8 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=9 bs=512 k=1 @svd.rs ; ReducePlan max two-pass groups=1024 @svd.rs x2 ; ReducePlan max two-pass groups=64 @svd.rs ; Staging slice direct @qr.rs ; Staging transpose direct @svd.rs x2 ; TransposeFusion elementwise generic @launch.rs x2
+compute/dense/svd|1024x1024|c|ld=1910 fl=1 sy=1 rb=2 rbb=4340 al=91
 compute/dense/svd|1024x1024|w|ld=1910 fl=1 sy=1 rb=2 rbb=4340
 compute/dense/svd|1024x1024|s|=
 compute/dense/svd|256x256|c|ld=370 fl=1 sy=1 rb=2 rbb=1268 al=3
@@ -1243,22 +1244,22 @@ compute/rules/chain3|1024x1024|s|=
 compute/rules/chain3|4096x4096|c|ld=3 fl=1 sy=1 al=1
 compute/rules/chain3|4096x4096|w|ld=3 fl=1 sy=1
 compute/rules/chain3|4096x4096|s|=
-compute/rules/diag_product||dc|Coarsen elementwise coarsen 1 @launch.rs x5 ; MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x5
-compute/rules/diag_product||dw|MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x5 ; PlanReplay diag replay @dense.rs x5
+compute/rules/diag_product||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; Comprehension comprehension generic-contract @index.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x4 ; Rewrite matmul diag_of_product @dense.rs
+compute/rules/diag_product||dw|Coarsen elementwise coarsen 1 @launch.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x5 ; PlanReplay diag replay @dense.rs x4
 compute/rules/diag_product|1024x1024|c|ld=1 fl=1 sy=1 kb=1 kc=1
-compute/rules/diag_product|1024x1024|w|ld=2 fl=1 sy=1
+compute/rules/diag_product|1024x1024|w|ld=1 fl=1 sy=1
 compute/rules/diag_product|1024x1024|s|=
-compute/rules/diag_product|1536x1536|c|ld=2 fl=1 sy=1
-compute/rules/diag_product|1536x1536|w|=
+compute/rules/diag_product|1536x1536|c|ld=1 fl=1 sy=1 kb=1 kc=1
+compute/rules/diag_product|1536x1536|w|ld=2 fl=1 sy=1
 compute/rules/diag_product|1536x1536|s|=
-compute/rules/diag_product|2048x2048|c|ld=2 fl=1 sy=1
-compute/rules/diag_product|2048x2048|w|=
+compute/rules/diag_product|2048x2048|c|ld=1 fl=1 sy=1
+compute/rules/diag_product|2048x2048|w|ld=2 fl=1 sy=1
 compute/rules/diag_product|2048x2048|s|=
 compute/rules/diag_product|3072x3072|c|ld=2 fl=1 sy=1
 compute/rules/diag_product|3072x3072|w|=
 compute/rules/diag_product|3072x3072|s|=
-compute/rules/diag_product|4096x4096|c|ld=2 fl=1 sy=1
-compute/rules/diag_product|4096x4096|w|=
+compute/rules/diag_product|4096x4096|c|ld=1 fl=1 sy=1
+compute/rules/diag_product|4096x4096|w|ld=2 fl=1 sy=1
 compute/rules/diag_product|4096x4096|s|=
 compute/rules/diag_scale||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x2
 compute/rules/diag_scale|1024x1024|c|ld=1 fl=1 sy=1 kb=1 kc=1
@@ -1297,10 +1298,11 @@ compute/rules/sum_of_product|1024x1024|s|=
 compute/rules/sum_of_product|4096x4096|c|ld=3 fl=1 sy=1 rb=1 rbb=4
 compute/rules/sum_of_product|4096x4096|w|=
 compute/rules/sum_of_product|4096x4096|s|=
-compute/rules/trace_product||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x5
+compute/rules/trace_product||dc|Comprehension comprehension generic-contract @index.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x4 ; Rewrite matmul diag_of_product @dense.rs
+compute/rules/trace_product||dw|MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x5
 compute/rules/trace_product|1024x1024|c|ld=2 fl=1 sy=1 rb=1 rbb=4
-compute/rules/trace_product|1024x1024|w|ld=2 fl=1 sy=1 rb=1 rbb=4 kb=1 kc=1
-compute/rules/trace_product|1024x1024|s|ld=2 fl=1 sy=1 rb=1 rbb=4
+compute/rules/trace_product|1024x1024|w|=
+compute/rules/trace_product|1024x1024|s|=
 compute/rules/trace_product|1536x1536|c|ld=3 fl=1 sy=1 rb=1 rbb=4
 compute/rules/trace_product|1536x1536|w|=
 compute/rules/trace_product|1536x1536|s|=
