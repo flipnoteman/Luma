@@ -56,6 +56,13 @@ const SCAN_SEQ_LINES: u32 = 8192;
 const FEW_LINES: u32 = 1024;
 const FEW_LINES_MIN_CELLS: u32 = 64;
 
+/// Fewest cells of a block of a reduction along strided lines when there are [`FEW_LINES`] lines or more. A block of 16 cells leaves 64
+/// partial results per line of 1024 cells for a second pass that walks them one invocation a line; 64 cells leave 16. Measured on the
+/// RTX 3090 and the 3080 Laptop, cuda and wgpu (`w5k6` row `sumaxis_s_1024x1024`, blocks of 16 against 64): 21 to 34 % less device time and
+/// 7 to 27 % less wall time on all four; where fewer lines make the second pass short already (`1024x16`, `4096x256`) 64 is slower by up to
+/// 18 %, which is why it is the floor only from [`FEW_LINES`] lines.
+const MIN_REDUCE_BLOCK: u32 = 64;
+
 /// The cells one invocation walks in a blocked pass over strided lines of a reduction: [`strided_block`]'s blocks wherever the lines
 /// are numerous or longer than [`SHORT_STRIDED`] (up to [`WIDE_LINES`] lines), and also for short lines when there are few of them.
 pub(super) fn reduce_block(n: u32, lines: u32, tuning: &Tuning) -> Option<u32> {
@@ -66,7 +73,7 @@ pub(super) fn reduce_block(n: u32, lines: u32, tuning: &Tuning) -> Option<u32> {
     if lines >= WIDE_LINES || n <= SHORT_STRIDED {
         return (lines < FEW_LINES && n > FEW_LINES_MIN_CELLS).then(|| blocked(n, lines, tuning, MIN_BLOCK));
     }
-    Some(blocked(n, lines, tuning, MIN_BLOCK))
+    Some(blocked(n, lines, tuning, if lines >= FEW_LINES { MIN_REDUCE_BLOCK } else { MIN_BLOCK }))
 }
 
 /// The invocations of a workgroup of the short-line pass, which is the most lines it stages at
