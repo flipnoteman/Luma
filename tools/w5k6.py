@@ -156,9 +156,9 @@ def extra_rows():
         for k in (257, 384, 512, 1024, 2048):
             for batch in (1, 2, 4, 8, 16):
                 if n * batch <= 1 << 24:
-                    add(f"fir_{n}_{k}_b{batch}", "fir", f"fir:{n}:{k}:{batch}")
-    for n, width, k in ((512, 9, 16), (512, 17, 16), (512, 33, 16), (512, 33, 256), (1024, 17, 16), (1024, 17, 256), (2048, 33, 16), (2048, 33, 64)):
-        add(f"bandmm_{n}_w{width}_k{k}", "bandmm", f"bandmm:{n}:{width}:{k}")
+                    out.append((f"fir_{n}_{k}_b{batch}", "fir", f"fir:{n}:{k}:{batch}", {"auto": ("", ""), "blocks": ("fir-fft:1000000", ""), "fft": ("fir-fft:1,fir-batch:1000000", "")}))
+    for n, width, k in ((512, 9, 16), (512, 17, 16), (512, 33, 16), (512, 33, 256), (512, 9, 256), (512, 17, 256), (1024, 17, 16), (1024, 17, 256), (1024, 33, 64), (1024, 33, 256), (2048, 33, 16), (2048, 33, 64)):
+        out.append((f"bandmm_{n}_w{width}_k{k}", "bandmm", f"bandmm:{n}:{width}:{k}", {"auto": ("", ""), "shifts": ("banded-matmul:shifts", ""), "dense": ("banded-matmul:dense", "")}))
     return out
 
 
@@ -198,9 +198,7 @@ def ab(args):
 
 
 def abeval(args):
-    """Ratios new/base of every row of `ab` logs: wall and device time (the medians of the rows' runs of each side)."""
-    import statistics
-
+    """Ratios new/base of every row of `ab` logs: wall and device time (the least of the runs of each side: a run's one slow round is host noise)."""
     for gpu, logs in args.logs:
         data = {}
         for path in logs:
@@ -211,7 +209,7 @@ def abeval(args):
                 elif line.startswith("RESULT") and row:
                     m = dict(re.findall(r'(\w+)=("[^"]*"|\S+)', line))
                     try:
-                        data.setdefault((path.split("-")[-2] if False else os.path.basename(path), row), {"A": [], "B": []})[m["ab_side"]].append((float(m["wall_us"]), float(m["dev_us"]), m["chosen"]))
+                        data.setdefault((path.split("-")[-2] if False else os.path.basename(path), row), {"A": [], "B": []})[m["ab_side"]].append((float(m["wall_min"]), float(m["dev_min"]), m["chosen"]))
                     except (KeyError, ValueError):
                         pass
         print(f"## {gpu}")
@@ -220,8 +218,8 @@ def abeval(args):
         for (log, row), v in sorted(data.items()):
             if not v["A"] or not v["B"]:
                 continue
-            aw, bw = statistics.median(x[0] for x in v["A"]), statistics.median(x[0] for x in v["B"])
-            ad, bd = statistics.median(x[1] for x in v["A"]), statistics.median(x[1] for x in v["B"])
+            aw, bw = min(x[0] for x in v["A"]), min(x[0] for x in v["B"])
+            ad, bd = min(x[1] for x in v["A"]), min(x[1] for x in v["B"])
             same = v["A"][0][2] == v["B"][0][2]
             print(f"| {log} | {row} | {aw:.2f} | {bw:.2f} | {bw / aw:.3f} | {ad:.2f} | {bd:.2f} | {bd / ad:.3f} | {'same' if same else 'changed: ' + v['A'][0][2][:40] + ' -> ' + v['B'][0][2][:40]} |")
 
@@ -230,8 +228,9 @@ def job(args):
     exe = os.environ.get("W5K6_EXE", "target/release/examples/w5k6_rows")
     only = set(args.only.split(",")) if args.only else None
     families = set(args.family.split(",")) if args.family else None
-    for rid, family, op, alts in rows():
-        if (only and rid not in only) or (families and family not in families):
+    pattern = re.compile(args.match) if args.match else None
+    for rid, family, op, alts in rows() + (extra_rows() if args.extra else []):
+        if (only and rid not in only) or (families and family not in families) or (pattern and not pattern.search(rid)):
             continue
         text = ";".join(f"{name}={force}" + (f"@{strategy}" if strategy else "") for name, (force, strategy) in alts.items())
         print(f"## ROW {rid} {family} {op}", flush=True)
@@ -318,6 +317,8 @@ if __name__ == "__main__":
     j.add_argument("--only", default="")
     j.add_argument("--family", default="")
     j.add_argument("--rounds", type=int, default=3)
+    j.add_argument("--match", default="", help="a regular expression of the row ids")
+    j.add_argument("--extra", action="store_true", help="also the rows of extra_rows() (the extra rows of the K6 retunes)")
     a = sub.add_parser("ab")
     a.add_argument("--a", required=True)
     a.add_argument("--b", required=True)
