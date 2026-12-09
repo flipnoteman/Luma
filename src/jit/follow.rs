@@ -51,6 +51,9 @@ use crate::gpu::lock;
 use crate::gpu_type::ElemLayout;
 use crate::profile::{Decision, DecisionSite, SplitReason};
 
+mod limits;
+use limits::{FOL_SWEEP_MIN, MAX_KINDS, MAX_TAPES, RESERVE_CALLS};
+
 use super::plancache::{self, Plan, Rebind};
 use super::{cons_hash, convert_evaluated, new_node, rerun, simplify, Args, ElemTy, Ids, JitState, Node, Op, OpKind, Src, UnOp, FUSION_LIMIT, registered_of, Registered, SPECIAL_GUARDED, SPECIAL_LAZY, SPECIAL_UNREGISTERED};
 
@@ -508,21 +511,6 @@ struct StepKind {
     /// The kind's tape was dropped to make room for another one before a step followed it.
     lost: bool,
 }
-
-/// Kinds of steps a thread keeps (the one longest unused goes first). A kind without a tape is
-/// a few words: what it remembers is that it did not work.
-const MAX_KINDS: usize = 64;
-
-/// Fewest entries a followed step notes between two sweeps of its dead nodes (see [`Fol::sweep_nodes`]).
-const FOL_SWEEP_MIN: usize = 256;
-
-/// Most calls a recording makes room for before they are made.
-const RESERVE_CALLS: usize = 2048;
-
-/// Tapes a thread keeps (the one longest unused goes first). A tape holds descriptors, not buffers: a few hundred bytes a call of its
-/// step. A call that makes its steps of several kinds in turn needs one per kind (`ml/attention/heads H16`: 16 kinds, which 8 tapes
-/// dropped one after the other before any was followed); a call that makes more kinds still backs them off (`StepKind::lost`).
-const MAX_TAPES: usize = 32;
 
 struct State {
     jit: u64,
