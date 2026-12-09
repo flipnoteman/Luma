@@ -41,12 +41,13 @@ pub(crate) enum CacheMode {
 }
 
 impl CacheMode {
-    pub(super) fn from_env() -> CacheMode {
-        match std::env::var("LUMA_SELCACHE").as_deref() {
-            Ok("off") => CacheMode::Off,
-            Ok("verify") => CacheMode::Verify,
-            Ok("on") | Err(_) => CacheMode::On,
-            Ok(other) => {
+    /// The mode `LUMA_SELCACHE` names (`None`: unset), read by `Policy`.
+    pub(crate) fn parse(text: Option<&str>) -> CacheMode {
+        match text {
+            Some("off") => CacheMode::Off,
+            Some("verify") => CacheMode::Verify,
+            Some("on") | None => CacheMode::On,
+            Some(other) => {
                 log::warn!("luma: LUMA_SELCACHE={other:?} is not off, on or verify; on");
                 CacheMode::On
             }
@@ -78,8 +79,7 @@ pub(crate) struct SelState {
 }
 
 impl SelState {
-    pub(crate) fn new() -> SelState {
-        let mode = CacheMode::from_env();
+    pub(crate) fn new(mode: CacheMode) -> SelState {
         SelState {
             generation: AtomicU64::new(NEXT_GENERATION.fetch_add(1 << 32, Ordering::Relaxed)),
             params: AtomicU64::new(0),

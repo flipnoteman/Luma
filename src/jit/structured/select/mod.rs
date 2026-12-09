@@ -29,9 +29,9 @@ mod selection;
 mod tests;
 mod variants;
 
-pub(crate) use cache::SelState;
+pub(crate) use cache::{CacheMode, SelState};
 #[cfg(test)]
-pub(crate) use cache::{cacheable, last_was_hit, CacheMode};
+pub(crate) use cache::{cacheable, last_was_hit};
 pub(crate) use execute::execute;
 #[cfg(test)]
 pub(crate) use execute::execute_in;

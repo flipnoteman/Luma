@@ -3673,7 +3673,7 @@ impl JitState {
             loop_tunes: Mutex::new(FxMap::default()),
             einsum_paths: Mutex::new(FxMap::default()),
             rules: rules::RulesState::new(numerics),
-            selcache: structured::select::SelState::new(),
+            selcache: structured::select::SelState::new(policy.selcache()),
             telemetry: structured::telemetry::Telemetry::default(),
             explorer: structured::explore::Explorer::default(),
             variants: structured::select::Variants::default(),
