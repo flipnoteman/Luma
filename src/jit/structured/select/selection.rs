@@ -8,11 +8,9 @@ use crate::context::Context;
 
 use super::{admit, gate, Skip};
 use super::cache::{probe, KIND_RANKED};
-use super::fits::sampled;
 #[cfg(test)]
 use crate::jit::structured::strategy::table;
 use super::product::{product_key, staged_probe, staged_store};
-use super::warn_forced;
 
 /// A short list of candidates that stays on the stack.
 #[derive(Clone, Copy)]
@@ -90,7 +88,7 @@ pub(super) fn stage(entries: &'static [Strategy], ctx: &Context, subject: &Subje
                 skipped[at] = Skip::None;
             }
             Err(_) => {
-                warn_forced(id);
+                ctx.jit().selcache.warn_forced(id);
                 skipped[at] = Skip::ForcedNoFit;
                 forced_at = Some(at);
             }
@@ -140,7 +138,7 @@ pub(crate) fn select_in(entries: &'static [Strategy], ctx: &Context, subject: &S
     // are a function of the key of `product_key`, so they are looked up. The gate of step 6 is live.
     let key = if forced.is_none() { product_key(entries, ctx, subject, res, KIND_RANKED) } else { None };
     // (Debug builds compare 1 hit in 16 with the full `fits`, below.)
-    if let Some(key) = key.as_ref().filter(|_| !cfg!(debug_assertions) || !sampled()) {
+    if let Some(key) = key.as_ref().filter(|_| !cfg!(debug_assertions) || !ctx.jit().selcache.sampled()) {
         // A hit whose first entry is a baseline (step 6 passes it as it is) makes the selection where it is kept: nothing is copied out.
         if let Some(selection) = probe(key).and_then(|slot| {
             let held = slot.ranked.borrow();

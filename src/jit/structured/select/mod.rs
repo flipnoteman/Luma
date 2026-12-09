@@ -11,13 +11,11 @@
 //!    blocks on the compile (the same call must not return different bits early and late in a process).
 
 use std::hash::{Hash, Hasher};
-use std::sync::Mutex;
 
 use super::strategy::{table, FamilyTag, NumClass, Params, Residencies, Strategy, StrategyId, Subject, FAMILY_COUNT};
 use crate::context::Context;
 use crate::error::LumaError;
 use crate::gpu::hash::FxHasher;
-use crate::gpu::lock;
 use crate::numerics::Numerics;
 
 mod cache;
@@ -75,16 +73,6 @@ impl StrategyOverride {
     #[inline]
     pub(crate) fn of(&self, family: FamilyTag) -> Option<StrategyId> {
         self.0[family.index()]
-    }
-}
-
-/// Warns once per strategy that a forced strategy did not fit.
-pub(super) fn warn_forced(id: StrategyId) {
-    static WARNED: Mutex<Vec<StrategyId>> = Mutex::new(Vec::new());
-    let mut warned = lock(&WARNED);
-    if !warned.contains(&id) {
-        warned.push(id);
-        log::warn!("luma: LUMA_STRATEGY forces {}:{}, which does not fit this operation; the default selection runs", id.family().name(), id.name());
     }
 }
 

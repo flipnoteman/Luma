@@ -8,7 +8,7 @@ use crate::context::Context;
 
 #[cfg(test)]
 use super::cache::LAST_HIT;
-use super::cache::{cacheable, CacheMode, Slot, Words, probe, store_first, HITS};
+use super::cache::{cacheable, CacheMode, Slot, Words, probe, store_first};
 use super::admit;
 
 /// The first strategy of `entries` (a table or a stage of one) that applies to `boundary`, with its parameters; the forced strategy of `LUMA_STRATEGY` first where it fits. The hit path, linear and short and inlined into the op (where the stage, the family's attributes and
@@ -20,7 +20,7 @@ pub(crate) fn first_fit_boundary(ctx: &Context, boundary: &Boundary<'_>, entries
         && let Some(slot) = probe(&state.key(Words::new(entries, boundary.dims, boundary.key)))
     {
         let found = hit(ctx, boundary, entries, slot);
-        if cfg!(debug_assertions) && sampled() {
+        if cfg!(debug_assertions) && state.sampled() {
             verify(ctx, &Subject::Boundary(boundary), entries, found);
         }
         return Some(found);
@@ -86,17 +86,6 @@ pub(crate) fn first_fit_live(ctx: &Context, subject: &Subject<'_>, entries: &'st
         return ctx.jit().explorer.boundary_winner(ctx, subject, boundary, entries, id).or(first);
     }
     first
-}
-
-/// Whether this hit runs the full `fits` too (debug builds: 1 hit in 16).
-#[cold]
-#[inline(never)]
-pub(super) fn sampled() -> bool {
-    HITS.with(|hits| {
-        let n = hits.get().wrapping_add(1);
-        hits.set(n);
-        n % 16 == 0
-    })
 }
 
 #[cold]

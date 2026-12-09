@@ -25,7 +25,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::Mutex;
 
+use crate::gpu::lock;
 use crate::jit::structured::strategy::{FamilyTag, FitsInputs, Params, PassMode, ReduceParams, Strategy, StrategyId, FAMILY_COUNT};
 
 use super::selection::Staged;
@@ -76,6 +78,10 @@ pub(crate) struct SelState {
     /// recordings open, with [`GATE_MODE`] where the mode is `off` or `verify`.
     pub(super) gate: AtomicU32,
     pub(super) mode: CacheMode,
+    /// Hits so far, for the sampled verification of debug builds.
+    hits: AtomicU32,
+    /// The forced strategies that were warned about, once each.
+    warned: Mutex<Vec<StrategyId>>,
 }
 
 impl SelState {
@@ -85,7 +91,25 @@ impl SelState {
             params: AtomicU64::new(0),
             gate: AtomicU32::new(if mode == CacheMode::On { 0 } else { GATE_MODE }),
             mode,
+            hits: AtomicU32::new(0),
+            warned: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Warns once per context and strategy that a forced strategy did not fit.
+    pub(super) fn warn_forced(&self, id: StrategyId) {
+        let mut warned = lock(&self.warned);
+        if !warned.contains(&id) {
+            warned.push(id);
+            log::warn!("luma: LUMA_STRATEGY forces {}:{}, which does not fit this operation; the default selection runs", id.family().name(), id.name());
+        }
+    }
+
+    /// Whether this hit runs the full `fits` too (debug builds: 1 hit in 16).
+    #[cold]
+    #[inline(never)]
+    pub(super) fn sampled(&self) -> bool {
+        self.hits.fetch_add(1, Ordering::Relaxed).wrapping_add(1) % 16 == 0
     }
 
     /// The context adopted its device parameters (`Context::params`): nothing selected under others is answered again.
@@ -216,8 +240,6 @@ impl Slot {
 
 thread_local! {
     pub(super) static CACHE: [Slot; SLOTS] = const { [const { Slot::empty() }; SLOTS] };
-    /// Hits so far on this thread, for the sampled verification of debug builds.
-    pub(super) static HITS: Cell<u32> = const { Cell::new(0) };
     /// Whether the last [`first_fit`] of this thread was answered from the cache (tests).
     #[cfg(test)]
     pub(super) static LAST_HIT: Cell<bool> = const { Cell::new(false) };
