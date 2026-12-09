@@ -12,7 +12,7 @@ iteration, so start-up, calibration probes and the case's one-off verification c
 
   total       all instructions of the process
   luma_self   instructions executed in functions of the `luma` crates (`luma::`, `luma_core::`, ...):
-              their self cost, so nothing is counted twice; this is the "instructions inside luma::" gate
+              their self cost (and that of std generics instantiated over luma types), so nothing is counted twice; this is the "instructions inside luma::" gate
   top         the functions of those crates with the largest inclusive per-iteration cost
 
 The environment is pinned: fresh LUMA_CACHE_DIR, LUMA_CALIBRATE=0, LUMA_TELEMETRY=off, the plan cache on
@@ -34,8 +34,11 @@ import sys
 import tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-# Rust symbols of the library crates: luma::..., luma_core::..., luma_cpu::..., <luma::T as ...>::f (not luma_bench)
-LIB_FN = re.compile(r"^(?:<)*(luma(?:_(?!bench)[a-z0-9]+)*)::")
+# Rust symbols of the library crates: luma::..., luma_core::..., luma_cpu::..., <luma::T as ...>::f (not luma_bench), and
+# std/alloc generics instantiated over their types or closures (`<LocalKey<RefCell<luma::S>>>::with::<luma::f::{closure#0}, _>`):
+# whether the compiler inlines such an instantiation into its luma caller or keeps it separate (it moves with codegen-unit
+# partitioning) must not move instructions in or out of the metric.
+LIB_FN = re.compile(r"(?<![A-Za-z0-9_])luma(?:_(?!bench)[a-z0-9]+)*::")
 LINE = re.compile(r"^\s*([\d,]+)\s+\(\s*[\d.]+%\)\s+(.*)$")
 
 
@@ -103,11 +106,11 @@ def measure(binary, backend, case, a, b, plan_cache, top):
     d = b - a
 
     def luma_self(s):
-        return sum(v for k, v in s.items() if LIB_FN.match(k))
+        return sum(v for k, v in s.items() if LIB_FN.search(k))
 
     funcs = {}
     for name, v in incl[b].items():
-        if LIB_FN.match(name) and name in incl[a]:
+        if LIB_FN.search(name) and name in incl[a]:
             per = (v - incl[a][name]) / d
             if per > 0:
                 funcs[name] = per
