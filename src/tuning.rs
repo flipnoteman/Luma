@@ -587,8 +587,8 @@ impl Tuning {
         };
         tuning.ticket_wait = matches!(info.backend, BackendKind::Cuda | BackendKind::Cpu) || (info.backend == BackendKind::Wgpu && !info.cpu);
         tuning.chol_margin_permille = match info.backend {
-            BackendKind::Cuda => 200,
-            BackendKind::Wgpu if !info.cpu => 300,
+            BackendKind::Cuda => 240,
+            BackendKind::Wgpu if !info.cpu => 320,
             _ => u32::MAX,
         };
         // An armed launch on wgpu costs about 40 us (a timestamp query, and the batch it ends is submitted to read it back): one in 32 was
