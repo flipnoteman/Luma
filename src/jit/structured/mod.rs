@@ -59,6 +59,9 @@ pub(crate) struct Structured {
     leaves: Mutex<Vec<Weak<Node>>>,
     /// Whether a leaf was ever made (most values are recorded without one: handing over then takes no lock).
     has_leaves: AtomicBool,
+    /// Whether the value was left pending for a row-resident kernel (see `rownorm::wants_leaf`): recorded any other way, that kernel is
+    /// not what runs the chain at this site.
+    pub(crate) rownorm_wanted: AtomicBool,
     /// The thread that made the value: only that one's values are recorded together (see [`crate::jit`]'s `multireduce`).
     pub(crate) thread: std::thread::ThreadId,
     /// Whether it was made while this thread was recording a step, whose values are never taken along.
@@ -201,6 +204,7 @@ impl Structured {
             result: OnceLock::new(),
             leaves: Mutex::new(Vec::new()),
             has_leaves: AtomicBool::new(false),
+            rownorm_wanted: AtomicBool::new(false),
             thread: std::thread::current().id(),
             in_recording,
             forcing: AtomicBool::new(false),
@@ -295,7 +299,12 @@ impl Structured {
         let fresh = self.is_unforced();
         let entered = super::plancache::structured_enter(self);
         let result = self.record_with(|| match &self.comp().run {
-            RunState::Reduce { .. } => self.record_reduce(ctx),
+            RunState::Reduce { .. } => {
+                if self.rownorm_wanted.load(Ordering::Relaxed) {
+                    super::rownorm::declined(ctx, self);
+                }
+                self.record_reduce(ctx)
+            }
             RunState::Contraction(run) => self.record_contraction(ctx, run),
         });
         super::plancache::structured_leave(entered, ctx, self, result);

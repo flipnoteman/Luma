@@ -261,7 +261,7 @@ fn plan_of(ctx: &Context, n: usize, rows: usize) -> (Plan, Config, Estimate) {
     let y = softmax(&x);
     let node = Arc::clone(y.lazy_node().expect("a pending expression"));
     let args = node.operands().expect("its operands");
-    let plan = Plan::build(ctx, &node, &args).expect("a chain of the kernel's shape");
+    let plan = Plan::build(&node, &args).expect("a chain of the kernel's shape");
     let config = plan.config(ctx).expect("the device runs it");
     let estimate = plan.estimate(ctx, config);
     (plan, config, estimate)
@@ -280,7 +280,7 @@ fn the_estimate_prefers_the_kernel_where_the_rows_stay_on_the_chip() {
     let y = softmax(&x);
     let node = Arc::clone(y.lazy_node().unwrap());
     let args = node.operands().unwrap();
-    assert!(Plan::build(&ctx, &node, &args).unwrap().config(&ctx).is_none(), "a row of 200000 cells does not fit workgroup memory");
+    assert!(Plan::build(&node, &args).unwrap().config(&ctx).is_none(), "a row of 200000 cells does not fit workgroup memory");
 }
 
 /// The longest row of one input and two reductions that fits workgroup memory of each size (the group is 256 lanes and the cells

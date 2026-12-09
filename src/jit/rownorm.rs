@@ -49,6 +49,31 @@ pub(crate) struct State {
     launches: std::sync::atomic::AtomicU64,
     /// The keys of the kernels the device refused (they are not asked for again).
     refused: std::sync::Mutex<Vec<String>>,
+    /// What came of the reductions left pending at a site (the call that made it and the shape of its rows): `true` once a kernel ran the
+    /// chain, `false` once the reduction was recorded on its own. A site that did not get its kernel is not left pending again.
+    sites: std::sync::Mutex<FxMap<Site, bool>>,
+}
+
+/// A reduction left pending, by the line that made it and its rows.
+type Site = (&'static str, u32, u32, u32, u32);
+
+fn site(value: &Structured) -> Option<Site> {
+    let geom = value.geom()?;
+    let at = value.location;
+    Some((at.file(), at.line(), at.column(), geom.n, geom.lines))
+}
+
+/// Most sites a context remembers.
+const MAX_SITES: usize = 1024;
+
+/// `value`, left pending for a kernel (see [`wants_leaf`]), was recorded on its own: no kernel ran its chain.
+pub(super) fn declined(ctx: &Context, value: &Structured) {
+    if let Some(site) = site(value) {
+        let mut sites = crate::gpu::lock(&ctx.jit().rownorm.sites);
+        if sites.len() < MAX_SITES {
+            sites.entry(site).or_insert(false);
+        }
+    }
 }
 
 impl State {
@@ -219,8 +244,7 @@ fn stage_op(ops: crate::builtin::ReduceList) -> Option<ReduceOp> {
     }
 }
 
-struct Builder<'a> {
-    ctx: &'a Context,
+struct Builder {
     plan: Plan,
     memo: FxMap<(u64, Domain), u32>,
     reductions: Vec<(Arc<Structured>, u32)>,
@@ -229,7 +253,25 @@ struct Builder<'a> {
 
 type Built<T> = Option<T>;
 
-impl Builder<'_> {
+impl Builder {
+    fn new(n: u32, rows: u32) -> Self {
+        let plan = Plan {
+            n,
+            rows,
+            instrs: Vec::new(),
+            stages: Vec::new(),
+            out: NONE,
+            row_inputs: Vec::new(),
+            col_inputs: Vec::new(),
+            row_vectors: Vec::new(),
+            scalars: Vec::new(),
+            nodes: Vec::new(),
+        };
+        Builder { plan, memo: FxMap::default(), reductions: Vec::new(), shared: FxMap::default() }
+    }
+}
+
+impl Builder {
     fn push(&mut self, kind: Kind, args: [u32; 3]) -> Built<u32> {
         if !matches!(kind, Kind::Scalar(_))
             && let Some(&known) = self.shared.get(&(kind, args))
@@ -495,26 +537,13 @@ fn first_reduction(node: &Node, args: &Args) -> Option<Arc<Structured>> {
 
 impl Plan {
     /// Reads the graph of `node` (a pending node, `args` its operands): `None` unless it is a chain this module runs.
-    pub(crate) fn build(ctx: &Context, node: &Arc<Node>, args: &Args) -> Option<Plan> {
+    pub(crate) fn build(node: &Arc<Node>, args: &Args) -> Option<Plan> {
         let first = first_reduction(node, args)?;
         let geom = first.geom()?;
         if geom.stride != 1 || geom.n < 2 || u64::from(geom.n) * u64::from(geom.lines) != node.len() as u64 {
             return None;
         }
-        let plan = Plan {
-            n: geom.n,
-            rows: geom.lines,
-            instrs: Vec::new(),
-            stages: Vec::new(),
-            out: NONE,
-            row_inputs: Vec::new(),
-            col_inputs: Vec::new(),
-            row_vectors: Vec::new(),
-            scalars: Vec::new(),
-            nodes: Vec::new(),
-        };
-        let mut builder = Builder { ctx, plan, memo: FxMap::default(), reductions: Vec::new(), shared: FxMap::default() };
-        let _ = builder.ctx;
+        let mut builder = Builder::new(geom.n, geom.lines);
         let out = builder.node(node, Some(args.clone()), Domain::Full, ElemTy::F32)?;
         let mut plan = builder.plan;
         if plan.stages.is_empty() || !plan.instrs[out as usize].varying || plan.row_inputs.is_empty() {
@@ -713,7 +742,7 @@ pub(crate) fn try_evaluate(node: &Arc<Node>, args: &Args) -> Option<Result<Stora
     if node.op().out_ty() != ElemTy::F32 || !ctx.jit().rownorm.seen() {
         return None;
     }
-    let plan = Plan::build(ctx, node, args)?;
+    let plan = Plan::build(node, args)?;
     let config = plan.config(ctx)?;
     let estimate = plan.estimate(ctx, config);
     let take = mode == RowNormMode::Force || estimate.resident_ns < estimate.launches_ns * (1.0 - model_margin(ctx.backend()));
@@ -727,11 +756,27 @@ pub(crate) fn try_evaluate(node: &Arc<Node>, args: &Args) -> Option<Result<Stora
         return None;
     }
     let core = plan.kernel(ctx, config)?;
+    let taken: Vec<Site> = plan.stages.iter().filter_map(|stage| site(&stage.structured)).collect();
     let result = plan.run(ctx, &core, config);
+    if result.is_ok() {
+        let mut sites = crate::gpu::lock(&ctx.jit().rownorm.sites);
+        for site in taken {
+            if sites.len() < MAX_SITES {
+                sites.insert(site, true);
+            }
+        }
+    }
     if result.is_ok() && ctx.jit().recording_decisions() {
         ctx.jit().claim_launches(node.name, node.location(), None);
     }
     Some(result)
+}
+
+/// Whether the program of rows can compute the expression `value` reduces (nothing else does a chain over the value: a reduction whose
+/// operand the kernel cannot run is forced as it always was).
+fn operand_runs(value: &Structured, n: u32, rows: u32) -> bool {
+    let mut builder = Builder::new(n, rows);
+    builder.node(value.operand(), None, Domain::Full, ElemTy::F32).is_some_and(|at| builder.plan.instrs[at as usize].varying)
 }
 
 /// Whether a view that repeats the value of the unrecorded axis reduction `value` along the rows (`map`) leaves it pending, so that the
@@ -746,9 +791,12 @@ pub(crate) fn wants_leaf(ctx: &Context, value: &Structured, map: &ViewMap) -> bo
         && geom.n >= 2
         && value.ty() == ElemTy::F32
         && value.failure().is_none()
-        && matches!(classify(map, geom.n, geom.lines), Some(Reads::Row));
+        && matches!(classify(map, geom.n, geom.lines), Some(Reads::Row))
+        && site(value).is_some_and(|site| crate::gpu::lock(&ctx.jit().rownorm.sites).get(&site) != Some(&false))
+        && operand_runs(value, geom.n, geom.lines);
     if wanted {
         ctx.jit().rownorm.note_seen();
+        value.rownorm_wanted.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     wanted
 }
