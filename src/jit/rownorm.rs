@@ -60,9 +60,10 @@ pub(crate) struct State {
 /// Where a site stands on the acquisition of its kernel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Wait {
-    /// This many calls ran the chain as launches (the first calls of a program are its acquisition, K7: nothing is analysed or left pending).
-    Seen(u8),
-    /// This many more calls run as launches.
+    /// `ran` calls ran the chain as launches with nothing analysed or left pending; the call after the `until`-th is the first that may
+    /// acquire the kernel, so it is the one that analyses (see [`calls_before_analysis`]).
+    Unanalysed { ran: u32, until: u32 },
+    /// This many more calls run as launches (the analysis has told how many calls the load takes to pay for).
     Waiting(u32),
     /// The calls have paid for the load: the next one acquires the kernel.
     Ready,
@@ -103,24 +104,46 @@ fn calls_to_pay(load_ns: f64, saving_ns: f64) -> f64 {
     (load_ns / saving_ns).ceil().max(1.0)
 }
 
-/// The calls of a site that run as the launches before any of them is analysed: the first is the program's acquisition (K7), the second is
-/// often a check of what the first computed.
-const SEEN_CALLS: u8 = 2;
+/// The calls a program makes before the plan cache records and then replays it: the first call records its plan, the second replays it
+/// (`plan_record` on call 0, `plan_hit` from call 1 on, in the counters of every chain of this kind). An analysis is a call that leaves
+/// its chain pending and then records it as launches, so no plan is kept for it and the call after it records again: measured on the
+/// host, a call that replays costs 0.054 ms and the one that records after an analysis 0.105 ms (an attention probe, cuda, analysis on
+/// call 1); a first timed call that comes second is the one that pays it. No analysis runs before the plan cache has replayed once.
+const WARM_CALLS: u32 = 2;
 
-/// Whether a call that has a reduction `site` left pending for a kernel does so (K7, W5 5a-8). The first calls of a site run the chain as the
-/// launches it has otherwise, nothing analysed and nothing left pending; so do the calls a kernel needs to pay for its load (see
-/// [`acquisition_pays`]). The route of those calls is what it was without a row-resident kernel.
-fn proceeds(ctx: &Context, site: Site) -> bool {
+/// The calls of a site that run as the launches before its chain is analysed, from what the first sighting of the reduction knows: `ceil(H8 /
+/// bound)`, `bound` an upper bound of what the kernel can save a call (so that no call that could have acquired it ran without the
+/// analysis; the analysis then says how many more to wait for, see [`acquisition_pays`]), and [`WARM_CALLS`] at least. Where nothing says
+/// what a load costs (a cold start is exempt from the first-call rule) it is [`WARM_CALLS`]: the chain is analysed and acquires its kernel
+/// at once.
+///
+/// The bound, from [`Plan::estimate`]: the launches cost `(S + 1)` launches and, per stage, the row inputs it reads, and the kernel costs one
+/// launch and every row input once (and the result): at most `S` launches and `S * I` passes over the cells (`S` the reductions, `I` the row
+/// inputs) are saved. A kernel keeps `4 * n * I` bytes of a row in workgroup memory ([`Config::shared_bytes`]), so `I * 4 * n * rows` is at most
+/// the workgroup memory times the rows, and the passes cost at most that many bytes at the device's bandwidth: `S_max * (launch + storage *
+/// rows / bandwidth)`, `S_max` being [`MAX_STAGES`].
+fn calls_before_analysis(ctx: &Context, lines: u32) -> u32 {
+    let Some(load_ns) = ctx.jit().disk_loads.estimate(ctx) else { return WARM_CALLS };
+    let bytes = f64::from(ctx.tuning().workgroup_storage) * f64::from(lines);
+    let bound = MAX_STAGES as f64 * (ctx.launch_ns() + bytes / ctx.cost_model().bandwidth_gbs);
+    (calls_to_pay(load_ns, bound) as u32).max(WARM_CALLS)
+}
+
+/// Whether a call that has a reduction `site` left pending for a kernel does so (K7, W5 5a-8). The calls of a site before its analysis
+/// ([`calls_before_analysis`], worked out at its first sighting from `lines`, the rows of the reduction) run the chain as the launches it
+/// has otherwise, nothing analysed and nothing left pending; so do the calls a kernel needs to pay for its load (see [`acquisition_pays`]).
+/// The route of those calls is what it was without a row-resident kernel.
+fn proceeds(ctx: &Context, site: Site, lines: u32) -> bool {
     let mut waits = crate::gpu::lock(&ctx.jit().rownorm.waits);
     match waits.0.get_mut(&site) {
         None => {
             if waits.0.len() < MAX_SITES {
-                waits.0.insert(site, Wait::Seen(1));
+                waits.0.insert(site, Wait::Unanalysed { ran: 1, until: calls_before_analysis(ctx, lines) });
             }
             false
         }
-        Some(Wait::Seen(calls)) if *calls < SEEN_CALLS => {
-            *calls += 1;
+        Some(Wait::Unanalysed { ran, until }) if *ran < *until => {
+            *ran += 1;
             false
         }
         Some(Wait::Waiting(left)) => {
@@ -130,7 +153,7 @@ fn proceeds(ctx: &Context, site: Site) -> bool {
             }
             false
         }
-        Some(Wait::Seen(_) | Wait::Ready) => true,
+        Some(Wait::Unanalysed { .. } | Wait::Ready) => true,
     }
 }
 
@@ -138,7 +161,7 @@ fn proceeds(ctx: &Context, site: Site) -> bool {
 /// kernel before this process has loaded one from the index (nothing says what a load costs, and a cold start is exempt from the first-call
 /// rule). Another waits for its acquisition to be paid for: the site runs the chain as launches, as it did, until it has made
 /// `ceil(H8 / saving)` calls, `saving` being the model's estimate of the launches less the kernel's and H8 what a load from the index
-/// costs (see [`DiskLoads::estimate`]; the first call of the site was the first of them). The call that decides to wait has left the
+/// costs (see [`DiskLoads::estimate`]; the calls before the analysis were the first of them). The call that decides to wait has left the
 /// chain pending already: it is no plan to keep (the next call asks again).
 fn acquisition_pays(ctx: &Context, plan: &Plan, config: Config, estimate: &Estimate) -> bool {
     let jit = ctx.jit();
@@ -150,11 +173,12 @@ fn acquisition_pays(ctx: &Context, plan: &Plan, config: Config, estimate: &Estim
     let Some(load_ns) = jit.disk_loads.estimate(ctx) else { return true };
     let calls = calls_to_pay(load_ns, estimate.launches_ns - estimate.resident_ns);
     let mut waits = crate::gpu::lock(&jit.rownorm.waits);
-    if sites.iter().any(|site| waits.0.get(site) == Some(&Wait::Ready)) || calls <= f64::from(SEEN_CALLS) {
+    let ran = sites.iter().filter_map(|site| if let Some(Wait::Unanalysed { ran, .. }) = waits.0.get(site) { Some(*ran) } else { None }).max().unwrap_or(0);
+    if sites.iter().any(|site| waits.0.get(site) == Some(&Wait::Ready)) || calls <= f64::from(ran) {
         return true;
     }
-    // This call is the one after the seen ones that runs as launches.
-    let left = (calls - f64::from(SEEN_CALLS) - 1.0).max(0.0) as u32;
+    // This call is the one after those that ran as launches without the analysis.
+    let left = (calls - f64::from(ran) - 1.0).max(0.0) as u32;
     for site in &sites {
         waits.0.insert(*site, if left == 0 { Wait::Ready } else { Wait::Waiting(left) });
     }
@@ -880,7 +904,7 @@ pub(crate) fn wants_leaf(ctx: &Context, value: &Structured, map: &ViewMap) -> bo
         && value.ty() == ElemTy::F32
         && value.failure().is_none()
         && matches!(classify(map, geom.n, geom.lines), Some(Reads::Row))
-        && site(value).is_some_and(|site| crate::gpu::lock(&ctx.jit().rownorm.sites).get(&site) != Some(&false) && (tuning.rownorm == RowNormMode::Force || proceeds(ctx, site)))
+        && site(value).is_some_and(|site| crate::gpu::lock(&ctx.jit().rownorm.sites).get(&site) != Some(&false) && (tuning.rownorm == RowNormMode::Force || proceeds(ctx, site, geom.lines)))
         && operand_runs(value, geom.n, geom.lines);
     if wanted {
         ctx.jit().rownorm.note_seen();

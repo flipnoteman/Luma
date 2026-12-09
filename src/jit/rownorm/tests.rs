@@ -374,14 +374,41 @@ fn a_site_waits_for_the_calls_that_pay_for_loading_its_kernel() {
 }
 
 #[test]
-fn a_site_runs_its_first_call_and_the_calls_that_pay_for_its_kernel_as_launches() {
+fn a_site_runs_the_calls_before_its_analysis_and_the_calls_that_pay_for_its_kernel_as_launches() {
     let ctx = context();
     let site = ("rownorm_tests.rs", 1, 1, 64, 8);
-    assert!(!super::proceeds(&ctx, site), "the first call of a site leaves nothing pending");
-    assert!(!super::proceeds(&ctx, site), "nor does the second");
-    assert!(super::proceeds(&ctx, site), "the third asks for the kernel");
+    assert_eq!(super::calls_before_analysis(&ctx, 8), super::WARM_CALLS, "where no load was measured the plan cache's warm-up is all there is to wait for");
+    ctx.jit().disk_loads.note(&ctx, 400_000.0);
+    let until = super::calls_before_analysis(&ctx, 8);
+    assert!(until > super::WARM_CALLS, "a load of 400 us takes more calls of 8 rows to pay for than the plan cache needs to warm up");
+    for call in 1..=until {
+        assert!(!super::proceeds(&ctx, site, 8), "call {call} of {until} runs as launches, with nothing analysed");
+    }
+    assert!(super::proceeds(&ctx, site, 8), "the next one analyses");
+    assert!(super::proceeds(&ctx, site, 8), "and asks again until the analysis has told how many calls to wait");
     crate::gpu::lock(&ctx.jit().rownorm.waits).0.insert(site, super::Wait::Waiting(2));
-    assert!(!super::proceeds(&ctx, site), "two calls of the launches ...");
-    assert!(!super::proceeds(&ctx, site));
-    assert!(super::proceeds(&ctx, site), "... and the next one has paid for the load");
+    assert!(!super::proceeds(&ctx, site, 8), "two calls of the launches ...");
+    assert!(!super::proceeds(&ctx, site, 8));
+    assert!(super::proceeds(&ctx, site, 8), "... and the next one has paid for the load");
+}
+
+/// No call that could acquire the kernel runs without the analysis: the calls before it never exceed the calls the load takes to pay for.
+#[test]
+fn the_calls_before_the_analysis_do_not_exceed_the_calls_that_pay_for_the_load() {
+    let ctx = context();
+    ctx.set_cost_model(CostModel::NVIDIA);
+    ctx.jit().disk_loads.note(&ctx, 300_000.0);
+    let load_ns = ctx.jit().disk_loads.estimate(&ctx).expect("a load was noted");
+    for (n, rows) in [(64, 8), (128, 128), (1024, 512), (4096, 64), (8192, 768), (16384, 64)] {
+        let x = Array::from_slice_on(&ctx, &vec![0.5f32; n * rows], [n, rows]).unwrap();
+        let y = softmax(&x);
+        let node = Arc::clone(y.lazy_node().expect("a pending expression"));
+        let args = node.operands().expect("its operands");
+        let Some(plan) = Plan::build(&node, &args) else { continue };
+        let Some(config) = plan.config(&ctx) else { continue };
+        let estimate = plan.estimate(&ctx, config);
+        let pay = super::calls_to_pay(load_ns, estimate.launches_ns - estimate.resident_ns) as u32;
+        let before = super::calls_before_analysis(&ctx, rows as u32);
+        assert!(before >= super::WARM_CALLS && before <= pay.max(super::WARM_CALLS), "{n} x {rows}: {before} calls before the analysis, {pay} to pay for the load");
+    }
 }
