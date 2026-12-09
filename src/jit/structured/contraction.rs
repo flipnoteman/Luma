@@ -2143,7 +2143,7 @@ fn tf32_tiles<'t>(m: u32, n: u32, k: u32, tuning: &Tuning, tiles: &'t [(u32, u32
 }
 
 /// The factor of the predicted rate of `tile` over a K of `k` with which a plan compares it (see [`f32_tile_rate`]). The eight-warp
-/// 128 x 256 tile: its four stages of 8 fill 24 of K before the first multiply-add (the four-warp tiles' three stages, and their several
+/// 128 x 256 tile: its pipeline (three stages of 16 where `B` runs along `n`, else four of 8) fills 24 to 32 of K before the first multiply-add (the four-warp tiles' stages, and their several
 /// workgroups a multiprocessor, hide theirs), so a short K loses to the four-warp tiles (4096 x 32 x 4096 in 107.5 us against 95.2 on
 /// 64 x 128 on an RTX 3090, 225 against 211 on an RTX 3080 Laptop); and it must be ahead by [`F32_WIDE_MARGIN`], past the noise of the
 /// model. It runs only where its rounds of `workgroups` (one a multiprocessor of `units`) are at least [`F32_WIDE_ROUNDS_FULL`] full.
