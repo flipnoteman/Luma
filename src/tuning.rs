@@ -17,6 +17,7 @@ const MAX_LIVE_ENV: &str = "LUMA_FUSION_MAX_LIVE";
 const MAX_INLINED_ENV: &str = "LUMA_FUSION_MAX_INLINED";
 /// `LUMA_STAGING=off` keeps sub-programs read through views out of workgroup memory (see `jit::staging`).
 const STAGING_ENV: &str = "LUMA_STAGING";
+const W5_TRACE_ENV: &str = "LUMA_W5_TRACE";
 /// `LUMA_COARSEN=off|auto|<n>` sets [`Tuning::coarsen`] (see `jit::coarsen`).
 const COARSEN_ENV: &str = "LUMA_COARSEN";
 /// `LUMA_TRIDIAGONAL=thomas|cyclic|auto` picks the line solver of `solve_tridiagonal` (see [`LineSolver`]).
@@ -204,6 +205,8 @@ pub(crate) struct Tuning {
     pub(crate) staging: bool,
     /// `LUMA_FORCE=stage:staged` (`Some(true)`): the staged kernel runs wherever one can be built, whatever its estimate says (see [`Tuning::force`]).
     pub(crate) force_stage: Option<bool>,
+    /// `LUMA_W5_TRACE=1` (non-zero): the diagnostic lines `jit::w5trace` prints for `tools/w5replay.py`. Nothing else changes.
+    pub(crate) w5_trace: u32,
     /// `LUMA_FORCE=gemm-tile:..|gemm-split:..|gemm-route:..`: the plan alternatives of the backend's own matrix-product kernels (see [`GemmForce`]).
     pub(crate) force_gemm: GemmForce,
     /// `LUMA_FORCE=chol:tiled|blocked|auto` and `chol-tile:16|32|64|auto`: the route and the tile edge of the Cholesky of a matrix bigger than one workgroup.
@@ -419,6 +422,7 @@ impl Tuning {
         max_inlined: 1024,
         staging: true,
         force_stage: None,
+        w5_trace: 0,
         force_gemm: GemmForce::NONE,
         force_chol: CholForce::NONE,
         df_fma: false,
@@ -469,6 +473,7 @@ impl Tuning {
         max_inlined: 1536,
         staging: true,
         force_stage: None,
+        w5_trace: 0,
         force_gemm: GemmForce::NONE,
         force_chol: CholForce::NONE,
         df_fma: false,
@@ -521,6 +526,7 @@ impl Tuning {
         max_inlined: 1024,
         staging: true,
         force_stage: None,
+        w5_trace: 0,
         force_gemm: GemmForce::NONE,
         force_chol: CholForce::NONE,
         df_fma: false,
@@ -602,7 +608,7 @@ impl Tuning {
             Ok(value) => value.parse::<u32>().unwrap_or(tuning.telemetry_every),
             Err(_) => tuning.telemetry_every,
         };
-        for (name, slot) in [(TELEMETRY_MIN_ENV, &mut tuning.telemetry_min), (VARIANT_BUDGET_ENV, &mut tuning.variant_budget)] {
+        for (name, slot) in [(TELEMETRY_MIN_ENV, &mut tuning.telemetry_min), (VARIANT_BUDGET_ENV, &mut tuning.variant_budget), (W5_TRACE_ENV, &mut tuning.w5_trace)] {
             match std::env::var(name).as_deref().map(str::trim) {
                 Ok("off") => *slot = 0,
                 Ok(value) => *slot = value.parse::<u32>().unwrap_or(*slot),

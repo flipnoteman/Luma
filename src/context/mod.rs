@@ -1757,8 +1757,7 @@ impl Context {
         let finished = self.hal().finish_profiling();
         self.jit().set_follow_paused(false);
         self.jit().selcache.bump();
-        let mut profile = finished?;
-        crate::jit::w5trace::profile(&profile);
+        let mut profile = finished.inspect(|profile| crate::jit::w5trace::profile(self, profile))?;
         profile.set_cuts(
             decisions
                 .iter()

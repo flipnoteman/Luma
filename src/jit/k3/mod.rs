@@ -182,6 +182,7 @@ fn counted_tuning(mut tuning: crate::tuning::Tuning) -> crate::tuning::Tuning {
     tuning.coarsen = crate::tuning::Coarsen::Auto;
     tuning.vector = crate::tuning::VectorMode::Auto;
     tuning.force_stage = None;
+    tuning.w5_trace = 0;
     tuning
 }
 
@@ -295,7 +296,7 @@ impl JitState {
         if map.len() >= 4096 {
             map.clear();
         }
-        let traced = super::w5trace::enabled().then(|| planned.clone());
+        let traced = super::w5trace::enabled(ctx).then(|| planned.clone());
         let known = map.entry(planned).or_default();
         known.acquired |= 1 << coarsen.min(15);
         if let (Some(counted), None) = (generated, known.inv) {
@@ -309,7 +310,7 @@ impl JitState {
         if let Some(planned) = traced {
             // (The replay reads the work of every kernel it launches, whether this process generated it or not.)
             if let Some(inv) = self.invocation_ops(ctx, &planned) {
-                super::w5trace::built(&built.label(), inv, ctx.cost_model().f64_factor.unwrap_or(32.0));
+                super::w5trace::built(ctx, &built.label(), inv, ctx.cost_model().f64_factor.unwrap_or(32.0));
             }
         }
     }
