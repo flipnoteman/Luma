@@ -8,6 +8,7 @@
 //! - `sumaxis:N:LINES:AXIS[:u32]`: the sum along axis 0 of `[N, LINES]` (contiguous lines) or axis 1 of `[LINES, N]` (strided lines);
 //! - `cumsum:N:LINES:AXIS[:u32]`: the same shapes, an inclusive scan;
 //! - `scatter:COUNT:BINS[:u32]`: `put_add` of COUNT values into BINS bins (`f32` unless `u32`);
+//! - `sortaxis:N:LINES[:u32]`: a sort of every line of `[N, LINES]` along axis 0 (`f32` unless `u32`);
 //! - `fir:N:K:BATCH`: a FIR filter of K taps over BATCH signals of N samples;
 //! - `convfft:N:K`: an FFT convolution;
 //! - `bandsolve:N:W:K`, `bandmm:N:W:K`: a banded solve / product of an `N x N` matrix of band width W (odd) against K columns.
@@ -56,6 +57,8 @@ enum Data {
     CumsumU { x: Array<u32>, axis: usize },
     Scatter { idx: Array<u32>, vals: Array<f32>, bins: usize },
     ScatterU { idx: Array<u32>, vals: Array<u32>, bins: usize },
+    SortAxis { x: Array<f32> },
+    SortAxisU { x: Array<u32> },
     Fir { x: Array<f32>, b: Array<f32> },
     ConvFft { x: Array<f32>, b: Array<f32> },
     BandSolve { a: Array<f32>, rhs: Array<f32> },
@@ -88,6 +91,8 @@ fn setup(ctx: &Context, op: &str) -> Result<Data> {
                 Data::Scatter { idx, vals: Array::from_slice_on(ctx, &values(count, 4), count)?, bins }
             }
         }
+        "sortaxis" if unsigned => Data::SortAxisU { x: Array::from_slice_on(ctx, &words(n(1) * n(2), 1 << 20, 6), [n(1), n(2)])? },
+        "sortaxis" => Data::SortAxis { x: Array::from_slice_on(ctx, &values(n(1) * n(2), 6), [n(1), n(2)])? },
         "fir" => {
             let (len, k, batch) = (n(1), n(2), n(3));
             Data::Fir { x: Array::from_slice_on(ctx, &values(len * batch, 1), [len, batch])?, b: Array::from_slice_on(ctx, &values(k, 2), k)? }
@@ -133,6 +138,8 @@ fn call(data: &Data) -> Result<()> {
             base.put_add(idx, vals)?;
             base.eval()
         }
+        Data::SortAxis { x } => x.sort_axis(0).eval(),
+        Data::SortAxisU { x } => x.sort_axis(0).eval(),
         Data::Fir { x, b } => x.fir(b).eval(),
         Data::ConvFft { x, b } => x.conv1d_fft(b).eval(),
         Data::BandSolve { a, rhs } => a.solve_banded(rhs).eval(),

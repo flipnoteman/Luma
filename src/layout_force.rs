@@ -33,6 +33,8 @@ pub(crate) struct LayoutForce {
     pub(crate) private_groups: Option<u32>,
     /// `PRIVATE_RATIO`: elements per bin from which a private scatter is worth its merge.
     pub(crate) scatter_ratio: Option<u32>,
+    /// Longest line the line-sort kernel takes (`segsort::max_line`: 2048 on a GPU, 256 on the CPU; 0: the radix route only).
+    pub(crate) sort_lines: Option<u32>,
     /// Shortest filter that takes the FFT (`FIR_FFT_MIN`).
     pub(crate) fir_fft: Option<u32>,
     /// Batch from which blocks of taps beat one FFT a signal (`FIR_FFT_MAX_BATCH`).
@@ -56,6 +58,7 @@ impl LayoutForce {
         reduce_short: None,
         private_groups: None,
         scatter_ratio: None,
+        sort_lines: None,
         fir_fft: None,
         fir_batch: None,
         fft_blocked: None,
@@ -67,7 +70,7 @@ impl LayoutForce {
     /// - `scan-short:<n>` (longest contiguous line of the short-line scan), `scan-warp:<lines>|off` (fewest lines of the subgroup scan),
     ///   `scan-lookback:on|off`, `scan-lookback-fused:<n>`, `scan-strided:seq|<cells>`, `scan-rows:32|64`;
     /// - `reduce-short:<n>` (longest contiguous line a reduction handles a group of lines per workgroup);
-    /// - `private-groups:<n>`, `scatter-ratio:<n>`;
+    /// - `private-groups:<n>`, `scatter-ratio:<n>`, `sort-lines:<n>`;
     /// - `fir-fft:<k>`, `fir-batch:<b>`, `fft:single|blocked`;
     /// - `banded-solve:line|dense`, `banded-matmul:shifts|dense`.
     ///
@@ -134,6 +137,7 @@ impl LayoutForce {
             "reduce-short" => count(&mut self.reduce_short, false),
             "private-groups" => count(&mut self.private_groups, true),
             "scatter-ratio" => count(&mut self.scatter_ratio, true),
+            "sort-lines" => count(&mut self.sort_lines, false),
             "fir-fft" => count(&mut self.fir_fft, false),
             "fir-batch" => count(&mut self.fir_batch, false),
             "fft" => choice(&mut self.fft_blocked, "blocked", "single"),
@@ -145,7 +149,7 @@ impl LayoutForce {
 }
 
 /// The class names [`LayoutForce::apply`] knows, for the error text of `LUMA_FORCE`.
-pub(crate) const CLASSES: &str = "scan-short:<n>, scan-warp:<lines>|off, scan-lookback:on|off, scan-lookback-fused:<n>, scan-strided:seq|<cells>, scan-rows:32|64, reduce-short:<n>, private-groups:<n>, scatter-ratio:<n>, fir-fft:<k>, fir-batch:<b>, fft:single|blocked, banded-solve:line|dense, banded-matmul:shifts|dense (auto for each)";
+pub(crate) const CLASSES: &str = "scan-short:<n>, scan-warp:<lines>|off, scan-lookback:on|off, scan-lookback-fused:<n>, scan-strided:seq|<cells>, scan-rows:32|64, reduce-short:<n>, private-groups:<n>, scatter-ratio:<n>, sort-lines:<n>, fir-fft:<k>, fir-batch:<b>, fft:single|blocked, banded-solve:line|dense, banded-matmul:shifts|dense (auto for each)";
 
 #[cfg(test)]
 mod tests {

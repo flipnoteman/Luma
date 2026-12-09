@@ -43,6 +43,8 @@ const MAX_WORKGROUP_BYTES: u32 = TILE_WORDS / 2 * 3 * 4;
 pub(crate) fn max_line(ctx: &Context) -> u32 {
     if ctx.tuning().workgroup_storage < MAX_WORKGROUP_BYTES {
         0
+    } else if let Some(forced) = ctx.tuning().force_layout.sort_lines {
+        forced.min(MAX_LINE)
     } else if ctx.is_cpu() {
         MAX_LINE_CPU
     } else {

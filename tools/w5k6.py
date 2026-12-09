@@ -89,6 +89,13 @@ def rows():
                         alts[f"private_g{g}"] = (f"scatter-ratio:1,private-groups:{g}", "scatter:atomic_private")
                 add(f"scatter_{ty}_{bins}b_{count}", "scatter", f"scatter:{count}:{bins}{suffix}", alts)
 
+    # -- line sorts: SC10 (kernel in workgroup memory or radix) --
+    for ty in ("f32", "u32"):
+        suffix = ":u32" if ty == "u32" else ""
+        for n in (16, 64, 256, 512, 1024, 2048):
+            for total in (1 << 18, 1 << 22):
+                add(f"sortaxis_{ty}_{n}x{total // n}", "sortaxis", f"sortaxis:{n}:{total // n}{suffix}", {"auto": ("", ""), "radix": ("sort-lines:0", ""), "lines": ("sort-lines:2048", "")})
+
     # -- convolution: FA2 (FFT single or overlap-save), FA3 (FIR blocks of taps or FFT) --
     for n in (1 << 14, 1 << 18, 1 << 22):
         for k in (257, 384, 512, 1024, 2048, 8192):
