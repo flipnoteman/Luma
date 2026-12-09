@@ -18,6 +18,7 @@ mod exit {
         call()
     }
 }
+mod prime;
 mod profiler;
 
 pub use backend::WgpuBackend;

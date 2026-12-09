@@ -854,7 +854,7 @@ impl WgpuBackend {
             hardware_fma: None,
             limits: DeviceLimits {
                 max_buffer_bytes,
-                max_storage_buffers: limits.max_storage_buffers_per_shader_stage,
+                max_storage_buffers: limits.max_storage_buffers_per_shader_stage.min(limits.max_bindings_per_bind_group), // the arguments are one bind group
                 max_uniform_bytes: limits.max_uniform_buffer_binding_size,
                 uniform_align: u64::from(limits.min_uniform_buffer_offset_alignment).max(4),
                 max_dynamic_uniforms: limits.max_dynamic_uniform_buffers_per_pipeline_layout,
@@ -1787,15 +1787,15 @@ impl Backend for WgpuBackend {
             return;
         }
         let device = self.device();
-        let make = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some("luma prime"), size: 256, usage, mapped_at_creation: false });
-        let grid = make(wgpu::BufferUsages::UNIFORM);
+        let make = |usage, bytes| device.create_buffer(&wgpu::BufferDescriptor { label: Some("luma prime"), size: bytes, usage, mapped_at_creation: false });
+        let grid = make(wgpu::BufferUsages::UNIFORM, crate::prime::PRIME_BYTES);
         let grid_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.grid_layout,
             entries: &[BindGroupEntry { binding: 0, resource: BindingResource::Buffer(BufferBinding { buffer: &grid, offset: 0, size: std::num::NonZeroU64::new(GRID_BYTES) }) }],
         });
         // One buffer for each binding (a buffer bound twice, once to be written, is a conflict of usages).
-        let buffers: Vec<wgpu::Buffer> = kernel.bindings.iter().map(|info| make(if info.kind == BindingKind::Uniform { wgpu::BufferUsages::UNIFORM } else { wgpu::BufferUsages::STORAGE })).collect();
+        let buffers: Vec<wgpu::Buffer> = kernel.bindings.iter().map(|info| make(if info.kind == BindingKind::Uniform { wgpu::BufferUsages::UNIFORM } else { wgpu::BufferUsages::STORAGE }, crate::prime::prime_bytes(info))).collect();
         let entries: Vec<BindGroupEntry<'_>> = numbers
             .iter()
             .zip(&buffers)

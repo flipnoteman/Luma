@@ -272,3 +272,39 @@ fn leaf_buffers_from(mut work: Vec<(Src, ElemTy, bool)>) -> Vec<(Arc<Storage>, E
     }
     found
 }
+
+#[cfg(test)]
+mod tests {
+    use luma_core::DeviceLimits;
+
+    use crate::context::Policy;
+    use crate::jit::{JitState, MAX_INPUTS};
+    use crate::numerics::Numerics;
+
+    fn limits(max_storage_buffers: u32) -> DeviceLimits {
+        DeviceLimits {
+            max_buffer_bytes: 256 << 20,
+            max_storage_buffers,
+            max_uniform_bytes: 65536,
+            uniform_align: 256,
+            max_dynamic_uniforms: 8,
+            max_workgroups_per_dim: 65535,
+            max_workgroup_size: [256, 256, 64],
+            max_workgroup_invocations: 256,
+            max_workgroup_storage_bytes: 16384,
+        }
+    }
+
+    /// The planner splits a fusion before it binds more storage buffers than the device has: the output, the grid and the
+    /// parameters take three of the stage's bindings, and no fusion binds more than `MAX_INPUTS` whatever the device allows.
+    #[test]
+    fn fused_kernels_bind_no_more_inputs_than_the_device_has_slots_for() {
+        let inputs = |max_storage_buffers| JitState::new(&limits(max_storage_buffers), &Numerics::default(), Policy::resolve(false)).max_inputs();
+        assert_eq!(inputs(8), 5);
+        assert_eq!(inputs(16), 13);
+        assert_eq!(inputs(4), 1);
+        assert_eq!(inputs(1), 1);
+        assert_eq!(inputs(259), MAX_INPUTS);
+        assert_eq!(inputs(1 << 20), MAX_INPUTS);
+    }
+}
