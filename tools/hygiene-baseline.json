@@ -261,7 +261,7 @@
   },
   "src/jit/launch.rs": {
    "global_unjustified": 1,
-   "lines": 3258
+   "lines": 3254
   },
   "src/jit/looped.rs": {
    "global_unjustified": 1
@@ -270,7 +270,7 @@
    "allow_dead": 1,
    "env_read": 3,
    "global_unjustified": 13,
-   "lines": 5083,
+   "lines": 5077,
    "unsafe_no_safety": 1
   },
   "src/jit/multireduce.rs": {
@@ -282,7 +282,7 @@
   "src/jit/plancache.rs": {
    "env_read": 1,
    "global_unjustified": 11,
-   "lines": 2245,
+   "lines": 2239,
    "ptr_identity": 9
   },
   "src/jit/plancache_tests.rs": {
