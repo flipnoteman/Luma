@@ -92,6 +92,12 @@ impl WaitHistory {
 }
 
 impl Context {
+    /// H5, what a wait costs beyond the work it waits for (`DeviceParams::sync_ns`), nanoseconds, without copying the parameters: a readback
+    /// pays it once.
+    pub(crate) fn sync_ns(&self) -> f64 {
+        self.inner.params.get().map_or_else(|| self.params().sync_ns, |params| params.sync_ns)
+    }
+
     /// Records a copy of `data` into the start of `dst`, ordered after everything recorded so
     /// far. `data.len()` must be a multiple of 4.
     ///

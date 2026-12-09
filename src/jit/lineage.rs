@@ -35,23 +35,45 @@ use super::program::{FusedKey, Tail};
 /// Bytes per nanosecond (12 GB/s) at which a readback or an upload is assumed to move data where the device's transfer lanes were
 /// not measured (every backend but CUDA, or a calibration that was off or failed): a conservative constant (PCIe 3.0 x16 reaches
 /// 12-13 GB/s pinned, 25 GB/s on 4.0). Where `MemoryModel.transfer` is present, [`transfer_ns`] uses its measured rates.
+///
+/// K9 replay (wave 5b-7, REPLAY-K9K11): on the wgpu devices the readback and the upload of a segment cost measurably less than these rates
+/// say for the megabyte sizes (3080 Laptop, 16 MiB: 1.9 ms against 5.0 ms estimated at 5 and 10 GB/s), and the rule still picks the faster
+/// side on every row from 16 KiB to 16 MiB (recomputing is the faster one there on both backends). The constant stays.
 pub(crate) const TRANSFER_BYTES_PER_NS: f64 = 12.0;
 
 /// The time to move `bytes` off the device and back: at the measured rates of the transfer lanes where the device has them, else at
-/// [`TRANSFER_BYTES_PER_NS`] both ways.
+/// [`TRANSFER_BYTES_PER_NS`] both ways, and the wait of the readback (`sync_ns`, H5).
 fn transfer_ns(ctx: &Context, bytes: u64) -> f64 {
-    match ctx.memory_model().and_then(|memory| memory.transfer) {
+    let moving = match ctx.memory_model().and_then(|memory| memory.transfer) {
         Some(lanes) => bytes as f64 / lanes.d2h_gbs + bytes as f64 / lanes.h2d_gbs,
         None => 2.0 * bytes as f64 / TRANSFER_BYTES_PER_NS,
-    }
+    };
+    moving + ctx.sync_ns()
 }
 
-/// Bytes below which no lineage is kept: recomputing beats a transfer only when the transfer
+/// Bytes below which no lineage is kept, unless [`pays_below_floor`]: recomputing beats a transfer only when the transfer
 /// ([`transfer_ns`]) outweighs a kernel launch, which is at least 2 us on
 /// any device the cost model knows, so an output under 12 KiB never pays. Keeping lineage costs
 /// host time on every store of a context under a budget, which a launch-bound loop of small
 /// arrays would feel.
+///
+/// K9 replay (wave 5b-7, REPLAY-K9K11; 8 sizes from 1 KiB to 16 MiB, 4 kernel depths, forced `lineage:recompute|transfer`): on CUDA the readback is
+/// faster below 16 KiB (1-9 us a segment on both GPUs) and ties at 16 KiB, which is where this floor is. On wgpu recomputing is faster at every size
+/// measured, 15-22% on the 3080 Laptop and 46-52% on the 3090 at 1-4 KiB: the readback waits `sync_ns` (22-28 us there, 1.9-2.3 us on CUDA).
 const MIN_BYTES: u64 = 16 << 10;
+
+/// The model error of the lineage decision below the floor, nanoseconds: the 90th percentile of |d_est - d_meas| over the 36 clear pairs of
+/// 1, 4 and 16 KiB segments (both GPUs, cuda and wgpu), with d the readback and upload minus the recompute of one eviction and d_est with the wait
+/// of the readback in it ([`transfer_ns`]).
+const BELOW_FLOOR_M_NS: f64 = 18_440.0;
+
+/// Whether a segment under [`MIN_BYTES`] keeps its lineage on this device: the readback's wait outweighs a launch by more than the model's
+/// error ([`BELOW_FLOOR_M_NS`]). 20-26 us on the wgpu devices measured, where recomputing wins (above); 0.2 us on CUDA, where the readback wins
+/// by 1-9 us and the model, which prices a recompute at a launch without the host work of its pin and allocation, is not told apart from the
+/// measurement: the floor stays there.
+fn pays_below_floor(ctx: &Context) -> bool {
+    ctx.sync_ns() - ctx.launch_ns() > BELOW_FLOOR_M_NS
+}
 
 /// How to recompute one segment: the store kernel that made it and what it read.
 pub(crate) struct Lineage {
@@ -118,7 +140,7 @@ pub(super) fn refusal(ctx: &Context, key: &FusedKey, output: &Storage, inputs: &
         Some("in place")
     } else if output.segments() != 1 {
         Some("output in several segments")
-    } else if output.byte_len() < MIN_BYTES && !ctx.pager().lineage_forced() && crate::tuning::forced!(ctx.tuning(), lineage_recompute, bool) != Some(true) {
+    } else if output.byte_len() < MIN_BYTES && !ctx.pager().lineage_forced() && crate::tuning::forced!(ctx.tuning(), lineage_recompute, bool) != Some(true) && !pays_below_floor(ctx) {
         Some("under the size floor")
     } else if inputs.iter().any(|input| input.segments() != 1) {
         Some("input in several segments")

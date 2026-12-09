@@ -1,6 +1,6 @@
 //! Array data beyond the memory budget moves to host memory and comes back on demand.
 
-use luma::{Array, Context, ContextOptions};
+use luma::{Array, Context, ContextOptions, DeviceParams};
 
 /// A context with 64 KiB segments and a 1 MiB budget, so small arrays already spill.
 fn small_budget() -> Context {
@@ -476,4 +476,35 @@ fn a_loop_state_written_by_held_pins_keeps_the_dependent_old() {
     let before = ctx.paging_stats();
     let _more = pressure(&ctx, |stats| stats.readback_evictions + stats.recompute_evictions > before.readback_evictions + before.recompute_evictions);
     assert_eq!(c.to_vec().unwrap(), expected_c(&megabyte(1), &megabyte(2)));
+}
+
+/// Elements of an array of 4 KiB: under the 16 KiB below which a segment keeps its lineage only where a readback waits long enough to lose to a recompute.
+const SMALL: usize = 1 << 10;
+
+/// The paging statistics after `c = a * 2 + b` of two 4 KiB arrays was computed and the budget of six segments filled with twelve more, on a device
+/// whose readback waits `sync_ns`.
+fn small_intermediate_evictions(sync_ns: f64) -> luma::PagingStats {
+    let params = DeviceParams::TEST.with(|p| p.sync_ns = sync_ns);
+    let ctx = Context::with_options(pinned().device_params(params).chunk_bytes(4096).memory_budget(6 * 4096)).unwrap();
+    let a = Array::from_slice_on(&ctx, &values(SMALL, 1), SMALL).unwrap();
+    let b = Array::from_slice_on(&ctx, &values(SMALL, 2), SMALL).unwrap();
+    let c = &a * 2.0 + &b;
+    c.eval().unwrap();
+    ctx.flush().unwrap();
+    let fillers: Vec<Array<f32>> = (0..12).map(|k| Array::from_slice_on(&ctx, &values(SMALL, 100 + k), SMALL).unwrap()).collect();
+    ctx.sync().unwrap();
+    let got = c.to_vec().unwrap();
+    assert!(got.iter().zip(values(SMALL, 1).iter().zip(values(SMALL, 2).iter())).all(|(g, (a, b))| g.to_bits() == (a * 2.0 + b).to_bits()));
+    std::hint::black_box((&a, &b, &fillers));
+    ctx.paging_stats()
+}
+
+#[test]
+fn a_small_intermediate_keeps_its_lineage_only_where_the_readback_waits_longer_than_a_launch() {
+    // 25 us of wait against a 2.9 us launch: recomputing wins, so the 4 KiB intermediate is kept recomputable and evicted that way.
+    let slow = small_intermediate_evictions(25_000.0);
+    assert!(slow.recompute_evictions >= 1, "{slow:?}");
+    // 2 us of wait: the 16 KiB floor holds, the intermediate is read back.
+    let fast = small_intermediate_evictions(2_000.0);
+    assert_eq!(fast.recompute_evictions, 0, "{fast:?}");
 }
