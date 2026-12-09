@@ -136,7 +136,7 @@ fn call(data: &Data) -> Result<()> {
         Data::Fir { x, b } => x.fir(b).eval(),
         Data::ConvFft { x, b } => x.conv1d_fft(b).eval(),
         Data::BandSolve { a, rhs } => a.solve_banded(rhs).eval(),
-        Data::BandMm { a, rhs } => rhs.matmul_f32(a).eval(),
+        Data::BandMm { a, rhs } => a.matmul(rhs).eval(),
     }
 }
 
@@ -273,7 +273,7 @@ fn main() -> Result<()> {
     }
     for alt in &mut all {
         let spread = |v: &[f64]| if v.is_empty() { f64::NAN } else { v.iter().cloned().fold(f64::MIN, f64::max) / v.iter().cloned().fold(f64::MAX, f64::min) - 1.0 };
-        let launches = alt.launches.iter().map(|(label, us)| format!("{}={us:.2}", label.replace([' ', ','], "_"))).collect::<Vec<_>>().join(",");
+        let launches = alt.launches.iter().map(|(label, us)| format!("{}={us:.2}", label.chars().take(32).collect::<String>().replace([' ', ','], "_"))).collect::<Vec<_>>().join(",");
         let (wall_spread, dev_spread) = (spread(&alt.wall), spread(&alt.dev));
         println!(
             "RESULT alt={} chosen=\"{}\" wall_us={:.2} wall_spread={:.3} dev_us={:.2} dev_spread={:.3} reps={} wall_min={:.2} dev_min={:.2} launches={}",
