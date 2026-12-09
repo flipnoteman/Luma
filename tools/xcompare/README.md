@@ -127,3 +127,4 @@ Recorded per run in the results header, not here: luma commit and version, Burn 
 (pinned in `runners/burn/Cargo.toml`, built `--offline` from the local registry), CuPy, JAX and jaxlib,
 numpy, Python, the NVIDIA driver and CUDA version.
 The Python runners use `~/.venvs/xcompare/bin/python` when it exists (override: `XCOMPARE_PYTHON`); `run.py` itself needs only numpy.
+The Rust runners are found under `$CARGO_TARGET_DIR/release/` (set by the GPU queue, which builds into its own target directory) and under `runners/<crate>/target/release/`; the newer binary wins. A runner whose binary is missing is listed as `not installed` with the reason in the header.

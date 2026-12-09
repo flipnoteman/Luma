@@ -382,16 +382,27 @@ def cuda_path_env():
     return {"CUDA_PATH": root}
 
 
+def runner_bin(crate, exe):
+    """Release binary of a standalone runner crate (runners/<crate>). `cargo build` puts it under
+    $CARGO_TARGET_DIR/release when that is set (the GPU queue sets it, one directory per job) and under
+    runners/<crate>/target/release otherwise: take the newer of the two that exist, so neither is missed."""
+    cands = [os.path.join(HERE, "runners", crate, "target", "release", exe)]
+    if os.environ.get("CARGO_TARGET_DIR"):
+        cands.insert(0, os.path.join(os.environ["CARGO_TARGET_DIR"], "release", exe))
+    found = [c for c in cands if os.path.exists(c)]
+    return max(found, key=os.path.getmtime) if found else cands[-1]
+
+
 def make_runners(names):
     cuda_env = cuda_path_env()
     venv = os.path.expanduser("~/.venvs/xcompare/bin/python")
     PY = os.environ.get("XCOMPARE_PYTHON") or (venv if os.path.exists(venv) else "python3")
     xc = HERE
     table = {
-        "luma": lambda: ProcRunner("luma", [os.path.join(xc, "runners/luma/target/release/xcompare-luma")],
+        "luma": lambda: ProcRunner("luma", [runner_bin("luma", "xcompare-luma")],
                                    {} if (os.environ.get("LUMA_BACKEND") or os.environ.get("LUMA_DEVICE")) else {"LUMA_BACKEND": "cuda"}),
-        "burn-cuda": lambda: ProcRunner("burn-cuda", [os.path.join(xc, "runners/burn/target/release/xcompare-burn"), "--backend", "cuda"], cuda_env),
-        "burn-wgpu": lambda: ProcRunner("burn-wgpu", [os.path.join(xc, "runners/burn/target/release/xcompare-burn"), "--backend", "wgpu"], cuda_env),
+        "burn-cuda": lambda: ProcRunner("burn-cuda", [runner_bin("burn", "xcompare-burn"), "--backend", "cuda"], cuda_env),
+        "burn-wgpu": lambda: ProcRunner("burn-wgpu", [runner_bin("burn", "xcompare-burn"), "--backend", "wgpu"], cuda_env),
         "cupy": lambda: ProcRunner("cupy", [PY, os.path.join(xc, "runners/cupy_run.py")]),
         "jax": lambda: ProcRunner("jax", [PY, os.path.join(xc, "runners/jax_run.py")]),
     }
