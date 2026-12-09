@@ -16,7 +16,7 @@ Scope: `src/` and `crates/*/src` (`*.rs`). Per file and rule it counts:
   ptr_identity        pointers cast to integers (`as_ptr() as usize`, `ptr::from_ref(x) as usize`, `as *const T as usize`)
   allow_dead          `#[allow(dead_code)]` / `#[allow(unused...)]` (and `expect`) outside cfg(test)
   exit_hook           `atexit`/`on_exit`/`run_at_exit` registrations, ctor/dtor, and thread/process spawns on an exit path
-  env_read            `env::var`/`var_os`/`vars` outside CONFIG_MODULES (empty: luma has no single config module yet)
+  env_read            `env::var`/`var_os`/`vars` outside CONFIG_MODULES (`src/context/policy.rs`, where a context's policy variables are read once per process)
   unsafe_no_safety    `unsafe` blocks/fns/impls/traits with no `SAFETY:` comment (same line, or the comment lines directly above
                       or just inside; `# Safety` doc sections count for `unsafe fn`/`trait`)
 
@@ -42,9 +42,10 @@ CAP = 1000
 SCAN = ["src", "crates"]
 BASELINE = os.path.join("tools", "hygiene-baseline.json")
 SKIP_DIRS = {"target", ".git", "node_modules"}
-# Modules that may read the environment. luma has no single one today (src/tuning.rs and ContextOptions::from_env are the nearest, and
-# the variables are read at 30 other places too), so the baseline records every site.
-CONFIG_MODULES = ()
+# Modules that may read the environment. `Policy::resolve` reads the variables that decide a context's policy (LUMA_SAFE, LUMA_KIDX_VERIFY,
+# LUMA_SELCACHE) once per process. The other variables (src/tuning.rs, ContextOptions::from_env and 30 more places) are still read where
+# they are used, so the baseline records every one of those sites.
+CONFIG_MODULES = ("src/context/policy.rs",)
 RULES = ["lines", "global_unjustified", "global_justified", "ptr_identity", "allow_dead", "exit_hook", "env_read", "unsafe_no_safety"]
 # Rules where test code does not count.
 TEST_EXEMPT = {"global_unjustified", "global_justified", "ptr_identity", "allow_dead", "exit_hook", "env_read"}
