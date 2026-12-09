@@ -71,6 +71,9 @@ def device_ns(p, k, variant=()):
         t_mem += k["l2_bytes"] / p["l2_gbs"]
     t_alu = k["ops"] / (p["f32_ops_per_ns"] * alu_eff)
     t = max(t_mem, t_alu)
+    if "chain" in variant:
+        # An invocation that walks `serial` cells one after the other waits for each (D4 `latency_ns`).
+        t = max(t, k.get("serial", 0) * (p.get("latency_ns") or 0.0))
     return t + p["kernel_floor_ns"]
 
 
@@ -132,8 +135,8 @@ def short_line(t, key):
     return SHORT_LINE if v is None else min(int(v), ROWS_TILE - 1)
 
 
-def per_invocation(inv, bytes_, label):
-    return kernel(math.ceil(inv / ELEMENTWISE_WG), ELEMENTWISE_WG, bytes_, label=label)
+def per_invocation(inv, bytes_, label, serial=0):
+    return kernel(math.ceil(inv / ELEMENTWISE_WG), ELEMENTWISE_WG, bytes_, label=label, serial_cells=serial)
 
 
 def reduce_axis_plan(n, stride, lines, t):
@@ -157,7 +160,7 @@ def reduce_axis_plan(n, stride, lines, t):
             continue
         k = reduce_block(n, lines, t) or n
         nb = math.ceil(n / k)
-        out.append(per_invocation(lines * nb, 4.0 * n * lines + 4.0 * lines * nb, "ReduceFold"))
+        out.append(per_invocation(lines * nb, 4.0 * n * lines + 4.0 * lines * nb, "ReduceFold", k))
         if nb == 1:
             return out
         line_major = 1 < nb <= REDUCE_CHUNK
@@ -190,12 +193,12 @@ def scan_plan(n, stride, lines, t, grouping_free):
         return "chunk_three_pass", ks
     k = strided_block(n, lines, t)
     if k is None:
-        return "seq", [per_invocation(lines, 2 * cells, "ScanSeq")]
+        return "seq", [per_invocation(lines, 2 * cells, "ScanSeq", n)]
     nb = math.ceil(n / k)
-    ks = [per_invocation(lines * nb, cells + 4.0 * lines * nb, "ScanFold")]
+    ks = [per_invocation(lines * nb, cells + 4.0 * lines * nb, "ScanFold", k)]
     _, inner = scan_plan(nb, lines, lines, t, grouping_free)
     ks += inner
-    ks.append(per_invocation(lines * nb, 2 * cells + 4.0 * lines * nb, "ScanWalk"))
+    ks.append(per_invocation(lines * nb, 2 * cells + 4.0 * lines * nb, "ScanWalk", k))
     return "fold_walk", ks
 
 

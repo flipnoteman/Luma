@@ -77,6 +77,10 @@ def rows():
                 alts[f"b{k}"] = (f"scan-strided:{k}", "")
             add(f"cumsum_{ty}_s_{n}x{lines}", "cumsum", f"cumsum:{n}:{lines}:1{suffix}", alts)
 
+    # -- FA4: the look-back scan computing a pending operand in its own kernel --
+    for log in (13, 15, 17, 19, 20, 21, 23, 25):
+        add(f"cumsumexpr_u32_2e{log}", "cumsumexpr", f"cumsumexpr:{1 << log}:1:0:u32", {"auto": ("", ""), "fused": ("scan-lookback-fused:0", ""), "unfused": ("scan-lookback-fused:4294967295", ""), "chunk": ("scan-lookback:off", "")})
+
     # -- scatter: FA5 (private bins and ratio), LA6 (private groups) --
     for ty in ("u32", "f32"):
         suffix = ":u32" if ty == "u32" else ""
@@ -146,7 +150,7 @@ def load_floor(path, gpu, backend):
     import json
 
     data = json.load(open(path))
-    key = next(k for k in data if k.startswith(gpu) and k.endswith(backend))
+    key = next(k for k in data if k.lower().startswith(gpu.lower()) and k.endswith(backend))
     return data[key]["c1"]["floor_us"] * 1e3
 
 
@@ -156,24 +160,39 @@ def evaluate(args):
 
     for rid, _, _, alts in rows():
         E.ALT_DEFS[rid] = alts
-    data = E.parse(args.logs)
-    variants = {"v0 rev 3 (knee, floor)": (), "v1 no knee derating": ("noknee",)}
-    for backend, d in data.items():
-        if args.backend and backend != args.backend:
-            continue
-        d["params"]["kernel_floor_ns"] = load_floor(args.params, args.gpu, backend)
-        print(f"# {args.gpu} {backend}: {len(d['rows'])} rows, floor {d['params']['kernel_floor_ns']:.0f} ns, mem knee {d['params'].get('mem_parallelism')}")
-        for vname, variant in variants.items():
-            rows_ = E.model_rows(data, backend, variant)
+    variants = {"v0": (), "v1": ("noknee",), "v2": ("noknee", "chain")}
+    print("| GPU | backend | class | rows | pairs (noise) | m v0 | m v1 | m v2 | m v2 near | best gain a row has | rows the incumbent loses >5% | overrides at m v2 near (regrets) |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    for gpu, logs in args.logs:
+        data = E.parse(logs)
+        for backend, d in sorted(data.items()):
+            if args.backend and backend != args.backend:
+                continue
+            d["params"]["kernel_floor_ns"] = load_floor(args.params[gpu], gpu, backend)
+            models = {v: E.model_rows(data, backend, var) for v, var in variants.items()}
             by = {}
-            for rid, plans in rows_.items():
-                by.setdefault(E.klass(rid), {})[rid] = plans
-            print(f"## {vname}")
-            for k, rs in sorted(by.items()):
-                pairs = [p for plans in rs.values() for p in E.pairs_vs_incumbent(plans)]
-                m, n, ex = E.m_of(pairs)
-                over = E.margin_rule(rs, m)
-                print(f"{k:28s} rows {len(rs):3d} pairs {n:4d} (noise {ex:3d}) m={m:.2f}  overrides {len(over)}  regrets {sum(1 for o in over if o[3] > 0.0)}")
+            for rid in models["v2"]:
+                by.setdefault(E.klass(rid), []).append(rid)
+            for k, rids in sorted(by.items()):
+                ms = {}
+                for v in variants:
+                    pairs = [p for rid in rids for p in E.pairs_vs_incumbent(models[v][rid])]
+                    ms[v] = E.m_of(pairs)
+                near = [p for rid in rids for p in E.pairs_vs_incumbent(models["v2"][rid]) if 0.5 <= p[2] <= 2.0]
+                m_near = E.m_of(near)[0]
+                gains = []
+                lose = 0
+                for rid in rids:
+                    plans = models["v2"][rid]
+                    inc = next((p for p in plans.values() if "auto" in p["alts"]), None)
+                    if inc is None:
+                        continue
+                    best = min(min(p["meas"]) for p in plans.values())
+                    gains.append(best / min(inc["meas"]) - 1)
+                    lose += best < 0.95 * min(inc["meas"])
+                over = E.margin_rule({rid: models["v2"][rid] for rid in rids}, m_near)
+                regrets = sum(1 for o in over if o[3] > 0.0)
+                print(f"| {gpu} | {backend} | {k} | {len(rids)} | {ms['v2'][1]} ({ms['v2'][2]}) | {ms['v0'][0]:.2f} | {ms['v1'][0]:.2f} | {ms['v2'][0]:.2f} | {m_near:.2f} | {min(gains):+.0%} | {lose} | {len(over)} ({regrets}) |")
 
 
 if __name__ == "__main__":
@@ -185,9 +204,13 @@ if __name__ == "__main__":
     j.add_argument("--family", default="")
     j.add_argument("--rounds", type=int, default=3)
     e = sub.add_parser("eval")
-    e.add_argument("logs", nargs="+")
-    e.add_argument("--params", required=True)
-    e.add_argument("--gpu", required=True)
+    e.add_argument("--gpu", action="append", required=True, help="3090=LOG,LOG 3080l=LOG,LOG (logs of one GPU, comma separated)")
+    e.add_argument("--params", required=True, help="directory with params-3090.json, params-3080l.json")
     e.add_argument("--backend", default="")
     args = ap.parse_args()
-    job(args) if args.cmd == "job" else evaluate(args)
+    if args.cmd == "job":
+        job(args)
+    else:
+        args.logs = [(g.split("=")[0], g.split("=", 1)[1].split(",")) for g in args.gpu]
+        args.params = {g: os.path.join(args.params, f"params-{g}.json") for g, _ in args.logs}
+        evaluate(args)
