@@ -17,7 +17,7 @@ import sys
 TOTAL_SMALL, TOTAL_BIG = 1 << 22, 1 << 24
 
 # Line lengths of the contiguous rows: through the short-line cutoff (255), the 256 line of the old rule, and the chunked lengths.
-CONTIG_N = [8, 32, 63, 127, 255, 256, 1024, 4096, 16384, 65536, 1 << 20]
+CONTIG_N = [8, 32, 63, 127, 255, 256, 1024, 4096, 16384, 32768, 65536, 1 << 17, 1 << 18, 1 << 20]
 # Strided rows (n, lines): blocked and unblocked walks (65536 lines and 256 cells are the old cutoffs), through to few long lines.
 STRIDED = [(64, 1024), (256, 4096), (257, 4096), (1024, 1024), (1024, 16384), (4096, 256), (4096, 4096), (16384, 1024), (65536, 256), (1 << 18, 16), (1 << 20, 4), (1024, 16), (4096, 1)]
 
