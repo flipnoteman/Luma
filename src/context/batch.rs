@@ -167,6 +167,7 @@ impl Context {
         let flushed = self.hal().flush_batch();
         self.jit().telemetry.drain_pending(self);
         self.jit().k3_call_ended();
+        self.jit().rownorm.call_ended();
         // Everything recorded that uses these buffers is in the batch submitted above.
         drop(released);
         Ok(flushed?)

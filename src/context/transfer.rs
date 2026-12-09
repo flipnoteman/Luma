@@ -273,6 +273,7 @@ impl Context {
     pub(crate) fn read_into(&self, buffer: &Buffer, dst: &mut [std::mem::MaybeUninit<u8>]) -> Result<()> {
         self.abort_recording_for("readback")?;
         self.count(Counter::Readback);
+        self.inner.jit.rownorm.call_ended();
         self.inner.jit.counters.add(Counter::ReadbackBytes, dst.len() as u64);
         self.notify_released();
         let waited = self.hal().read_into(buffer, dst, false, self.inner.waits.budget())?;

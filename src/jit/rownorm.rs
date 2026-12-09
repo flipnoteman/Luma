@@ -54,18 +54,28 @@ pub(crate) struct State {
     sites: std::sync::Mutex<FxMap<Site, bool>>,
     /// Per site that waits for the acquisition of its kernel (see [`proceeds`] and [`acquisition_pays`]): where it stands, and the sites
     /// whose chain the current call records as launches because of that (and is not declined: see [`declined`]).
-    waits: std::sync::Mutex<(FxMap<Site, Wait>, Vec<Site>)>,
+    waits: std::sync::Mutex<(FxMap<Site, Entry>, Vec<Site>)>,
+    /// The calls the program has made (see [`State::call_ended`]).
+    calls: std::sync::atomic::AtomicU64,
 }
 
-/// Where a site stands on the acquisition of its kernel.
+/// Where a site stands on the acquisition of its kernel, and the call in which it was last asked (a call ends where the batch is flushed or
+/// a result is read back, see [`State::call_ended`]: a program that sights a site many times in one call, one per head of an attention,
+/// makes one call of them).
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    wait: Wait,
+    call: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Wait {
-    /// `ran` calls ran the chain as launches with nothing analysed or left pending; the call after the `until`-th is the first that may
-    /// acquire the kernel, so it is the one that analyses (see [`calls_before_analysis`]).
+    /// `ran` calls, the current one included, ran the chain as launches with nothing left pending; the one after the `until`-th is the first
+    /// that may acquire the kernel, so it is the one that analyses (see [`calls_before_analysis`]).
     Unanalysed { ran: u32, until: u32 },
-    /// This many more calls run as launches (the analysis has told how many calls the load takes to pay for).
+    /// This many calls after the current one run as launches (the analysis has told how many calls the load takes to pay for).
     Waiting(u32),
-    /// The calls have paid for the load: the next one acquires the kernel.
+    /// The calls have paid for the load: this call and the following ones acquire the kernel.
     Ready,
 }
 
@@ -132,28 +142,28 @@ fn calls_before_analysis(ctx: &Context, lines: u32) -> u32 {
 /// Whether a call that has a reduction `site` left pending for a kernel does so (K7, W5 5a-8). The calls of a site before its analysis
 /// ([`calls_before_analysis`], worked out at its first sighting from `lines`, the rows of the reduction) run the chain as the launches it
 /// has otherwise, nothing analysed and nothing left pending; so do the calls a kernel needs to pay for its load (see [`acquisition_pays`]).
-/// The route of those calls is what it was without a row-resident kernel.
+/// The route of those calls is what it was without a row-resident kernel. Every sighting of a call gets the answer the first of them got.
 fn proceeds(ctx: &Context, site: Site, lines: u32) -> bool {
+    let call = ctx.jit().rownorm.calls();
     let mut waits = crate::gpu::lock(&ctx.jit().rownorm.waits);
-    match waits.0.get_mut(&site) {
-        None => {
-            if waits.0.len() < MAX_SITES {
-                waits.0.insert(site, Wait::Unanalysed { ran: 1, until: calls_before_analysis(ctx, lines) });
-            }
-            false
+    let Some(entry) = waits.0.get_mut(&site) else {
+        if waits.0.len() < MAX_SITES {
+            waits.0.insert(site, Entry { wait: Wait::Unanalysed { ran: 1, until: calls_before_analysis(ctx, lines) }, call });
         }
-        Some(Wait::Unanalysed { ran, until }) if *ran < *until => {
-            *ran += 1;
-            false
-        }
-        Some(Wait::Waiting(left)) => {
-            *left -= 1;
-            if *left == 0 {
-                waits.0.insert(site, Wait::Ready);
-            }
-            false
-        }
-        Some(Wait::Unanalysed { .. } | Wait::Ready) => true,
+        return false;
+    };
+    if entry.call != call {
+        entry.call = call;
+        entry.wait = match entry.wait {
+            Wait::Unanalysed { ran, until } => Wait::Unanalysed { ran: ran + 1, until },
+            Wait::Waiting(0) | Wait::Ready => Wait::Ready,
+            Wait::Waiting(left) => Wait::Waiting(left - 1),
+        };
+    }
+    match entry.wait {
+        Wait::Unanalysed { ran, until } => ran > until,
+        Wait::Waiting(_) => false,
+        Wait::Ready => true,
     }
 }
 
@@ -162,7 +172,8 @@ fn proceeds(ctx: &Context, site: Site, lines: u32) -> bool {
 /// rule). Another waits for its acquisition to be paid for: the site runs the chain as launches, as it did, until it has made
 /// `ceil(H8 / saving)` calls, `saving` being the model's estimate of the launches less the kernel's and H8 what a load from the index
 /// costs (see [`DiskLoads::estimate`]; the calls before the analysis were the first of them). The call that decides to wait has left the
-/// chain pending already: it is no plan to keep (the next call asks again).
+/// chain pending already: it is no plan to keep, and the other chains of the call that were left pending for the same site take the
+/// same route.
 fn acquisition_pays(ctx: &Context, plan: &Plan, config: Config, estimate: &Estimate) -> bool {
     let jit = ctx.jit();
     let key = plan.key(config);
@@ -171,16 +182,33 @@ fn acquisition_pays(ctx: &Context, plan: &Plan, config: Config, estimate: &Estim
         return true;
     }
     let Some(load_ns) = jit.disk_loads.estimate(ctx) else { return true };
-    let calls = calls_to_pay(load_ns, estimate.launches_ns - estimate.resident_ns);
     let mut waits = crate::gpu::lock(&jit.rownorm.waits);
-    let ran = sites.iter().filter_map(|site| if let Some(Wait::Unanalysed { ran, .. }) = waits.0.get(site) { Some(*ran) } else { None }).max().unwrap_or(0);
-    if sites.iter().any(|site| waits.0.get(site) == Some(&Wait::Ready)) || calls <= f64::from(ran) {
+    let wait_of = |waits: &(FxMap<Site, Entry>, Vec<Site>), site: &Site| waits.0.get(site).map(|entry| entry.wait);
+    if sites.iter().any(|site| wait_of(&waits, site) == Some(Wait::Ready)) {
         return true;
     }
-    // This call is the one after those that ran as launches without the analysis.
-    let left = (calls - f64::from(ran) - 1.0).max(0.0) as u32;
+    if sites.iter().all(|site| matches!(wait_of(&waits, site), Some(Wait::Waiting(_)))) {
+        // Another chain of this call has been analysed already: the sites wait.
+        waits.1.extend(sites);
+        drop(waits);
+        super::plancache::note_building();
+        return false;
+    }
+    let calls = calls_to_pay(load_ns, estimate.launches_ns - estimate.resident_ns);
+    let ran = sites.iter().filter_map(|site| if let Some(Wait::Unanalysed { ran, .. }) = wait_of(&waits, site) { Some(ran) } else { None }).max().unwrap_or(1);
+    // The calls before this one paid for the load.
+    if calls < f64::from(ran) {
+        return true;
+    }
+    // This call is one of the launches: the load is paid for after `calls` of them.
+    let left = (calls - f64::from(ran)) as u32;
     for site in &sites {
-        waits.0.insert(*site, if left == 0 { Wait::Ready } else { Wait::Waiting(left) });
+        match waits.0.get_mut(site) {
+            Some(entry) => entry.wait = Wait::Waiting(left),
+            None => {
+                waits.0.insert(*site, Entry { wait: Wait::Waiting(left), call: jit.rownorm.calls() });
+            }
+        }
     }
     waits.1.extend(sites);
     drop(waits);
@@ -195,6 +223,16 @@ impl State {
 
     fn note_seen(&self) {
         self.seen.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A call ends: the batch was flushed or a result was read back. A program sights a site as often as it likes in a call (one per head of an
+    /// attention); the calls it makes are what a site waits for.
+    pub(crate) fn call_ended(&self) {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn calls(&self) -> u64 {
+        self.calls.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn launched(&self) {

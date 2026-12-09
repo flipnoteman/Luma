@@ -377,19 +377,25 @@ fn a_site_waits_for_the_calls_that_pay_for_loading_its_kernel() {
 fn a_site_runs_the_calls_before_its_analysis_and_the_calls_that_pay_for_its_kernel_as_launches() {
     let ctx = context();
     let site = ("rownorm_tests.rs", 1, 1, 64, 8);
+    let state = &ctx.jit().rownorm;
+    // A site sighted several times in one call (one per head of an attention) is asked once: every sighting gets the first one's answer.
+    let call = |asks: usize| -> Vec<bool> {
+        let answers = (0..asks).map(|_| super::proceeds(&ctx, site, 8)).collect();
+        state.call_ended();
+        answers
+    };
     assert_eq!(super::calls_before_analysis(&ctx, 8), super::WARM_CALLS, "where no load was measured the plan cache's warm-up is all there is to wait for");
     ctx.jit().disk_loads.note(&ctx, 400_000.0);
     let until = super::calls_before_analysis(&ctx, 8);
     assert!(until > super::WARM_CALLS, "a load of 400 us takes more calls of 8 rows to pay for than the plan cache needs to warm up");
-    for call in 1..=until {
-        assert!(!super::proceeds(&ctx, site, 8), "call {call} of {until} runs as launches, with nothing analysed");
+    for number in 1..=until {
+        assert_eq!(call(16), [false; 16], "call {number} of {until} runs as launches, with nothing analysed, however many times it asks");
     }
-    assert!(super::proceeds(&ctx, site, 8), "the next one analyses");
-    assert!(super::proceeds(&ctx, site, 8), "and asks again until the analysis has told how many calls to wait");
-    crate::gpu::lock(&ctx.jit().rownorm.waits).0.insert(site, super::Wait::Waiting(2));
-    assert!(!super::proceeds(&ctx, site, 8), "two calls of the launches ...");
-    assert!(!super::proceeds(&ctx, site, 8));
-    assert!(super::proceeds(&ctx, site, 8), "... and the next one has paid for the load");
+    assert_eq!(call(16), [true; 16], "the next one analyses, all of its sightings alike");
+    crate::gpu::lock(&state.waits).0.get_mut(&site).expect("the site is known").wait = super::Wait::Waiting(2);
+    assert_eq!(call(3), [false; 3], "two calls of the launches ...");
+    assert_eq!(call(3), [false; 3]);
+    assert_eq!(call(3), [true; 3], "... and the next one has paid for the load");
 }
 
 /// No call that could acquire the kernel runs without the analysis: the calls before it never exceed the calls the load takes to pay for.
