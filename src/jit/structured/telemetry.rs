@@ -3,7 +3,7 @@
 //! candidates of one `BitClass` (see `select`). Per context; cheap enough to stay on: an execution that is not sampled pays one
 //! relaxed counter increment.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -20,6 +20,10 @@ const WARM_UP: u32 = 3;
 
 /// Samples a cell keeps.
 const RING: usize = 16;
+
+/// Most times the sampling interval of a settled strategy doubles: the device is still looked at, every `64 x telemetry_every`
+/// executions, and a sample outside the spread of a cell makes the strategy dense again.
+const MAX_BACKOFF: u8 = 6;
 
 /// Sampled executions whose timings may be outstanding at once; beyond that the oldest are forgotten (a backend that dropped a
 /// tag never reports it).
@@ -94,12 +98,58 @@ impl Cell {
     }
 
     fn median(&self) -> f64 {
-        let mut sorted = [0f32; RING];
-        let samples = &mut sorted[..usize::from(self.filled)];
-        samples.copy_from_slice(&self.ring[..usize::from(self.filled)]);
-        samples.sort_unstable_by(f32::total_cmp);
-        f64::from(samples[samples.len() / 2])
+        median_of(&self.ring[..usize::from(self.filled)])
     }
+
+    /// The spread of the samples: the median absolute deviation scaled to a standard deviation of a normal distribution.
+    fn spread(&self) -> f64 {
+        let median = self.median();
+        let mut deviations = [0f32; RING];
+        let samples = &self.ring[..usize::from(self.filled)];
+        for (deviation, &ns) in deviations.iter_mut().zip(samples) {
+            *deviation = (f64::from(ns) - median).abs() as f32;
+        }
+        1.4826 * median_of(&deviations[..samples.len()])
+    }
+
+    /// Whether `ns` lies outside what the cell's own samples spread over (more than three spreads from its median): the program
+    /// changed, or the device did.
+    fn deviates(&self, ns: f32) -> bool {
+        usize::from(self.filled) == RING && (f64::from(ns) - self.median()).abs() > 3.0 * self.spread()
+    }
+
+    /// Whether the cell is full and its newer half says what its older half did: the two medians differ by no more than two spreads
+    /// (the noise of a median of eight samples is below one), so another sample would tell nothing new.
+    fn settled(&self) -> bool {
+        if usize::from(self.filled) < RING {
+            return false;
+        }
+        // The ring in the order the samples came: the oldest is where the next one goes.
+        let mut ordered = [0f32; RING];
+        for (at, slot) in ordered.iter_mut().enumerate() {
+            *slot = self.ring[(usize::from(self.next) + at) % RING];
+        }
+        let (older, newer) = ordered.split_at(RING / 2);
+        let (old, new) = (median_of(older), median_of(newer));
+        // The noise is what the samples of one half spread over around their own median (a level that moves across the ring is not noise).
+        let mut deviations = [0f32; RING];
+        for (at, &ns) in older.iter().enumerate() {
+            deviations[at] = (f64::from(ns) - old).abs() as f32;
+        }
+        for (at, &ns) in newer.iter().enumerate() {
+            deviations[RING / 2 + at] = (f64::from(ns) - new).abs() as f32;
+        }
+        (new - old).abs() <= 2.0 * 1.4826 * median_of(&deviations)
+    }
+}
+
+/// The median element of `samples` (the upper one of two).
+fn median_of(samples: &[f32]) -> f64 {
+    let mut sorted = [0f32; RING];
+    let sorted = &mut sorted[..samples.len()];
+    sorted.copy_from_slice(samples);
+    sorted.sort_unstable_by(f32::total_cmp);
+    f64::from(sorted[sorted.len() / 2])
 }
 
 /// The launches of one sampled execution, summed as their timings arrive.
@@ -128,6 +178,9 @@ pub(crate) struct Begun<'a> {
 pub(crate) struct Telemetry {
     /// Executions begun, by strategy: the sampling clock.
     counters: [[AtomicU32; MAX_PER_FAMILY]; FAMILY_COUNT],
+    /// By strategy, how many times the sampling interval has doubled because the cells of the strategy are settled (see [`Cell::settled`]):
+    /// 0 while any cell is still being measured or its latest sample left its spread.
+    backoff: [[AtomicU8; MAX_PER_FAMILY]; FAMILY_COUNT],
     /// Executions, by family: the exploration clock.
     explores: [AtomicU32; FAMILY_COUNT],
     seq: AtomicU64,
@@ -157,6 +210,7 @@ impl Default for Telemetry {
     fn default() -> Self {
         Telemetry {
             counters: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU32::new(0))),
+            backoff: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU8::new(0))),
             explores: std::array::from_fn(|_| AtomicU32::new(0)),
             seq: AtomicU64::new(0),
             timed_ns: AtomicU64::new(0),
@@ -190,8 +244,15 @@ impl Telemetry {
         if every == 0 {
             return Begun { emit: Emit::now(ctx), timer: None };
         }
-        let every = every.min(self.cap.load(Ordering::Relaxed));
-        let n = self.counters[id.family().index()][usize::from(id.1)].fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let capped = every.min(self.cap.load(Ordering::Relaxed));
+        let (family, at) = (id.family().index(), usize::from(id.1));
+        // A cap below the interval (`Context::tune` samples every execution) is dense whatever the cells say.
+        let every = if capped < every { capped } else { every.saturating_mul(1 << self.backoff[family][at].load(Ordering::Relaxed)) };
+        let n = self.counters[family][at].fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        if n == 1 {
+            // A strategy that starts to run (the selection changed): every strategy of its family is looked at densely again.
+            self.dense(family);
+        }
         if !sample_due(n, every) {
             return Begun { emit: Emit::now(ctx), timer: None };
         }
@@ -361,9 +422,30 @@ impl Telemetry {
 
     pub(crate) fn complete(&self, min_samples: u32, cell: CellKey, ns: f64) {
         self.timed_ns.fetch_add(ns as u64, Ordering::Relaxed);
-        let filled = lock(&self.cells).entry(cell).or_insert(Cell { ring: [0.0; RING], filled: 0, next: 0 }).push(ns as f32);
+        let (filled, deviated, settled) = {
+            let mut cells = lock(&self.cells);
+            let slot = cells.entry(cell).or_insert(Cell { ring: [0.0; RING], filled: 0, next: 0 });
+            let deviated = slot.deviates(ns as f32);
+            let filled = slot.push(ns as f32);
+            (filled, deviated, slot.settled())
+        };
         if u32::from(filled) == min_samples {
             self.epoch.fetch_add(1, Ordering::Relaxed);
+        }
+        let level = &self.backoff[cell.strategy.family().index()][usize::from(cell.strategy.1)];
+        if deviated || usize::from(filled) < RING {
+            level.store(0, Ordering::Relaxed);
+        } else if settled {
+            let now = level.load(Ordering::Relaxed);
+            level.store((now + 1).min(MAX_BACKOFF), Ordering::Relaxed);
+        }
+    }
+
+    /// Makes every strategy of `family` sample at the configured interval again.
+    #[cold]
+    fn dense(&self, family: usize) {
+        for level in &self.backoff[family] {
+            level.store(0, Ordering::Relaxed);
         }
     }
 
@@ -709,6 +791,54 @@ mod tests {
             telemetry.complete(8, cell, 10.0);
         }
         assert_eq!(telemetry.measured(&cell, 8), Some(10.0));
+    }
+
+    /// The sampling interval of strategy `id` of the reduce family for a configured `every`.
+    fn interval(telemetry: &Telemetry, id: u8, every: u32) -> u32 {
+        every * (1 << telemetry.backoff[FamilyTag::Reduce.index()][usize::from(id)].load(Ordering::Relaxed))
+    }
+
+    #[test]
+    fn a_settled_cell_halves_the_sampling_rate_until_a_sample_leaves_its_spread() {
+        let telemetry = Telemetry::default();
+        let cell = key(1, [4096, 1, 1, 1]);
+        // Noisy but stationary samples around 1000 ns: not settled while filling, then every further sample doubles the interval.
+        let noise = |i: u32| 1000.0 + f64::from((i * 7919) % 41) - 20.0;
+        for i in 0..15 {
+            telemetry.complete(8, cell, noise(i));
+            assert_eq!(interval(&telemetry, 1, 32), 32, "a cell that is still filling is sampled at the configured rate");
+        }
+        for i in 15..40 {
+            telemetry.complete(8, cell, noise(i));
+        }
+        assert_eq!(interval(&telemetry, 1, 32), 32 << MAX_BACKOFF, "stationary samples reach the slowest rate");
+        // A sample within the spread keeps it; one outside makes the strategy dense again.
+        telemetry.complete(8, cell, 1015.0);
+        assert_eq!(interval(&telemetry, 1, 32), 32 << MAX_BACKOFF);
+        telemetry.complete(8, cell, 2000.0);
+        assert_eq!(interval(&telemetry, 1, 32), 32);
+    }
+
+    #[test]
+    fn a_cell_whose_samples_drift_is_not_settled() {
+        let telemetry = Telemetry::default();
+        let cell = key(1, [4096, 1, 1, 1]);
+        // A tight cluster whose level moves by many spreads between the older and the newer half.
+        for i in 0..40 {
+            telemetry.complete(8, cell, if i < 24 { 100.0 + f64::from(i % 3) } else { 100.0 + f64::from(i) });
+        }
+        let cells = lock(&telemetry.cells);
+        assert!(!cells[&cell].settled());
+    }
+
+    #[test]
+    fn a_strategy_that_starts_to_run_makes_its_family_dense() {
+        let ctx = Context::with_tuning(ContextOptions::default().backend(BackendKind::Cpu).calibrate(false), |tuning| tuning.telemetry_every = 32).unwrap();
+        let telemetry = &ctx.jit().telemetry;
+        telemetry.backoff[FamilyTag::Reduce.index()][2].store(MAX_BACKOFF, Ordering::Relaxed);
+        let boundary = boundary();
+        let _begun = telemetry.begin(&ctx, &Subject::Boundary(&boundary), StrategyId(FamilyTag::Reduce, 3), false);
+        assert_eq!(interval(telemetry, 2, 32), 32, "the first execution of another strategy of the family resets the others");
     }
 
     #[test]
