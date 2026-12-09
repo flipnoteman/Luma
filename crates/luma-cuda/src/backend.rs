@@ -35,6 +35,8 @@ mod pool;
 use pool::*;
 mod build;
 use build::*;
+mod graph;
+use graph::*;
 
 /// Pieces an upload larger than this is staged in. The copy of one piece into pinned memory
 /// overlaps the DMA of the previous one, and a piece's staging block is reused as soon as its
@@ -120,104 +122,6 @@ fn bind_raw(ctx: &CudaContext) -> Result<(), DriverError> {
 
 fn is_out_of_memory(error: &DriverError) -> bool {
     error.0 == sys::CUresult::CUDA_ERROR_OUT_OF_MEMORY
-}
-
-/// A compiled kernel.
-#[derive(Debug)]
-struct CudaKernel {
-    func: crate::jit::LoadedFunction,
-    /// The link's build of a plain product kernel and the table of the classes of launches it runs (see `gemm_pick`); `func` is the
-    /// whole-program build then.
-    pick: Option<Arc<crate::gemm_pick::Pick>>,
-    /// The stem of the cache file `func` was loaded from, for a kernel of one whole function (the structural index names it; see
-    /// [`CudaBackend::index_record`]).
-    stem: Option<String>,
-    /// Whether the kernel is a plain matrix product made from its spec ([`Backend::compile_gemm`] without a hook): the structural index
-    /// keeps nothing of it but that (see [`luma_core::hal::kidx::NATIVE_RECORD`]); the product is made from the spec again.
-    native: bool,
-    workgroup: [u32; 3],
-    /// Dynamic shared memory of a workgroup.
-    shared_bytes: u32,
-    param_abis: Vec<CudaArgAbi>,
-    /// The bindings whose length is passed, and the element stride dividing their bound bytes.
-    array_lengths: Vec<u32>,
-    strides: Vec<u32>,
-}
-
-impl NativeKernel for CudaKernel {}
-
-impl CudaKernel {
-    /// The function a launch on `grid` with `args` runs: the link's build of a plain product kernel for a class of launches its table gives
-    /// to it, else `func` (see `gemm_pick`). One read of the table, no lock or allocation.
-    #[inline]
-    fn function(&self, grid: [u32; 3], size: [u32; 3], args: &[RawArg<'_>]) -> sys::CUfunction {
-        if let Some(pick) = &self.pick
-            && let Some(RawArg::Uniform(bytes)) = args.last()
-            && let Some(linked) = pick.function(grid, size, bytes)
-        {
-            return linked.cu_function();
-        }
-        self.func.cu_function()
-    }
-}
-
-/// What a graph keeps alive: everything its kernel nodes read, write or run.
-#[derive(Debug)]
-struct GraphRes {
-    #[allow(dead_code)]
-    buffers: Vec<Buffer>,
-    #[allow(dead_code)]
-    kernels: Vec<RawKernel>,
-    /// Device copy of the uniforms too large to pass by value.
-    #[allow(dead_code)]
-    scratch: Option<CudaBuffer>,
-    /// Size of `scratch`.
-    scratch_bytes: u64,
-}
-
-struct GraphCell(CudaGraph);
-
-// SAFETY: a `CudaGraph` must not be used from two threads at once; every access goes through the
-// `Mutex` in `CudaExecGraph`, and the graph is only used with its own context, which is bound
-// first.
-unsafe impl Send for GraphCell {}
-
-impl fmt::Debug for GraphCell {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("CudaGraph")
-    }
-}
-
-/// A captured sequence of launches.
-#[derive(Debug)]
-struct CudaExecGraph {
-    exec: Mutex<GraphCell>,
-    res: Arc<GraphRes>,
-    ctx: Arc<CudaContext>,
-}
-
-impl ExecGraph for CudaExecGraph {
-    fn device_bytes(&self) -> u64 {
-        self.res.scratch_bytes
-    }
-}
-
-impl Drop for CudaExecGraph {
-    fn drop(&mut self) {
-        // The graph's own drop calls the driver; it needs the context current. An executing
-        // graph is released by the driver once it completes.
-        let _ = bind_raw(&self.ctx);
-    }
-}
-
-/// Resources of the work since a flush.
-#[derive(Default)]
-struct Held {
-    buffers: Vec<Buffer>,
-    kernels: Vec<RawKernel>,
-    pinned: Vec<Pinned>,
-    scratch: Vec<CudaBuffer>,
-    graphs: Vec<Arc<GraphRes>>,
 }
 
 /// A block of inline uniform bytes; keeps every inline uniform 16-byte aligned.
