@@ -135,6 +135,40 @@ def job(args):
             print(f"## FAILED {rid} {out.stderr[-400:]}", flush=True)
 
 
+def load_floor(path, gpu, backend):
+    import json
+
+    data = json.load(open(path))
+    key = next(k for k in data if k.startswith(gpu) and k.endswith(backend))
+    return data[key]["c1"]["floor_us"] * 1e3
+
+
+def evaluate(args):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import w5k6_eval as E
+
+    for rid, _, _, alts in rows():
+        E.ALT_DEFS[rid] = alts
+    data = E.parse(args.logs)
+    variants = {"v0 rev 3 (knee, floor)": (), "v1 no knee derating": ("noknee",)}
+    for backend, d in data.items():
+        if args.backend and backend != args.backend:
+            continue
+        d["params"]["kernel_floor_ns"] = load_floor(args.params, args.gpu, backend)
+        print(f"# {args.gpu} {backend}: {len(d['rows'])} rows, floor {d['params']['kernel_floor_ns']:.0f} ns, mem knee {d['params'].get('mem_parallelism')}")
+        for vname, variant in variants.items():
+            rows_ = E.model_rows(data, backend, variant)
+            by = {}
+            for rid, plans in rows_.items():
+                by.setdefault(E.klass(rid), {})[rid] = plans
+            print(f"## {vname}")
+            for k, rs in sorted(by.items()):
+                pairs = [p for plans in rs.values() for p in E.pairs_vs_incumbent(plans)]
+                m, n, ex = E.m_of(pairs)
+                over = E.margin_rule(rs, m)
+                print(f"{k:28s} rows {len(rs):3d} pairs {n:4d} (noise {ex:3d}) m={m:.2f}  overrides {len(over)}  regrets {sum(1 for o in over if o[3] > 0.0)}")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -143,5 +177,10 @@ if __name__ == "__main__":
     j.add_argument("--only", default="")
     j.add_argument("--family", default="")
     j.add_argument("--rounds", type=int, default=3)
+    e = sub.add_parser("eval")
+    e.add_argument("logs", nargs="+")
+    e.add_argument("--params", required=True)
+    e.add_argument("--gpu", required=True)
+    e.add_argument("--backend", default="")
     args = ap.parse_args()
-    job(args)
+    job(args) if args.cmd == "job" else evaluate(args)

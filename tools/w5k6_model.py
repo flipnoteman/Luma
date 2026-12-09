@@ -172,7 +172,7 @@ def scan_plan(n, stride, lines, t, grouping_free):
                 raise ValueError("rows tile")
             return "rows", [kernel(math.ceil(lines / rpg), rows_width(n, t), 2 * cells, onchip=2 * cells, label="ScanRows")]
         warp_min = t.f.get("scan-warp")
-        warp_min = t.scaled(WARP_MIN_LINES) if warp_min is None else int(warp_min)
+        warp_min = t.scaled(WARP_MIN_LINES) if warp_min is None else (1 << 62 if warp_min == "off" else int(warp_min))
         if lines >= warp_min and t.subgroup32:
             return "warp", [kernel(lines, 32, 2 * cells, label="ScanWarp")]
         nb4 = math.ceil(n / LOOKBACK_CHUNK)
@@ -197,14 +197,19 @@ def scan_plan(n, stride, lines, t, grouping_free):
     return "fold_walk", ks
 
 
-def reduce_full_plan(n, t, strategy):
-    """`sum` of n values: first pass groups, then the second pass (two-pass) or the last group (single-pass)."""
+def reduce_full_plan(n, t, strategy, single_launch):
+    """`sum` of n values: passes of `reduce_groups` workgroups until one is left. A single-pass reduction on a backend that orders memory
+    across workgroups (CUDA) is one launch (the last workgroup to finish combines the partial results); elsewhere it is the passes."""
     block = REDUCE_WORKGROUP * t.pt
     g = min(math.ceil(n / block), t.max_groups)
     if g == 1:
         return "one", [kernel(1, REDUCE_WORKGROUP, 4.0 * n + 4, label="Reduce")]
-    first = kernel(g, REDUCE_WORKGROUP, 4.0 * n + 4.0 * g, label="FusedReduce")
-    if strategy == "two-pass":
-        return f"two:{g}", [first, kernel(1, REDUCE_WORKGROUP, 4.0 * g + 4, label="Reduce")]
-    # single pass: the last workgroup to finish combines the partial results (an extra read of them by one group).
-    return f"single:{g}", [kernel(g, REDUCE_WORKGROUP, 4.0 * n + 12.0 * g, label="FusedReduce")]
+    if strategy == "single-pass" and single_launch:
+        return f"single:{g}", [kernel(g, REDUCE_WORKGROUP, 4.0 * n + 12.0 * g, label="FusedReduce")]
+    ks = [kernel(g, REDUCE_WORKGROUP, 4.0 * n + 4.0 * g, label="FusedReduce")]
+    left = g
+    while left > 1:
+        nxt = min(math.ceil(left / block), t.max_groups)
+        ks.append(kernel(nxt, REDUCE_WORKGROUP, 4.0 * left + 4.0 * nxt, label="Reduce"))
+        left = nxt
+    return f"two:{g}", ks

@@ -112,6 +112,36 @@ fn scan_fits_on_both_sides_of_every_threshold() {
     assert_eq!(first(&plain, &scan_boundary(100_000, 1, 1, true, false)), StrategyId::SCAN_CHUNK_THREE_PASS);
 }
 
+#[test]
+fn forced_scan_layouts_move_each_threshold() {
+    use crate::layout_force::StridedForce;
+    let with = |force: &str| {
+        cpu_with(|t| {
+            t.subgroup32 = true;
+            t.lookback_scan = true;
+            t.compute_units = crate::tuning::REFERENCE_COMPUTE_UNITS;
+            t.force(force).unwrap();
+        })
+    };
+    let pick = |ctx: &Context, n, stride, lines| first(ctx, &scan_boundary(n, stride, lines, true, false));
+    // `scan-short` moves the cutoff of the short-line pass, and never past what the tile holds.
+    assert_eq!(pick(&with("scan-short:1000"), 1000, 1, 1), StrategyId::SCAN_ROWS);
+    assert_eq!(pick(&with("scan-short:0"), 8, 1, 1), StrategyId::SCAN_CHUNK_SINGLE);
+    assert_eq!(pick(&with("scan-short:100000"), 4095, 1, 1), StrategyId::SCAN_ROWS);
+    assert_eq!(pick(&with("scan-short:100000"), 4096, 1, 1), StrategyId::SCAN_CHUNK_THREE_PASS);
+    // `scan-warp` is the fewest lines of the subgroup scan, unscaled; `off` never.
+    assert_eq!(pick(&with("scan-warp:2"), 1000, 1, 2), StrategyId::SCAN_WARP);
+    assert_eq!(pick(&with("scan-warp:off"), 1000, 1, 100_000), StrategyId::SCAN_CHUNK_SINGLE);
+    // `scan-lookback:off` leaves a long line to the chunks.
+    assert_eq!(pick(&with("scan-lookback:off"), 100_000, 1, 1), StrategyId::SCAN_CHUNK_THREE_PASS);
+    // `scan-strided` walks a line whole, or in blocks of the cells it names.
+    assert_eq!(pick(&with("scan-strided:seq"), 4096, 2, 10), StrategyId::SCAN_SEQ);
+    assert_eq!(pick(&with("scan-strided:64"), 100, 2, 100_000), StrategyId::SCAN_FOLD_WALK);
+    assert_eq!(with("scan-strided:64").tuning().force_layout.scan_strided, Some(StridedForce::Block(64)));
+    // Nothing forced: the thresholds the library has.
+    assert_eq!(pick(&with("scan-short:auto"), 256, 1, 1), StrategyId::SCAN_CHUNK_SINGLE);
+}
+
 // -- Sort --
 
 fn sort_boundary(stage: SortStage, dims: [u32; 4], payload: SortPayload, value4: bool) -> Boundary<'static> {

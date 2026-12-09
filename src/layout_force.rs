@@ -73,38 +73,72 @@ impl LayoutForce {
     ///
     /// Every class takes `auto` for the decision's own choice.
     pub(crate) fn apply(&mut self, class: &str, alternative: &str) -> Option<Result<(), String>> {
-        let number = |text: &str| text.parse::<u32>().map_err(|_| format!("LUMA_FORCE: `{class}:{text}` is not `auto` or a number"));
-        let set = |slot: &mut Option<u32>| if alternative == "auto" { Ok(*slot = None) } else { number(alternative).map(|n| *slot = Some(n)) };
-        let one_of = |slot: &mut Option<bool>, yes: &str, no: &str| match alternative {
-            "auto" => Ok(*slot = None),
-            a if a == yes => Ok(*slot = Some(true)),
-            a if a == no => Ok(*slot = Some(false)),
-            other => Err(format!("LUMA_FORCE: `{class}:{other}` is not `auto`, `{yes}` or `{no}`")),
+        let auto = alternative == "auto";
+        let bad = |what: &str| Err(format!("LUMA_FORCE: `{class}:{alternative}` is not {what}"));
+        // A count: `auto` clears it, a positive number sets it.
+        let count = |slot: &mut Option<u32>, positive: bool| -> Result<(), String> {
+            if auto {
+                *slot = None;
+                return Ok(());
+            }
+            match alternative.parse::<u32>() {
+                Ok(n) if n > 0 || !positive => {
+                    *slot = Some(n);
+                    Ok(())
+                }
+                _ => Err(format!("LUMA_FORCE: `{class}:{alternative}` is not `auto` or a {}number", if positive { "positive " } else { "" })),
+            }
+        };
+        let choice = |slot: &mut Option<bool>, yes: &str, no: &str| -> Result<(), String> {
+            *slot = match alternative {
+                "auto" => None,
+                a if a == yes => Some(true),
+                a if a == no => Some(false),
+                _ => return Err(format!("LUMA_FORCE: `{class}:{alternative}` is not `auto`, `{yes}` or `{no}`")),
+            };
+            Ok(())
         };
         Some(match class {
-            "scan-short" => set(&mut self.scan_short),
-            "scan-warp" if alternative == "off" => Ok(self.scan_warp = Some(u32::MAX)),
-            "scan-warp" => set(&mut self.scan_warp),
-            "scan-lookback" => one_of(&mut self.scan_lookback, "on", "off"),
-            "scan-lookback-fused" => set(&mut self.scan_lookback_fused),
+            "scan-short" => count(&mut self.scan_short, false),
+            "scan-warp" if alternative == "off" => {
+                self.scan_warp = Some(u32::MAX);
+                Ok(())
+            }
+            "scan-warp" => count(&mut self.scan_warp, false),
+            "scan-lookback" => choice(&mut self.scan_lookback, "on", "off"),
+            "scan-lookback-fused" => count(&mut self.scan_lookback_fused, false),
             "scan-strided" => match alternative {
-                "auto" => Ok(self.scan_strided = None),
-                "seq" => Ok(self.scan_strided = Some(StridedForce::Seq)),
-                cells => number(cells).map(|n| self.scan_strided = Some(StridedForce::Block(n.max(1)))),
+                "auto" => {
+                    self.scan_strided = None;
+                    Ok(())
+                }
+                "seq" => {
+                    self.scan_strided = Some(StridedForce::Seq);
+                    Ok(())
+                }
+                cells => match cells.parse::<u32>() {
+                    Ok(n) if n > 0 => {
+                        self.scan_strided = Some(StridedForce::Block(n));
+                        Ok(())
+                    }
+                    _ => bad("`auto`, `seq` or a number of cells"),
+                },
             },
             "scan-rows" => match alternative {
-                "auto" => Ok(self.scan_rows = None),
-                "32" | "64" => Ok(self.scan_rows = alternative.parse().ok()),
-                other => Err(format!("LUMA_FORCE: `scan-rows:{other}` is not `auto`, `32` or `64`")),
+                "auto" | "32" | "64" => {
+                    self.scan_rows = alternative.parse().ok();
+                    Ok(())
+                }
+                _ => bad("`auto`, `32` or `64`"),
             },
-            "reduce-short" => set(&mut self.reduce_short),
-            "private-groups" => set(&mut self.private_groups).and_then(|()| self.private_groups.filter(|&n| n == 0).map_or(Ok(()), |_| Err("LUMA_FORCE: `private-groups:0`".into()))),
-            "scatter-ratio" => set(&mut self.scatter_ratio).and_then(|()| self.scatter_ratio.filter(|&n| n == 0).map_or(Ok(()), |_| Err("LUMA_FORCE: `scatter-ratio:0`".into()))),
-            "fir-fft" => set(&mut self.fir_fft),
-            "fir-batch" => set(&mut self.fir_batch),
-            "fft" => one_of(&mut self.fft_blocked, "blocked", "single"),
-            "banded-solve" => one_of(&mut self.banded_solve, "line", "dense"),
-            "banded-matmul" => one_of(&mut self.banded_shifts, "shifts", "dense"),
+            "reduce-short" => count(&mut self.reduce_short, false),
+            "private-groups" => count(&mut self.private_groups, true),
+            "scatter-ratio" => count(&mut self.scatter_ratio, true),
+            "fir-fft" => count(&mut self.fir_fft, false),
+            "fir-batch" => count(&mut self.fir_batch, false),
+            "fft" => choice(&mut self.fft_blocked, "blocked", "single"),
+            "banded-solve" => choice(&mut self.banded_solve, "line", "dense"),
+            "banded-matmul" => choice(&mut self.banded_shifts, "shifts", "dense"),
             _ => return None,
         })
     }
