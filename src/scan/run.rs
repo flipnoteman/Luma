@@ -101,7 +101,7 @@ impl<'a> Lines<'a> {
             other => other,
         };
         match id {
-            StrategyId::SCAN_ROWS => self.launch_scan(Pass::Rows { fold: false, width: rows_width(n, self.ctx.tuning()) }, [n, 1, lines, rows_per_group(n, 1, self.ctx.tuning()), n], out, input, None),
+            StrategyId::SCAN_ROWS => self.launch_scan(Pass::Rows { fold: false, width: rows_width(self.ctx.tuning()) }, [n, 1, lines, rows_per_group(n, 1, self.ctx.tuning()), n], out, input, None),
             StrategyId::SCAN_WARP => self.launch_scan(Pass::Warp { vec: params.vec }, [n, 1, lines, 1, n], out, input, None),
             StrategyId::SCAN_LOOKBACK => self.lookback(n, lines, out, input),
             StrategyId::SCAN_CHUNK_SINGLE => self.launch_scan(Pass::ChunkScan { seeded: false }, [n, 1, lines, 1, SCAN_CHUNK], out, input, None),
@@ -159,7 +159,7 @@ impl<'a> Lines<'a> {
         let Cells { n, stride, lines } = cells;
         if stride == 1 && n <= short_line(crate::tuning::forced!(self.ctx.tuning(), reduce_short, u32)) {
             let tuning = self.ctx.tuning();
-            return (Pass::Rows { fold: true, width: rows_width(n, tuning) }, [n, 1, lines, rows_per_group(n, root_count(&ops), tuning), n], 1);
+            return (Pass::Rows { fold: true, width: rows_width(tuning) }, [n, 1, lines, rows_per_group(n, root_count(&ops), tuning), n], 1);
         }
         if stride == 1 {
             let nb = n.div_ceil(REDUCE_CHUNK);

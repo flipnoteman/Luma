@@ -57,17 +57,23 @@ pub(super) fn reduce_block(n: u32, lines: u32, tuning: &Tuning) -> Option<u32> {
 }
 
 /// The invocations of a workgroup of the short-line pass, which is the most lines it stages at
-/// once: 64 lines of up to 63 cells fill the tile, lines up to 127 cells leave room for 32 to 63 (a
-/// 64-invocation workgroup holds twice the invocations of 32 for the same workgroup memory, which is
-/// what bounds the resident invocations of a multiprocessor), longer lines for fewer.
-pub(super) fn rows_width(n: u32, tuning: &Tuning) -> u32 {
-    crate::tuning::forced!(tuning, scan_rows, u32).unwrap_or(if n < 128 { 64 } else { 32 })
+/// once: 64 lines of up to 63 cells fill the tile, longer lines fewer (a 64-invocation workgroup
+/// holds twice the invocations of 32 for the same workgroup memory, which is what bounds the
+/// resident invocations of a multiprocessor). One invocation walks a line whatever the width, so the
+/// width only sets how many invocations load and store the tile: lines of 128 to 255 cells had 32
+/// (a warp) and are 64 as the shorter ones always were. Measured on the 3090 and the 3080 Laptop, cuda
+/// and wgpu (`w5k6` rows `cumsum_*_c_255x*` and `sumaxis_c_255x*`, 32 against 64 invocations): 10 to 29 % less
+/// device time on all 24 rows, wall time the same or better; the 127-cell rows (already 64) show the same gain.
+const ROWS_WIDTH: u32 = 64;
+
+pub(super) fn rows_width(tuning: &Tuning) -> u32 {
+    crate::tuning::forced!(tuning, scan_rows, u32).unwrap_or(ROWS_WIDTH)
 }
 
 /// Lines of `n` cells a workgroup of the short-line pass stages at once (each row is padded to
 /// an odd length, so the invocations read different banks); `roots` tiles share the workgroup memory.
 pub(super) fn rows_per_group(n: u32, roots: u32, tuning: &Tuning) -> u32 {
-    (ROWS_TILE / roots / (n | 1)).min(rows_width(n, tuning))
+    (ROWS_TILE / roots / (n | 1)).min(rows_width(tuning))
 }
 
 /// The roots of the program a first pass of `ops` reduces (1 unless the list is merged over several).
