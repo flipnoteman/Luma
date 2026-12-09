@@ -154,6 +154,8 @@
 //! the pending graph stays one step deep and the postponed steps run at once (see [`looped`]).
 
 mod bits;
+mod sorted;
+use sorted::{insert_sorted, union_into, union_len, union_write};
 pub(crate) mod assign;
 pub(crate) mod calls;
 mod codegen;
@@ -1740,12 +1742,6 @@ impl Node {
     }
 }
 
-fn insert_sorted(ids: &mut Vec<u64>, id: u64) {
-    if let Err(at) = ids.binary_search(&id) {
-        ids.insert(at, id);
-    }
-}
-
 /// A set of node ids as a bit set over the words of 64 ids the nodes it holds fall in: what
 /// the nodes of a group of arrays below the node limit are counted in, and merged into, once per
 /// candidate (a candidate's own set has the same shape, see [`Node::for_each_below_word`]).
@@ -1844,54 +1840,6 @@ fn overlap(a: &[u64], b: &[u64]) -> (usize, usize) {
         found
     };
     (found, a.len() - found)
-}
-
-/// Merges the sorted `other` into the sorted `ids` (a set union), through `tmp`.
-fn union_into(ids: &mut Vec<u64>, tmp: &mut Vec<u64>, other: &[u64]) {
-    let (Some(&first), Some(&last)) = (other.first(), other.last()) else { return };
-    // Operands are mostly nested or disjoint: nothing to interleave.
-    if ids.last().is_none_or(|&top| top < first) {
-        ids.extend_from_slice(other);
-        return;
-    }
-    // Operands of one expression mostly read the same buffers, or a few more.
-    if ids.as_slice() == other {
-        return;
-    }
-    if let [id] = other {
-        insert_sorted(ids, *id);
-        return;
-    }
-    if ids.first().is_some_and(|&bottom| bottom > last) {
-        tmp.clear();
-        tmp.extend_from_slice(other);
-        tmp.extend_from_slice(ids);
-        std::mem::swap(ids, tmp);
-        return;
-    }
-    tmp.clear();
-    tmp.reserve(ids.len() + other.len());
-    let (mut a, mut b) = (ids.as_slice(), other);
-    while let (Some(&x), Some(&y)) = (a.first(), b.first()) {
-        match x.cmp(&y) {
-            std::cmp::Ordering::Less => {
-                tmp.push(x);
-                a = a.get(1..).unwrap_or(&[]);
-            }
-            std::cmp::Ordering::Greater => {
-                tmp.push(y);
-                b = b.get(1..).unwrap_or(&[]);
-            }
-            std::cmp::Ordering::Equal => {
-                tmp.push(x);
-                a = a.get(1..).unwrap_or(&[]);
-                b = b.get(1..).unwrap_or(&[]);
-            }
-        }
-    }
-    tmp.extend_from_slice(a);
-    tmp.extend_from_slice(b);
-    std::mem::swap(ids, tmp);
 }
 
 /// Sets the bit of `id` in `set`, whose bit 0 stands for id `base`.
@@ -2051,33 +1999,6 @@ struct Measure {
 /// The distinct nodes below and distinct buffers read by an operation on `args`.
 fn measure(args: &[Src]) -> Measure {
     measure_nodes(args).unwrap_or_else(|| measure_any(args))
-}
-
-/// The number of ids in the union of the sorted lists `a` and `b`.
-fn union_len(a: &[u64], b: &[u64]) -> usize {
-    let (mut i, mut j, mut n) = (0, 0, 0);
-    while let (Some(&x), Some(&y)) = (a.get(i), b.get(j)) {
-        i += usize::from(x <= y);
-        j += usize::from(y <= x);
-        n += 1;
-    }
-    n + (a.len() - i) + (b.len() - j)
-}
-
-/// Writes the union of the sorted lists `a` and `b` to `out` (which holds exactly [`union_len`] ids).
-fn union_write(a: &[u64], b: &[u64], out: &mut [u64]) {
-    let (mut i, mut j, mut n) = (0, 0, 0);
-    while let (Some(&x), Some(&y)) = (a.get(i), b.get(j)) {
-        if let Some(slot) = out.get_mut(n) {
-            *slot = x.min(y);
-        }
-        i += usize::from(x <= y);
-        j += usize::from(y <= x);
-        n += 1;
-    }
-    for (slot, &id) in out.iter_mut().skip(n).zip(a.get(i..).unwrap_or(&[]).iter().chain(b.get(j..).unwrap_or(&[]))) {
-        *slot = id;
-    }
 }
 
 /// [`measure`] for the operations nearly every expression is made of: one or two pending

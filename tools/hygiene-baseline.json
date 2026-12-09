@@ -270,7 +270,7 @@
    "allow_dead": 1,
    "env_read": 3,
    "global_unjustified": 13,
-   "lines": 5159,
+   "lines": 5083,
    "unsafe_no_safety": 1
   },
   "src/jit/multireduce.rs": {
