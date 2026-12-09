@@ -58,9 +58,11 @@ impl CacheMode {
 }
 
 /// Generations are told apart across contexts: each starts in a range of its own (the low 32 bits count its bumps).
+// global: ranges are handed out across every context of the process, so no one context can own the counter.
 pub(super) static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1 << 32);
 
 /// The epochs of device parameters, one per adoption (`SelState::adopt_params`).
+// global: an epoch must differ between adoptions of every context, since the per-thread table is shared by the contexts of a thread.
 pub(super) static NEXT_PARAMS: AtomicU64 = AtomicU64::new(1);
 
 /// Set in [`SelState::gate`] when the mode is not plain `on`: every lookup takes the slow path, which does what the mode says.
@@ -238,6 +240,9 @@ impl Slot {
     }
 }
 
+// global: the table is read on every selection and a hit is a few dozen instructions, so it is a per-thread table that no lock guards.
+// Owned by the context it would take a lock per lookup (a try-lock per slot measured +1.3% `luma_self` on `launchcost/matmul32`, +1.5% on
+// `boundary/medfilt_small`), and reading it through `LocalKey::with` closures instead of `slots()` leaves the call out of line (+0.7%, +1.1%).
 thread_local! {
     pub(super) static CACHE: [Slot; SLOTS] = const { [const { Slot::empty() }; SLOTS] };
     /// Whether the last [`first_fit`] of this thread was answered from the cache (tests).
