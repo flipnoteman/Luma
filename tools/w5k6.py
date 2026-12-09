@@ -160,9 +160,9 @@ def evaluate(args):
 
     for rid, _, _, alts in rows():
         E.ALT_DEFS[rid] = alts
-    variants = {"v0": (), "v1": ("noknee",), "v2": ("noknee", "chain")}
-    print("| GPU | backend | class | rows | pairs (noise) | m v0 | m v1 | m v2 | m v2 near | best gain a row has | rows the incumbent loses >5% | overrides at m v2 near (regrets) |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    variants = {"v0": (), "v1": ("noknee",), "v2": ("noknee", "chain"), "v3": ("noknee", "chain", "noalu")}
+    print("| GPU | backend | class | rows | pairs (noise) | m v0 | m v1 | m v2 | m v3 | m v3 near | best gain a row has | rows the incumbent loses >5% | overrides at m v2 near (regrets) |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for gpu, logs in args.logs:
         data = E.parse(logs)
         for backend, d in sorted(data.items()):
@@ -171,28 +171,28 @@ def evaluate(args):
             d["params"]["kernel_floor_ns"] = load_floor(args.params[gpu], gpu, backend)
             models = {v: E.model_rows(data, backend, var) for v, var in variants.items()}
             by = {}
-            for rid in models["v2"]:
+            for rid in models["v3"]:
                 by.setdefault(E.klass(rid), []).append(rid)
             for k, rids in sorted(by.items()):
                 ms = {}
                 for v in variants:
                     pairs = [p for rid in rids for p in E.pairs_vs_incumbent(models[v][rid])]
                     ms[v] = E.m_of(pairs)
-                near = [p for rid in rids for p in E.pairs_vs_incumbent(models["v2"][rid]) if 0.5 <= p[2] <= 2.0]
+                near = [p for rid in rids for p in E.pairs_vs_incumbent(models["v3"][rid]) if 0.5 <= p[2] <= 2.0]
                 m_near = E.m_of(near)[0]
                 gains = []
                 lose = 0
                 for rid in rids:
-                    plans = models["v2"][rid]
+                    plans = models["v3"][rid]
                     inc = next((p for p in plans.values() if "auto" in p["alts"]), None)
                     if inc is None:
                         continue
                     best = min(min(p["meas"]) for p in plans.values())
                     gains.append(best / min(inc["meas"]) - 1)
                     lose += best < 0.95 * min(inc["meas"])
-                over = E.margin_rule({rid: models["v2"][rid] for rid in rids}, m_near)
+                over = E.margin_rule({rid: models["v3"][rid] for rid in rids}, m_near)
                 regrets = sum(1 for o in over if o[3] > 0.0)
-                print(f"| {gpu} | {backend} | {k} | {len(rids)} | {ms['v2'][1]} ({ms['v2'][2]}) | {ms['v0'][0]:.2f} | {ms['v1'][0]:.2f} | {ms['v2'][0]:.2f} | {m_near:.2f} | {min(gains):+.0%} | {lose} | {len(over)} ({regrets}) |")
+                print(f"| {gpu} | {backend} | {k} | {len(rids)} | {ms['v3'][1]} ({ms['v3'][2]}) | {ms['v0'][0]:.2f} | {ms['v1'][0]:.2f} | {ms['v2'][0]:.2f} | {ms['v3'][0]:.2f} | {m_near:.2f} | {min(gains):+.0%} | {lose} | {len(over)} ({regrets}) |")
 
 
 if __name__ == "__main__":

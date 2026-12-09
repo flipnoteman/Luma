@@ -63,7 +63,7 @@ def device_ns(p, k, variant=()):
     """COST-MODEL §3.1 for one kernel, plus the floor. `variant`: 'noknee' (no derating by invocations), 'chain' (a dependent walk)."""
     inv = k["groups"] * k["threads"]
     mem_eff = 1.0 if ("noknee" in variant or not p.get("mem_parallelism")) else eff(inv, p["mem_parallelism"])
-    alu_eff = eff(inv, p["alu_parallelism"]) if p.get("alu_parallelism") else 1.0
+    alu_eff = 1.0 if ("noalu" in variant or not p.get("alu_parallelism")) else eff(inv, p["alu_parallelism"])
     t_mem = k["bytes"] / (p["dram_gbs"] * mem_eff)
     if k["onchip"]:
         t_mem += k["onchip"] / p["shared_gbs"]
@@ -310,14 +310,24 @@ def fir_plan(n, k, batch, which, backend_ops_note=None):
 
 # -- banded product (DN2) --
 
+# The planner's weight (`Node::weight`, f32 operations per element, an upper bound) of the expressions of the product: the sum of `width`
+# shifted, scaled copies of the right-hand side (one output element), and the matrix `from_diagonals` writes out (one element of it).
+SUM_WEIGHT = {1: 44.0, 3: 230.0, 5: 440.0, 9: 792.0, 17: 1496.0, 33: 2904.0}
+
+
+def sum_weight(width):
+    return SUM_WEIGHT.get(width, 88.0 * width)
+
+
+def band_weight(width):
+    return 16.0 * width - 1.0
+
+
 def bandmm_plan(n, width, k, which):
-    """`which`: 'shifts' (one fused kernel of `width` terms) or 'dense' (the matrix written out, then the product)."""
+    """`which`: 'shifts' (one fused kernel of `width` terms) or 'dense' (the matrix written out, then the product at the f32 rate)."""
     if which == "shifts":
-        return "shifts", [kernel(math.ceil(n * k / 256), 256, 4.0 * (2 * n * k + width * n), ops=2.0 * width * n * k * SHIFT_TERM_OPS, label="Fused")]
-    return "dense", [kernel(math.ceil(n * n / 256), 256, 4.0 * n * n, ops=float(n) * n * 4 * width, label="Band"), kernel(max(1, math.ceil(n / 64) * math.ceil(k / 64)), 128, 4.0 * (n * n + 2 * n * k), ops=2.0 * n * n * k / TF32_SPEEDUP, label="Gemm")]
+        return "shifts", [kernel(math.ceil(n * k / 256), 256, 4.0 * (2 * n * k + width * n), ops=sum_weight(width) * n * k, label="Fused")]
+    return "dense", [kernel(math.ceil(n * n / 256), 256, 4.0 * n * n, ops=band_weight(width) * n * n, label="Band"), kernel(math.ceil(n * k / 256), 256, 4.0 * (n * n + 2 * n * k), ops=2.0 * n * n * k, label="Gemm")]
 
 
-# The index arithmetic of a shifted, masked read in operation units (the code generator's count for a `shift_fill` term), and the
-# matrix unit's rate against the f32 units: priors the replay reports, never fitted per row.
-SHIFT_TERM_OPS, TF32_SPEEDUP = 8.0, 4.0
 MAX_SHIFT_TERMS, SHIFT_TERM_COST = 33, 60
