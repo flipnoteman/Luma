@@ -3408,6 +3408,8 @@ pub(crate) struct JitState {
     k3_env: OnceLock<u64>,
     /// How many kernels have been counted: a judgement that lacked a count looks again once this has moved.
     k3_counted: AtomicU64,
+    /// How many times the batch has been flushed: a call ends in one, and the model looks at a kernel only in a later call than the one that acquired it.
+    k3_epoch: AtomicU64,
     /// The `LUMA_W5_TRACE` lines this context printed (see `w5trace`).
     w5_seen: Mutex<std::collections::HashSet<String>>,
     /// Kernels being built on the compile pool for a call that runs another route meanwhile (see [`JitState::kernel_ahead`]), by
@@ -3645,6 +3647,7 @@ impl JitState {
             k3_built: Mutex::new(FxMap::default()),
             k3_env: OnceLock::new(),
             k3_counted: AtomicU64::new(0),
+            k3_epoch: AtomicU64::new(0),
             w5_seen: Mutex::default(),
             ahead: Mutex::new(FxMap::default()),
             synchronous_builds: std::sync::atomic::AtomicBool::new(false),

@@ -17,7 +17,7 @@ pub(super) struct JudgementEntry {
     estimates: inline::Estimates,
     /// Whether the cost model had what it needs to challenge the staging choice (see [`inline::Estimates::modelled`]).
     modelled: bool,
-    /// `JitState::k3_counted` when the judgement was made: one that lacked a count is made again once another kernel has been counted.
+    /// `JitState::k3_clock` when the judgement was made: one that lacked a count is made again once another kernel has been counted or a call has ended.
     counted: u64,
     /// The kernels whose per-invocation work the model lacked at that judgement.
     awaiting: Vec<program::FusedKey>,
@@ -48,11 +48,11 @@ impl JitState {
                 && entry.tail == key.tail
         };
         let mut cached = true;
-        let counted = self.k3_counted.load(Ordering::Acquire);
+        let counted = self.k3_clock();
         // The kernels the model lacked the per-invocation work of, which the judgement waits for (see `JudgementEntry::awaiting`).
         let missed = std::cell::RefCell::new(Vec::new());
         let invocation_ops = |kernel: &program::FusedKey| {
-            let found = self.invocation_ops(ctx, kernel);
+            let found = self.look(ctx, kernel);
             if found.is_none() {
                 missed.borrow_mut().push(kernel.clone());
             }
@@ -63,7 +63,7 @@ impl JitState {
         let (judgement, estimates) = match entries.iter().position(same) {
             Some(at) if entries[at].modelled || entries[at].counted == counted => (Arc::clone(&entries[at].judgement), entries[at].estimates),
             // Kernels have been counted since the model lacked the per-invocation work of some: it looks again once all it lacked is known.
-            Some(at) if !entries[at].awaiting.iter().all(|kernel| self.invocation_ops(ctx, kernel).is_some()) => {
+            Some(at) if !entries[at].awaiting.iter().all(|kernel| self.look(ctx, kernel).is_some()) => {
                 entries[at].counted = counted;
                 (Arc::clone(&entries[at].judgement), entries[at].estimates)
             }

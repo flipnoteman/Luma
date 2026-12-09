@@ -161,6 +161,9 @@ pub(super) struct Known {
     /// The elements per invocation (bit `c`) of the kernels of this program that this process has acquired: built, or found built or on
     /// disk (see [`JitState::know_kernel`]).
     acquired: u16,
+    /// `JitState::k3_epoch` when `acquired` last gained a kernel: the model looks at the program from a later call on, so that a first call
+    /// (and the kernel cache's file it would read) is the incumbent's alone.
+    since: u64,
 }
 
 /// What the model knows of each program, found by a hash of the key's structure (its shape, tail and staging: a few words, where hashing
@@ -300,6 +303,23 @@ impl JitState {
         known.inv
     }
 
+    /// [`JitState::invocation_ops`] for a judgement: `None` (the incumbent decides) until a kernel of the program has been acquired in an
+    /// earlier call (see [`Known::since`]).
+    pub(super) fn look(&self, ctx: &Context, key: &FusedKey) -> Option<InvOps> {
+        let seen = lock(&self.k3).get(key).is_some_and(|known| known.acquired != 0 && known.since < self.k3_epoch.load(Ordering::Acquire));
+        if seen { self.invocation_ops(ctx, key) } else { None }
+    }
+
+    /// A call ends (the batch is flushed): what was acquired until now may be looked at (see [`Known::since`]).
+    pub(crate) fn k3_call_ended(&self) {
+        self.k3_epoch.fetch_add(1, Ordering::Release);
+    }
+
+    /// What a judgement that lacked a count is compared with to see whether it may know more: the kernels counted and the calls ended.
+    pub(super) fn k3_clock(&self) -> u64 {
+        self.k3_counted.load(Ordering::Acquire) + self.k3_epoch.load(Ordering::Acquire)
+    }
+
     /// The key the model knows the kernel of `key` by (one element per invocation), if it is one the model compares: a plain store that
     /// can be coarsened, or a staged one. Taken where the kernel is asked for, before it is parameterized.
     pub(super) fn counted_key(key: &FusedKey) -> Option<FusedKey> {
@@ -357,7 +377,10 @@ impl JitState {
         let mut map = lock(&self.k3);
         let traced = super::w5trace::enabled(ctx).then(|| planned.clone());
         let known = map.slot(&planned);
-        known.acquired |= 1 << coarsen.min(15);
+        if known.acquired & (1 << coarsen.min(15)) == 0 {
+            known.acquired |= 1 << coarsen.min(15);
+            known.since = self.k3_epoch.load(Ordering::Acquire);
+        }
         if let (Some(counted), None) = (generated, known.inv) {
             (known.inv, known.element) = (Some(counted.inv), counted.element);
             if let Some(stem) = stem {
@@ -408,7 +431,7 @@ impl JitState {
         let counted: Option<(InvOps, Work)> = {
             let programs = lock(&self.k3);
             let known = programs.get(key)?;
-            if known.acquired & (1 << incumbent.min(15)) == 0 {
+            if known.acquired & (1 << incumbent.min(15)) == 0 || known.since >= self.k3_epoch.load(Ordering::Acquire) {
                 return None;
             }
             if known.inv.is_some() || known.checked {
