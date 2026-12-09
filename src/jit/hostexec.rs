@@ -264,7 +264,7 @@ pub(super) fn try_store(ctx: &Context, fused: &Fused, len: usize, name: &'static
     let touched = (in_bytes + out_bytes) as f64;
     let kernel_ns = (touched / dev.bandwidth_gbs).max(work.weight * len as f64 / dev.f32_ops_per_ns);
     let price = placement::price(ctx.launch_ns(), kernel_ns, &rates, &work, &HostEstimate { cpu: exec.cpu.cost_model(), launch_ns: exec.cpu.launch_ns(), learned_ns: None }, refused);
-    let go = refused.is_none() && (price.host_wins() || exec.force.load(Ordering::Relaxed));
+    let go = refused.is_none() && crate::tuning::forced!(ctx.tuning(), place_host, bool).unwrap_or_else(|| price.host_wins() || exec.force.load(Ordering::Relaxed));
     if ctx.jit().recording_decisions() {
         let mut decision = Decision::new(name, location, DecisionSite::Schedule, if go { "host" } else { "device" });
         for (label, verdict) in price.candidates() {

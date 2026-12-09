@@ -45,6 +45,14 @@ pub(crate) struct LayoutForce {
     pub(crate) banded_solve: Option<bool>,
     /// `Some(true)`: a banded product is a sum of shifts wherever the terms fit one kernel; `Some(false)`: the GEMM.
     pub(crate) banded_shifts: Option<bool>,
+    /// `Some(true)`: a store over host-resident inputs the host may run runs on the host (the aux CPU context); `Some(false)`: on the device. The
+    /// numerics and budget refusals still hold (K9, `placement`).
+    pub(crate) place_host: Option<bool>,
+    /// `Some(true)`: every store output the pager can recompute is evicted by recomputing it, whatever its size or cost; `Some(false)`: by reading it
+    /// back (K9, `lineage`).
+    pub(crate) lineage_recompute: Option<bool>,
+    /// Dispatches up to which a submit is held back while the GPU is busy (`SUBMIT_HOLD`, 16; K11).
+    pub(crate) submit_hold: Option<u32>,
 }
 
 impl LayoutForce {
@@ -64,6 +72,9 @@ impl LayoutForce {
         fft_blocked: None,
         banded_solve: None,
         banded_shifts: None,
+        place_host: None,
+        lineage_recompute: None,
+        submit_hold: None,
     };
 
     /// Applies one `class:alternative` of `LUMA_FORCE`. `None`: not a class of this module. The classes:
@@ -72,7 +83,8 @@ impl LayoutForce {
     /// - `reduce-short:<n>` (longest contiguous line a reduction handles a group of lines per workgroup);
     /// - `private-groups:<n>`, `scatter-ratio:<n>`, `sort-lines:<n>`;
     /// - `fir-fft:<k>`, `fir-batch:<b>`, `fft:single|blocked`;
-    /// - `banded-solve:line|dense`, `banded-matmul:shifts|dense`.
+    /// - `banded-solve:line|dense`, `banded-matmul:shifts|dense`;
+    /// - `place:host|device`, `lineage:recompute|transfer` (K9), `submit-hold:<n>` (K11).
     ///
     /// Every class takes `auto` for the decision's own choice.
     pub(crate) fn apply(&mut self, class: &str, alternative: &str) -> Option<Result<(), String>> {
@@ -143,13 +155,16 @@ impl LayoutForce {
             "fft" => choice(&mut self.fft_blocked, "blocked", "single"),
             "banded-solve" => choice(&mut self.banded_solve, "line", "dense"),
             "banded-matmul" => choice(&mut self.banded_shifts, "shifts", "dense"),
+            "place" => choice(&mut self.place_host, "host", "device"),
+            "lineage" => choice(&mut self.lineage_recompute, "recompute", "transfer"),
+            "submit-hold" => count(&mut self.submit_hold, false),
             _ => return None,
         })
     }
 }
 
 /// The class names [`LayoutForce::apply`] knows, for the error text of `LUMA_FORCE`.
-pub(crate) const CLASSES: &str = "scan-short:<n>, scan-warp:<lines>|off, scan-lookback:on|off, scan-lookback-fused:<n>, scan-strided:seq|<cells>, scan-rows:32|64, reduce-short:<n>, private-groups:<n>, scatter-ratio:<n>, sort-lines:<n>, fir-fft:<k>, fir-batch:<b>, fft:single|blocked, banded-solve:line|dense, banded-matmul:shifts|dense (auto for each)";
+pub(crate) const CLASSES: &str = "scan-short:<n>, scan-warp:<lines>|off, scan-lookback:on|off, scan-lookback-fused:<n>, scan-strided:seq|<cells>, scan-rows:32|64, reduce-short:<n>, private-groups:<n>, scatter-ratio:<n>, sort-lines:<n>, fir-fft:<k>, fir-batch:<b>, fft:single|blocked, banded-solve:line|dense, banded-matmul:shifts|dense, place:host|device, lineage:recompute|transfer, submit-hold:<n> (auto for each)";
 
 #[cfg(test)]
 mod tests {
@@ -158,14 +173,15 @@ mod tests {
     #[test]
     fn classes_set_their_decision_and_auto_clears_it() {
         let mut force = LayoutForce::NONE;
-        for (class, alternative) in [("scan-short", "64"), ("scan-warp", "off"), ("scan-strided", "seq"), ("fft", "blocked"), ("banded-matmul", "dense"), ("scan-rows", "32")] {
+        for (class, alternative) in [("scan-short", "64"), ("scan-warp", "off"), ("scan-strided", "seq"), ("fft", "blocked"), ("banded-matmul", "dense"), ("scan-rows", "32"), ("place", "host"), ("lineage", "transfer"), ("submit-hold", "0")] {
             force.apply(class, alternative).expect("a class of this module").expect("a valid alternative");
         }
         assert_eq!((force.scan_short, force.scan_warp, force.scan_strided), (Some(64), Some(u32::MAX), Some(StridedForce::Seq)));
         assert_eq!((force.fft_blocked, force.banded_shifts, force.scan_rows), (Some(true), Some(false), Some(32)));
+        assert_eq!((force.place_host, force.lineage_recompute, force.submit_hold), (Some(true), Some(false), Some(0)));
         force.apply("scan-strided", "128").unwrap().unwrap();
         assert_eq!(force.scan_strided, Some(StridedForce::Block(128)));
-        for class in ["scan-short", "scan-warp", "scan-strided", "fft", "banded-matmul", "scan-rows"] {
+        for class in ["scan-short", "scan-warp", "scan-strided", "fft", "banded-matmul", "scan-rows", "place", "lineage", "submit-hold"] {
             force.apply(class, "auto").unwrap().unwrap();
         }
         assert_eq!(force, LayoutForce::NONE);

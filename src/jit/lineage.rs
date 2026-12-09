@@ -118,7 +118,7 @@ pub(super) fn refusal(ctx: &Context, key: &FusedKey, output: &Storage, inputs: &
         Some("in place")
     } else if output.segments() != 1 {
         Some("output in several segments")
-    } else if output.byte_len() < MIN_BYTES && !ctx.pager().lineage_forced() {
+    } else if output.byte_len() < MIN_BYTES && !ctx.pager().lineage_forced() && crate::tuning::forced!(ctx.tuning(), lineage_recompute, bool) != Some(true) {
         Some("under the size floor")
     } else if inputs.iter().any(|input| input.segments() != 1) {
         Some("input in several segments")
@@ -216,6 +216,9 @@ impl Snapshot {
         }
         if ctx.pager().lineage_forced() {
             return Some(inputs);
+        }
+        if let Some(recompute) = crate::tuning::forced!(ctx.tuning(), lineage_recompute, bool) {
+            return recompute.then_some(inputs);
         }
         let cost = ctx.cost_model();
         let weight: f64 = self.key.instrs.iter().chain(self.key.subs.iter().flatten()).map(|instr| op_weight(&instr.op, &cost)).sum();

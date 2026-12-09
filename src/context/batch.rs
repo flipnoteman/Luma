@@ -18,8 +18,8 @@ pub(super) const SUBMIT_HOLD: u32 = 16;
 
 /// Whether `eval` leaves its request pending: the GPU has work to do anyway, the batch is small
 /// and postponed arrays don't keep memory the budget is short of.
-pub(super) fn postpone(busy: bool, dispatches: u32, pressure: bool) -> bool {
-    busy && dispatches < SUBMIT_HOLD && !pressure
+pub(super) fn postpone(busy: bool, dispatches: u32, hold: u32, pressure: bool) -> bool {
+    busy && dispatches < hold && !pressure
 }
 
 /// Number of dispatches after which the pending batch is submitted without waiting for a sync
@@ -49,6 +49,12 @@ fn check_aliasing(args: &[RawArg<'_>]) -> Result<()> {
 }
 
 impl Context {
+    /// [`SUBMIT_HOLD`], or what `LUMA_FORCE=submit-hold:<n>` says (the K11 replay).
+    #[inline]
+    fn submit_hold(&self) -> u32 {
+        crate::tuning::forced!(self.tuning(), submit_hold, u32).unwrap_or(SUBMIT_HOLD)
+    }
+
     /// `true` while earlier submissions are still running on the GPU. A failed poll counts as
     /// idle, so that the submission goes ahead and the waiting paths report the error.
     fn gpu_busy(&self) -> bool {
@@ -99,7 +105,7 @@ impl Context {
     pub(crate) fn submit(&self) -> Result<()> {
         // Looked at without anything held: a thread that holds back does not wait for the
         // ones that record or submit. One that submits in between only makes this flush a small batch.
-        if self.hal().pending_dispatches() < SUBMIT_HOLD && self.gpu_busy() {
+        if self.hal().pending_dispatches() < self.submit_hold() && self.gpu_busy() {
             return Ok(());
         }
         self.flush_batch()
@@ -115,7 +121,7 @@ impl Context {
     /// computed and the steps between two submissions fuse. Postponing stops once resident data
     /// reaches three quarters of the memory budget.
     pub(crate) fn submit_requested(&self) -> Result<()> {
-        if postpone(self.gpu_busy(), self.hal().pending_dispatches(), self.pager().under_pressure())
+        if postpone(self.gpu_busy(), self.hal().pending_dispatches(), self.submit_hold(), self.pager().under_pressure())
             && !self.jit().requested_stencil_chain()
         {
             self.jit().follow_postponed();

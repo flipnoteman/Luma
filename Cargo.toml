@@ -120,3 +120,7 @@ opt-level = 3
 [[example]]
 name = "w5k6_rows"
 required-features = ["layout-force"]
+
+[[example]]
+name = "w5k9_rows"
+required-features = ["layout-force"]
