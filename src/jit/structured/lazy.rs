@@ -148,7 +148,7 @@ type Assembled = (EpiProgram, SmallVec<[Array<f32>; 3]>, SmallVec<[Arc<Node>; 4]
 
 impl Sidecar {
     /// The product, if the chain is still a chain over one that waits.
-    fn live(&self, node: &Node) -> Option<Arc<Structured>> {
+    pub(in crate::jit) fn live(&self, node: &Node) -> Option<Arc<Structured>> {
         let value = self.product.upgrade()?;
         if !value.is_unforced() || value.forcing.load(Ordering::Relaxed) || value.in_recording || value.thread != std::thread::current().id() || node.deferred_value().is_some() {
             return None;
@@ -158,7 +158,7 @@ impl Sidecar {
 
     /// Whether nothing but the chain reads what it consumes: no array stands for the product, and no node of the chain below `end` is held
     /// by an array or read by anything else. The end of such a chain is the value of the product with the steps in its kernel.
-    fn claimable(&self, end: &Arc<Node>, value: &Structured) -> bool {
+    pub(in crate::jit) fn claimable(&self, end: &Arc<Node>, value: &Structured) -> bool {
         if value.arrays.load(Ordering::Relaxed) > 0 {
             return false;
         }

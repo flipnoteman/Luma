@@ -174,7 +174,7 @@ mod follow;
 pub(crate) mod hostexec;
 mod looped;
 mod operator;
-mod multireduce;
+mod multireduce; mod outcome;
 pub(crate) mod structured;
 mod pack;
 mod params;
@@ -2451,7 +2451,7 @@ fn create_with(
         return Ok(found);
     }
 
-    let max_nodes = FUSION_LIMIT.with(std::cell::Cell::get).unwrap_or_else(|| jit.max_nodes()).clamp(1, MAX_NODES_LIMIT);
+    let max_nodes = outcome::creation_limit(jit);
     let max_inputs = jit.max_inputs();
     // Most operations are within every limit: the cutting is in `settle`, which keeps this
     // function short (it runs for every operation).
@@ -2639,6 +2639,8 @@ fn settle(
     max_inputs: usize,
 ) -> std::result::Result<(Measure, bool, Option<Option<u16>>), Failure> {
     let jit = ctx.jit();
+    // A node made while evaluating (a conversion) that is over a limit cuts its operands by their counts, which two graphs of one key differ in.
+    plancache::taint("an operation made while evaluating was over a limit");
     // What this evaluates is part of the call, not the end of a step (see [`follow::escape`]).
     let _settling = follow::Settling::enter();
     // The first time the expression is over a limit, its biggest operand is evaluated together
@@ -3241,7 +3243,7 @@ pub(crate) fn worth_storing_over(node: &Node, weight: f64, read: usize) -> bool 
     }
     // The code of an expression this big is not worth writing into a second kernel whatever the
     // time says: the model does not see what it costs to compile and to keep in registers.
-    if node.size() >= ALWAYS_STORED_NODES {
+    if outcome::always_stored(node.size()) {
         return true;
     }
     let cost = node.context().cost_model();
@@ -4382,13 +4384,7 @@ impl JitState {
         let mut below = IdSet::of(&seed, true);
         let plain_seed = seed.shift_depth() == 0;
         let mut group = vec![seed];
-        let held_in_below = |node: &Node| {
-            plain_seed
-                && node.shift_depth() == 0
-                && node.handles.load(Ordering::Relaxed) > 0
-                && node.shifted_reads.load(Ordering::Relaxed) == 0
-                && !node.is_pending_view()
-        };
+        let held_in_below = |node: &Node| plain_seed && outcome::held_below(node);
         candidates.retain(|node| !(below.contains(node.id) && !held_in_below(node)));
         let mut tmp = Vec::new();
         for (idx, node) in candidates.iter().enumerate() {

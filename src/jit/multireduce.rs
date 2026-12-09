@@ -36,9 +36,6 @@ const EXAMINED: usize = 256;
 /// Most nodes below the operands of one kernel.
 const MAX_NODES: usize = 2048;
 
-/// Operands of at most this many nodes are taken along without sharing anything.
-const SMALL: usize = 16;
-
 /// The reductions that the expression behind `root` is waiting for (leaves that stand for a reduction not
 /// recorded yet), or `None` if it reads a node that cannot be told to run from here (another thread
 /// evaluates it, or it is a loop's output) or is too big to walk.
@@ -233,7 +230,7 @@ impl JitState {
             let (shared, new_below) = if below.contains(operand.id) { (1, 0) } else { below.overlap(operand) };
             let operand_inputs = self.inputs_within(operand, &inputs, false, max_inputs);
             let (shared_inputs, new_inputs) = overlap(&operand_inputs, &inputs);
-            let related = shared > 0 || shared_inputs > 0 || operand.size() <= SMALL;
+            let related = shared > 0 || shared_inputs > 0 || super::outcome::small(operand.size());
             // The kernel binds the partial results, the final values, the counter and the uniform besides (an axis reduction a buffer of
             // results for every op).
             let bound = if axis { accs + ops + 2 } else { 4 };

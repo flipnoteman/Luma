@@ -36,6 +36,7 @@ use crate::profile::{Decision, DecisionSite};
 
 use super::follow;
 use super::launch;
+use super::outcome;
 use super::program::{Fused, FusedKey};
 use super::rerun::Mix;
 use super::structured::strategy::{extra, table, FamilyTag, Params, StrategyId};
@@ -279,6 +280,8 @@ struct Walk {
     mix: Mix,
     /// The rewrite engine plans structured values before they run (the plan cache holds none of them then).
     no_structured: bool,
+    /// The most nodes below a new operation (see [`outcome::creation_limit`]).
+    limit: usize,
     /// Whether the walk gave up at the first structured value, a structure it has not met often enough (see [`STRUCTURED_SIGHTINGS`]).
     waiting: bool,
     /// Whether the graph has a structured value that was met often enough.
@@ -386,6 +389,7 @@ impl Walk {
             self.base = 0;
         }
         self.no_structured = jit.rules.t2_active;
+        self.limit = outcome::creation_limit(jit);
         self.sighted = false;
         self.mix = Mix::new(stamp(jit, ctx));
         self.mix.word(roots.len() as u64);
@@ -416,19 +420,11 @@ impl Walk {
         if node.thread != current_thread() || node.looped().is_some() {
             return None;
         }
-        let flags = u64::from(node.requested.load(Ordering::Relaxed))
-            | u64::from(node.fused.load(Ordering::Relaxed)) << 1
-            | u64::from(node.handles.load(Ordering::Relaxed) > 0) << 2
-            | u64::from(node.shifted_reads.load(Ordering::Relaxed) == 0) << 3;
         // The end of a chain over a product that a consumer should not fuse is the value of the product with the chain at its stores, before
         // its operands are walked (a replay forces that value, as it forces the values of products it holds).
-        if node.epilogue().is_some()
-            && let Some(arc) = self.nodes.get(at as usize)
-        {
-            super::structured::lazy::convert_if_wanted(arc);
-        }
+        let chain = outcome::chain(&self.nodes[at as usize]);
         if let Some(value) = node.deferred() {
-            return self.visit_structured(jit, node, value, flags);
+            return self.visit_structured(jit, node, value);
         }
         let guard = lock(&node.args);
         let args = guard.as_ref()?;
@@ -437,8 +433,7 @@ impl Walk {
         mix.word(node.op.fingerprint);
         mix.word(node.len as u64);
         mix.word(node.weight.to_bits());
-        mix.word(node.below_len as u64 | u64::from(node.depth) << 32 | u64::from(node.shift_depth) << 48);
-        mix.word(flags);
+        mix.word(outcome::state(node, self.limit) | chain);
         for arg in args.iter().take(arity) {
             let word = self.wire(arg)?;
             self.mix.word(word);
@@ -448,7 +443,7 @@ impl Walk {
 
     /// [`Walk::visit`] of the leaf of a structured value: what the value is, then what it reads as the arguments of a node.
     #[inline(never)]
-    fn visit_structured(&mut self, jit: &JitState, node: &Node, value: &Structured, flags: u64) -> Option<()> {
+    fn visit_structured(&mut self, jit: &JitState, node: &Node, value: &Structured) -> Option<()> {
         if self.no_structured || value.thread != current_thread() {
             return None;
         }
@@ -461,7 +456,7 @@ impl Walk {
             }
             self.sighted = true;
         }
-        self.mix.word(7 | flags << 8);
+        self.mix.word(7 | outcome::state(node, self.limit) << 8);
         self.mix.word(node.len as u64);
         let sources = value.plan_sources(&mut self.mix)?;
         for src in &sources {

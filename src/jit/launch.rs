@@ -274,14 +274,10 @@ fn flatten_bounded(node: &Arc<Node>, mut args: Args, tail: Tail) -> Result<(Fuse
         // `f64` scalars, three words each, outgrow it.)
         let max_words = usize::try_from(node.context().max_uniform_bytes() / 4).unwrap_or(usize::MAX).saturating_sub(64);
         if fused.scalars.len() > max_words
-            && let Some(i) = (0..node.op().kind.arity())
-                .filter_map(|i| match args.get(i) {
-                    Some(Src::Node(operand)) => Some((i, operand.size())),
-                    _ => None,
-                })
-                .max_by_key(|&(_, size)| size)
-                .map(|(i, _)| i)
+            && let Some(i) = super::outcome::biggest_node_operand(&args, node.op().kind.arity())
         {
+            // Which operand goes first reads the sizes of the operands, which two graphs of one key differ in: no plan.
+            super::plancache::taint("an operand was evaluated because the program had more scalars than a uniform holds");
             jit.note_cut(node.name, node.location, SplitReason::Scalars { words: fused.scalars.len(), limit: max_words });
             drop(fused);
             super::evaluate_operand(&mut args, i)?;

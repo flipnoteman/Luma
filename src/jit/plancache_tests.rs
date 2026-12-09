@@ -1119,4 +1119,4 @@ fn a_reduction_whose_reader_was_released_is_read_and_written_around() {
     assert_eq!(r.to_vec().unwrap(), got_rows);
 }
 
-mod counters;
+mod counters; mod outcome;
