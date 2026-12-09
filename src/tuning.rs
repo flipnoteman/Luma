@@ -206,6 +206,8 @@ pub(crate) struct Tuning {
     pub(crate) force_stage: Option<bool>,
     /// `LUMA_FORCE=gemm-tile:..|gemm-split:..|gemm-route:..`: the plan alternatives of the backend's own matrix-product kernels (see [`GemmForce`]).
     pub(crate) force_gemm: GemmForce,
+    /// `LUMA_FORCE=chol:tiled|blocked|auto` and `chol-tile:16|32|64|auto`: the route and the tile edge of the Cholesky of a matrix bigger than one workgroup.
+    pub(crate) force_chol: CholForce,
     /// Whether the device's `fma` is a fused multiply-add (one rounding), so that the library's
     /// `Df32` products take the exact error of a product from it instead of splitting the
     /// factors. Measured when the device opens (see `gpu::fma`) or forced with
@@ -247,12 +249,32 @@ pub(crate) struct Tuning {
     /// workgroups, which WGSL does not give (wgpu, Metal): only the CUDA backend sets it.
     /// `LUMA_LOOKBACK_SCAN` overrides.
     pub(crate) lookback_scan: bool,
+    /// Whether a workgroup that has taken a ticket from a counter keeps running, whatever the workgroups that have not started do, and the
+    /// atomic words of a buffer are coherent: what a kernel that hands data between workgroups in self-flagging words needs (the tiled Cholesky).
+    /// It needs no fence, so it does not ask for the ordering `lookback_scan` does. Set on CUDA and on wgpu hardware devices.
+    pub(crate) ticket_wait: bool,
+    /// The measured error of the estimates of the two Cholesky routes on this backend (COST-MODEL §3.3, `m_class`): the tiled kernel replaces the
+    /// blocked route only when its estimate is below the blocked route's by this many thousandths. `u32::MAX` until measured: never.
+    pub(crate) chol_margin_permille: u32,
     /// Multiprocessors (compute units) of the device, 82 (the RTX 3090 the occupancy-derived plan
     /// constants were measured on) when the backend cannot tell. See [`Tuning::scaled`].
     pub(crate) compute_units: u32,
     /// Threads a compute unit keeps resident (`DeviceInfo::threads_per_unit`), 1536 (Ampere) when the backend cannot tell: what a wave
     /// of a launch is made of (`coarsen`, `scan::target_threads`).
     pub(crate) resident_threads_per_unit: u32,
+}
+
+/// The alternatives `LUMA_FORCE` names for the Cholesky of matrices bigger than one workgroup: `None` is the planner's own choice.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub(crate) struct CholForce {
+    /// `Some(true)`: the one-launch tiled kernel (where the device orders memory across workgroups), `Some(false)`: the blocked route.
+    pub(crate) tiled: Option<bool>,
+    /// The tile edge of the tiled kernel (16, 32 or 64); one that does not fit workgroup memory is not forced.
+    pub(crate) tile: Option<u32>,
+}
+
+impl CholForce {
+    pub(crate) const NONE: CholForce = CholForce { tiled: None, tile: None };
 }
 
 /// The kernel family of a product on the backend's own tiles (`LUMA_FORCE=gemm-route:..`).
@@ -332,9 +354,16 @@ impl Tuning {
                 ("gemm-route", "aligned") => self.force_gemm.route = Some(GemmRoute::Aligned),
                 ("gemm-route", "ragged") => self.force_gemm.route = Some(GemmRoute::Ragged),
                 ("gemm-route", "padded") => self.force_gemm.route = Some(GemmRoute::Padded),
+                ("chol", "auto") => self.force_chol.tiled = None,
+                ("chol", "tiled") => self.force_chol.tiled = Some(true),
+                ("chol", "blocked") => self.force_chol.tiled = Some(false),
+                ("chol-tile", "auto") => self.force_chol.tile = None,
+                ("chol-tile", text) => {
+                    self.force_chol.tile = Some(text.parse::<u32>().ok().filter(|t| [16, 32, 64].contains(t)).ok_or_else(|| format!("LUMA_FORCE: `chol-tile:{text}` is not `auto`, 16, 32 or 64"))?);
+                }
                 (class, alternative) => {
                     return Err(format!(
-                        "LUMA_FORCE: unknown alternative `{class}:{alternative}` (stage:staged|direct, coarsen:off|auto|1|2|4|8, vector:off|auto|4, gemm-tile:auto|<rows>x<cols>, gemm-split:auto|<slices>, gemm-route:auto|aligned|ragged|padded)"
+                        "LUMA_FORCE: unknown alternative `{class}:{alternative}` (stage:staged|direct, coarsen:off|auto|1|2|4|8, vector:off|auto|4, gemm-tile:auto|<rows>x<cols>, gemm-split:auto|<slices>, gemm-route:auto|aligned|ragged|padded, chol:auto|tiled|blocked, chol-tile:auto|16|32|64)"
                     ));
                 }
             }
@@ -391,6 +420,7 @@ impl Tuning {
         staging: true,
         force_stage: None,
         force_gemm: GemmForce::NONE,
+        force_chol: CholForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         line_bytes: 32 * 1024,
@@ -402,6 +432,8 @@ impl Tuning {
         native_solve: false,
         native_gemm: 0,
         lookback_scan: false,
+        ticket_wait: false,
+        chol_margin_permille: u32::MAX,
         compute_units: REFERENCE_COMPUTE_UNITS,
         resident_threads_per_unit: REFERENCE_RESIDENT_THREADS,
     };
@@ -438,6 +470,7 @@ impl Tuning {
         staging: true,
         force_stage: None,
         force_gemm: GemmForce::NONE,
+        force_chol: CholForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         // All of the 48 KiB a workgroup may have: the rows of a line that fit it need no global
@@ -451,6 +484,8 @@ impl Tuning {
         native_solve: false,
         native_gemm: 0,
         lookback_scan: false,
+        ticket_wait: false,
+        chol_margin_permille: u32::MAX,
         compute_units: REFERENCE_COMPUTE_UNITS,
         resident_threads_per_unit: REFERENCE_RESIDENT_THREADS,
     };
@@ -487,6 +522,7 @@ impl Tuning {
         staging: true,
         force_stage: None,
         force_gemm: GemmForce::NONE,
+        force_chol: CholForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         line_bytes: 16 * 1024,
@@ -497,6 +533,8 @@ impl Tuning {
         native_solve: false,
         native_gemm: 0,
         lookback_scan: false,
+        ticket_wait: false,
+        chol_margin_permille: u32::MAX,
         compute_units: REFERENCE_COMPUTE_UNITS,
         resident_threads_per_unit: REFERENCE_RESIDENT_THREADS,
     };
@@ -546,6 +584,12 @@ impl Tuning {
             Ok("off") => false,
             Ok("on") => matches!(info.backend, BackendKind::Cuda | BackendKind::Cpu),
             _ => info.backend == BackendKind::Cuda,
+        };
+        tuning.ticket_wait = matches!(info.backend, BackendKind::Cuda | BackendKind::Cpu) || (info.backend == BackendKind::Wgpu && !info.cpu);
+        tuning.chol_margin_permille = match info.backend {
+            BackendKind::Cuda => 200,
+            BackendKind::Wgpu if !info.cpu => 300,
+            _ => u32::MAX,
         };
         // An armed launch on wgpu costs about 40 us (a timestamp query, and the batch it ends is submitted to read it back): one in 32 was
         // +2% on `classic/pca`, whose 30 norms each are a strategy execution that has no rival to be ranked against. One in 256 is

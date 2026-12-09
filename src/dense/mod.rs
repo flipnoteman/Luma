@@ -25,6 +25,7 @@ use crate::shape::Shape;
 
 pub(crate) mod chol;
 pub(crate) mod chol_tiled;
+mod chol_tiled_src;
 pub(crate) mod eigh;
 pub(crate) mod graph;
 pub(crate) mod lu;

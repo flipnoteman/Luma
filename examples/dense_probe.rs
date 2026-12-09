@@ -1,6 +1,6 @@
 //! The dense-factorisation gate rows of DENSE-SMALL §4: `dense_probe d1` prints, per row, the counters of one call
 //! (launches, flushes, syncs, readbacks), the explain kernel breakdown and the median wall time; `dense_probe cross`
-//! times `cholesky` over `n x batch` with the per-matrix incumbent route against the tiled one (`LUMA_CHOL_TILED`),
+//! times `cholesky` over `n x batch` with the per-matrix incumbent route against the tiled one (`LUMA_FORCE`),
 //! plan cache off so that the knob is read on every call.
 //!
 //! `LUMA_BACKEND=cuda|wgpu cargo run --release --example dense_probe -- d1 [--only SUBSTR]`
@@ -174,69 +174,112 @@ fn d1(ctx: &Context, only: Option<&str>) {
     }
 }
 
-fn cross(ctx: &Context) {
-    ctx.set_plan_cache(false);
-    println!("# {} on {:?}", ctx.device_name(), ctx.backend());
-    println!("{:>6} {:>6} {:>12} {:>10} {:>10} {:>10}", "n", "batch", "incumbent us", "tile16 us", "tile32 us", "tile64 us");
+/// One context per alternative of the Cholesky decision (`LUMA_FORCE` of the context), each with its own copy of the data.
+fn alternatives() -> Vec<(&'static str, Context)> {
+    let forces: [(&str, &'static str); 5] = [
+        ("blocked", "chol:blocked"),
+        ("t16", "chol:tiled,chol-tile:16"),
+        ("t32", "chol:tiled,chol-tile:32"),
+        ("t64", "chol:tiled,chol-tile:64"),
+        ("auto", "chol:auto,chol-tile:auto"),
+    ];
+    forces
+        .into_iter()
+        .map(|(name, force)| {
+            let ctx = Context::with_options(ContextOptions::from_env().force(force)).unwrap();
+            ctx.set_plan_cache(false);
+            (name, ctx)
+        })
+        .collect()
+}
+
+fn cross(first: &Context) {
+    println!("# {} on {:?}; params {:?}", first.device_name(), first.backend(), first.params());
+    println!("# memory {:?}", first.memory_model());
+    let alts = alternatives();
+    print!("{:>6} {:>6}", "n", "batch");
+    for (name, _) in &alts {
+        print!(" {name:>9}");
+    }
+    println!();
     for n in [65usize, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048] {
         for batch in [1usize, 4, 16, 64] {
-            if n * n * batch > 64 << 20 || (n >= 1024 && batch > 16) || (n >= 512 && batch > 64) {
+            if n * n * batch > 32 << 20 || (n >= 1024 && batch > 16) || (n >= 512 && batch > 64) {
                 continue;
             }
-            let a = Array::from_slice_on(ctx, &spd(n, batch), dims(batch, n)).unwrap();
-            a.eval().unwrap();
-            let run = || drop(a.cholesky().eval());
-            let mut t: [Vec<f64>; 4] = Default::default();
+            let data = spd(n, batch);
+            let arrays: Vec<Array<f32>> = alts
+                .iter()
+                .map(|(_, ctx)| {
+                    let a = Array::from_slice_on(ctx, &data, dims(batch, n)).unwrap();
+                    a.eval().unwrap();
+                    a
+                })
+                .collect();
+            let mut t: Vec<Vec<f64>> = vec![Vec::new(); alts.len()];
             for r in 0..(if n * n * batch > 4 << 20 { 7 } else { 15 }) {
-                for k in 0..4 {
-                    let k = (k + r) % 4;
-                    ctx.set_chol_tiled(Some(k > 0));
-                    // SAFETY: the probe sets the variable from its only thread, between launches.
-                    unsafe { std::env::set_var("LUMA_CHOL_TILE", ["16", "16", "32", "64"][k]) };
+                for step in 0..alts.len() {
+                    let k = (step + r) % alts.len();
+                    let ctx = &alts[k].1;
                     if r == 0 {
-                        run();
+                        drop(arrays[k].cholesky().eval());
                         ctx.sync().unwrap();
                     }
                     let s = Instant::now();
-                    run();
+                    drop(arrays[k].cholesky().eval());
                     ctx.sync().unwrap();
                     t[k].push(s.elapsed().as_secs_f64() * 1e6);
                 }
             }
-            let m: Vec<f64> = t.iter().map(|v| median(v.clone())).collect();
-            println!("{n:>6} {batch:>6} {:>12.1} {:>10.1} {:>10.1} {:>10.1}", m[0], m[1], m[2], m[3]);
+            print!("{n:>6} {batch:>6}");
+            for v in &t {
+                print!(" {:>9.1}", median(v.clone()));
+            }
+            println!();
         }
     }
 }
 
-fn cross_solve(ctx: &Context) {
-    ctx.set_plan_cache(false);
-    println!("{:>12} {:>12} {:>10} {:>10}", "solve_spd n", "incumbent us", "tile32 us", "tile64 us");
+fn cross_solve() {
+    let alts = alternatives();
+    print!("{:>12}", "solve_spd n");
+    for (name, _) in &alts {
+        print!(" {name:>9}");
+    }
+    println!();
     for n in [128usize, 256, 512, 1024, 2048] {
-        let a = Array::from_slice_on(ctx, &spd(n, 1), dims(1, n)).unwrap();
-        let b = Array::from_slice_on(ctx, &rng(n, 82), Shape::from([1, n])).unwrap();
-        a.eval().unwrap();
-        b.eval().unwrap();
-        let run = || drop(a.solve_spd(&b).eval());
-        let mut t: [Vec<f64>; 3] = Default::default();
+        let data = spd(n, 1);
+        let rhs = rng(n, 82);
+        let arrays: Vec<(Array<f32>, Array<f32>)> = alts
+            .iter()
+            .map(|(_, ctx)| {
+                let a = Array::from_slice_on(ctx, &data, dims(1, n)).unwrap();
+                let b = Array::from_slice_on(ctx, &rhs, Shape::from([1, n])).unwrap();
+                a.eval().unwrap();
+                b.eval().unwrap();
+                (a, b)
+            })
+            .collect();
+        let mut t: Vec<Vec<f64>> = vec![Vec::new(); alts.len()];
         for r in 0..15 {
-            for k in 0..3 {
-                let k = (k + r) % 3;
-                ctx.set_chol_tiled(Some(k > 0));
-                // SAFETY: the probe sets the variable from its only thread, between launches.
-                unsafe { std::env::set_var("LUMA_CHOL_TILE", ["32", "32", "64"][k]) };
+            for step in 0..alts.len() {
+                let k = (step + r) % alts.len();
+                let ctx = &alts[k].1;
                 if r == 0 {
-                    run();
+                    drop(arrays[k].0.solve_spd(&arrays[k].1).eval());
                     ctx.sync().unwrap();
                 }
                 let s = Instant::now();
-                run();
+                drop(arrays[k].0.solve_spd(&arrays[k].1).eval());
                 ctx.sync().unwrap();
                 t[k].push(s.elapsed().as_secs_f64() * 1e6);
             }
         }
-        let m: Vec<f64> = t.iter().map(|v| median(v.clone())).collect();
-        println!("{n:>12} {:>12.1} {:>10.1} {:>10.1}", m[0], m[1], m[2]);
+        print!("{n:>12}");
+        for v in &t {
+            print!(" {:>9.1}", median(v.clone()));
+        }
+        println!();
     }
 }
 
@@ -247,7 +290,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("cross") => {
             cross(&ctx);
-            cross_solve(&ctx);
+            cross_solve();
         }
         _ => d1(&ctx, only),
     }

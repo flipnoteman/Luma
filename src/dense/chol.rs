@@ -579,9 +579,9 @@ pub(crate) fn lower(a: &Array<f32>, loc: &'static Location<'static>) -> Array<f3
         return small(a, d, loc);
     }
     if id == StrategyId::CHOL_BLOCKED
-        && let Some(t) = super::chol_tiled::applies(ctx, d)
+        && let Some(plan) = super::chol_tiled::plan(ctx, d)
     {
-        return super::chol_tiled::lower(a, d, t, loc);
+        return super::chol_tiled::lower(a, d, plan, loc);
     }
     if d.batch > 1 {
         let parts: Vec<Array<f32>> = (0..d.batch).map(|i| blocked(&nth(a, i), loc)).collect();
