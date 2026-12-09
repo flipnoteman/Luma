@@ -289,18 +289,18 @@ ml/norm/cross_entropy|1000x4096|s|=
 ml/norm/cross_entropy|32000x512|c|ld=5 fl=1 sy=1 rb=1 rbb=4
 ml/norm/cross_entropy|32000x512|w|=
 ml/norm/cross_entropy|32000x512|s|=
-ml/norm/layernorm||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Epilogue reduce_axis separate: merge @norm.rs x6 ; Epilogue sum_axis absorbed 1 ops @norm.rs x3 ; Epilogue sum_axis separate: merge @norm.rs x3 ; Inline add inline @norm.rs x3 ; ReducePlan sum_axis axis-merged @norm.rs x3 ; Staging add direct @norm.rs x3
-ml/norm/layernorm|4096x1024|c|ld=2 fl=1 sy=1
+ml/norm/layernorm||dc|Epilogue reduce_axis separate: merge @norm.rs x6 ; Epilogue sum_axis absorbed 1 ops @norm.rs x3 ; Epilogue sum_axis separate: merge @norm.rs x3 ; ReducePlan add row-resident @norm.rs x3
+ml/norm/layernorm|4096x1024|c|ld=1 fl=1 sy=1
 ml/norm/layernorm|4096x1024|w|=
 ml/norm/layernorm|4096x1024|s|=
-ml/norm/layernorm|64x65536|c|ld=2 fl=1 sy=1
+ml/norm/layernorm|64x65536|c|ld=1 fl=1 sy=1
 ml/norm/layernorm|64x65536|w|=
 ml/norm/layernorm|64x65536|s|=
-ml/norm/layernorm|768x8192|c|ld=2 fl=1 sy=1
+ml/norm/layernorm|768x8192|c|ld=1 fl=1 sy=1
 ml/norm/layernorm|768x8192|w|=
 ml/norm/layernorm|768x8192|s|=
-ml/norm/layernorm_1pass||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue reduce_axis absorbed 1 ops @norm.rs x2 ; Epilogue reduce_axis separate: operand shape @norm.rs x3 ; Inline add inline @norm.rs ; ReducePlan reduce_axis axis-merged @norm.rs ; Staging add direct @norm.rs
-ml/norm/layernorm_1pass|768x8192|c|ld=2 fl=1 sy=1
+ml/norm/layernorm_1pass||dc|Epilogue reduce_axis absorbed 1 ops @norm.rs x2 ; Epilogue reduce_axis separate: operand shape @norm.rs x3 ; ReducePlan add row-resident @norm.rs
+ml/norm/layernorm_1pass|768x8192|c|ld=1 fl=1 sy=1
 ml/norm/layernorm_1pass|768x8192|w|=
 ml/norm/layernorm_1pass|768x8192|s|=
 ml/norm/logsumexp||dc|Epilogue max_axis separate: operand shape @norm.rs x2 ; Epilogue sum_axis absorbed 1 ops @norm.rs x2 ; Epilogue sum_axis absorbed 2 ops @norm.rs x2 ; ReducePlan max_axis axis @norm.rs x2 ; ReducePlan sum_axis axis @norm.rs x2
@@ -314,16 +314,16 @@ ml/norm/logsumexp_df32||dc|Coarsen elementwise coarsen 1 @launch.rs ; ReducePlan
 ml/norm/logsumexp_df32|1048576|c|ld=5 fl=1 sy=1 kb=1 kc=1
 ml/norm/logsumexp_df32|1048576|w|ld=5 fl=1 sy=1
 ml/norm/logsumexp_df32|1048576|s|=
-ml/norm/rmsnorm||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen elementwise coarsen 2 @launch.rs ; Epilogue sum_axis absorbed 1 ops @norm.rs x2 ; Epilogue sum_axis absorbed 2 ops @norm.rs x2 ; Epilogue sum_axis absorbed 3 ops @norm.rs x2 ; Epilogue sum_axis absorbed 4 ops @norm.rs x2 ; Epilogue sum_axis separate: operand shape @norm.rs x2 ; ReducePlan sum_axis axis @norm.rs x2
+ml/norm/rmsnorm||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen elementwise coarsen 2 @launch.rs ; Epilogue sum_axis absorbed 1 ops @norm.rs x2 ; Epilogue sum_axis absorbed 2 ops @norm.rs x2 ; Epilogue sum_axis absorbed 3 ops @norm.rs x2 ; Epilogue sum_axis absorbed 4 ops @norm.rs x2 ; Epilogue sum_axis separate: operand shape @norm.rs x2 ; ReducePlan mul launches @norm.rs x2 ; ReducePlan sum_axis axis @norm.rs x2
 ml/norm/rmsnorm|4096x1024|c|ld=2 fl=1 sy=1
 ml/norm/rmsnorm|4096x1024|w|=
 ml/norm/rmsnorm|4096x1024|s|=
 ml/norm/rmsnorm|768x8192|c|ld=2 fl=1 sy=1
 ml/norm/rmsnorm|768x8192|w|=
 ml/norm/rmsnorm|768x8192|s|=
-ml/norm/softmax||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen elementwise coarsen 2 @launch.rs x2 ; Epilogue max_axis separate: operand shape @norm.rs x5 ; Epilogue sum_axis separate: operand shape @norm.rs x5 ; ReducePlan max_axis axis @norm.rs x5 ; ReducePlan sum_axis axis @norm.rs x5
-ml/norm/softmax||dw|Epilogue max_axis separate: operand shape @norm.rs x5 ; Epilogue sum_axis separate: operand shape @norm.rs x5 ; PlanReplay div replay @norm.rs x5 ; ReducePlan max_axis axis @norm.rs x5 ; ReducePlan sum_axis axis @norm.rs x5
-ml/norm/softmax|1024x4096|c|ld=3 fl=1 sy=1
+ml/norm/softmax||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Epilogue max_axis separate: operand shape @norm.rs x5 ; Epilogue sum_axis separate: merge @norm.rs x3 ; Epilogue sum_axis separate: operand shape @norm.rs x2 ; ReducePlan div row-resident @norm.rs x3 ; ReducePlan max_axis axis @norm.rs x2 ; ReducePlan sum_axis axis @norm.rs x2
+ml/norm/softmax||dw|Epilogue max_axis separate: operand shape @norm.rs x5 ; Epilogue sum_axis separate: merge @norm.rs x3 ; Epilogue sum_axis separate: operand shape @norm.rs x2 ; PlanReplay div replay @norm.rs x2 ; ReducePlan div row-resident @norm.rs x3 ; ReducePlan max_axis axis @norm.rs x2 ; ReducePlan sum_axis axis @norm.rs x2
+ml/norm/softmax|1024x4096|c|ld=1 fl=1 sy=1
 ml/norm/softmax|1024x4096|w|=
 ml/norm/softmax|1024x4096|s|=
 ml/norm/softmax|10x524288|c|ld=3 fl=1 sy=1
@@ -332,10 +332,10 @@ ml/norm/softmax|10x524288|s|=
 ml/norm/softmax|32768x256|c|ld=5 fl=1 sy=1
 ml/norm/softmax|32768x256|w|=
 ml/norm/softmax|32768x256|s|=
-ml/norm/softmax|4096x4096|c|ld=3 fl=1 sy=1
+ml/norm/softmax|4096x4096|c|ld=1 fl=1 sy=1
 ml/norm/softmax|4096x4096|w|=
 ml/norm/softmax|4096x4096|s|=
-ml/norm/softmax|64x16384|c|ld=3 fl=1 sy=1
+ml/norm/softmax|64x16384|c|ld=1 fl=1 sy=1
 ml/norm/softmax|64x16384|w|=
 ml/norm/softmax|64x16384|s|=
 ml/norm/softmax_axis1||dc|Coarsen elementwise coarsen 2 @launch.rs ; Epilogue max_axis separate: operand shape @norm.rs ; Epilogue sum_axis separate: operand shape @norm.rs ; ReducePlan max_axis axis @norm.rs ; ReducePlan sum_axis axis @norm.rs
