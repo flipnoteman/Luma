@@ -330,3 +330,38 @@ fn rows_of_higher_dimensional_arrays() {
         close(&got, &softmax_ref(&xs[..count], n), 1e-5, 1e-7, &format!("softmax {dims:?}"));
     }
 }
+
+fn log_sum_exp(x: &Array<f32>) -> Array<f32> {
+    let m = x.max_axis(0);
+    &m + &(x - &m).exp().sum_axis(0).ln()
+}
+
+#[test]
+fn a_site_whose_reduction_was_recorded_on_its_own_is_not_left_pending_again() {
+    let ctx = context();
+    let (n, rows) = (100, 23);
+    let xs = data(n * rows, 11, -8.0, 8.0);
+    let x = Array::from_slice_on(&ctx, &xs, [n, rows]).unwrap();
+    let sites = || crate::gpu::lock(&ctx.jit().rownorm.sites).clone();
+    let verdicts = |chain: &dyn Fn(&Array<f32>) -> Array<f32>| {
+        let before = sites();
+        let got = chain(&x).to_vec().unwrap();
+        let after = sites();
+        (got, after.iter().filter(|(site, taken)| before.get(*site) != Some(*taken)).map(|(_, &taken)| taken).collect::<Vec<_>>())
+    };
+    // A chain that ends in one value per row has no kernel: the maximum waited once, was recorded by the reduction that reads it, and
+    // its site is not left pending the next time.
+    let (first, learned) = verdicts(&log_sum_exp);
+    assert_eq!(learned, [false], "the log-sum-exp site is recorded as declined");
+    let (second, learned) = verdicts(&log_sum_exp);
+    assert!(learned.is_empty(), "nothing is learned again");
+    assert_eq!(first, second, "the old route gives the same values");
+    let before = launches(&ctx);
+    // A chain the kernel runs keeps its site: it stays pending and runs as one kernel every time.
+    let (_, learned) = verdicts(&softmax);
+    assert!(learned.contains(&true), "the softmax site is a taken one");
+    for _ in 0..2 {
+        verdicts(&softmax);
+    }
+    assert_eq!(launches(&ctx), before + 3, "a taken site stays on the kernel");
+}
