@@ -161,8 +161,10 @@ impl JitState {
     }
 
     /// The kernels this process built that the structural index does not know yet (see `Inner::drop`): the file name of each marker, its content
-    /// and the backend's record of the kernel (see [`luma_core::Backend::index_store`]).
+    /// and the backend's record of the kernel (see [`luma_core::Backend::index_store`]). The per-invocation work this process counted is
+    /// written to the kernel cache here too (see [`JitState::k3_store`]).
     pub(crate) fn index_take(&self, backend: &dyn luma_core::Backend) -> Vec<(String, Vec<u8>, Vec<u8>)> {
+        self.k3_store(backend.disk_cache());
         let pending = std::mem::take(&mut *lock(&self.kidx_pending));
         pending
             .into_iter()
