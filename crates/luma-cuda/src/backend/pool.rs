@@ -14,6 +14,7 @@ pub(super) struct DevicePool {
 
 // SAFETY: a pool handle is an opaque driver handle usable from any thread.
 unsafe impl Send for DevicePool {}
+// SAFETY: as for `Send`: the handle is only passed to driver calls, which synchronise themselves.
 unsafe impl Sync for DevicePool {}
 
 impl DevicePool {
@@ -106,6 +107,7 @@ pub(super) struct Pinned {
 // SAFETY: the allocation is plain host memory owned by this value; a freeing thread binds the
 // context first.
 unsafe impl Send for Pinned {}
+// SAFETY: as for `Send`; shared references only read `ptr` and `cap`, and the block's bytes are written through exclusive access.
 unsafe impl Sync for Pinned {}
 
 impl Drop for Pinned {

@@ -74,6 +74,9 @@ pub(super) struct CudaShared {
     pub(super) picked: Mutex<std::collections::HashSet<String>>,
 }
 
+/// The device every backend of the process runs on, opened by the first.
+// global: one device per process. Backends are created and dropped freely (a context per thread of a program, one per test) and must share
+// the device's kernel cache, build gate and GEMM picks, which no single backend outlives; so the device is kept for the whole process.
 pub(super) static POOL: Mutex<Option<Arc<CudaShared>>> = Mutex::new(None);
 
 impl CudaShared {
@@ -238,6 +241,9 @@ impl CudaShared {
         let pick = Arc::new(crate::gemm_pick::Pick { linked, table, per_wave, log: crate::gemm_pick::ShapeLog::default() });
         if pending {
             let (ctx, disk, stem, picked, dump) = (Arc::clone(&self.ctx), Arc::clone(&self.disk), stem.to_owned(), Arc::clone(&pick), self.config.dump_dir.is_some());
+            // The one exit-time work of the backend: it times kernels on a device with none of the program's work left on it (see `gemm_pick`).
+            // It cannot move to a `Drop`: the device lives in `POOL` for the whole process, so nothing drops it, and the work must run before the
+            // driver's own exit handlers free the JIT state the relink threads use (see `jit::run_at_exit`).
             crate::jit::run_at_exit(Box::new(move |deadline| refine_gemm(&ctx, &disk, &stem, &bench, &picked, dump, deadline)));
         }
         Ok((func, Some(pick)))
