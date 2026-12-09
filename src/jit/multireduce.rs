@@ -166,12 +166,13 @@ impl JitState {
     }
 
     /// [`JitState::may_have_partners`] without the reductions that wait for `seed` (their expressions read it through a pending leaf, as the
-    /// sum of a softmax reads the row maximum a row-resident chain left pending): they run after it and cannot be recorded with it.
+    /// sum of a softmax reads the row maximum a row-resident chain left pending): they run after it and cannot be recorded with it. A reduction
+    /// whose leaves cannot be told (`None`) is a partner.
     pub(crate) fn may_have_independent_partners(&self, seed: &Structured) -> bool {
         lock(&self.structured).iter().filter_map(Weak::upgrade).any(|candidate| {
             !std::ptr::eq(Arc::as_ptr(&candidate), seed)
                 && candidate.partner_of(seed)
-                && !unresolved_leaves(candidate.operand()).is_none_or(|leaves| leaves.iter().any(|leaf| leaf.deferred().is_some_and(|stands| std::ptr::eq(Arc::as_ptr(stands), seed))))
+                && !unresolved_leaves(candidate.operand()).is_some_and(|leaves| leaves.iter().any(|leaf| leaf.deferred().is_some_and(|stands| std::ptr::eq(Arc::as_ptr(stands), seed))))
         })
     }
 

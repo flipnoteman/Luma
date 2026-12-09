@@ -52,9 +52,20 @@ pub(crate) struct State {
     /// What came of the reductions left pending at a site (the call that made it and the shape of its rows): `true` once a kernel ran the
     /// chain, `false` once the reduction was recorded on its own. A site that did not get its kernel is not left pending again.
     sites: std::sync::Mutex<FxMap<Site, bool>>,
-    /// Per site that waits for the acquisition of its kernel (see [`acquisition_pays`]): the calls it has made with the launches, and the sites
+    /// Per site that waits for the acquisition of its kernel (see [`proceeds`] and [`acquisition_pays`]): where it stands, and the sites
     /// whose chain the current call records as launches because of that (and is not declined: see [`declined`]).
-    paying: std::sync::Mutex<(FxMap<Site, u32>, Vec<Site>)>,
+    waits: std::sync::Mutex<(FxMap<Site, Wait>, Vec<Site>)>,
+}
+
+/// Where a site stands on the acquisition of its kernel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wait {
+    /// Its first call ran the chain as launches (the first call of a program is its acquisition, K7: nothing is analysed or left pending).
+    Seen,
+    /// This many more calls run as launches.
+    Waiting(u32),
+    /// The calls have paid for the load: the next one acquires the kernel.
+    Ready,
 }
 
 /// A reduction left pending, by the line that made it and its rows.
@@ -74,9 +85,9 @@ pub(super) fn declined(ctx: &Context, value: &Structured) {
     if let Some(site) = site(value) {
         // A site that records its chain as launches until its kernel has paid for its acquisition is asked again by its next call.
         {
-            let mut paying = crate::gpu::lock(&ctx.jit().rownorm.paying);
-            if let Some(at) = paying.1.iter().position(|waiting| *waiting == site) {
-                paying.1.swap_remove(at);
+            let mut waits = crate::gpu::lock(&ctx.jit().rownorm.waits);
+            if let Some(at) = waits.1.iter().position(|waiting| *waiting == site) {
+                waits.1.swap_remove(at);
                 return;
             }
         }
@@ -92,28 +103,55 @@ fn calls_to_pay(load_ns: f64, saving_ns: f64) -> f64 {
     (load_ns / saving_ns).ceil().max(1.0)
 }
 
+/// Whether a call that has a reduction `site` left pending for a kernel does so (K7, W5 5a-8). The first call of a site runs the chain as the
+/// launches it has otherwise, nothing analysed and nothing left pending; so do the calls a kernel needs to pay for its load (see
+/// [`acquisition_pays`]). The route of those calls is what it was without a row-resident kernel.
+fn proceeds(ctx: &Context, site: Site) -> bool {
+    let mut waits = crate::gpu::lock(&ctx.jit().rownorm.waits);
+    match waits.0.get_mut(&site) {
+        None => {
+            if waits.0.len() < MAX_SITES {
+                waits.0.insert(site, Wait::Seen);
+            }
+            false
+        }
+        Some(Wait::Waiting(left)) => {
+            *left -= 1;
+            if *left == 0 {
+                waits.0.insert(site, Wait::Ready);
+            }
+            false
+        }
+        Some(Wait::Seen | Wait::Ready) => true,
+    }
+}
+
 /// Whether the kernel of `plan` is to be acquired by this call (K7, W5 5a-8): a kernel this process has in memory is used at once, as is any
 /// kernel before this process has loaded one from the index (nothing says what a load costs, and a cold start is exempt from the first-call
-/// rule); a kernel this process has not got waits for its acquisition to be paid for (a load from the index, or a build, which costs more, so
-/// that the wait is no longer than it should be): the site runs the chain as launches, as it did, until it has made `ceil(H8 / saving)` calls, `saving` being the
-/// model's estimate of the launches less the kernel's, and H8 what a load from the index costs (see [`DiskLoads::estimate`]). A call that
-/// waits is no plan to keep (the next call asks again).
+/// rule). Another waits for its acquisition to be paid for: the site runs the chain as launches, as it did, until it has made
+/// `ceil(H8 / saving)` calls, `saving` being the model's estimate of the launches less the kernel's and H8 what a load from the index
+/// costs (see [`DiskLoads::estimate`]; the first call of the site was the first of them). The call that decides to wait has left the
+/// chain pending already: it is no plan to keep (the next call asks again).
 fn acquisition_pays(ctx: &Context, plan: &Plan, config: Config, estimate: &Estimate) -> bool {
     let jit = ctx.jit();
     let key = plan.key(config);
-    if jit.scan_resident(&key) {
+    let sites: Vec<Site> = plan.stages.iter().filter_map(|stage| site(&stage.structured)).collect();
+    if jit.scan_resident(&key) || sites.is_empty() {
         return true;
     }
-    let (Some(load_ns), Some(first)) = (jit.disk_loads.estimate(ctx), plan.stages.iter().find_map(|stage| site(&stage.structured))) else { return true };
+    let Some(load_ns) = jit.disk_loads.estimate(ctx) else { return true };
     let calls = calls_to_pay(load_ns, estimate.launches_ns - estimate.resident_ns);
-    let mut paying = crate::gpu::lock(&jit.rownorm.paying);
-    let made = paying.0.entry(first).or_insert(0);
-    if f64::from(*made) >= calls {
+    let mut waits = crate::gpu::lock(&jit.rownorm.waits);
+    if sites.iter().any(|site| waits.0.get(site) == Some(&Wait::Ready)) || calls <= 1.0 {
         return true;
     }
-    *made += 1;
-    paying.1.extend(plan.stages.iter().filter_map(|stage| site(&stage.structured)));
-    drop(paying);
+    // This call is the second that runs as launches.
+    let left = (calls - 2.0).max(0.0) as u32;
+    for site in &sites {
+        waits.0.insert(*site, if left == 0 { Wait::Ready } else { Wait::Waiting(left) });
+    }
+    waits.1.extend(sites);
+    drop(waits);
     super::plancache::note_building();
     false
 }
@@ -834,7 +872,7 @@ pub(crate) fn wants_leaf(ctx: &Context, value: &Structured, map: &ViewMap) -> bo
         && value.ty() == ElemTy::F32
         && value.failure().is_none()
         && matches!(classify(map, geom.n, geom.lines), Some(Reads::Row))
-        && site(value).is_some_and(|site| crate::gpu::lock(&ctx.jit().rownorm.sites).get(&site) != Some(&false))
+        && site(value).is_some_and(|site| crate::gpu::lock(&ctx.jit().rownorm.sites).get(&site) != Some(&false) && (tuning.rownorm == RowNormMode::Force || proceeds(ctx, site)))
         && operand_runs(value, geom.n, geom.lines);
     if wanted {
         ctx.jit().rownorm.note_seen();
