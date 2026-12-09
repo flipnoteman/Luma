@@ -30,7 +30,7 @@ def rows():
         out.append((rid, family, op, alts))
 
     # -- reduce: RD1 (strategy chain), TU9 (groups and elements a thread) --
-    for log in (10, 12, 14, 16, 18, 20, 22, 24, 26):
+    for log in (10, 14, 18, 20, 22, 24, 26):
         n = 1 << log
         alts = {"auto": ("", ""), "single": ("", "reduce:single-pass"), "two": ("", "reduce:two-pass")}
         for g in (64, 256, 1024, 4096):
@@ -40,7 +40,7 @@ def rows():
             alts[f"two_pt{pt}"] = (f"reduce-per-thread:{pt}", "reduce:two-pass")
             alts[f"single_pt{pt}"] = (f"reduce-per-thread:{pt}", "reduce:single-pass")
         add(f"sum_f32_2e{log}", "sum", f"sum:{n}", alts)
-        if log in (14, 20, 26):
+        if log in (14, 22):
             add(f"sum_u32_2e{log}", "sum", f"sum:{n}:u32", alts)
 
     # -- reduce along an axis: RD10 (rows width), RD11 (rows / chunk), RD12 (strided blocks) --
@@ -91,7 +91,7 @@ def rows():
 
     # -- convolution: FA2 (FFT single or overlap-save), FA3 (FIR blocks of taps or FFT) --
     for n in (1 << 14, 1 << 18, 1 << 22):
-        for k in (257, 300, 384, 512, 1024, 2048, 8192):
+        for k in (257, 384, 512, 1024, 2048, 8192):
             for batch in (1, 4, 16, 64):
                 if n * batch > 1 << 24 or (k >= 8192 and batch > 4):
                     continue
@@ -104,13 +104,13 @@ def rows():
             add(f"convfft_{n}_{k}", "convfft", f"convfft:{n}:{k}", {"auto": ("", ""), "single": ("fft:single", ""), "blocked": ("fft:blocked", "")})
 
     # -- banded routes: DN1 (solve), DN2 (product) --
-    for n in (64, 256, 1024, 4096, 16384):
+    for n in (64, 256, 1024, 4096):
         for width in (1, 3, 5, 9, 17):
             for k in (1, 64):
                 if n * k > 1 << 21:
                     continue
                 add(f"bandsolve_{n}_w{width}_k{k}", "bandsolve", f"bandsolve:{n}:{width}:{k}", {"auto": ("", ""), "line": ("banded-solve:line", ""), "dense": ("banded-solve:dense", "")})
-    for n in (64, 256, 1024, 4096, 16384):
+    for n in (64, 256, 1024, 4096):
         for width in (1, 3, 9, 33):
             for k in (16, 256):
                 if n * k > 1 << 22:
