@@ -123,7 +123,9 @@ impl Array<f32> {
             Some("batch or shape the line solver does not take")
         } else if width > 8 {
             Some("band wider than 8")
-        } else if width > 1 && d.rows.saturating_mul(wide * wide) >= d.rows.saturating_mul(d.rows).saturating_mul(d.rows) / 3 {
+        } else if ctx.tuning().force_layout.banded_solve == Some(false) {
+            Some("forced dense (LUMA_FORCE banded-solve:dense)")
+        } else if ctx.tuning().force_layout.banded_solve.is_none() && width > 1 && d.rows.saturating_mul(wide * wide) >= d.rows.saturating_mul(d.rows).saturating_mul(d.rows) / 3 {
             Some("band too wide for its size (dense is no slower)")
         } else {
             None
@@ -293,8 +295,8 @@ const SHIFT_TERM_COST: usize = 60;
 
 /// Whether the fused sum of `width` shifted copies of the right-hand side of a product with a banded `rows x rows` matrix costs less than the
 /// GEMM of the dense matrix: `width * SHIFT_TERM_COST < rows` (the right-hand side's columns scale both alike).
-fn banded_shifts_win(width: usize, rows: usize) -> bool {
-    width <= MAX_SHIFT_TERMS && width.saturating_mul(SHIFT_TERM_COST) < rows
+fn banded_shifts_win(width: usize, rows: usize, forced: Option<bool>) -> bool {
+    width <= MAX_SHIFT_TERMS && forced.unwrap_or_else(|| width.saturating_mul(SHIFT_TERM_COST) < rows)
 }
 
 /// `lhs * rhs` for a left operand known to be a permutation or banded, under `Numerics::exact_finite` (the dropped terms are
@@ -320,7 +322,7 @@ pub(crate) fn route_product(lhs: &Array<f32>, rhs: &Array<f32>, location: &'stat
     }
     let (lo, hi) = props.band?;
     let (lo, hi) = (lo as usize, hi as usize);
-    if lo >= k || hi >= k || !banded_shifts_win(lo + hi + 1, k) {
+    if lo >= k || hi >= k || !banded_shifts_win(lo + hi + 1, k, ctx.tuning().force_layout.banded_shifts) {
         return None;
     }
     note_route(ctx, "matmul", location, "banded-shifts");

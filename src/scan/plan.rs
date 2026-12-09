@@ -10,15 +10,23 @@ use crate::context::Context;
 use crate::jit::{self, Node, Operator};
 use crate::ops::Outcome;
 
-use super::{AxisEpilogue, Bound, Cells, Input, Lines, MIN_BLOCK, ROWS_TILE, SHORT_STRIDED, WIDE_LINES};
+use super::{target_threads, AxisEpilogue, Bound, Cells, Input, Lines, MIN_BLOCK, ROWS_TILE, SHORT_STRIDED, WIDE_LINES};
+use crate::layout_force::StridedForce;
+use crate::tuning::Tuning;
 use super::api::add;
 
 /// The cells one invocation walks in a blocked pass over strided lines, or `None` when the lines
 /// are short or numerous enough for one invocation each.
-pub(crate) fn strided_block(n: u32, lines: u32, threads: u64) -> Option<u32> {
+pub(crate) fn strided_block(n: u32, lines: u32, tuning: &Tuning) -> Option<u32> {
+    match tuning.force_layout.scan_strided {
+        Some(StridedForce::Seq) => return None,
+        Some(StridedForce::Block(k)) => return (n > 1).then(|| k.min(n)),
+        None => {}
+    }
     if lines >= WIDE_LINES || n <= SHORT_STRIDED {
         return None;
     }
+    let threads = target_threads(tuning);
     let block = (u64::from(n) * u64::from(lines)).div_ceil(threads).clamp(u64::from(MIN_BLOCK), u64::from(n));
     Some(block as u32)
 }
@@ -33,8 +41,12 @@ const FEW_LINES: u32 = 1024;
 const FEW_LINES_MIN_CELLS: u32 = 64;
 
 /// [`strided_block`] for a reduction: blocked also for short lines when there are few of them.
-pub(super) fn reduce_block(n: u32, lines: u32, threads: u64) -> Option<u32> {
-    strided_block(n, lines, threads).or_else(|| {
+pub(super) fn reduce_block(n: u32, lines: u32, tuning: &Tuning) -> Option<u32> {
+    if tuning.force_layout.scan_strided.is_some() {
+        return strided_block(n, lines, tuning);
+    }
+    strided_block(n, lines, tuning).or_else(|| {
+        let threads = target_threads(tuning);
         (lines < FEW_LINES && n > FEW_LINES_MIN_CELLS).then(|| (u64::from(n) * u64::from(lines)).div_ceil(threads).clamp(u64::from(MIN_BLOCK), u64::from(n)) as u32)
     })
 }
@@ -43,14 +55,14 @@ pub(super) fn reduce_block(n: u32, lines: u32, threads: u64) -> Option<u32> {
 /// once: 64 lines of up to 63 cells fill the tile, lines up to 127 cells leave room for 32 to 63 (a
 /// 64-invocation workgroup holds twice the invocations of 32 for the same workgroup memory, which is
 /// what bounds the resident invocations of a multiprocessor), longer lines for fewer.
-pub(super) fn rows_width(n: u32) -> u32 {
-    if n < 128 { 64 } else { 32 }
+pub(super) fn rows_width(n: u32, tuning: &Tuning) -> u32 {
+    tuning.force_layout.scan_rows.unwrap_or(if n < 128 { 64 } else { 32 })
 }
 
 /// Lines of `n` cells a workgroup of the short-line pass stages at once (each row is padded to
 /// an odd length, so the invocations read different banks); `roots` tiles share the workgroup memory.
-pub(super) fn rows_per_group(n: u32, roots: u32) -> u32 {
-    (ROWS_TILE / roots / (n | 1)).min(rows_width(n))
+pub(super) fn rows_per_group(n: u32, roots: u32, tuning: &Tuning) -> u32 {
+    (ROWS_TILE / roots / (n | 1)).min(rows_width(n, tuning))
 }
 
 /// The roots of the program a first pass of `ops` reduces (1 unless the list is merged over several).

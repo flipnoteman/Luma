@@ -68,28 +68,35 @@ fn fits_direct(subject: &Subject<'_>, _: &Context, _: &Residencies) -> Option<Pa
 }
 
 /// The padded transform's size and the overlap-save block (`None`: one transform of the whole signal).
-fn overlap(a: &ConvAttrs) -> (u32, Option<u32>) {
+fn overlap(a: &ConvAttrs, ctx: &Context) -> (u32, Option<u32>) {
     let log_n = a.out_len.checked_next_power_of_two().map_or(32, u32::trailing_zeros);
-    (log_n, crate::fft::overlap_blocks(a.kernel_len, a.out_len, log_n, a.tile_log).map(|(log_b, _)| log_b))
+    (log_n, crate::fft::overlap_choice(a.kernel_len, a.out_len, log_n, a.tile_log, ctx.tuning().force_layout.fft_blocked).map(|(log_b, _)| log_b))
+}
+
+/// The filter length and batch at which a filter longer than the direct kernel's taps changes from blocks of taps to the FFT: the library's,
+/// or the forced (`LUMA_FORCE` `fir-fft`, `fir-batch`). `FIR_DIRECT_MAX` is the direct kernel's capacity, not a crossover.
+fn fir_limits(ctx: &Context) -> (usize, usize) {
+    let force = &ctx.tuning().force_layout;
+    (force.fir_fft.map_or(FIR_FFT_MIN, |k| k as usize), force.fir_batch.map_or(FIR_FFT_MAX_BATCH, |b| b as usize))
 }
 
 /// `fft::convolve` where the overlap-save rule picks no blocks (`blocks.filter(cost < full_cost)` is `None`).
-fn fits_fft_single(subject: &Subject<'_>, _: &Context, _: &Residencies) -> Option<Params> {
+fn fits_fft_single(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let a = attrs(subject);
     if a.stage != ConvStage::Fft {
         return None;
     }
-    let (log_n, blocks) = overlap(a);
+    let (log_n, blocks) = overlap(a, ctx);
     blocks.is_none().then_some(Params::Conv(ConvParams { log_n, ..ConvParams::NONE }))
 }
 
 /// `fft::convolve` where the rule picks a block size.
-fn fits_fft_blocked(subject: &Subject<'_>, _: &Context, _: &Residencies) -> Option<Params> {
+fn fits_fft_blocked(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let a = attrs(subject);
     if a.stage != ConvStage::Fft {
         return None;
     }
-    let (log_n, blocks) = overlap(a);
+    let (log_n, blocks) = overlap(a, ctx);
     blocks.map(|log_b| Params::Conv(ConvParams { log_n, log_b, ..ConvParams::NONE }))
 }
 
@@ -100,16 +107,17 @@ fn fits_fir_direct(subject: &Subject<'_>, _: &Context, _: &Residencies) -> Optio
 }
 
 /// `fir_long`: `k > FIR_DIRECT_MAX && (k < FIR_FFT_MIN || batch >= FIR_FFT_MAX_BATCH)`.
-fn fits_fir_blocks(subject: &Subject<'_>, _: &Context, _: &Residencies) -> Option<Params> {
+fn fits_fir_blocks(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let a = attrs(subject);
     let k = a.kernel_len as usize;
-    (a.stage == ConvStage::Fir && k > FIR_DIRECT_MAX && (k < FIR_FFT_MIN || a.batch as usize >= FIR_FFT_MAX_BATCH))
-        .then(|| Params::Conv(ConvParams { blocks: k.div_ceil(FIR_DIRECT_MAX) as u32, ..ConvParams::NONE }))
+    let (fft, batch) = fir_limits(ctx);
+    (a.stage == ConvStage::Fir && k > FIR_DIRECT_MAX && (k < fft || a.batch as usize >= batch)).then(|| Params::Conv(ConvParams { blocks: k.div_ceil(FIR_DIRECT_MAX) as u32, ..ConvParams::NONE }))
 }
 
 /// `fir_long`: the rest (`k >= FIR_FFT_MIN` and a batch of fewer than `FIR_FFT_MAX_BATCH`).
-fn fits_fir_fft(subject: &Subject<'_>, _: &Context, _: &Residencies) -> Option<Params> {
+fn fits_fir_fft(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let a = attrs(subject);
     let k = a.kernel_len as usize;
-    (a.stage == ConvStage::Fir && k > FIR_DIRECT_MAX && k >= FIR_FFT_MIN && (a.batch as usize) < FIR_FFT_MAX_BATCH).then_some(Params::Conv(ConvParams::NONE))
+    let (fft, batch) = fir_limits(ctx);
+    (a.stage == ConvStage::Fir && k > FIR_DIRECT_MAX && k >= fft && (a.batch as usize) < batch).then_some(Params::Conv(ConvParams::NONE))
 }

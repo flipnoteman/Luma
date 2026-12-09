@@ -16,7 +16,7 @@ use crate::error::Result;
 use crate::gpu_type::ElemLayout;
 use crate::ops::Outcome;
 
-use super::{AxisPass, Bound, Cells, Input, Lines, Pass, REDUCE_CHUNK, SCAN_CHUNK, SHORT_LINE, evaluate_operand, line_major, target_threads};
+use super::{AxisPass, Bound, Cells, Input, Lines, Pass, REDUCE_CHUNK, SCAN_CHUNK, evaluate_operand, line_major, short_line};
 use super::axis_source::reduce_source;
 use super::plan::{reduce_block, root_count, rows_per_group, rows_width};
 
@@ -101,7 +101,7 @@ impl<'a> Lines<'a> {
             other => other,
         };
         match id {
-            StrategyId::SCAN_ROWS => self.launch_scan(Pass::Rows { fold: false, width: rows_width(n) }, [n, 1, lines, rows_per_group(n, 1), n], out, input, None),
+            StrategyId::SCAN_ROWS => self.launch_scan(Pass::Rows { fold: false, width: rows_width(n, self.ctx.tuning()) }, [n, 1, lines, rows_per_group(n, 1, self.ctx.tuning()), n], out, input, None),
             StrategyId::SCAN_WARP => self.launch_scan(Pass::Warp { vec: params.vec }, [n, 1, lines, 1, n], out, input, None),
             StrategyId::SCAN_LOOKBACK => self.lookback(n, lines, out, input),
             StrategyId::SCAN_CHUNK_SINGLE => self.launch_scan(Pass::ChunkScan { seeded: false }, [n, 1, lines, 1, SCAN_CHUNK], out, input, None),
@@ -157,14 +157,15 @@ impl<'a> Lines<'a> {
     /// The first pass over `cells`: its kernel, its geometry and the number of partial results per line it leaves (1: it finishes).
     fn first_pass(&self, cells: Cells, ops: ReduceList) -> (Pass, [u32; 5], u32) {
         let Cells { n, stride, lines } = cells;
-        if stride == 1 && n <= SHORT_LINE {
-            return (Pass::Rows { fold: true, width: rows_width(n) }, [n, 1, lines, rows_per_group(n, root_count(&ops)), n], 1);
+        if stride == 1 && n <= short_line(self.ctx.tuning().force_layout.reduce_short) {
+            let tuning = self.ctx.tuning();
+            return (Pass::Rows { fold: true, width: rows_width(n, tuning) }, [n, 1, lines, rows_per_group(n, root_count(&ops), tuning), n], 1);
         }
         if stride == 1 {
             let nb = n.div_ceil(REDUCE_CHUNK);
             (Pass::ChunkReduce, [n, 1, lines, nb, REDUCE_CHUNK], nb)
         } else {
-            let k = reduce_block(n, lines, target_threads(self.ctx.tuning())).unwrap_or(n);
+            let k = reduce_block(n, lines, self.ctx.tuning()).unwrap_or(n);
             let nb = n.div_ceil(k);
             (Pass::Fold, [n, stride, lines, nb, k], nb)
         }

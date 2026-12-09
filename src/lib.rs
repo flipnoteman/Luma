@@ -236,6 +236,7 @@ mod trace;
 mod scope_tests;
 #[cfg(test)]
 mod trace_tests;
+mod layout_force;
 mod tuning;
 mod until;
 mod view;

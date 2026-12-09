@@ -7,7 +7,7 @@ use crate::caps::Caps;
 use crate::context::Context;
 use crate::jit::structured::boundary::{ScanAttrs, ScanOperand, ScanParams};
 use crate::jit::structured::strategy::{BoundaryAttrs, FamilyTag, Params, Residencies, Strategy, StrategyId, Subject};
-use crate::scan::{strided_block, target_threads, LOOKBACK_CHUNK, SCAN_CHUNK, SHORT_LINE, WARP_MIN_LINES};
+use crate::scan::{short_line, strided_block, LOOKBACK_CHUNK, SCAN_CHUNK, WARP_MIN_LINES};
 
 impl StrategyId {
     pub(crate) const SCAN_ROWS: StrategyId = id(FamilyTag::Scan, 0);
@@ -51,8 +51,8 @@ fn single(a: &ScanAttrs) -> bool {
 /// The lookback scan computes a pending operand in its kernel only from a line long enough for the traffic of the kernel that would
 /// write it (and the scan read it back) to be more than the launch it saves: the factorize of 10 000 keys ran 6 us slower fused than
 /// as two kernels, one fewer launch notwithstanding (`datasci/factorize/u32_10k_d100`, +10% against 0.5.2).
-fn lookback_fused(a: &ScanAttrs, n: usize) -> bool {
-    a.operand != ScanOperand::Buffer && n >= LOOKBACK_FUSED_FROM
+fn lookback_fused(a: &ScanAttrs, n: usize, forced_from: Option<u32>) -> bool {
+    a.operand != ScanOperand::Buffer && n >= forced_from.map_or(LOOKBACK_FUSED_FROM, |from| from as usize)
 }
 
 /// Elements of a line from which the lookback scan fuses a pending operand.
@@ -64,15 +64,15 @@ fn twice(a: &ScanAttrs) -> bool {
 }
 
 /// `stride == 1 && n <= 255`.
-fn fits_rows(subject: &Subject<'_>, _: &Context, _: &Residencies) -> Option<Params> {
+fn fits_rows(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let (n, stride, _, a) = shape(subject);
-    (!a.by_key && stride == 1 && n <= SHORT_LINE).then_some(Params::Scan(ScanParams { fused: single(&a), ..ScanParams::NONE }))
+    (!a.by_key && stride == 1 && n <= short_line(ctx.tuning().force_layout.scan_short)).then_some(Params::Scan(ScanParams { fused: single(&a), ..ScanParams::NONE }))
 }
 
 /// `stride == 1 && lines >= scaled(128) && subgroup32`; `vec` is 4, 2 or 1 by what divides `n`.
 fn fits_warp(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let (n, stride, lines, a) = shape(subject);
-    if a.by_key || stride != 1 || lines < ctx.tuning().scaled(WARP_MIN_LINES) || !ctx.tuning().subgroup32 {
+    if a.by_key || stride != 1 || lines < ctx.tuning().force_layout.scan_warp.unwrap_or_else(|| ctx.tuning().scaled(WARP_MIN_LINES)) || !ctx.tuning().subgroup32 {
         return None;
     }
     Some(Params::Scan(ScanParams { vec: if n.is_multiple_of(4) { 4 } else if n.is_multiple_of(2) { 2 } else { 1 }, nb: 1, k: 0, fused: single(&a) }))
@@ -81,7 +81,9 @@ fn fits_warp(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Pa
 /// `stride == 1 && lookback_scan && n > 4096 && grouping_free`.
 fn fits_lookback(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let (n, stride, _, a) = shape(subject);
-    (!a.by_key && stride == 1 && ctx.tuning().lookback_scan && n > LOOKBACK_CHUNK && a.grouping_free).then(|| Params::Scan(ScanParams { vec: 0, nb: n.div_ceil(LOOKBACK_CHUNK), k: 0, fused: lookback_fused(&a, n as usize) }))
+    let tuning = ctx.tuning();
+    (!a.by_key && stride == 1 && tuning.lookback_scan && tuning.force_layout.scan_lookback != Some(false) && n > LOOKBACK_CHUNK && a.grouping_free)
+        .then(|| Params::Scan(ScanParams { vec: 0, nb: n.div_ceil(LOOKBACK_CHUNK), k: 0, fused: lookback_fused(&a, n as usize, tuning.force_layout.scan_lookback_fused) }))
 }
 
 /// `stride == 1`, one chunk of 1024 cells.
@@ -100,7 +102,7 @@ fn fits_chunk_three_pass(subject: &Subject<'_>, _: &Context, _: &Residencies) ->
 /// `stride > 1` and no blocks (`lines >= 65536` or `n <= 256`): one invocation walks a line.
 fn fits_seq(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let (n, stride, lines, a) = shape(subject);
-    (!a.by_key && stride > 1 && strided_block(n, lines, target_threads(ctx.tuning())).is_none()).then_some(Params::Scan(ScanParams { fused: single(&a), ..ScanParams::NONE }))
+    (!a.by_key && stride > 1 && strided_block(n, lines, ctx.tuning()).is_none()).then_some(Params::Scan(ScanParams { fused: single(&a), ..ScanParams::NONE }))
 }
 
 /// `stride > 1` otherwise: fold of blocks of `k` cells, the scan of the totals (a nested selection), walk.
@@ -109,7 +111,7 @@ fn fits_fold_walk(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Opti
     if a.by_key || stride <= 1 {
         return None;
     }
-    let k = strided_block(n, lines, target_threads(ctx.tuning()))?;
+    let k = strided_block(n, lines, ctx.tuning())?;
     Some(Params::Scan(ScanParams { vec: 0, nb: n.div_ceil(k), k, fused: twice(&a) }))
 }
 

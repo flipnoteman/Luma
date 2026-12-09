@@ -667,7 +667,13 @@ fn run(ctx: &Context, batch: &Batch<'_>) -> Result<(), LumaError> {
 /// The overlap-save rule of [`convolve`]: the block size (`log2`) and its cost, where blocks of a smaller transform cost fewer bytes
 /// moved per output than one transform of the whole signal (`2^log_n` points); `None` for the whole signal. A pure function of its
 /// arguments, called by the selection of `Conv`.
-pub(crate) fn overlap_blocks(kernel_len: u32, out_len: u32, log_n: u32, tile_log: u32) -> Option<(u32, f64)> {
+///
+/// `forced` is `LUMA_FORCE=fft:blocked|single`: `Some(true)` takes the cheapest block size whatever the whole transform costs,
+/// `Some(false)` the whole transform.
+pub(crate) fn overlap_choice(kernel_len: u32, out_len: u32, log_n: u32, tile_log: u32, forced: Option<bool>) -> Option<(u32, f64)> {
+    if forced == Some(false) {
+        return None;
+    }
     // Bytes moved per output, up to a constant: the transformed values per output times the
     // passes over them (plus, for the single transform, those of the kernel's spectrum).
     let full_cost = f64::from(1u32 << log_n) / f64::from(out_len)
@@ -687,7 +693,7 @@ pub(crate) fn overlap_blocks(kernel_len: u32, out_len: u32, log_n: u32, tile_log
             )
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
-        .filter(|&(_, cost)| cost < full_cost)
+        .filter(|&(_, cost)| forced == Some(true) || cost < full_cost)
 }
 
 /// Records the full linear convolution of `ops.input` with `ops.kernel` into `ops.output`.

@@ -84,6 +84,12 @@ pub(crate) const REDUCE_CHUNK: u32 = 16384;
 /// workgroup per line (128 invocations for 33 cells) was 6 ms for 2^26 cells, a group of lines
 /// 0.4 ms; from 256 cells on a workgroup per line is as fast.
 pub(crate) const SHORT_LINE: u32 = 255;
+
+/// The longest line the short-line passes take: `forced` (`LUMA_FORCE` `scan-short`, `reduce-short`) or [`SHORT_LINE`], and never a line
+/// that does not fit [`ROWS_TILE`] at one line a group.
+pub(crate) fn short_line(forced: Option<u32>) -> u32 {
+    forced.map_or(SHORT_LINE, |n| n.min(ROWS_TILE - 1))
+}
 /// Cells of workgroup memory a group of short lines is staged in (16 KiB, the smallest limit
 /// WebGPU guarantees).
 pub(crate) const ROWS_TILE: u32 = 4096;

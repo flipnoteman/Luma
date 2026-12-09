@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Wave-5 step 5b-4: the K6 layout replay (specs/wave-5/PLAN.md §2 row 5b-4, COST-MODEL §3.1 rev 3 and §3.3).
+
+    tools/w5k6.py job  --backend cuda [--only ID,ID] [--family sum,sumaxis,...] [--rounds 3]   run every row with every alternative (on the GPU host)
+    tools/w5k6.py eval LOG... --params params.json --gpu 3090 --backend cuda                  estimates vs measured and m per class
+
+Rows are one op each (`examples/w5k6_rows.rs`, one process per row measures every alternative rotated in contexts of its own). An
+alternative is a `LUMA_FORCE` string of the layout classes (`src/layout_force.rs`) and an optional `LUMA_STRATEGY` (`force@strategy`).
+"""
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+
+TOTAL_SMALL, TOTAL_BIG = 1 << 22, 1 << 24
+
+# Line lengths of the contiguous rows: through the short-line cutoff (255), the 256 line of the old rule, and the chunked lengths.
+CONTIG_N = [8, 32, 63, 127, 255, 256, 1024, 4096, 16384, 65536, 1 << 20]
+# Strided rows (n, lines): blocked and unblocked walks (65536 lines and 256 cells are the old cutoffs), through to few long lines.
+STRIDED = [(64, 1024), (256, 4096), (257, 4096), (1024, 1024), (1024, 16384), (4096, 256), (4096, 4096), (16384, 1024), (65536, 256), (1 << 18, 16), (1 << 20, 4), (1024, 16), (4096, 1)]
+
+
+def rows():
+    """(id, family, op, alternatives {name: (force, strategy)})."""
+    out = []
+
+    def add(rid, family, op, alts):
+        out.append((rid, family, op, alts))
+
+    # -- reduce: RD1 (strategy chain), TU9 (groups and elements a thread) --
+    for log in (10, 12, 14, 16, 18, 20, 22, 24, 26):
+        n = 1 << log
+        alts = {"auto": ("", ""), "single": ("", "reduce:single-pass"), "two": ("", "reduce:two-pass")}
+        for g in (64, 256, 1024, 4096):
+            alts[f"two_g{g}"] = (f"reduce-groups:{g}", "reduce:two-pass")
+            alts[f"single_g{g}"] = (f"reduce-groups:{g}", "reduce:single-pass")
+        for pt in (1, 2, 4, 8, 16):
+            alts[f"two_pt{pt}"] = (f"reduce-per-thread:{pt}", "reduce:two-pass")
+            alts[f"single_pt{pt}"] = (f"reduce-per-thread:{pt}", "reduce:single-pass")
+        add(f"sum_f32_2e{log}", "sum", f"sum:{n}", alts)
+        if log in (14, 20, 26):
+            add(f"sum_u32_2e{log}", "sum", f"sum:{n}:u32", alts)
+
+    # -- reduce along an axis: RD10 (rows width), RD11 (rows / chunk), RD12 (strided blocks) --
+    for total, tag in ((TOTAL_SMALL, "4m"), (TOTAL_BIG, "16m")):
+        for n in CONTIG_N:
+            lines = max(total // n, 1)
+            alts = {"auto": ("", ""), "chunk": ("reduce-short:0", ""), "rows": ("reduce-short:4095", ""), "rows32": ("reduce-short:4095,scan-rows:32", ""), "rows64": ("reduce-short:4095,scan-rows:64", "")}
+            add(f"sumaxis_c_{n}x{lines}", "sumaxis", f"sumaxis:{n}:{lines}:0", alts)
+    for n, lines in STRIDED:
+        alts = {"auto": ("", ""), "seq": ("scan-strided:seq", "")}
+        for k in (16, 64, 256, 1024, 4096, 16384):
+            alts[f"b{k}"] = (f"scan-strided:{k}", "")
+        add(f"sumaxis_s_{n}x{lines}", "sumaxis", f"sumaxis:{n}:{lines}:1", alts)
+
+    # -- scans: SC2 (warp), SC3 (look-back), SC5 (chunks), RD10/RD11/RD12 --
+    for ty in ("u32", "f32"):
+        suffix = ":u32" if ty == "u32" else ""
+        for total, tag in ((TOTAL_SMALL, "4m"), (TOTAL_BIG, "16m")):
+            for n in CONTIG_N:
+                lines = max(total // n, 1)
+                alts = {
+                    "auto": ("", ""),
+                    "rows": ("scan-short:4095", ""),
+                    "rows32": ("scan-short:4095,scan-rows:32", ""),
+                    "rows64": ("scan-short:4095,scan-rows:64", ""),
+                    "warp": ("scan-short:0,scan-warp:1", ""),
+                    "lookback": ("scan-short:0,scan-warp:off", ""),
+                    "chunk": ("scan-short:0,scan-warp:off,scan-lookback:off", ""),
+                }
+                add(f"cumsum_{ty}_c_{n}x{lines}", "cumsum", f"cumsum:{n}:{lines}:0{suffix}", alts)
+        for n, lines in STRIDED:
+            alts = {"auto": ("", ""), "seq": ("scan-strided:seq", "")}
+            for k in (16, 64, 256, 1024, 4096, 16384):
+                alts[f"b{k}"] = (f"scan-strided:{k}", "")
+            add(f"cumsum_{ty}_s_{n}x{lines}", "cumsum", f"cumsum:{n}:{lines}:1{suffix}", alts)
+
+    # -- scatter: FA5 (private bins and ratio), LA6 (private groups) --
+    for ty in ("u32", "f32"):
+        suffix = ":u32" if ty == "u32" else ""
+        for bins in (16, 256, 1024, 4096, 16384, 1 << 20):
+            for count in (1 << 16, 1 << 20, 1 << 24):
+                alts = {"auto": ("", ""), "global": ("", "scatter:atomic_global")}
+                if bins <= 4096:
+                    alts["private"] = ("scatter-ratio:1", "scatter:atomic_private")
+                    for g in (32, 64, 123, 246, 492, 984):
+                        alts[f"private_g{g}"] = (f"scatter-ratio:1,private-groups:{g}", "scatter:atomic_private")
+                add(f"scatter_{ty}_{bins}b_{count}", "scatter", f"scatter:{count}:{bins}{suffix}", alts)
+
+    # -- convolution: FA2 (FFT single or overlap-save), FA3 (FIR blocks of taps or FFT) --
+    for n in (1 << 14, 1 << 18, 1 << 22):
+        for k in (257, 300, 384, 512, 1024, 2048, 8192):
+            for batch in (1, 4, 16, 64):
+                if n * batch > 1 << 24 or (k >= 8192 and batch > 4):
+                    continue
+                alts = {"auto": ("", ""), "blocks": ("fir-fft:1000000", ""), "fft": ("fir-fft:1,fir-batch:1000000", "")}
+                add(f"fir_{n}_{k}_b{batch}", "fir", f"fir:{n}:{k}:{batch}", alts)
+    for n in (1 << 12, 1 << 16, 1 << 20, 1 << 22):
+        for k in (16, 64, 256, 1024, 4096, 16384, 65536):
+            if k * 2 > n:
+                continue
+            add(f"convfft_{n}_{k}", "convfft", f"convfft:{n}:{k}", {"auto": ("", ""), "single": ("fft:single", ""), "blocked": ("fft:blocked", "")})
+
+    # -- banded routes: DN1 (solve), DN2 (product) --
+    for n in (64, 256, 1024, 4096, 16384):
+        for width in (1, 3, 5, 9, 17):
+            for k in (1, 64):
+                if n * k > 1 << 21:
+                    continue
+                add(f"bandsolve_{n}_w{width}_k{k}", "bandsolve", f"bandsolve:{n}:{width}:{k}", {"auto": ("", ""), "line": ("banded-solve:line", ""), "dense": ("banded-solve:dense", "")})
+    for n in (64, 256, 1024, 4096, 16384):
+        for width in (1, 3, 9, 33):
+            for k in (16, 256):
+                if n * k > 1 << 22:
+                    continue
+                add(f"bandmm_{n}_w{width}_k{k}", "bandmm", f"bandmm:{n}:{width}:{k}", {"auto": ("", ""), "shifts": ("banded-matmul:shifts", ""), "dense": ("banded-matmul:dense", "")})
+    return out
+
+
+def job(args):
+    exe = os.environ.get("W5K6_EXE", "target/release/examples/w5k6_rows")
+    only = set(args.only.split(",")) if args.only else None
+    families = set(args.family.split(",")) if args.family else None
+    for rid, family, op, alts in rows():
+        if (only and rid not in only) or (families and family not in families):
+            continue
+        text = ";".join(f"{name}={force}" + (f"@{strategy}" if strategy else "") for name, (force, strategy) in alts.items())
+        print(f"## ROW {rid} {family} {op}", flush=True)
+        cmd = [exe, "--backend", args.backend, "--op", op, "--rounds", str(args.rounds), "--alts", text]
+        out = subprocess.run(cmd, env=dict(os.environ, LUMA_TELEMETRY="off"), capture_output=True, text=True)
+        sys.stdout.write(out.stdout)
+        if out.returncode != 0:
+            print(f"## FAILED {rid} {out.stderr[-400:]}", flush=True)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    j = sub.add_parser("job")
+    j.add_argument("--backend", default="cuda")
+    j.add_argument("--only", default="")
+    j.add_argument("--family", default="")
+    j.add_argument("--rounds", type=int, default=3)
+    args = ap.parse_args()
+    job(args)

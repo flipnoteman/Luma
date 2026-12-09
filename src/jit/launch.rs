@@ -2024,7 +2024,7 @@ pub(super) fn run_mapped(
         // accumulators want more workgroups to hide their latency: they keep 256.
         Tail::ScatterAdd { len, private: true, .. } => {
             let float = key.outputs.first().and_then(|&at| key.instrs.get(at as usize)).is_some_and(|instr| instr.op.out_ty() == ElemTy::F32);
-            let cap = if float { 256 } else { ctx.tuning().scaled(PRIVATE_GROUPS) };
+            let cap = ctx.tuning().force_layout.private_groups.unwrap_or_else(|| if float { 256 } else { ctx.tuning().scaled(PRIVATE_GROUPS) });
             ctx.launch(&core, fold_workgroups(ctx, (n / (4 * len.max(1))).clamp(1, cap))?, [n, 1, 1], &raw)?
         }
         _ => launch_1d(ctx, &core, runs.as_ref().map_or(n, |runs| runs.invocations), &raw)?,

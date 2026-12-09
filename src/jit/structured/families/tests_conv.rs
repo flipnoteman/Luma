@@ -78,7 +78,7 @@ fn the_overlap_save_rule_flips_where_the_costs_cross() {
         let mut out_len = 2 * kernel_len;
         while out_len < 1 << 25 {
             let log_n = out_len.next_power_of_two().trailing_zeros();
-            let expected = crate::fft::overlap_blocks(kernel_len, out_len, log_n, tile_log);
+            let expected = crate::fft::overlap_choice(kernel_len, out_len, log_n, tile_log, None);
             let (id, params) = first(&ctx, &conv_boundary(ConvStage::Fft, kernel_len, out_len, 1, 1, tile_log));
             let Params::Conv(params) = params else { panic!("conv params") };
             match expected {

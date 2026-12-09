@@ -116,6 +116,7 @@ pub(crate) enum LineSolver {
 }
 
 pub(crate) use luma_core::TuningProfile;
+use crate::layout_force::LayoutForce;
 use luma_core::{BackendKind, DeviceInfo, DeviceLimits, Features};
 
 /// Kernel parameters of a context.
@@ -214,6 +215,8 @@ pub(crate) struct Tuning {
     /// `LUMA_FORCE=lazy:on|off|read:buffer|fuse|epilogue:long`: the alternatives of K1, the placement of an elementwise chain over a
     /// matrix product (see [`ChainForce`]).
     pub(crate) force_chain: ChainForce,
+    /// `LUMA_FORCE` classes of the layout decisions (reduce, scan, scatter, convolution, banded routes; see [`LayoutForce`]).
+    pub(crate) force_layout: LayoutForce,
     /// Whether the device's `fma` is a fused multiply-add (one rounding), so that the library's
     /// `Df32` products take the exact error of a product from it instead of splitting the
     /// factors. Measured when the device opens (see `gpu::fma`) or forced with
@@ -401,11 +404,21 @@ impl Tuning {
                 ("read", "fuse") => self.force_chain.read_buffer = Some(false),
                 ("epilogue", "auto") => self.force_chain.long_epilogue = false,
                 ("epilogue", "long") => self.force_chain.long_epilogue = true,
-                (class, alternative) => {
-                    return Err(format!(
-                        "LUMA_FORCE: unknown alternative `{class}:{alternative}` (stage:staged|direct, lazy:auto|on|off, read:auto|buffer|fuse, epilogue:auto|long, coarsen:off|auto|1|2|4|8, vector:off|auto|4, gemm-tile:auto|<rows>x<cols>, gemm-split:auto|<slices>, gemm-route:auto|aligned|ragged|padded, chol:auto|tiled|blocked, chol-tile:auto|16|32|64)"
-                    ));
+                ("reduce-groups", n) if n.parse::<u32>().is_ok_and(|n| n > 0) => self.reduce_max_groups = n.parse().unwrap_or(1),
+                ("reduce-per-thread", n) if n.parse::<u32>().is_ok_and(|n| n > 0) => self.reduce_per_thread = n.parse().unwrap_or(1),
+                ("axis-defer", n) if n.parse::<usize>().is_ok() => {
+                    self.axis_defer_cells = n.parse().unwrap_or(0);
+                    self.axis_defer_weight = 0;
                 }
+                (class, alternative) => match self.force_layout.apply(class, alternative) {
+                    Some(result) => result?,
+                    None => {
+                        return Err(format!(
+                            "LUMA_FORCE: unknown alternative `{class}:{alternative}` (stage:staged|direct, lazy:auto|on|off, read:auto|buffer|fuse, epilogue:auto|long, chol:auto|tiled|blocked, chol-tile:auto|16|32|64, coarsen:off|auto|1|2|4|8, vector:off|auto|4, gemm-tile:auto|<rows>x<cols>, gemm-split:auto|<slices>, gemm-route:auto|aligned|ragged|padded, reduce-groups:<n>, reduce-per-thread:<n>, axis-defer:<cells>, {})",
+                            crate::layout_force::CLASSES
+                        ));
+                    }
+                },
             }
         }
         Ok(())
@@ -463,6 +476,7 @@ impl Tuning {
         force_gemm: GemmForce::NONE,
         force_chol: CholForce::NONE,
         force_chain: ChainForce::NONE,
+        force_layout: LayoutForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         line_bytes: 32 * 1024,
@@ -515,6 +529,7 @@ impl Tuning {
         force_gemm: GemmForce::NONE,
         force_chol: CholForce::NONE,
         force_chain: ChainForce::NONE,
+        force_layout: LayoutForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         // All of the 48 KiB a workgroup may have: the rows of a line that fit it need no global
@@ -569,6 +584,7 @@ impl Tuning {
         force_gemm: GemmForce::NONE,
         force_chol: CholForce::NONE,
         force_chain: ChainForce::NONE,
+        force_layout: LayoutForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         line_bytes: 16 * 1024,
