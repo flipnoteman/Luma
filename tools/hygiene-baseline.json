@@ -85,19 +85,18 @@
    "global_unjustified": 1,
    "unsafe_no_safety": 44
   },
-  "crates/luma-cuda/src/backend.rs": {
-   "allow_dead": 4,
-   "env_read": 1,
+  "crates/luma-cuda/src/backend/shared.rs": {
    "exit_hook": 1,
-   "global_unjustified": 6,
-   "lines": 3032,
-   "unsafe_no_safety": 2
+   "global_justified": 1
   },
   "crates/luma-cuda/src/codegen/analysis.rs": {
    "ptr_identity": 1
   },
   "crates/luma-cuda/src/codegen/expr.rs": {
    "ptr_identity": 1
+  },
+  "crates/luma-cuda/src/config.rs": {
+   "env_read": 1
   },
   "crates/luma-cuda/src/jit.rs": {
    "env_read": 1,
