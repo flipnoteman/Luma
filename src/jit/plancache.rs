@@ -42,6 +42,9 @@ use super::structured::strategy::{extra, table, FamilyTag, Params, StrategyId};
 use super::structured::Structured;
 use super::{current_thread, ElemTy, JitState, Node, Src};
 
+mod table;
+pub(in crate::jit) use table::Table;
+
 /// Environment variable that switches the cache off (`off`, `0`, `false`, `no`) or makes it
 /// print what it does (`trace`).
 pub(super) const ENV: &str = "LUMA_PLAN_CACHE";
@@ -52,9 +55,6 @@ pub(super) fn enabled_by(value: Option<&str>) -> bool {
     !value.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"))
 }
 
-/// Plans kept per context (the least recently used goes first).
-const MAX_ENTRIES: usize = 128;
-
 /// Nodes of a graph the cache looks at; bigger evaluations are not cached.
 const MAX_NODES: usize = 1 << 14;
 
@@ -63,9 +63,6 @@ const MAX_NODES: usize = 1 << 14;
 /// evaluations puts a clock on the path of every call; `ceil(walk / hit saving)` alone is about 1, a probe every other call.
 const MISSES_BEFORE_SKIPPING: u32 = 6;
 const MAX_SKIP: u32 = 64;
-
-/// Times an evaluation that found a kernel still being built is recorded again before what it made is kept.
-const MAX_RETRIES: u8 = 16;
 
 /// Entries of the walk's tables that stay allocated between walks.
 const SCRATCH_KEPT: usize = 1 << 14;
@@ -95,84 +92,6 @@ impl Stats {
             recorded: self.recorded.load(Ordering::Relaxed),
             uncacheable: self.uncacheable.load(Ordering::Relaxed),
         }
-    }
-}
-
-/// The plans of a context by key.
-#[derive(Default)]
-pub(super) struct Table {
-    map: FxMap<[u64; 2], Entry>,
-    clock: u64,
-    /// Evaluations in a row that found no plan (a new structure every time cannot be cached: the
-    /// walk and the recording are then pure overhead).
-    misses: u32,
-    /// Evaluations of a structure that were not recorded because a kernel was still being built (see [`Recorder::retry`]), by key.
-    retries: FxMap<[u64; 2], u8>,
-}
-
-impl std::fmt::Debug for Table {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Table({} plans)", self.map.len())
-    }
-}
-
-struct Entry {
-    /// `None`: this structure cannot be replayed (why: see [`Recorder::tainted`]).
-    plan: Option<Arc<Plan>>,
-    used: u64,
-}
-
-impl Table {
-    fn find(&mut self, key: [u64; 2]) -> Option<Option<Arc<Plan>>> {
-        self.clock += 1;
-        let clock = self.clock;
-        let entry = self.map.get_mut(&key)?;
-        entry.used = clock;
-        Some(entry.plan.clone())
-    }
-
-    fn insert(&mut self, key: [u64; 2], plan: Option<Arc<Plan>>) {
-        if self.map.len() >= MAX_ENTRIES
-            && let Some(oldest) = self.map.iter().min_by_key(|(_, entry)| entry.used).map(|(&key, _)| key)
-        {
-            self.map.remove(&oldest);
-        }
-        self.clock += 1;
-        self.map.insert(key, Entry { plan, used: self.clock });
-    }
-
-    /// Notes that the evaluation of `key` was not recorded because a kernel was still being built: whether it may be recorded again
-    /// ([`MAX_RETRIES`] at most; a kernel that stays unbuilt does not keep the structure from being remembered).
-    fn retry(&mut self, key: [u64; 2]) -> bool {
-        if self.retries.len() >= MAX_ENTRIES {
-            self.retries.clear();
-        }
-        let tries = self.retries.entry(key).or_insert(0);
-        *tries = tries.saturating_add(1);
-        *tries <= MAX_RETRIES
-    }
-
-    /// Drops the plan of `key`.
-    fn remove(&mut self, key: [u64; 2]) {
-        self.map.remove(&key);
-    }
-
-    /// Drops every plan.
-    pub(super) fn clear(&mut self) {
-        self.map.clear();
-        self.retries.clear();
-        self.misses = 0;
-    }
-
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
-        self.map.len()
-    }
-
-    /// The most launches one plan makes (tests).
-    #[cfg(test)]
-    pub(super) fn longest(&self) -> usize {
-        self.map.values().filter_map(|entry| entry.plan.as_ref()).map(|plan| plan.steps.len()).max().unwrap_or(0)
     }
 }
 
