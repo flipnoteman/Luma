@@ -669,19 +669,25 @@ fn an_expression_waiting_to_be_evaluated_that_reads_the_product_does_not_deadloc
 }
 
 #[test]
-fn a_group_does_not_evaluate_a_node_that_a_launch_read_inline_and_nobody_holds() {
+fn a_group_with_a_lazy_product_does_not_evaluate_a_node_that_a_launch_read_inline_and_nobody_holds() {
     // A forced lazy product reads the expressions it was made of inside its kernel, and a sweep (a sync) that took them as roots would build a
     // kernel to copy them (on a first call). An array that holds its node still gets its value.
-    let ctx = context(Laziness::Eager);
-    let a = A::from_slice_on(&ctx, &ints(K * M, 1), [K, M]).unwrap();
+    let ctx = context(Laziness::Lazy);
+    let n = 4;
+    let ha = ints(n * n, 1);
+    let (a, b) = (A::from_slice_on(&ctx, &ha, [n, n]).unwrap(), A::from_slice_on(&ctx, &ints(n * n, 2), [n, n]).unwrap());
+    let product = a.matmul(&b);
+    assert!(is_lazy(&product));
     let held = &a * 2.0;
     let unheld = (&a * 3.0).pending().unwrap().clone();
     let kept = held.pending().unwrap().clone();
     for node in [&unheld, &kept] {
         node.fused.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    crate::jit::launch::evaluate_group(&[unheld.clone(), kept.clone()]);
+    let Ok(crate::jit::Src::Node(leaf)) = product.src_leaf() else { panic!("a lazy product has a leaf") };
+    crate::jit::launch::evaluate_group(&[leaf, unheld.clone(), kept.clone()]);
+    assert!(!is_lazy(&product), "the group forced the product");
     assert!(unheld.is_pending(), "nobody holds it and a launch read it inline");
     assert!(!kept.is_pending(), "an array holds it");
-    assert_eq!(held.to_vec().unwrap(), ints(K * M, 1).iter().map(|v| v * 2.0).collect::<Vec<_>>());
+    assert_eq!(held.to_vec().unwrap(), ha.iter().map(|v| v * 2.0).collect::<Vec<_>>());
 }
