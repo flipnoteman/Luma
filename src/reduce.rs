@@ -1081,22 +1081,20 @@ impl<T: ScalarType> Array<T> {
                 // An input is a binding of the kernel that records this reduction, which has room for a few (`MAX_AXIS_EPI_INPUTS`): with
                 // axis reductions of other expressions waiting it could keep the group from sharing one kernel, and a merge is worth more
                 // than the consumer's own pass. The consumer is then an elementwise node, for the coarsening to take as before.
-                if ctx.jit().has_other_partners(reduced) {
+                let leaf = other.pending_leaf_of(operand);
+                if leaf.is_none() && ctx.jit().has_other_partners(reduced) {
                     refuse("merge");
                     return None;
                 }
-                // One value per line, in a buffer: anything else (a pending expression, a broadcast) is an elementwise node of its own.
-                let storage = match other.recorded_storage() {
-                    Some(storage) if other.shape() == self.shape() && other.len() == reduced.comp().meta.geom.map_or(0, |geom| geom.lines as usize) && other.view().is_none() && !other.is_read_view() => Arc::clone(storage),
-                    _ => {
-                        refuse("operand shape");
-                        return None;
-                    }
+                // One value per line, in a buffer or pending as a leaf this expression reads (a row maximum, `rownorm::wants_leaf`; no partner): anything else is an elementwise node.
+                let shaped = other.shape() == self.shape() && other.len() == reduced.comp().meta.geom.map_or(0, |geom| geom.lines as usize) && other.view().is_none() && !other.is_read_view();
+                let source = match (leaf, other.recorded_storage()) {
+                    (Some(leaf), _) if shaped => Src::Node(leaf),
+                    // Registered with the array like any reader: a write into it later evaluates the reader first.
+                    (None, Some(storage)) if shaped => Src::Node(jit::create(ctx, storage.len(), Op::new(OpKind::Unary(UnOp::Id), ElemTy::F32), [Src::Buffer(Arc::clone(storage)), Src::unused(), Src::unused()], reduced.name, reduced.location).ok()?),
+                    _ => { refuse("operand shape"); return None }
                 };
-                // Registered with the array like any reader: a write into it after this point evaluates the reader first, which keeps
-                // the values the epilogue reads.
-                let reader = jit::create(ctx, storage.len(), Op::new(OpKind::Unary(UnOp::Id), ElemTy::F32), [Src::Buffer(storage), Src::unused(), Src::unused()], reduced.name, reduced.location).ok()?;
-                inputs.push(EpiInput { src: Src::Node(reader), map: EpiMap::Point, ty: ElemTy::F32 });
+                inputs.push(EpiInput { src: source, map: EpiMap::Point, ty: ElemTy::F32 });
                 Ref::Input(inputs.len() as u32 - 1)
             }
         };
@@ -1137,7 +1135,9 @@ impl<T: ScalarType> Array<T> {
         // A reduction that already ran is an array like any other: it does not keep the other operand from absorbing (the parameter a
         // step updated by absorbing its update, `p - g * lr`, is one in the next step, which then did not absorb, and the one after did:
         // a different set of kernels every other call). One that waits is the one that absorbs, or nothing does.
-        if let Some(reduced) = self.structured().filter(|reduced| reduced.is_axis() && reduced.is_unforced()) {
+        if let Some(reduced) = self.structured().filter(|reduced| reduced.is_axis() && reduced.is_unforced())
+            && !other.structured().is_some_and(|value| value.is_axis() && value.is_unforced() && self.pending_leaf_of(value.operand()).is_some())
+        {
             return self.absorb_axis(reduced, OpKind::Binary(op), !scalar_left, AxisRhs::Array(other));
         }
         let reduced = other.structured().filter(|reduced| reduced.is_axis())?;

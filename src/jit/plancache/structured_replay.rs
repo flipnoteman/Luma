@@ -9,7 +9,7 @@ pub(super) fn replay_structured(ctx: &Context, step: &StructuredStep, walk: &Wal
     let value = node.deferred_value().ok_or(())?;
     // A value recorded alone found no partners, and the key holds no value outside the graph; one recorded in a group runs it only with
     // the values it was recorded with (`replay_group`).
-    if step.strategy.family() == FamilyTag::Reduce && step.members.is_empty() && ctx.jit().may_have_partners(value) {
+    if step.strategy.family() == FamilyTag::Reduce && step.members.is_empty() && ctx.jit().may_have_independent_partners(value) {
         return Err(());
     }
     let mut members = Vec::with_capacity(step.members.len());

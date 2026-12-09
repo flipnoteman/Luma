@@ -165,6 +165,16 @@ impl JitState {
         lock(&self.structured).iter().filter_map(Weak::upgrade).any(|candidate| !std::ptr::eq(Arc::as_ptr(&candidate), seed) && candidate.partner_of(seed))
     }
 
+    /// [`JitState::may_have_partners`] without the reductions that wait for `seed` (their expressions read it through a pending leaf, as the
+    /// sum of a softmax reads the row maximum a row-resident chain left pending): they run after it and cannot be recorded with it.
+    pub(crate) fn may_have_independent_partners(&self, seed: &Structured) -> bool {
+        lock(&self.structured).iter().filter_map(Weak::upgrade).any(|candidate| {
+            !std::ptr::eq(Arc::as_ptr(&candidate), seed)
+                && candidate.partner_of(seed)
+                && !unresolved_leaves(candidate.operand()).is_none_or(|leaves| leaves.iter().any(|leaf| leaf.deferred().is_some_and(|stands| std::ptr::eq(Arc::as_ptr(stands), seed))))
+        })
+    }
+
     /// Whether a registered reduction that reduces another expression than `seed` does could be recorded together with it (what
     /// `partner_of` says): the base and derived values of one reduction are no others, they share their operand.
     pub(crate) fn has_other_partners(&self, seed: &Structured) -> bool {

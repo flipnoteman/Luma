@@ -884,7 +884,7 @@ fn close(recorder: &mut Recorder, frame: Frame, ctx: &Context, value: &Structure
     }
     // What `select` read of the other values on the context (see `FitsInputs::LIVE`): a reduction that has partners is recorded with
     // them, and the key holds no partner that is not part of the graph.
-    if family == FamilyTag::Reduce && frame.group.is_none() && ctx.jit().may_have_partners(value) {
+    if family == FamilyTag::Reduce && frame.group.is_none() && ctx.jit().may_have_independent_partners(value) {
         return Err("a reduction that has partners");
     }
     let tail = match tail {

@@ -17,6 +17,16 @@ use super::{Array, Failure, Repr, Storage};
 impl<T: GpuType> Array<T> {
     // -- Introspection --
 
+    /// The leaf node of this array if it is a reduction that waits and `operand` reads it through that leaf (so it runs before whatever
+    /// records `operand`).
+    pub(crate) fn pending_leaf_of(&self, operand: &Arc<Node>) -> Option<Arc<Node>> {
+        let value = self.structured().filter(|value| value.is_axis() && value.is_unforced())?;
+        if self.view().is_some() || self.is_read_view() || self.recorded_storage().is_some() || value.failure().is_some() {
+            return None;
+        }
+        crate::jit::unresolved_leaves(operand)?.into_iter().find(|leaf| leaf.deferred().is_some_and(|stands| Arc::ptr_eq(stands, value)))
+    }
+
     /// The [`Context`] this array lives on.
     pub fn context(&self) -> &Context {
         &self.ctx
