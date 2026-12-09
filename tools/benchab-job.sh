@@ -114,14 +114,15 @@ sample_run() {
 # calibrate_once BACKEND: luma measures its cost model (launch cost, bandwidth, ...) once per cache dir, and the planner's choices
 # follow it, so two sides that each measured their own differ for the whole job by the noise of that one measurement (consistent
 # 5-15 % on small cases, the same in every round, which no interleaving cancels). The B binary measures once, on a warm GPU, in a
-# scratch dir; the model is copied into both side caches. Without a stored model (a contended measurement) both sides run on the
+# scratch dir (BENCHAB_CAL=a: the A binary does, when B writes a file A cannot read); the model is copied into both side caches. Without a stored model (a contended measurement) both sides run on the
 # fixed fallback numbers (LUMA_CALIBRATE=0).
 calibrate_once() {
   local cs t0; t0=$(ms)
   cs=$(mktemp -d); MODEL=""
   rm -f "$CA"/cost-*.bin "$CA"/contended-*.bin "$CA"/fma-*.bin "$CB"/cost-*.bin "$CB"/contended-*.bin "$CB"/fma-*.bin
-  LUMA_BACKEND=$1 LUMA_CACHE_DIR=$cs "$B" --suite none --warm >/dev/null 2>>out/stderr-b.log \
-    || LUMA_BACKEND=$1 LUMA_CACHE_DIR=$cs "$B" --suite none >/dev/null 2>>out/stderr-b.log
+  local cal="$B"; [ "${CAL:-}" != a ] || cal="$A"
+  LUMA_BACKEND=$1 LUMA_CACHE_DIR=$cs "$cal" --suite none --warm >/dev/null 2>>out/stderr-b.log \
+    || LUMA_BACKEND=$1 LUMA_CACHE_DIR=$cs "$cal" --suite none >/dev/null 2>>out/stderr-b.log
   if compgen -G "$cs/cost-*.bin" >/dev/null; then
     cp "$cs"/cost-*.bin "$cs"/fma-*.bin "$CA"/ 2>/dev/null; cp "$cs"/cost-*.bin "$cs"/fma-*.bin "$CB"/ 2>/dev/null
     if [ "${MODEL_MODE:-frozen}" != live ]; then MODEL=$(mktemp -d); cp "$cs"/cost-*.bin "$cs"/fma-*.bin "$MODEL"/ 2>/dev/null; fi

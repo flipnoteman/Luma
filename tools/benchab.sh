@@ -38,7 +38,8 @@
 # Both binaries are built here, before the job is queued: the GPU slot never builds. The job log ends with where its time went
 # (calibration, listing units, luma-bench runs, judging rows).
 # Environment: BENCHAB_SLOTS=on|off, BENCHAB_MODEL=frozen|live (frozen: every run starts from the cost model the job measured, not what earlier exits added), BENCHAB_WARM=auto|process|off (default auto: luma-bench --warm, a 650 ms GPU warm-up, only when the GPU has had no run for 1.5 s),
-# BENCHAB_PIN, BENCHAB_CACHE (diagnostics), BENCHAB_TARGET (build dir), BENCHAB_BUILD_CPUS, PRIO, GPUQ. Every LUMA_* variable set in the caller's environment (for example LUMA_SLAB_BYTES=65536) is passed to the job and applies
+# BENCHAB_CAL=a (the base binary measures the shared cost model: for a NEW that writes a calibration file BASE cannot read, which BASE would measure again
+# at every open), BENCHAB_PIN, BENCHAB_CACHE (diagnostics), BENCHAB_TARGET (build dir), BENCHAB_BUILD_CPUS, PRIO, GPUQ. Every LUMA_* variable set in the caller's environment (for example LUMA_SLAB_BYTES=65536) is passed to the job and applies
 # to both binaries alike (LUMA_BACKEND, LUMA_CACHE_DIR, LUMA_CACHE, LUMA_CALIBRATE and LUMA_BENCH_REF are set by the job itself and not passed).
 # luma-bench exits 1 when a case is skipped (its check failed) or failed; that round still has the JSON of every case
 # that ran. The runs' stdout is kept next to it (out/<label>-<backend>-<suite>-<side><n>.txt) and the job log ends with
@@ -174,7 +175,7 @@ fi
 if [ "$host" = cpu ]; then
   echo "benchab: cpu A/B of $la vs $lb in $snap"
   (cd "$snap" && env -u LUMA_BACKEND -u LUMA_CACHE_DIR LUMA_DEVICE=cpu CUDA_VISIBLE_DEVICES=-1 VK_ICD_FILENAMES=/nonexistent \
-    A="$PWD/bin/a" B="$PWD/bin/b" LA="$la" LB="$lb" BACKENDS=cpu SUITES="$suites" ROUNDS="$rounds" MIN_ROUNDS="$min_rounds" BUDGET="$budget" WARM="${BENCHAB_WARM:-}" SLOTS="${BENCHAB_SLOTS:-}" MODEL_MODE="${BENCHAB_MODEL:-}" CHUNK="$chunk" QUICK="$quick" ONLY="$only" PIN="${BENCHAB_PIN:-}" CACHE="${BENCHAB_CACHE:-}" DEADLINE=$((timeout - 300)) bash job.sh)
+    A="$PWD/bin/a" B="$PWD/bin/b" LA="$la" LB="$lb" BACKENDS=cpu SUITES="$suites" ROUNDS="$rounds" MIN_ROUNDS="$min_rounds" BUDGET="$budget" WARM="${BENCHAB_WARM:-}" SLOTS="${BENCHAB_SLOTS:-}" MODEL_MODE="${BENCHAB_MODEL:-}" CHUNK="$chunk" QUICK="$quick" ONLY="$only" PIN="${BENCHAB_PIN:-}" CACHE="${BENCHAB_CACHE:-}" CAL="${BENCHAB_CAL:-}" DEADLINE=$((timeout - 300)) bash job.sh)
   echo "results: $snap/out/"
   exit 0
 fi
@@ -186,6 +187,6 @@ cp -r "$snap/bin" "$snap/job.sh" "$snap/benchcmp.py" "$fixed"/
 git -C "$fixed" init -q && git -C "$fixed" add -A >/dev/null && git -C "$fixed" -c user.name=b -c user.email=b@b commit -qm "ab $la $lb" >/dev/null
 cd "$fixed"
 id=$("$GPUQ" submit --host "$host" --prio "$PRIO" --name "ab-$la-$lb-$host" --timeout "$timeout" -- \
-  env $luma_env A='bin/a' B='bin/b' LA="$la" LB="$lb" BACKENDS="$backends" SUITES="$suites" ROUNDS="$rounds" MIN_ROUNDS="$min_rounds" BUDGET="$budget" WARM="${BENCHAB_WARM:-}" SLOTS="${BENCHAB_SLOTS:-}" MODEL_MODE="${BENCHAB_MODEL:-}" CHUNK="$chunk" QUICK="$quick" ONLY="$only" PIN="${BENCHAB_PIN:-}" CACHE="${BENCHAB_CACHE:-}" DEADLINE=$((timeout - 300)) bash job.sh)
+  env $luma_env A='bin/a' B='bin/b' LA="$la" LB="$lb" BACKENDS="$backends" SUITES="$suites" ROUNDS="$rounds" MIN_ROUNDS="$min_rounds" BUDGET="$budget" WARM="${BENCHAB_WARM:-}" SLOTS="${BENCHAB_SLOTS:-}" MODEL_MODE="${BENCHAB_MODEL:-}" CHUNK="$chunk" QUICK="$quick" ONLY="$only" PIN="${BENCHAB_PIN:-}" CACHE="${BENCHAB_CACHE:-}" CAL="${BENCHAB_CAL:-}" DEADLINE=$((timeout - 300)) bash job.sh)
 echo "job: $id  (A $la vs B $lb, host $host, suites $suites, backends: $backends, rounds $min_rounds..$rounds, budget ${budget}s)"
 echo "results: ${GPUQ_DIR:-$HOME/.cache/bowshock-gpuq}/done/$id/out/ ; compare: tools/benchcmp.py --base 'OUT/$la-cuda-*.jsonl' --new 'OUT/$lb-cuda-*.jsonl'"
