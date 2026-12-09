@@ -240,7 +240,7 @@
    "allow_dead": 1
   },
   "src/jit/cost.rs": {
-   "allow_dead": 7
+   "allow_dead": 3
   },
   "src/jit/follow.rs": {
    "global_unjustified": 10,
@@ -253,7 +253,7 @@
   },
   "src/jit/inline.rs": {
    "allow_dead": 1,
-   "lines": 2156
+   "lines": 2151
   },
   "src/jit/kidx.rs": {
    "allow_dead": 2,
@@ -261,7 +261,7 @@
   },
   "src/jit/launch.rs": {
    "global_unjustified": 1,
-   "lines": 3312
+   "lines": 3258
   },
   "src/jit/looped.rs": {
    "global_unjustified": 1
@@ -270,7 +270,7 @@
    "allow_dead": 1,
    "env_read": 3,
    "global_unjustified": 13,
-   "lines": 5254,
+   "lines": 5159,
    "unsafe_no_safety": 1
   },
   "src/jit/multireduce.rs": {
@@ -356,6 +356,9 @@
   "src/jit/tests.rs": {
    "lines": 5547
   },
+  "src/jit/w5trace.rs": {
+   "allow_dead": 1
+  },
   "src/kernel.rs": {
    "env_read": 1
   },
@@ -363,7 +366,7 @@
    "allow_dead": 1
   },
   "src/matmul.rs": {
-   "lines": 1334
+   "lines": 1291
   },
   "src/props.rs": {
    "global_unjustified": 2
