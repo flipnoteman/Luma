@@ -1131,6 +1131,10 @@ mod counters {
     #[test]
     fn plan_hits_misses_and_records_are_counted() {
         let ctx = ctx();
+        // The kernels are built before the loop that is counted: an evaluation that finds one still compiling is not recorded (see
+        // `Table::retry`), so how many of the twelve are hits would depend on how fast the compile pool is.
+        ctx.jit().set_plan_cache(false);
+        heat_loop(&ctx, 12);
         ctx.set_counting(true);
         ctx.jit().set_plan_cache(true);
         heat_loop(&ctx, 12);
