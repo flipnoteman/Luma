@@ -22,6 +22,9 @@ pub(in crate::jit) struct Table {
     pub(super) misses: u32,
     /// Evaluations of a structure that were not recorded because a kernel was still being built (see [`super::Recorder::retry`]), by key.
     retries: FxMap<[u64; 2], u8>,
+    /// Times each structure with structured values was met before it was walked to its end (see [`super::STRUCTURED_SIGHTINGS`]), by the
+    /// hash of the graph down to its first structured value.
+    sightings: FxMap<u64, u8>,
 }
 
 impl std::fmt::Debug for Table {
@@ -66,6 +69,22 @@ impl Table {
         *tries <= MAX_RETRIES
     }
 
+    /// Notes that a graph with structured values, which starts as `hint` says, was met; whether it was met often enough to be walked and
+    /// recorded (see [`super::STRUCTURED_SIGHTINGS`]).
+    pub(super) fn sighted(&mut self, hint: u64) -> bool {
+        if self.sightings.len() >= MAX_ENTRIES {
+            self.sightings.clear();
+        }
+        // The unit tests record a structure the first time it is met (what a plan replays is what they test).
+        let needed = if cfg!(test) { 0 } else { super::STRUCTURED_SIGHTINGS };
+        let seen = self.sightings.entry(hint).or_insert(0);
+        if *seen >= needed {
+            return true;
+        }
+        *seen += 1;
+        false
+    }
+
     /// Drops the plan of `key`.
     pub(super) fn remove(&mut self, key: [u64; 2]) {
         self.map.remove(&key);
@@ -75,6 +94,7 @@ impl Table {
     pub(in crate::jit) fn clear(&mut self) {
         self.map.clear();
         self.retries.clear();
+        self.sightings.clear();
         self.misses = 0;
     }
 

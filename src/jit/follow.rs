@@ -53,6 +53,7 @@ use crate::profile::{Decision, DecisionSite, SplitReason};
 
 mod limits;
 use limits::{FOL_SWEEP_MIN, MAX_KINDS, MAX_TAPES, RESERVE_CALLS};
+pub(in crate::jit) use limits::RECORD_AFTER;
 
 use super::plancache::{self, Plan, Rebind};
 use super::{cons_hash, convert_evaluated, new_node, rerun, simplify, Args, ElemTy, Ids, JitState, Node, Op, OpKind, Src, UnOp, FUSION_LIMIT, registered_of, Registered, SPECIAL_GUARDED, SPECIAL_LAZY, SPECIAL_UNREGISTERED};
@@ -510,6 +511,8 @@ struct StepKind {
     calls: usize,
     /// The kind's tape was dropped to make room for another one before a step followed it.
     lost: bool,
+    /// Steps of this kind that began without a tape and were left alone for being the first (see [`RECORD_AFTER`]).
+    seen: u32,
 }
 
 struct State {
@@ -583,7 +586,7 @@ impl State {
                     let oldest = (0..self.kinds.len()).min_by_key(|&at| self.kinds[at].used).unwrap_or(0);
                     self.kinds.swap_remove(oldest);
                 }
-                self.kinds.push(StepKind { key, tape: None, fails: 0, cooldown: 0, used: 0, calls: 0, lost: false });
+                self.kinds.push(StepKind { key, tape: None, fails: 0, cooldown: 0, used: 0, calls: 0, lost: false, seen: 0 });
                 self.kinds.len() - 1
             }
         };
@@ -740,7 +743,7 @@ impl State {
             // recording would be paid on the step right after the check, the one that is timed or that the program waits for.
             let key = step_key(op, len, args, arity, jit.pending_nodes.load(Ordering::Relaxed));
             if !self.kinds.iter().any(|kind| kind.key == key) {
-                self.kind(key).cooldown = 1;
+                self.kind(key).seen = 1;
             }
             self.set(Phase::Skip);
             return Entered::Done(Begun::Go(Go::Skip));
@@ -759,6 +762,11 @@ impl State {
         let kind = self.kind(key);
         if kind.cooldown > 0 {
             kind.cooldown -= 1;
+            self.set(Phase::Skip);
+            return Entered::Done(Begun::Go(Go::Skip));
+        }
+        if kind.seen < RECORD_AFTER && kind.tape.is_none() && !kind.lost {
+            kind.seen += 1;
             self.set(Phase::Skip);
             return Entered::Done(Begun::Go(Go::Skip));
         }

@@ -244,7 +244,7 @@
   },
   "src/jit/follow.rs": {
    "global_unjustified": 10,
-   "lines": 1928,
+   "lines": 1923,
    "ptr_identity": 1
   },
   "src/jit/hostexec.rs": {
@@ -282,7 +282,7 @@
   "src/jit/plancache.rs": {
    "env_read": 1,
    "global_unjustified": 11,
-   "lines": 2296,
+   "lines": 2260,
    "ptr_identity": 9
   },
   "src/jit/plancache_tests.rs": {

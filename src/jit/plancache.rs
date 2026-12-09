@@ -55,6 +55,13 @@ pub(super) fn enabled_by(value: Option<&str>) -> bool {
     !value.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"))
 }
 
+/// Times a graph with structured values is run as ever before the cache walks it to its end and records it. Recording a structured
+/// plan costs `R` (the walk of the whole graph, which a hit pays again, and the recorder) and a hit saves `S` over the evaluation without
+/// it; a structure that comes back an unknown number of times is recorded at the ski-rental break-even, after `ceil(R / S)` runs have
+/// forgone as much as the recording costs (K8, COST-MODEL 3.3). Measured on the first calls and the replays (callgrind, `handoff/firstms2/out3/calls2-*.txt`): the walk and the
+/// recording cost 35k to 45k Ir (layernorm_1pass, rmsnorm, logsumexp) and a hit saves 2k to 3k, so `R / S` is 12 to 21 (softmax: 2); 12.
+const STRUCTURED_SIGHTINGS: u8 = 12;
+
 /// Nodes of a graph the cache looks at; bigger evaluations are not cached.
 const MAX_NODES: usize = 1 << 14;
 
@@ -272,6 +279,10 @@ struct Walk {
     mix: Mix,
     /// The rewrite engine plans structured values before they run (the plan cache holds none of them then).
     no_structured: bool,
+    /// Whether the walk gave up at the first structured value, a structure it has not met often enough (see [`STRUCTURED_SIGHTINGS`]).
+    waiting: bool,
+    /// Whether the graph has a structured value that was met often enough.
+    sighted: bool,
 }
 
 impl Walk {
@@ -354,6 +365,7 @@ impl Walk {
     /// Walks the graph below `roots` and hashes what planning depends on; `None` if the graph is
     /// not one a replay can run (see [`Walk::visit`]).
     fn run(&mut self, jit: &JitState, ctx: &Context, roots: &[Arc<Node>]) -> Option<[u64; 2]> {
+        self.waiting = false;
         // Loops' and reductions' nodes hold no operands to walk (the commonest reason to give up).
         if roots.iter().any(|root| root.looped().is_some() || root.deferred().is_some()) {
             return None;
@@ -374,6 +386,7 @@ impl Walk {
             self.base = 0;
         }
         self.no_structured = jit.rules.t2_active;
+        self.sighted = false;
         self.mix = Mix::new(stamp(jit, ctx));
         self.mix.word(roots.len() as u64);
         for root in roots {
@@ -384,7 +397,7 @@ impl Walk {
         self.stack.reverse();
         debug_assert_eq!(self.stack.len(), seeds);
         while let Some(at) = self.stack.pop() {
-            self.visit(at)?;
+            self.visit(jit, at)?;
             if self.nodes.len() > MAX_NODES {
                 return None;
             }
@@ -395,7 +408,7 @@ impl Walk {
     /// Hashes node `at` and finds its operands. `None` if the node is not plain: another thread's,
     /// being evaluated, a loop's, a structured value a replay cannot run again (see [`Structured::plan_sources`]), or one of its
     /// operands is a failure or a buffer a replay cannot rebind (split over segments, a window, a view of a state).
-    fn visit(&mut self, at: u32) -> Option<()> {
+    fn visit(&mut self, jit: &JitState, at: u32) -> Option<()> {
         // SAFETY: `self.nodes` holds a reference to the node for the whole walk and only grows, so
         // the node outlives this function (a `Vec` that reallocates moves the `Arc`s, not the
         // nodes they point to).
@@ -415,7 +428,7 @@ impl Walk {
             super::structured::lazy::convert_if_wanted(arc);
         }
         if let Some(value) = node.deferred() {
-            return self.visit_structured(node, value, flags);
+            return self.visit_structured(jit, node, value, flags);
         }
         let guard = lock(&node.args);
         let args = guard.as_ref()?;
@@ -435,9 +448,18 @@ impl Walk {
 
     /// [`Walk::visit`] of the leaf of a structured value: what the value is, then what it reads as the arguments of a node.
     #[inline(never)]
-    fn visit_structured(&mut self, node: &Node, value: &Structured, flags: u64) -> Option<()> {
+    fn visit_structured(&mut self, jit: &JitState, node: &Node, value: &Structured, flags: u64) -> Option<()> {
         if self.no_structured || value.thread != current_thread() {
             return None;
+        }
+        // The first structured value of the graph: whether the structure was met often enough to pay for the rest of the walk and a recording.
+        if !self.sighted {
+            let hint = self.mix.a ^ self.mix.b.rotate_left(32) ^ self.nodes.len() as u64;
+            if !lock(&jit.plans).sighted(hint) {
+                self.waiting = true;
+                return None;
+            }
+            self.sighted = true;
         }
         self.mix.word(7 | flags << 8);
         self.mix.word(node.len as u64);
@@ -741,6 +763,8 @@ const WALKING: u8 = 1;
 const TAPING: u8 = 2;
 /// `RECORDING`: a structured value is being run again from its step (see [`ReplayCmd`]).
 const REPLAYING: u8 = 4;
+/// `RECORDING`: a lazy site probed since the last evaluation (see [`note_probe`]).
+const PROBED: u8 = 8;
 
 fn recording_has(flag: u8) -> bool {
     RECORDING.with(Cell::get) & flag != 0
@@ -1806,6 +1830,12 @@ fn finished_recording(node: &Node, storage: &Storage) {
     }
 }
 
+/// A lazy site probes: the evaluation that comes next is not recorded as a plan (the graph of a probe is atypical by construction: the
+/// site decides otherwise from its next call on, so the structure would never be met again and the recording is wasted).
+pub(super) fn note_probe() {
+    recording_set(PROBED, true);
+}
+
 /// Evaluates `pending` (the nodes `eval` asked for that are still pending, all of this thread's)
 /// with `run`, which plans and launches, or from the plan an earlier evaluation of the same
 /// structure left.
@@ -1831,6 +1861,8 @@ pub(super) fn evaluate(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce
 #[inline(always)]
 fn evaluate_planned(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Vec<Arc<Node>>)) {
     let Some(first) = pending.first() else { return run(pending) };
+    let probed = recording_has(PROBED);
+    recording_set(PROBED, false);
     // A tape is made of an evaluation the plan cache could have cached, and of no other.
     let skip = jit.plan_skip.load(Ordering::Relaxed);
     if skip > 0 {
@@ -1858,6 +1890,14 @@ fn evaluate_planned(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Ve
     let found = walk.run(jit, &ctx, &pending).map(|key| (key, lock(&jit.plans).find(key)));
     match found {
         // Not a graph the cache can handle: nothing is remembered.
+        None if walk.waiting => {
+            if trace() {
+                eprintln!("luma plan cache: a structure to wait for");
+            }
+            taint_tape("the structure is not one the plan cache has met often enough");
+            walk.clear();
+            run(pending);
+        }
         None => {
             note_miss(jit);
             if trace() {
@@ -1909,6 +1949,11 @@ fn evaluate_planned(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Ve
         Some((_, Some(_))) => {
             note_miss(jit);
             taint_tape("the structure is one the plan cache cannot replay");
+            walk.clear();
+            run(pending);
+        }
+        Some((_, None)) if probed => {
+            taint_tape("the graph holds the probe of a lazy site");
             walk.clear();
             run(pending);
         }

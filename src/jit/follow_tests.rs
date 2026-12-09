@@ -3,7 +3,7 @@
 //! program can see, and what a followed step computes is bit-identical to what it computes without.
 
 use super::cost::CostModel;
-use super::follow::StatsSnapshot;
+use super::follow::{StatsSnapshot, RECORD_AFTER};
 use super::structured::sites::{Laziness, Sites};
 use crate::array::Array;
 use crate::context::{Context, ContextOptions};
@@ -135,7 +135,8 @@ fn a_step_recorded_up_to_a_read_is_followed_by_its_next_one() {
         // of its own.
         assert_eq!(stats.recorded, 2, "{stats:?}");
         assert_eq!(stats.abandoned, 0, "{stats:?}");
-        assert!(stats.replayed >= 17, "{stats:?}");
+        // Each loop leaves its first steps alone (`RECORD_AFTER`) and follows from the one after the recording.
+        assert!(stats.replayed >= 2 * (10 - 1 - RECORD_AFTER as u64) - 1, "{stats:?}");
         assert!(stats.diverged <= 1, "{stats:?}");
     }
 }
@@ -747,7 +748,7 @@ fn steps_of_twelve_kinds_in_turn_each_keep_their_tape() {
     });
     if on_cpu() {
         assert!(stats.recorded <= 14, "{stats:?}");
-        assert!(stats.replayed >= 90, "{stats:?}");
+        assert!(stats.replayed >= 12 * (10 - 1 - RECORD_AFTER as u64), "{stats:?}");
     }
 }
 
@@ -816,7 +817,8 @@ fn graphs_built_and_dropped_unevaluated_end_the_recording() {
         }
         out
     });
-    assert!(stats.abandoned >= 1, "{stats:?}");
+    // The first step of a kind is left alone, and this one never ends: nothing is recorded for it.
+    assert_eq!(stats.abandoned, 0, "{stats:?}");
     if on_cpu() {
         assert!(stats.replayed >= 2, "{stats:?}");
     }
