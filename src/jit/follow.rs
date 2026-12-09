@@ -980,7 +980,7 @@ impl State {
                     self.stop();
                     return Entered::Done(Begun::Go(Go::Skip));
                 }
-                let (registered, known) = registered_of(args, farity);
+                let mut registered = [Registered::None; 3]; let known = registered_of(args, farity, &mut registered);
                 let node = new_node(ctx, len, &fop, taken(args), name, location, 0, e.below, no_ids(), SPECIAL_LAZY | SPECIAL_UNREGISTERED, e.shift_depth, e.depth, e.weight);
                 jit.pending_nodes.fetch_add(1, Ordering::Relaxed);
                 let weak = Arc::downgrade(&node);

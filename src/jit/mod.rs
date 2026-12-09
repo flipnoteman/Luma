@@ -2571,7 +2571,8 @@ fn create_with(
 
     let trace = rerun::created(op, len, &args, arity);
     // The distinct operands the node registers with once it exists (see [`registered_of`]).
-    let (registered, known) = registered_of(&args, arity);
+    let mut registered = [Registered::None; 3];
+    let known = registered_of(&args, arity, &mut registered);
     // What the table is told: a cut changed the operands, so the hash is made again.
     let table_hash = cons_key.map(|hash| if cut { cons_hash(op, len, &args) } else { hash });
     let node = new_node(ctx, len, op, args, name, location, trace, measured.below, Ids::from(measured), 0, shift_depth, depth, weight);
@@ -2590,8 +2591,7 @@ fn create_with(
 /// node owns `args` from then on, which keeps them alive, so only their addresses are noted (an
 /// `Arc` cloned for every operand costs an atomic operation to take and another to give back).
 #[inline(always)]
-fn registered_of(args: &Args, arity: usize) -> ([Registered; 3], usize) {
-    let mut registered = [Registered::None; 3];
+fn registered_of(args: &Args, arity: usize, registered: &mut [Registered; 3]) -> usize {
     let mut known = 0;
     for (i, arg) in args.iter().enumerate().take(arity) {
         let repeated = |other: &Src| match (arg, other) {
@@ -2612,7 +2612,7 @@ fn registered_of(args: &Args, arity: usize) -> ([Registered; 3], usize) {
             known += 1;
         }
     }
-    (registered, known)
+    known
 }
 
 /// A node, built where it lives: the node is bigger than what a move of it copies cheaply.
@@ -2643,7 +2643,10 @@ fn new_node(
         std::ptr::addr_of_mut!((*ptr).ctx).write(ctx.clone());
         std::ptr::addr_of_mut!((*ptr).op).write(*op);
         std::ptr::addr_of_mut!((*ptr).len).write(len);
-        std::ptr::addr_of_mut!((*ptr).args).write(Mutex::new(Some(args)));
+        // The operands are moved into the mutex where it stands: `Mutex::new(Some(args))` is built in a temporary that is copied
+        // into the node by loads that overlap the stores that made it (a store-forwarding stall of about as long as the rest of the node).
+        std::ptr::addr_of_mut!((*ptr).args).write(Mutex::new(None));
+        *(*ptr).args.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(args);
         std::ptr::addr_of_mut!((*ptr).result).write(OnceLock::new());
         std::ptr::addr_of_mut!((*ptr).name).write(name);
         std::ptr::addr_of_mut!((*ptr).location).write(location);
