@@ -65,21 +65,14 @@
   "crates/luma-core/src/kir/builder.rs": {
    "global_unjustified": 2
   },
-  "crates/luma-core/src/kir/from_wgsl.rs": {
-   "lines": 1975
-  },
-  "crates/luma-core/src/kir/opt.rs": {
-   "lines": 1795
-  },
   "crates/luma-cpu/src/backend.rs": {
    "global_unjustified": 1
   },
   "crates/luma-cpu/src/backend/compile.rs": {
    "global_unjustified": 1
   },
-  "crates/luma-cpu/src/codegen.rs": {
-   "global_unjustified": 3,
-   "lines": 4649
+  "crates/luma-cpu/src/codegen/isa.rs": {
+   "global_unjustified": 3
   },
   "crates/luma-cpu/src/exec.rs": {
    "env_read": 2,
@@ -100,9 +93,11 @@
    "lines": 3032,
    "unsafe_no_safety": 2
   },
-  "crates/luma-cuda/src/codegen/mod.rs": {
-   "lines": 2256,
-   "ptr_identity": 2
+  "crates/luma-cuda/src/codegen/analysis.rs": {
+   "ptr_identity": 1
+  },
+  "crates/luma-cuda/src/codegen/expr.rs": {
+   "ptr_identity": 1
   },
   "crates/luma-cuda/src/jit.rs": {
    "env_read": 1,
@@ -125,9 +120,6 @@
   "crates/luma-metal/src/backend/imp.rs": {
    "global_unjustified": 2
   },
-  "crates/luma-metal/src/codegen.rs": {
-   "lines": 1906
-  },
   "crates/luma-wgpu/src/backend.rs": {
    "env_read": 5,
    "global_unjustified": 2,
@@ -149,9 +141,11 @@
   "src/array.rs": {
    "global_unjustified": 1
   },
-  "src/builtin.rs": {
-   "global_unjustified": 5,
-   "lines": 3286
+  "src/builtin/reduce_list.rs": {
+   "global_unjustified": 2
+  },
+  "src/builtin/unop.rs": {
+   "global_unjustified": 3
   },
   "src/caps.rs": {
    "allow_dead": 1
@@ -267,9 +261,6 @@
    "allow_dead": 2,
    "env_read": 1
   },
-  "src/jit/kirgen.rs": {
-   "lines": 3278
-  },
   "src/jit/launch.rs": {
    "global_unjustified": 1,
    "lines": 3312
@@ -297,11 +288,10 @@
    "ptr_identity": 9
   },
   "src/jit/plancache_tests.rs": {
-   "lines": 1153
+   "lines": 1122
   },
-  "src/jit/program.rs": {
-   "global_unjustified": 1,
-   "lines": 2633
+  "src/jit/program/plain.rs": {
+   "global_unjustified": 1
   },
   "src/jit/replay.rs": {
    "allow_dead": 6
@@ -379,9 +369,6 @@
   "src/matmul.rs": {
    "lines": 1334
   },
-  "src/ops.rs": {
-   "lines": 2418
-  },
   "src/props.rs": {
    "global_unjustified": 2
   },
@@ -393,10 +380,14 @@
    "env_read": 2,
    "global_unjustified": 2
   },
-  "src/scan.rs": {
-   "global_unjustified": 2,
-   "lines": 2330,
+  "src/scan/axis.rs": {
+   "global_unjustified": 1
+  },
+  "src/scan/launch.rs": {
    "ptr_identity": 1
+  },
+  "src/scan/plan.rs": {
+   "global_unjustified": 1
   },
   "src/trace.rs": {
    "allow_dead": 1,
