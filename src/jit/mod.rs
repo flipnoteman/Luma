@@ -2639,8 +2639,6 @@ fn settle(
     max_inputs: usize,
 ) -> std::result::Result<(Measure, bool, Option<Option<u16>>), Failure> {
     let jit = ctx.jit();
-    // A node made while evaluating (a conversion) that is over a limit cuts its operands by their counts, which two graphs of one key differ in.
-    plancache::taint("an operation made while evaluating was over a limit");
     // What this evaluates is part of the call, not the end of a step (see [`follow::escape`]).
     let _settling = follow::Settling::enter();
     // The first time the expression is over a limit, its biggest operand is evaluated together

@@ -282,6 +282,7 @@ struct Walk {
     no_structured: bool,
     /// The most nodes below a new operation (see [`outcome::creation_limit`]).
     limit: usize,
+    roots: usize,
     /// Whether the walk gave up at the first structured value, a structure it has not met often enough (see [`STRUCTURED_SIGHTINGS`]).
     waiting: bool,
     /// Whether the graph has a structured value that was met often enough.
@@ -397,6 +398,7 @@ impl Walk {
             self.add(root);
         }
         let seeds = self.nodes.len();
+        self.roots = seeds;
         // The roots are visited first, in order.
         self.stack.reverse();
         debug_assert_eq!(self.stack.len(), seeds);
@@ -526,18 +528,15 @@ impl Walk {
                 mix.word(bits);
             }
         }
-        // Planning looks at the other arrays that are alive (what shares work with an expression
-        // that is cut is evaluated alongside it, and who reads a node decides whether it is
-        // computed once): a replay is right only if there are none, that is if the graph is all
-        // the pending nodes there are.
-        // Where structured values wait (their operands are in the graph, the rest of the step that made them is not yet requested), the
-        // graph is not all the pending nodes there are: how many others there are is part of the key, and a replay launches what was
-        // recorded over the buffers of the graph, which does not read the others.
+        // Planning looks at the other arrays that are alive (what shares work with an expression that is cut is evaluated alongside it, and
+        // who reads a node decides whether it is computed once): a replay is right only if there are none, if the graph is all the pending nodes.
+        // Where structured values wait the graph is not all the pending nodes there are: whether one of the others matters to the graph is
+        // part of the key (see [`outcome::read_from_outside`]); a replay launches what was recorded over the buffers of the graph.
         let outside = jit.pending_nodes.load(Ordering::Relaxed) - self.nodes.len() as i64;
         if outside != 0 && (outside < 0 || !jit.deferred_seen.load(Ordering::Relaxed)) {
             return None;
         }
-        self.mix.word(outside as u64);
+        self.mix.word(u64::from(outside != 0 && outcome::read_from_outside(&self.nodes[..self.roots], &self.nodes[self.roots..], &lens, |id| self.lookup(id) != NONE)));
         self.mix.word(self.nodes.len() as u64);
         Some([self.mix.a, self.mix.b])
     }
