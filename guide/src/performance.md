@@ -299,6 +299,26 @@ bytes per access, four adjacent elements per invocation. Results are bit-identic
 those sizes and nothing on large arrays, which already run at the memory's pace. `LUMA_VECTOR=off` turns it
 off, `LUMA_VECTOR=4` forces it on every eligible kernel ([Environment variables](environment.md)).
 
+### Rows that stay on the chip
+
+A normalisation along the contiguous axis (softmax, log-softmax, layer norm, RMS norm, or any chain of reductions
+along the rows whose values an elementwise expression reads at every cell of the same row) is one kernel on the
+GPU backends, not a kernel per reduction and one more for the expression. A group of invocations owns a row: it
+reads the row once into workgroup memory, computes the reductions in turn (combined across the group with subgroup
+operations, or a tree in workgroup memory where the device has no subgroups of 32), and writes the expression's
+values, so the row moves once in and once out. The 4096 x 4096 softmax and layer norm of the `xcompare` tool run
+in 0.17 ms on an RTX 3090 (0.33 before) and 0.39 ms on an RTX 3080 Laptop (0.75 before).
+
+The kernel is chosen where the device model estimates it faster than the launches it replaces by more than the model's
+measured error (`explain()` and `Context::record_decisions` show the choice, `ReducePlan`, with both estimates). A row
+has to fit workgroup memory, 4 bytes per cell and input: on a device with 48 KiB (CUDA) a softmax (one input, two
+reductions) runs up to 12,032 cells per row, and 3,840 with 16 KiB; longer rows keep the launches, as do rows too
+short to fill a warp (a handful of cells) and batches too small to keep the memory busy. The values the reductions give
+(`x.max_axis(0)` in a softmax) are recorded as they always were, so an array that holds one reads it without a
+launch. The last bits of a sum may differ from the separate launches, as they do between any two ways to
+reduce a row. `LUMA_ROWNORM=off` turns the kernel off, `LUMA_ROWNORM=on` uses it wherever the chain fits it
+([Environment variables](environment.md)).
+
 ### Matrix products
 
 On a CUDA device with tensor cores (compute capability 8.0 and up) `matmul` runs in TF32 by default: the

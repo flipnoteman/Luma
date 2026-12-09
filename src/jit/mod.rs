@@ -189,6 +189,11 @@ mod program;
 mod readers;
 mod recompute;
 mod rerun;
+pub(crate) mod rownorm;
+#[cfg(test)]
+mod stats_snapshot;
+#[cfg(test)]
+pub(crate) use stats_snapshot::StatsSnapshot;
 pub(crate) mod split;
 pub(crate) mod replay;
 mod simplify;
@@ -3226,7 +3231,7 @@ pub(crate) struct JitState {
     /// What each call site of a library op has learned about being lazy (see [`structured::sites`]).
     pub(crate) sites: structured::sites::Sites,
     /// The conservative path (`LUMA_SAFE`, see `context::Policy`): no implicit trace following, the plan cache stays off, sites stay eager.
-    policy: crate::context::Policy,
+    pub(crate) policy: crate::context::Policy,
     /// The structured values made and not yet recorded (see [`multireduce`]), oldest first.
     structured: Mutex<Vec<std::sync::Weak<structured::Structured>>>,
     /// What the strategy of a product at a call site does with an epilogue, by the shapes of its operands (see `lazy::epilogue_traits`).
@@ -3358,6 +3363,7 @@ pub(crate) struct JitState {
     /// Whether the context ever made the leaf of a structured value: the plan cache then cannot bound the nodes a graph holds by what
     /// its roots stand above (a value's operands are not below its leaf).
     deferred_seen: AtomicBool,
+    pub(crate) rownorm: rownorm::State,
 }
 
 /// Counters of the fusion machinery, read by tests.
@@ -3383,22 +3389,6 @@ struct Stats {
     coarsened: AtomicU64,
     /// Of the elementwise launches, the ones that ran the vector variant (see [`coarsen::vectorizable`]).
     vectorized: AtomicU64,
-}
-
-/// A snapshot of the counters of a context's [`JitState`].
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct StatsSnapshot {
-    pub(crate) built: u64,
-    pub(crate) hits: u64,
-    pub(crate) elementwise_launches: u64,
-    pub(crate) reduce_launches: u64,
-    pub(crate) reduce_passes: u64,
-    pub(crate) replays: u64,
-    pub(crate) speculated: u64,
-    pub(crate) transposes: u64,
-    pub(crate) coarsened: u64,
-    pub(crate) vectorized: u64,
 }
 
 impl JitState {
@@ -3509,6 +3499,7 @@ impl JitState {
             decisions_on: AtomicBool::new(env_records_decisions()),
             pending_nodes: std::sync::atomic::AtomicI64::new(0),
             deferred_seen: AtomicBool::new(false),
+            rownorm: rownorm::State::default(),
         }
     }
 

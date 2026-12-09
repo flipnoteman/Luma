@@ -154,7 +154,7 @@ impl<T: ScalarType> Array<T> {
             // view reads without recording anything: its recording waits for the expression that uses the view, which keeps it in one
             // kernel with the reductions made after it. Not for a view that writes: it needs the value's own buffer (a write into the
             // expression's buffer would reach neither the array nor the readers recorded before it).
-            (None, None) if !writable && self.structured().is_some_and(|value| value.has_epilogue() && value.is_unforced()) => (self.src()?, map),
+            (None, None) if !writable && self.structured().is_some_and(|value| value.is_unforced() && (jit::rownorm::wants_leaf(self.context(), value, &map) || value.has_epilogue())) => (self.src()?, map),
             _ => (Src::Buffer(Arc::clone(self.storage_alongside()?)), map),
         };
 

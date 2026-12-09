@@ -64,6 +64,7 @@ LUMA_OWN_GEMM	tuning	W0	never	on
 LUMA_PLAN_CACHE	tuning	W0	never	on
 LUMA_QR_TSQR	tuning	W0	never	on
 LUMA_RECORD_DECISIONS	user	W1-U0a	never	off
+LUMA_ROWNORM	tuning	W5-ROWNORM	never	auto on GPU backends (off | auto | on: one row-resident kernel for reduce-then-broadcast chains along the contiguous axis; on forces it wherever the chain fits)
 LUMA_SAFE	user	RELEASE	never	off (1|on|true: no implicit trace following, no plan cache, no lazy epilogue absorption, no exploration or tuning file)
 LUMA_SAMPLER_	internal	W0	never	prefix wildcard in docs (LUMA_SAMPLER_*)
 LUMA_SAMPLER_COARSEN	tuning	W0	never	2

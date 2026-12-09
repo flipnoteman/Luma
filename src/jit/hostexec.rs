@@ -295,6 +295,13 @@ pub(super) fn try_store(ctx: &Context, fused: &Fused, len: usize, name: &'static
     Some(Ok(storage))
 }
 
+/// The host strategy of [`evaluate`] (W3-HOSTCPU), out of line: only taken with data in host memory.
+#[cold]
+#[inline(never)]
+pub(super) fn try_host(node: &Arc<super::Node>, fused: &Fused) -> Option<Result<Storage, crate::array::Failure>> {
+    try_store(node.context(), fused, node.len(), node.name, node.location)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

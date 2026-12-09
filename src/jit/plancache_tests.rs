@@ -8,7 +8,7 @@ use crate::jit::cost::CostModel;
 use crate::ops::eval_all;
 use crate::view::PadMode;
 
-type A = Array<f32>;
+pub(super) type A = Array<f32>;
 
 fn ctx() -> Context {
     let ctx = Context::with_options(ContextOptions::from_env().calibrate(false)).unwrap();
@@ -43,12 +43,12 @@ impl Rng {
     }
 }
 
-fn data(n: usize, seed: u64) -> Vec<f32> {
+pub(super) fn data(n: usize, seed: u64) -> Vec<f32> {
     let mut rng = Rng(seed);
     (0..n).map(|_| rng.unit() * 2.0 - 1.0).collect()
 }
 
-fn bits(values: &[f32]) -> Vec<u32> {
+pub(super) fn bits(values: &[f32]) -> Vec<u32> {
     values.iter().map(|v| v.to_bits()).collect()
 }
 

@@ -152,7 +152,7 @@ pub(super) const NO_NAMES: Names<'static> = Names { views: &[], in_place: &[] };
 
 /// The WGSL expression of the operation `op` (anything but a shift) on the operands named `a`,
 /// `b` and `c`; `index` names the element it is computed at. `None` for a shift.
-fn operation(op: Op, a: &str, b: &str, c: &str, index: &str) -> Option<String> {
+pub(super) fn operation(op: Op, a: &str, b: &str, c: &str, index: &str) -> Option<String> {
     let value = operation_unrounded(op, a, b, c, index)?;
     Some(if op.rounds_half() {
         if op.out_ty() == ElemTy::F16 {

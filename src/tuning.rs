@@ -56,6 +56,26 @@ const NATIVE_GEMM_ENV: &str = "LUMA_NATIVE_GEMM";
 /// `LUMA_VECTOR=off|auto|4` sets [`Tuning::vector`] (see `jit::coarsen`).
 const VECTOR_ENV: &str = "LUMA_VECTOR";
 
+/// The value of the environment variable `name` (the one read of the numeric and mode settings below).
+fn env(name: &str) -> Result<String, std::env::VarError> {
+    std::env::var(name)
+}
+
+/// `LUMA_ROWNORM=off|auto|on` sets [`Tuning::rownorm`] (see `jit::rownorm`).
+const ROWNORM_ENV: &str = "LUMA_ROWNORM";
+
+/// Whether a chain of reductions along the contiguous axis and the elementwise expression that reads their values (softmax,
+/// layer norm, ...) runs as one kernel that keeps every row on the chip (see `jit::rownorm`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum RowNormMode {
+    /// Never: the reductions and the consumer are launches of their own.
+    Off,
+    /// Where the device model says the one kernel is faster than the launches it replaces.
+    Auto,
+    /// Wherever the chain fits the kernel, whatever the model says.
+    Force,
+}
+
 /// Whether a plain elementwise kernel over 4-byte arrays loads and stores 16 bytes at a time (see `jit::coarsen::vector_plan`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum VectorMode {
@@ -133,6 +153,9 @@ pub(crate) struct Tuning {
     pub(crate) coarsen: Coarsen,
     /// Whether eligible plain store kernels run `vec4` accesses (see `jit::coarsen::vector_plan`); `LUMA_VECTOR` overrides.
     pub(crate) vector: VectorMode,
+    /// Whether reduce-then-broadcast chains along the contiguous axis run as one row-resident kernel (`jit::rownorm`);
+    /// `LUMA_ROWNORM` overrides. Automatic on the GPU backends, off on the CPU backend.
+    pub(crate) rownorm: RowNormMode,
     /// Tiled 1D convolution: invocations per workgroup, and outputs per invocation at stride 1.
     pub(crate) conv_workgroup: u32,
     pub(crate) conv_per_thread: u32,
@@ -512,6 +535,7 @@ impl Tuning {
         elementwise_workgroup: 64,
         coarsen: Coarsen::Off,
         vector: VectorMode::Off,
+        rownorm: RowNormMode::Off,
         conv_workgroup: 128,
         conv_per_thread: 32,
         stencil_tile_bytes: 8 * 1024,
@@ -571,6 +595,7 @@ impl Tuning {
         elementwise_workgroup: 256,
         coarsen: Coarsen::Auto,
         vector: VectorMode::Auto,
+        rownorm: RowNormMode::Auto,
         conv_workgroup: 256,
         conv_per_thread: 32,
         stencil_tile_bytes: 32 * 1024,
@@ -631,6 +656,7 @@ impl Tuning {
         elementwise_workgroup: 256,
         coarsen: Coarsen::Off,
         vector: VectorMode::Off,
+        rownorm: RowNormMode::Auto,
         conv_workgroup: 256,
         conv_per_thread: 16,
         stencil_tile_bytes: 16 * 1024,
@@ -690,6 +716,7 @@ impl Tuning {
         elementwise_workgroup: 64,
         coarsen: Coarsen::Off,
         vector: VectorMode::Off,
+        rownorm: RowNormMode::Off,
         max_live: 256,
         max_inlined: 1024,
         line_cyclic_work: 0,
@@ -750,7 +777,7 @@ impl Tuning {
             Err(_) => tuning.telemetry_every,
         };
         for (name, slot) in [(TELEMETRY_MIN_ENV, &mut tuning.telemetry_min), (VARIANT_BUDGET_ENV, &mut tuning.variant_budget), (W5_TRACE_ENV, &mut tuning.w5_trace)] {
-            match std::env::var(name).as_deref().map(str::trim) {
+            match env(name).as_deref().map(str::trim) {
                 Ok("off") => *slot = 0,
                 Ok(value) => *slot = value.parse::<u32>().unwrap_or(*slot),
                 Err(_) => {}
@@ -801,6 +828,12 @@ impl Tuning {
             Ok("auto") => VectorMode::Auto,
             Ok("4") => VectorMode::Force,
             _ => tuning.vector,
+        };
+        tuning.rownorm = match env(ROWNORM_ENV).as_deref().map(str::trim) {
+            Ok("off") => RowNormMode::Off,
+            Ok("auto") => RowNormMode::Auto,
+            Ok("on") => RowNormMode::Force,
+            _ => tuning.rownorm,
         };
         tuning.staging = std::env::var(STAGING_ENV).as_deref().map(str::trim) != Ok("off");
         tuning.line_solver = match std::env::var(LINE_SOLVER_ENV).as_deref().map(str::trim) {

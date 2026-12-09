@@ -39,12 +39,18 @@ use super::launch;
 use super::outcome;
 use super::program::{Fused, FusedKey};
 use super::rerun::Mix;
+use super::rownorm;
 use super::structured::strategy::{extra, table, FamilyTag, Params, StrategyId};
 use super::structured::Structured;
 use super::{current_thread, ElemTy, JitState, Node, Src};
 
 mod table;
 pub(in crate::jit) use table::Table;
+mod rows;
+mod structured_replay;
+use rows::{replay_row, RowStep};
+pub(in crate::jit) use rows::row_launched;
+use structured_replay::replay_structured;
 
 /// Environment variable that switches the cache off (`off`, `0`, `false`, `no`) or makes it
 /// print what it does (`trace`).
@@ -122,6 +128,7 @@ pub(super) enum Input {
 pub(super) enum Step {
     Store(StoreStep),
     Structured(StructuredStep),
+    Row(RowStep),
 }
 
 impl Step {
@@ -130,6 +137,7 @@ impl Step {
         match self {
             Step::Store(step) => step.key.outputs.len(),
             Step::Structured(step) => 1 + step.members.len(),
+            Step::Row(step) => 1 + step.stages.len(),
         }
     }
 
@@ -137,14 +145,17 @@ impl Step {
         match self {
             Step::Store(step) => &step.done,
             Step::Structured(step) => &step.done,
+            Step::Row(step) => &step.done,
         }
     }
 
-    /// Whether output `out` is one that no node takes: the buffer of a value of an axis group that is outside the graph.
+    /// Whether output `out` is one that no node takes: the buffer of a value of an axis group that is outside the graph, or the values of
+    /// a reduction of a row-resident kernel that nothing reads.
     fn outside_output(&self, out: usize) -> bool {
         match self {
             Step::Store(_) => false,
             Step::Structured(step) => out > 0 && matches!(step.members.get(out - 1), Some(Member::Outside { .. })),
+            Step::Row(_) => out > 0,
         }
     }
 
@@ -152,6 +163,7 @@ impl Step {
         match self {
             Step::Store(step) => &mut step.done,
             Step::Structured(step) => &mut step.done,
+            Step::Row(step) => &mut step.done,
         }
     }
 }
@@ -247,13 +259,16 @@ pub(super) struct Plan {
     leaves: usize,
     classes: usize,
     pub(super) steps: Vec<Step>,
-    /// Whether a step runs a structured value: such a plan is not replayed while decisions are recorded (the strategy it holds would
-    /// not be chosen again, and the log shows the choices).
+    /// Whether a step runs a structured value or a row-resident kernel: such a plan is not replayed while decisions are recorded (the
+    /// strategy or route it holds would not be chosen again, and the log shows the choices).
     structured: bool,
 }
 
 /// A scalar the walk met: its type and bits.
 type Class = (ElemTy, u64);
+
+/// The words of a launch with those that come from scalars of the graph zeroed, and (slot, class) for each of those.
+type BoundScalars = (Vec<u32>, Vec<(u32, u32)>);
 
 /// Distinct scalars up to which a walk finds one by looking at them all.
 const CLASS_SCAN: usize = 16;
@@ -1620,6 +1635,23 @@ impl Recorder {
                     .ok_or("an input that is neither a buffer of the graph nor a result of the evaluation"),
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let (scalars, patches) = self.bind_scalars(&fused.scalars, &key.scalar_tys)?;
+        let mut fused_nodes = Vec::with_capacity(fused.fused_nodes.len());
+        for node in &fused.fused_nodes {
+            match self.node_at.get(&node.id) {
+                Some(&at) => fused_nodes.push(at),
+                // The nodes the passes of a product were made of are theirs alone.
+                None if in_tail => {}
+                None => return Err("a fused node outside the graph"),
+            }
+        }
+        Ok(StoreStep { key: key.clone(), len, inputs, scalars, patches, fused: fused_nodes, done: Vec::new() })
+    }
+
+    /// The words of a launch (`words`, of types `tys`) as the words a replay patches: each that is a scalar of the graph is zeroed and
+    /// patched with its class; the others are kept (the guard of the double-float library and what the flattening makes up are `u32`
+    /// words that a launch makes up itself).
+    fn bind_scalars(&mut self, words: &[u32], tys: &[ElemTy]) -> Result<BoundScalars, &'static str> {
         if self.classes.len() > CLASS_SCAN {
             for at in self.class_indexed..self.classes.len() {
                 let (ty, bits) = self.classes[at];
@@ -1627,9 +1659,9 @@ impl Recorder {
             }
             self.class_indexed = self.classes.len();
         }
-        let mut scalars = fused.scalars.clone();
+        let mut scalars = words.to_vec();
         let mut patches = Vec::new();
-        for (slot, (&word, &ty)) in fused.scalars.iter().zip(&key.scalar_tys).enumerate() {
+        for (slot, (&word, &ty)) in words.iter().zip(tys).enumerate() {
             let found = if self.class_indexed > 0 {
                 self.class_of_word.get(&(ty, word)).copied()
             } else {
@@ -1645,16 +1677,7 @@ impl Recorder {
                 None => return Err("a uniform word that is not a scalar of the graph"),
             }
         }
-        let mut fused_nodes = Vec::with_capacity(fused.fused_nodes.len());
-        for node in &fused.fused_nodes {
-            match self.node_at.get(&node.id) {
-                Some(&at) => fused_nodes.push(at),
-                // The nodes the passes of a product were made of are theirs alone.
-                None if in_tail => {}
-                None => return Err("a fused node outside the graph"),
-            }
-        }
-        Ok(StoreStep { key: key.clone(), len, inputs, scalars, patches, fused: fused_nodes, done: Vec::new() })
+        Ok((scalars, patches))
     }
 
     /// Makes the plan of what was recorded, if it can be one: every node of the graph is in the
@@ -1682,7 +1705,7 @@ impl Recorder {
         }) {
             return Err("an output that no node took");
         }
-        let structured = self.steps.iter().any(|step| matches!(step, Step::Structured(_)));
+        let structured = self.steps.iter().any(|step| matches!(step, Step::Structured(_) | Step::Row(_)));
         Ok(Plan { nodes: self.nodes.len(), leaves: self.leaves, classes: self.classes.len(), steps: self.steps, structured })
     }
 }
@@ -2029,6 +2052,10 @@ fn replay(ctx: &Context, plan: &Plan, walk: &Walk) -> Result<(), ()> {
     for step in &plan.steps {
         let step = match step {
             Step::Store(step) => step,
+            Step::Row(step) => {
+                replay_row(ctx, step, walk, &class_words, &mut outs)?;
+                continue;
+            }
             Step::Structured(step) => {
                 replay_structured(ctx, step, walk, &class_words, &mut outs)?;
                 continue;
@@ -2063,111 +2090,6 @@ fn replay(ctx: &Context, plan: &Plan, walk: &Walk) -> Result<(), ()> {
         }
         outs.push(outputs);
     }
-    Ok(())
-}
-
-/// Runs the value of the node `step.at` again: the strategy that ran it, with the parameters it ran with and the programs it flattened,
-/// over the buffers and scalars of this walk.
-fn replay_structured(ctx: &Context, step: &StructuredStep, walk: &Walk, class_words: &[u32], outs: &mut Vec<Vec<Arc<Storage>>>) -> Result<(), ()> {
-    let node = walk.nodes.get(step.at as usize).ok_or(())?;
-    let value = node.deferred_value().ok_or(())?;
-    // A value recorded alone found no partners, and the key holds no value outside the graph; one recorded in a group runs it only with
-    // the values it was recorded with (`replay_group`).
-    if step.strategy.family() == FamilyTag::Reduce && step.members.is_empty() && ctx.jit().may_have_partners(value) {
-        return Err(());
-    }
-    let mut members = Vec::with_capacity(step.members.len());
-    let mut expect = Vec::new();
-    for &member in &step.members {
-        let value_at = |at: u32| walk.nodes.get(at as usize).and_then(|node| node.deferred_value()).ok_or(());
-        match member {
-            Member::Node(at) => members.push(Arc::clone(value_at(at)?)),
-            Member::Outside { like, sig } => {
-                let like = value_at(like)?;
-                if !like.is_axis() {
-                    return Err(());
-                }
-                expect.push((members.len(), Arc::clone(like.operand()), sig));
-            }
-        }
-    }
-    // A group with values outside the graph runs with the ones the search finds now, if they are what was recorded (see `replayed_group`).
-    let expect = if expect.is_empty() {
-        None
-    } else {
-        let mut slots: Vec<Expect> = members.drain(..).map(Expect::Value).collect();
-        for (position, operand, sig) in expect.into_iter().rev() {
-            slots.insert(position, Expect::Outside { operand, sig });
-        }
-        Some(slots)
-    };
-    let mut prepared = Vec::with_capacity(step.prepared.len());
-    for program in &step.prepared {
-        let mut inputs = Vec::with_capacity(program.inputs.len());
-        for input in &program.inputs {
-            inputs.push(match *input {
-                Input::Leaf(at) => Arc::clone(walk.leaves.get(at as usize).ok_or(())?),
-                Input::Out { step, out } => Arc::clone(outs.get(step as usize).and_then(|outputs| outputs.get(out as usize)).ok_or(())?),
-                Input::Acc | Input::Tail { .. } => return Err(()),
-            });
-        }
-        let mut scalars = program.scalars.clone();
-        for &(slot, class) in &program.patches {
-            scalars[slot as usize] = class_words[class as usize];
-        }
-        let fused_nodes = program.fused.iter().map(|&at| Arc::clone(&walk.nodes[at as usize])).collect();
-        prepared.push(Some(Fused { key: program.key.clone(), inputs, scalars, fused_nodes, instr_nodes: Vec::new(), sub_roots: Vec::new() }));
-    }
-    let tail = match &step.tail {
-        Some(tail) => {
-            let mut steps = Vec::with_capacity(tail.steps.len());
-            for pass in &tail.steps {
-                let mut inputs = Vec::with_capacity(pass.inputs.len());
-                for input in &pass.inputs {
-                    inputs.push(match *input {
-                        Input::Leaf(at) => TailIn::Ready(Arc::clone(walk.leaves.get(at as usize).ok_or(())?)),
-                        Input::Out { step, out } => TailIn::Ready(Arc::clone(outs.get(step as usize).and_then(|outputs| outputs.get(out as usize)).ok_or(())?)),
-                        Input::Acc => TailIn::Acc,
-                        Input::Tail { step, out } => TailIn::Pass(step, out),
-                    });
-                }
-                let mut scalars = pass.scalars.clone();
-                for &(slot, class) in &pass.patches {
-                    scalars[slot as usize] = class_words[class as usize];
-                }
-                let fused = pass.fused.iter().map(|&at| Arc::clone(&walk.nodes[at as usize])).collect();
-                steps.push(TailPass { key: pass.key.clone(), len: pass.len, inputs, scalars, fused });
-            }
-            Some(TailRun { steps, result: tail.result })
-        }
-        None => None,
-    };
-    let replaying = Replaying::begin(ReplayCmd { owner: Arc::as_ptr(value) as usize, strategy: step.strategy, params: step.params, prepared, next: 0, taken: false, nested: 0, diverged: false, tail, members, expect });
-    let result = {
-        let _computing = super::Computing::enter(node.id());
-        value.record_once(ctx).clone()
-    };
-    let cmd = replaying.end().ok_or(())?;
-    if cmd.diverged || !cmd.taken {
-        return Err(());
-    }
-    let storage = result.map_err(|_| ())?;
-    let mut outputs = Vec::with_capacity(1 + cmd.members.len());
-    outputs.push(storage);
-    if cmd.members.len() != step.members.len() {
-        return Err(());
-    }
-    // The members hold the buffers of the group's kernel by now.
-    for member in &cmd.members {
-        match member.result_if_recorded() {
-            Some(Ok(buffer)) => outputs.push(Arc::clone(buffer)),
-            _ => return Err(()),
-        }
-    }
-    for &(out, at) in &step.done {
-        walk.nodes[at as usize].finish_shared(Arc::clone(outputs.get(out as usize).ok_or(())?));
-    }
-    outs.push(outputs);
     Ok(())
 }
 
