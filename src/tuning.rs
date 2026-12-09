@@ -118,6 +118,8 @@ pub(crate) enum LineSolver {
 pub(crate) use luma_core::TuningProfile;
 #[cfg(feature = "layout-force")]
 use crate::layout_force::LayoutForce;
+#[cfg(feature = "cut-force")]
+use crate::cut_force::CutForce;
 use luma_core::{BackendKind, DeviceInfo, DeviceLimits, Features};
 
 /// Kernel parameters of a context.
@@ -223,6 +225,9 @@ pub(crate) struct Tuning {
     /// The forced layout alternatives (feature `layout-force`; without it there is no such code on the decision paths).
     #[cfg(feature = "layout-force")]
     pub(crate) force_layout: LayoutForce,
+    /// `LUMA_FORCE` classes of the fusion-cut decisions (feature `cut-force`; see [`CutForce`]).
+    #[cfg(feature = "cut-force")]
+    pub(crate) force_cut: CutForce,
     /// Whether the device's `fma` is a fused multiply-add (one rounding), so that the library's
     /// `Df32` products take the exact error of a product from it instead of splitting the
     /// factors. Measured when the device opens (see `gpu::fma`) or forced with
@@ -371,11 +376,31 @@ macro_rules! forced {
 }
 pub(crate) use forced;
 
+/// `Tuning.force_cut.<field>` where the feature `cut-force` is on, and `None` (nothing forced, no code) where it is off.
+#[cfg(feature = "cut-force")]
+macro_rules! cut_forced {
+    ($tuning:expr, $field:ident, $ty:ty) => {
+        $tuning.force_cut.$field
+    };
+}
+#[cfg(not(feature = "cut-force"))]
+macro_rules! cut_forced {
+    ($tuning:expr, $field:ident, $ty:ty) => {
+        {
+            let _ = || $tuning;
+            None::<$ty>
+        }
+    };
+}
+pub(crate) use cut_forced;
+
 fn unknown(class: &str, alternative: &str) -> String {
     #[cfg(feature = "layout-force")]
     let layout = format!(", {}", crate::layout_force::CLASSES);
     #[cfg(not(feature = "layout-force"))]
     let layout = String::new();
+    #[cfg(feature = "cut-force")]
+    let layout = format!("{layout}, {}", crate::cut_force::CLASSES);
     format!("LUMA_FORCE: unknown alternative `{class}:{alternative}` (stage:staged|direct, lazy:auto|on|off, read:auto|buffer|fuse, epilogue:auto|long, chol:auto|tiled|blocked, chol-tile:auto|16|32|64, coarsen:off|auto|1|2|4|8, vector:off|auto|4, gemm-tile:auto|<rows>x<cols>, gemm-split:auto|<slices>, gemm-route:auto|aligned|ragged|padded, reduce-groups:<n>, reduce-per-thread:<n>, axis-defer:<cells>{layout})")
 }
 
@@ -446,13 +471,21 @@ impl Tuning {
                     self.axis_defer_cells = n.parse().unwrap_or(0);
                     self.axis_defer_weight = 0;
                 }
-                #[cfg(feature = "layout-force")]
-                (class, alternative) => match self.force_layout.apply(class, alternative) {
-                    Some(result) => result?,
-                    None => return Err(unknown(class, alternative)),
-                },
-                #[cfg(not(feature = "layout-force"))]
-                (class, alternative) => return Err(unknown(class, alternative)),
+                #[cfg(feature = "cut-force")]
+                ("max-recomputed", nodes) if nodes.parse::<usize>().is_ok() => self.max_recomputed = nodes.parse().unwrap_or(0),
+                (class, alternative) => {
+                    #[cfg(feature = "layout-force")]
+                    if let Some(result) = self.force_layout.apply(class, alternative) {
+                        result?;
+                        continue;
+                    }
+                    #[cfg(feature = "cut-force")]
+                    if let Some(result) = self.force_cut.apply(class, alternative) {
+                        result?;
+                        continue;
+                    }
+                    return Err(unknown(class, alternative));
+                }
             }
         }
         Ok(())
@@ -513,6 +546,8 @@ impl Tuning {
         force_chain: ChainForce::NONE,
         #[cfg(feature = "layout-force")]
         force_layout: LayoutForce::NONE,
+        #[cfg(feature = "cut-force")]
+        force_cut: CutForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         line_bytes: 32 * 1024,
@@ -569,6 +604,8 @@ impl Tuning {
         force_chain: ChainForce::NONE,
         #[cfg(feature = "layout-force")]
         force_layout: LayoutForce::NONE,
+        #[cfg(feature = "cut-force")]
+        force_cut: CutForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         // All of the 48 KiB a workgroup may have: the rows of a line that fit it need no global
@@ -627,6 +664,8 @@ impl Tuning {
         force_chain: ChainForce::NONE,
         #[cfg(feature = "layout-force")]
         force_layout: LayoutForce::NONE,
+        #[cfg(feature = "cut-force")]
+        force_cut: CutForce::NONE,
         df_fma: false,
         df_sloppy_add: false,
         line_bytes: 16 * 1024,

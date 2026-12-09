@@ -389,7 +389,7 @@ impl JitState {
             match lowered {
                 Some(inline::Lowered::Plain(inlined)) => Some(stage::direct_work(built, inlined, 1.0, 1)),
                 Some(inline::Lowered::Staged(_)) => None,
-                None => match inline::inline(built, usize::MAX, cost) {
+                None => match inline::inline(built, usize::MAX, cost, inline::INPUT_READ) {
                     Verdict::Fits(inlined) => Some(stage::direct_work(built, &inlined, 1.0, 1)),
                     Verdict::TooBig { .. } => None,
                 },

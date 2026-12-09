@@ -2490,7 +2490,7 @@ fn create_with(
     // a tree, which doubles with every level of a flux that two readers read, say): no operation
     // weighs more than `MAX_AVERAGE_WEIGHT` on average, so that is what an expression of that many
     // distinct nodes is bounded by.
-    let weight = (cost::op_weight(op, &ctx.cost_model()) + operand_weight).min((measured.below + 1) as f64 * MAX_AVERAGE_WEIGHT);
+    let weight = (cost::op_weight(op, &ctx.cost_model()) + operand_weight).min((measured.below + 1) as f64 * crate::tuning::cut_forced!(ctx.tuning(), avg_weight, u32).map_or(MAX_AVERAGE_WEIGHT, f64::from));
     let depth = exact_depth.unwrap_or(deepest).map_or(0, |deepest| deepest.saturating_add(1));
 
     let trace = rerun::created(op, len, &args, arity);
@@ -4581,7 +4581,7 @@ impl JitState {
     /// Lowers `key` if it [inlines](program::FusedKey::inlines) and rewrites it by [`params::apply`].
     fn parameterize(&self, ctx: &Context, key: &mut program::FusedKey, scalars: &mut Vec<u32>) {
         let inlined = if key.inlines() {
-            match inline(key, usize::MAX, &ctx.cost_model()) {
+            match inline(key, usize::MAX, &ctx.cost_model(), inline::input_read(ctx.tuning())) {
                 Verdict::Fits(inlined) => Some(inlined),
                 Verdict::TooBig { .. } => None,
             }
@@ -4624,9 +4624,9 @@ impl JitState {
         let lowered = match (&key.params, &key.staging) {
             (Some(params), _) => params.lowered.clone(),
             (None, Some(layout)) => Some(Lowered::Staged(
-                inline::lower_staged(key, layout, usize::MAX, &cost).expect("a staged program lowers without a cap"),
+                inline::lower_staged(key, layout, usize::MAX, &cost, inline::input_read(ctx.tuning())).expect("a staged program lowers without a cap"),
             )),
-            (None, None) => key.inlines().then(|| match inline(key, usize::MAX, &cost) {
+            (None, None) => key.inlines().then(|| match inline(key, usize::MAX, &cost, inline::input_read(ctx.tuning())) {
                 Verdict::Fits(inlined) => Some(Lowered::Plain(inlined)),
                 Verdict::TooBig { .. } => None,
             }).flatten(),

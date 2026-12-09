@@ -70,7 +70,7 @@ fn lowered_programs_pass_validation_and_broken_ones_do_not() {
     let main = vec![shift(slice(9, 1, 8), 0), shift(slice(9, 0, 8), 0), instr(OpKind::Binary(BinOp::Sub), [Ref::Tmp(0), Ref::Tmp(1), Ref::Unused])];
     let k = key(main, vec![expression()]);
     assert_eq!(crate::jit::program::validate(&k, 1, 2), Ok(()));
-    let mut inlined = fits(inline(&k, 1000, &CostModel::TEST));
+    let mut inlined = fits(inline(&k, 1000, &CostModel::TEST, INPUT_READ));
     assert_eq!(validate_inlined(&inlined, 1, false), Ok(()));
     assert!(validate_inlined(&inlined, 0, false).unwrap_err().contains("input 0"));
     inlined.ctxs[1].parent = 1;
@@ -85,7 +85,7 @@ fn one_level_of_views_computes_the_expression_once_per_index() {
         shift(slice(9, 0, 8), 0),
         instr(OpKind::Binary(BinOp::Sub), [Ref::Tmp(0), Ref::Tmp(1), Ref::Unused]),
     ];
-    let inlined = fits(inline(&key(main, vec![expression()]), 1000, &CostModel::TEST));
+    let inlined = fits(inline(&key(main, vec![expression()]), 1000, &CostModel::TEST, INPUT_READ));
     // Two indices of `e` (three instructions each) and the difference; the shifts are aliases.
     assert_eq!(inlined.instrs.len(), 7);
     assert_eq!(inlined.ctxs.len(), 3);
@@ -108,7 +108,7 @@ fn slices_of_slices_reach_the_same_index_as_one_context() {
         instr(OpKind::Binary(BinOp::Mul), [Ref::Tmp(0), Ref::Tmp(1), Ref::Unused]),
         instr(OpKind::Binary(BinOp::Add), [Ref::Tmp(2), Ref::Tmp(0), Ref::Unused]),
     ];
-    let inlined = fits(inline(&key(g, vec![expression(), f]), 1000, &CostModel::TEST));
+    let inlined = fits(inline(&key(g, vec![expression(), f]), 1000, &CostModel::TEST, INPUT_READ));
     // `e` at the starts 0, 1 and 2 (1 is reached twice): 3 x 3; `f` at two indices; `*` and `+`.
     assert_eq!(inlined.instrs.len(), 13);
     // Contexts: the two slices of `f`, and the three composed slices of `e`.
@@ -129,7 +129,7 @@ fn slices_of_slices_reach_the_same_index_as_one_context() {
 fn a_view_of_everything_is_the_element_itself() {
     let identity = ShiftKind::View { map: ViewMap::identity([9, 1, 1, 1]), edge: Edge::None };
     let main = vec![shift(identity, 0), instr(OpKind::Binary(BinOp::Add), [Ref::Tmp(0), Ref::Input(0), Ref::Unused])];
-    let inlined = fits(inline(&key(main, vec![expression()]), 1000, &CostModel::TEST));
+    let inlined = fits(inline(&key(main, vec![expression()]), 1000, &CostModel::TEST, INPUT_READ));
     assert_eq!(inlined.ctxs.len(), 1);
     assert!(inlined.instrs.iter().all(|flat| flat.at == 0));
 }
@@ -142,7 +142,7 @@ fn a_fill_view_keeps_its_select_and_never_merges_with_a_plain_one() {
         instr(OpKind::Shift(ShiftKind::View { map, edge: Edge::Fill }), [Ref::Sub(0), Ref::Scalar(0), Ref::Unused]),
         shift(ShiftKind::View { map, edge: Edge::Clamp }, 0),
     ];
-    let inlined = fits(inline(&key(main, vec![expression()]), 1000, &CostModel::TEST));
+    let inlined = fits(inline(&key(main, vec![expression()]), 1000, &CostModel::TEST, INPUT_READ));
     // The fill is one instruction on top of the expression at its context; clamp is an alias
     // of the expression at another context.
     assert_eq!(inlined.instrs.len(), 3 + 1 + 3);
@@ -159,7 +159,7 @@ fn equal_instructions_of_different_sub_programs_are_one() {
         shift(slice(9, 1, 8), 1),
         instr(OpKind::Binary(BinOp::Add), [Ref::Tmp(0), Ref::Tmp(1), Ref::Unused]),
     ];
-    let inlined = fits(inline(&key(main, vec![a, b]), 1000, &CostModel::TEST));
+    let inlined = fits(inline(&key(main, vec![a, b]), 1000, &CostModel::TEST, INPUT_READ));
     // Mul, Add shared; Abs, Neg; the sum.
     assert_eq!(inlined.instrs.len(), 5);
 }
@@ -178,10 +178,10 @@ fn too_big_names_the_sub_program_with_the_most_repeated_instructions() {
         shift(slice(9, 4, 5), 0),
         instr(OpKind::Binary(BinOp::Add), [Ref::Tmp(0), Ref::Tmp(1), Ref::Unused]),
     ];
-    let verdict = inline(&key(main.clone(), vec![long, short]), 8, &CostModel::TEST);
+    let verdict = inline(&key(main.clone(), vec![long, short]), 8, &CostModel::TEST, INPUT_READ);
     assert!(matches!(verdict, Verdict::TooBig { sub: 0, .. }), "{verdict:?}");
     // Within the cap it fits.
-    let again = inline(&key(main, vec![expression(), vec![expression()[0].clone()]]), 100, &CostModel::TEST);
+    let again = inline(&key(main, vec![expression(), vec![expression()[0].clone()]]), 100, &CostModel::TEST, INPUT_READ);
     assert!(matches!(again, Verdict::Fits(_)));
 }
 
@@ -282,7 +282,7 @@ fn region_key(extra: u32, data_mask: bool) -> FusedKey {
 #[test]
 fn a_select_on_coordinates_computes_the_operand_only_where_it_is_taken() {
     let cost = CostModel::TEST;
-    let inlined = fits(inline(&region_key(20, false), 1000, &cost));
+    let inlined = fits(inline(&region_key(20, false), 1000, &cost, INPUT_READ));
     // The expression (3 + 20 instructions, no other reader) is computed where the mask holds.
     let select = inlined.instrs.len() - 1;
     assert_eq!(select, 25);
@@ -299,10 +299,10 @@ fn a_select_on_coordinates_computes_the_operand_only_where_it_is_taken() {
 #[test]
 fn a_cheap_branch_or_a_mask_that_reads_data_stays_a_select() {
     let cost = CostModel::TEST;
-    let cheap = fits(inline(&region_key(0, false), 1000, &cost));
+    let cheap = fits(inline(&region_key(0, false), 1000, &cost, INPUT_READ));
     assert!(cheap.branch.iter().all(|&branch| !branch), "{:?}", cheap.region);
     assert!(cheap.region.iter().all(|&region| region == Region::Top));
-    let data = fits(inline(&region_key(20, true), 1000, &cost));
+    let data = fits(inline(&region_key(20, true), 1000, &cost, INPUT_READ));
     assert!(data.branch.iter().all(|&branch| !branch));
 }
 
@@ -348,7 +348,7 @@ fn selects(inlined: &Inlined) -> Vec<usize> {
 fn the_fields_of_a_record_assigned_over_a_region_share_one_branch_and_the_work_of_their_arms() {
     let cost = CostModel::TEST;
     for fields in [2usize, 5] {
-        let inlined = fits(inline(&record_key(fields, 20, false), 1000, &cost));
+        let inlined = fits(inline(&record_key(fields, 20, false), 1000, &cost, INPUT_READ));
         let selects = selects(&inlined);
         assert_eq!(selects.len(), fields);
         let anchor = selects[fields - 1] as u32;
@@ -374,7 +374,7 @@ fn the_fields_of_a_record_assigned_over_a_region_share_one_branch_and_the_work_o
 
 #[test]
 fn a_select_whose_result_is_read_before_the_last_of_its_mask_is_not_grouped() {
-    let inlined = fits(inline(&record_key(3, 20, true), 1000, &CostModel::TEST));
+    let inlined = fits(inline(&record_key(3, 20, true), 1000, &CostModel::TEST, INPUT_READ));
     let selects = selects(&inlined);
     assert_eq!(selects.len(), 3);
     // The first one's result is read before the others are selected: the `if` of the others
@@ -430,7 +430,7 @@ fn chained_record_key(fields: usize) -> FusedKey {
 #[test]
 fn the_fields_of_a_record_assigned_over_two_regions_in_a_row_are_two_groups_one_in_the_other() {
     for fields in [2usize, 5] {
-        let inlined = fits(inline(&chained_record_key(fields), 1000, &CostModel::TEST));
+        let inlined = fits(inline(&chained_record_key(fields), 1000, &CostModel::TEST, INPUT_READ));
         let selects = selects(&inlined);
         assert_eq!(selects.len(), 2 * fields);
         // The outer select of every field (the last of its mask): the stored values.
@@ -458,7 +458,7 @@ fn the_fields_of_a_record_assigned_over_two_regions_in_a_row_are_two_groups_one_
 fn the_branches_of_a_program_with_thousands_of_selects_are_found_in_a_moment() {
     let key = chained_record_key(1500);
     let started = std::time::Instant::now();
-    let inlined = fits(inline(&key, 1_000_000, &CostModel::TEST));
+    let inlined = fits(inline(&key, 1_000_000, &CostModel::TEST, INPUT_READ));
     let took = started.elapsed();
     assert_eq!(selects(&inlined).len(), 3000);
     let grouped = (0..inlined.instrs.len()).filter(|&n| inlined.branch[n] && inlined.group[n] != n as u32).count();
@@ -518,7 +518,7 @@ fn a_thin_region_read_from_an_evaluated_array_counts_the_old_expression_at_nearl
     // view's read at 1/16 (an evaluated array's view used to show no share, so that both
     // counted at a half).
     let cost = CostModel::TEST;
-    let inlined = fits(inline(&thin_region_key(false), 1000, &cost));
+    let inlined = fits(inline(&thin_region_key(false), 1000, &cost, INPUT_READ));
     assert!(inlined.branch[inlined.instrs.len() - 1], "{:?}", inlined.region);
     assert!((inlined.ops - thin_ops(&inlined, &cost)).abs() < 1e-9, "{} against {}", inlined.ops, thin_ops(&inlined, &cost));
 }
@@ -527,7 +527,7 @@ fn a_thin_region_read_from_an_evaluated_array_counts_the_old_expression_at_nearl
 fn a_scalar_assigned_over_a_region_takes_the_share_another_field_of_the_mask_shows() {
     // The scalar's select is the last of its mask and shows nothing; the other field's thin view does.
     let cost = CostModel::TEST;
-    let inlined = fits(inline(&thin_region_key(true), 1000, &cost));
+    let inlined = fits(inline(&thin_region_key(true), 1000, &cost, INPUT_READ));
     let selects = selects(&inlined);
     assert_eq!(selects.len(), 2);
     assert!(selects.iter().all(|&s| inlined.branch[s] && inlined.group[s] == selects[1] as u32), "{:?}", inlined.region);
@@ -564,7 +564,7 @@ fn staged_sub_programs_over_one_region_share_their_instructions() {
         subs: vec![region(0), region(1)],
         levels: vec![0, 2],
     };
-    let programs = lower_staged(&key, &staging, 1000, &CostModel::TEST).expect("lowers");
+    let programs = lower_staged(&key, &staging, 1000, &CostModel::TEST, INPUT_READ).expect("lowers");
     assert_eq!(programs.groups.len(), 1);
     let group = &programs.groups[0];
     assert_eq!(group.members, vec![0, 1]);

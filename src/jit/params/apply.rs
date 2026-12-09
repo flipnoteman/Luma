@@ -124,7 +124,7 @@ pub(in super::super) fn apply_staging(ctx: &Context, key: &mut FusedKey, scalars
     if staging.slots.is_some() {
         return;
     }
-    let Some(mut programs) = inline::lower_staged(key, &staging, usize::MAX, &ctx.cost_model())
+    let Some(mut programs) = inline::lower_staged(key, &staging, usize::MAX, &ctx.cost_model(), inline::input_read(ctx.tuning()))
     else {
         return;
     };

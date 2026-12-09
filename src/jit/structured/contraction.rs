@@ -1203,7 +1203,7 @@ fn fits_skinny(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<
         // evaluated first, see `side_fusing`) is not a fused expression the kernel would recompute per read; one it keeps fused is.
         let sides = [(view.lhs, geom.n <= ONE_TILE, geom.n), (view.rhs, geom.m <= ONE_TILE, geom.m)];
         let costly = sides.into_iter().zip(reads).any(|((array, fuse, extent), reads)| {
-            (SKINNY_FUSED_READS..SKINNY_EVALUATE_READS).contains(&reads)
+            (crate::tuning::cut_forced!(ctx.tuning(), skinny_fused, u32).unwrap_or(SKINNY_FUSED_READS)..crate::tuning::cut_forced!(ctx.tuning(), skinny_evaluate, u32).unwrap_or(SKINNY_EVALUATE_READS)).contains(&reads)
                 && array.pending().is_some_and(|node| jit::is_recomputed(node) && !(node.epilogue().is_some() && matches!(array.epilogue_chain(fuse, extent), ChainRead::Buffer)))
         });
         if costly {
@@ -1225,7 +1225,7 @@ fn lower_skinny(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> 
         let reads = [geom.n.div_ceil(u32::from(cols)), geom.m.div_ceil(u32::from(rows))];
         let mut evaluated = false;
         for (array, reads) in [view.lhs, view.rhs].into_iter().zip(reads) {
-            if reads >= SKINNY_EVALUATE_READS && let Some(node) = array.pending() {
+            if reads >= crate::tuning::cut_forced!(ctx.tuning(), skinny_evaluate, u32).unwrap_or(SKINNY_EVALUATE_READS) && let Some(node) = array.pending() {
                 evaluated |= jit::evaluate_for_reuse(node)?;
             }
         }
@@ -1831,8 +1831,8 @@ const SKINNY_ACCUMULATORS: u32 = 80;
 const SKINNY_PART: u32 = 4096;
 /// Tiles that read the same operand element from which a pending operand is evaluated first.
 const SKINNY_EVALUATE_READS: u32 = 8;
-/// Tiles that read the same element of a pending operand of several buffers from which the staged
-/// tiles are preferred to a skinny kernel (below [`SKINNY_EVALUATE_READS`]).
+/// Tiles from which the staged tiles are preferred to a skinny kernel for a pending operand of several buffers (below
+/// [`SKINNY_EVALUATE_READS`]). Kept: K4 replay 2.1x slower on logreg, 10 % faster on wgpu corr; see REPLAY-K4.
 const SKINNY_FUSED_READS: u32 = 4;
 
 /// The slices a product of `tiles` output tiles over `k` is split into, and the elements of K

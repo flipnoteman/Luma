@@ -238,6 +238,8 @@ mod scope_tests;
 mod trace_tests;
 #[cfg(feature = "layout-force")]
 mod layout_force;
+#[cfg(feature = "cut-force")]
+mod cut_force;
 mod tuning;
 mod until;
 mod view;

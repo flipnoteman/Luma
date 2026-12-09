@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::{cost, outcome, Node, OpKind, ShiftKind, Src, MAX_NODES_LIMIT};
+use crate::tuning::cut_forced;
 
 /// Most levels of shifted lazy expressions a kernel stages in workgroup memory.
 const MAX_STAGES: u8 = 3;
@@ -18,6 +19,9 @@ pub(crate) fn recompute_shifted(node: &Node, dims: [usize; 4], offsets: [isize; 
     // A lazy operand runs inside kernels of segmented programs only if it fits one segment, so
     // segmented programs have no sub-programs.
     if node.len() as u64 * node.op().out_ty().stride() > node.context().segment_bytes() {
+        return false;
+    }
+    if cut_forced!(node.context().tuning(), recompute, bool) == Some(false) {
         return false;
     }
     let small = |axis: usize| {
@@ -37,8 +41,30 @@ pub(crate) fn recompute_shifted(node: &Node, dims: [usize; 4], offsets: [isize; 
 /// a division or square root is 4, a transcendental function 8 to 16 and rare.
 pub(super) const MAX_AVERAGE_WEIGHT: f64 = 8.0;
 
-/// Most lazy reads a node accepts however cheap its expression is.
+/// Lazy reads a node accepts however the model rates them: the incumbent's cap, which the cap derived by [`lazy_read_cap`] never undercuts.
+///
+/// **K4 replay (wave 5b-5, `replay-k4/`)**: the claims are counted as the shifts are made, so a read past the cap cannot take back the
+/// earlier ones: it evaluates the node together with every pending expression of its length (the partial sums of the earlier reads),
+/// which turns one kernel into three (12 reads of a one- or eight-operation chain, 65K to 16M elements, 3090 and 3080 Laptop, cuda and
+/// wgpu: 30-70 % slower than recomputing at every read, up to 3.3x). Raising the number only moves that cliff (`lazy-reads:12` and `16`
+/// run at the incumbent's time just past their cap), and no number wins everywhere: unbounded recomputing loses 10-19 % at 65K elements
+/// from about 280 node copies on (host time of lowering a copy per read).
 const MAX_LAZY_READS: u32 = 8;
+
+/// Node copies (nodes of the expression times its lazy reads) a kernel lowers before recomputing stops paying at small sizes: the host
+/// lowers a copy per read. Measured on the cap rows (`replay-k4/*-cap2.log`): 108 copies (8-operation chain, 12 reads) won or tied on all
+/// four cells, 144 (the same at 16 reads) tied, 156 (a four-`sin` chain, 12 reads, 1M elements) lost 12 % on the 3090's cuda, 288 lost
+/// 10-25 % at 65K elements; the store plan was ahead there.
+const LAZY_NODE_COPIES: u32 = 128;
+
+/// The reads of `node` that are recomputed: where one more computation of the expression per read still costs less than writing and
+/// reading it back (the quantities [`claim_recompute`] already compares, whole-kernel), as far as the lowered node copies stay within what
+/// the incumbent already accepts (`max_recomputed` nodes read [`MAX_LAZY_READS`] times); never fewer than the incumbent's cap.
+fn lazy_read_cap(node: &Node, one_more_ns: f64, store_ns: f64) -> u32 {
+    let by_time = if one_more_ns > 0.0 { (store_ns / one_more_ns).min(f64::from(u32::MAX)) as u32 } else { u32::MAX };
+    let by_copies = LAZY_NODE_COPIES / (node.size() as u32).max(1);
+    MAX_LAZY_READS.max(by_time.min(by_copies))
+}
 
 /// Whether a shift or view that reads `node` lazily (as a sub-program, once per read) may do so:
 /// the expression is small enough, holds no shifted sub-expression, has been read lazily fewer
@@ -53,12 +79,14 @@ fn claim_recompute(node: &Node) -> bool {
     let cost = node.context().cost_model();
     let len = node.len() as f64;
     let one_more = node.weight() * len / cost.f32_ops_per_ns;
-    if one_more > cost::kernel_ns(&cost, node.context().launch_ns(), len * node.op().out_ty().traffic() * 2.0, 0.0) {
+    let store = cost::kernel_ns(&cost, node.context().launch_ns(), len * node.op().out_ty().traffic() * 2.0, 0.0);
+    if cut_forced!(node.context().tuning(), recompute, bool).is_none() && one_more > store {
         return false;
     }
+    let max_reads = cut_forced!(node.context().tuning(), lazy_reads, u32).unwrap_or_else(|| lazy_read_cap(node, one_more, store));
     let mut reads = node.shifted_reads.load(Ordering::Relaxed);
     loop {
-        if reads >= MAX_LAZY_READS {
+        if reads >= max_reads {
             return false;
         }
         match node.shifted_reads.compare_exchange_weak(reads, reads + 1, Ordering::Relaxed, Ordering::Relaxed) {
@@ -82,7 +110,7 @@ pub(crate) fn worth_storing(node: &Node) -> bool {
 
 /// [`worth_storing`] for an expression of `weight` operations: the weight the node would have if
 /// the nodes below it that are stored too were read as buffers (see `Graph::to_store`).
-pub(crate) fn worth_storing_at(node: &Node, weight: f64) -> bool {
+fn worth_storing_at(node: &Node, weight: f64) -> bool {
     worth_storing_over(node, weight, node.len())
 }
 
@@ -95,8 +123,11 @@ pub(crate) fn worth_storing_over(node: &Node, weight: f64, read: usize) -> bool 
     }
     // The code of an expression this big is not worth writing into a second kernel whatever the
     // time says: the model does not see what it costs to compile and to keep in registers.
-    if outcome::always_stored(node.size()) {
+    if cut_forced!(node.context().tuning(), always_stored, u32).map_or_else(|| outcome::always_stored(node.size()), |nodes| node.size() >= nodes as usize) {
         return true;
+    }
+    if let Some(fuse) = cut_forced!(node.context().tuning(), share, bool) {
+        return !fuse;
     }
     let cost = node.context().cost_model();
     let len = node.len() as f64;
@@ -140,5 +171,7 @@ pub(crate) fn reads_gathered(node: &Node) -> bool {
 /// reads it, once per distinct index (see [`inline`]); the node limit of [`create`] and the
 /// size check of `program::flatten_inner` bound the kernel.
 pub(crate) fn recompute_viewed(node: &Node) -> bool {
-    node.len() as u64 * node.op().out_ty().stride() <= node.context().segment_bytes() && !node.requested.load(Ordering::Relaxed)
+    cut_forced!(node.context().tuning(), view, bool).unwrap_or(true)
+        && node.len() as u64 * node.op().out_ty().stride() <= node.context().segment_bytes()
+        && !node.requested.load(Ordering::Relaxed)
 }

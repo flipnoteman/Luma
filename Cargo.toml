@@ -72,6 +72,8 @@ rule-trace = []
 w5-trace = []
 # The K6 layout classes of LUMA_FORCE (scan, reduce, scatter, convolution, banded): replay tooling only, no code on the decision paths without it.
 layout-force = []
+# The K4 fusion-cut classes of LUMA_FORCE (recompute or store a shifted, viewed or shared expression, and the constants of those rules): replay tooling only.
+cut-force = []
 
 [dependencies]
 luma-core.workspace = true
@@ -124,3 +126,7 @@ required-features = ["layout-force"]
 [[example]]
 name = "w5k9_rows"
 required-features = ["layout-force"]
+
+[[example]]
+name = "w5k4_rows"
+required-features = ["cut-force"]
