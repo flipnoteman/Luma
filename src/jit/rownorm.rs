@@ -52,6 +52,9 @@ pub(crate) struct State {
     /// What came of the reductions left pending at a site (the call that made it and the shape of its rows): `true` once a kernel ran the
     /// chain, `false` once the reduction was recorded on its own. A site that did not get its kernel is not left pending again.
     sites: std::sync::Mutex<FxMap<Site, bool>>,
+    /// Per site that waits for the acquisition of its kernel (see [`acquisition_pays`]): the calls it has made with the launches, and the sites
+    /// whose chain the current call records as launches because of that (and is not declined: see [`declined`]).
+    paying: std::sync::Mutex<(FxMap<Site, u32>, Vec<Site>)>,
 }
 
 /// A reduction left pending, by the line that made it and its rows.
@@ -69,11 +72,49 @@ const MAX_SITES: usize = 1024;
 /// `value`, left pending for a kernel (see [`wants_leaf`]), was recorded on its own: no kernel ran its chain.
 pub(super) fn declined(ctx: &Context, value: &Structured) {
     if let Some(site) = site(value) {
+        // A site that records its chain as launches until its kernel has paid for its acquisition is asked again by its next call.
+        {
+            let mut paying = crate::gpu::lock(&ctx.jit().rownorm.paying);
+            if let Some(at) = paying.1.iter().position(|waiting| *waiting == site) {
+                paying.1.swap_remove(at);
+                return;
+            }
+        }
         let mut sites = crate::gpu::lock(&ctx.jit().rownorm.sites);
         if sites.len() < MAX_SITES {
             sites.entry(site).or_insert(false);
         }
     }
+}
+
+/// The calls a site makes with the launches before its kernel is acquired: `ceil(H8 / saving)`, one at least.
+fn calls_to_pay(load_ns: f64, saving_ns: f64) -> f64 {
+    (load_ns / saving_ns).ceil().max(1.0)
+}
+
+/// Whether the kernel of `plan` is to be acquired by this call (K7, W5 5a-8): a kernel this process has in memory is used at once, as is one
+/// that must be built (a cold start is exempt from the first-call rule, and nothing says what a build costs); one that is on disk waits for
+/// the loading to be paid for: the site runs the chain as launches, as it did, until it has made `ceil(H8 / saving)` calls, `saving` being the
+/// model's estimate of the launches less the kernel's, and H8 what a load from the index costs (see [`DiskLoads::estimate`]). A call that
+/// waits is no plan to keep (the next call asks again).
+fn acquisition_pays(ctx: &Context, plan: &Plan, config: Config, estimate: &Estimate) -> bool {
+    let jit = ctx.jit();
+    let key = plan.key(config);
+    if jit.scan_resident(&key) || jit.acquire_indexed(ctx, &("scan", &key)) != super::Acquire::OnDisk {
+        return true;
+    }
+    let (Some(load_ns), Some(first)) = (jit.disk_loads.estimate(ctx), plan.stages.iter().find_map(|stage| site(&stage.structured))) else { return true };
+    let calls = calls_to_pay(load_ns, estimate.launches_ns - estimate.resident_ns);
+    let mut paying = crate::gpu::lock(&jit.rownorm.paying);
+    let made = paying.0.entry(first).or_insert(0);
+    if f64::from(*made) >= calls {
+        return true;
+    }
+    *made += 1;
+    paying.1.extend(plan.stages.iter().filter_map(|stage| site(&stage.structured)));
+    drop(paying);
+    super::plancache::note_building();
+    false
 }
 
 impl State {
@@ -752,7 +793,7 @@ pub(crate) fn try_evaluate(node: &Arc<Node>, args: &Args) -> Option<Result<Stora
         decision.estimate_ns = Some(own);
         ctx.jit().note_decision(decision);
     }
-    if !take {
+    if !take || (mode != RowNormMode::Force && !acquisition_pays(ctx, &plan, config, &estimate)) {
         return None;
     }
     let core = plan.kernel(ctx, config)?;

@@ -365,3 +365,10 @@ fn a_site_whose_reduction_was_recorded_on_its_own_is_not_left_pending_again() {
     }
     assert_eq!(launches(&ctx), before + 3, "a taken site stays on the kernel");
 }
+
+#[test]
+fn a_site_waits_for_the_calls_that_pay_for_loading_its_kernel() {
+    assert_eq!(super::calls_to_pay(50_000.0, 6_000.0), 9.0, "ceil(H8 / saving)");
+    assert_eq!(super::calls_to_pay(50_000.0, 50_000.0), 1.0);
+    assert_eq!(super::calls_to_pay(1_000.0, 50_000.0), 1.0, "one call at least: the first call is the launches'");
+}

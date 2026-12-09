@@ -38,6 +38,11 @@ impl JitState {
         Some((Arc::clone(index), luma_core::hal::kidx::stem([first.finish(), second.finish()])))
     }
 
+    /// Whether this process has the scan kernel `key` in memory (built or loaded earlier).
+    pub(crate) fn scan_resident(&self, key: &str) -> bool {
+        self.scans.get(&key.to_owned()).is_some()
+    }
+
     /// Where the kernel of `key` (as [`JitState::build_kernel`] gets it: parameterized) stands: built in this process, built by an earlier
     /// one with its binary in the kernel cache (its marker is there), or neither. A memory lookup and a stat; nothing is built, loaded or
     /// waited for. A backend that keeps no binaries by name (wgpu: its pipeline cache is one blob of the driver's) answers `InMemory`
@@ -51,7 +56,6 @@ impl JitState {
     }
 
     /// [`JitState::acquire`] of a kernel that this process has not built.
-    #[cfg_attr(not(test), allow(dead_code, reason = "see `JitState::acquire`"))]
     pub(super) fn acquire_indexed(&self, ctx: &Context, material: &(impl std::hash::Hash + ?Sized)) -> Acquire {
         Self::acquire_marked(self.index_stem(ctx, material).as_ref().map(|(index, stem)| (&**index, stem.as_str())))
     }

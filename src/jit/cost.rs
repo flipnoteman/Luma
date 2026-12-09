@@ -435,17 +435,35 @@ fn choose_read_path(ctx: &Context, read: &TextureRead) -> ReadPath {
 pub(crate) struct DiskLoads {
     samples: std::sync::Mutex<Vec<f64>>,
     stored: std::sync::atomic::AtomicBool,
+    /// The first loads of this process, whatever the parameters are (the estimate of a process that has no measured H8: see [`DiskLoads::estimate`]).
+    own: std::sync::Mutex<Vec<f64>>,
 }
 
 impl DiskLoads {
     /// The loads the stored median rests on.
     pub(crate) const SAMPLES: usize = 9;
 
+    /// H8, nanoseconds: what a load of a built kernel from the index costs, as the device's parameters measured it, else the median of the loads
+    /// this process made; `None` where neither exists.
+    pub(crate) fn estimate(&self, ctx: &Context) -> Option<f64> {
+        ctx.params().disk_load_ns.or_else(|| {
+            let mut own = self.own.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            own.sort_by(f64::total_cmp);
+            own.get(own.len() / 2).copied()
+        })
+    }
+
     /// Notes a load that took `ns` nanoseconds; stores the median with the last of [`DiskLoads::SAMPLES`]. Nothing is kept once the field is
     /// stored or measured, where the parameters are injected and where the cost model is not calibrated.
     pub(crate) fn note(&self, ctx: &Context, ns: f64) {
         use luma_core::hal::params::field;
         use std::sync::atomic::Ordering;
+        if ns.is_finite() && ns > 0.0 {
+            let mut own = self.own.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if own.len() < Self::SAMPLES {
+                own.push(ns);
+            }
+        }
         if self.stored.load(Ordering::Relaxed) {
             return;
         }
