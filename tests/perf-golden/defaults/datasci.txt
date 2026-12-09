@@ -459,7 +459,7 @@ datasci/table/describe_nan||dc|Coarsen div coarsen 1 @tables.rs ; Cut(Shared { w
 datasci/table/describe_nan||dw|Cut(Shared { weight: 2 }) is_nan shared weight 2 @tables.rs ; PlanReplay div replay @tables.rs
 datasci/table/describe_nan|100000x16|c|ld=14 fl=1 sy=1 al=11
 datasci/table/describe_nan|100000x16|w|ld=14 fl=1 sy=1
-datasci/table/describe_nan|100000x16|s|ld=13 fl=1 sy=1 kb=2 kc=2
+datasci/table/describe_nan|100000x16|s|=
 datasci/table/standardize||dc|Coarsen elementwise coarsen 1 @launch.rs ; Inline div inline @tables.rs ; Staging div direct @tables.rs
 datasci/table/standardize||dw|PlanReplay div replay @tables.rs
 datasci/table/standardize|100000x32|c|ld=5 fl=1 sy=1 al=6

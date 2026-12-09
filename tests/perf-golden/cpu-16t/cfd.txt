@@ -27,14 +27,14 @@ cfd/bc/face_apply|96x40x16:k|c|ld=2 fl=1 sy=1 kb=2 kc=2
 cfd/bc/face_apply|96x40x16:k|w|ld=1 fl=1 sy=1
 cfd/bc/face_apply|96x40x16:k|s|=
 cfd/bc/ghost2d||dc|Coarsen assign coarsen 1 @euler.rs x2 ; Coarsen elementwise coarsen 1 @launch.rs x6 ; Coarsen flip coarsen 1 @euler.rs x4 ; Coarsen neg coarsen 1 @euler.rs x2 ; Cut(Inlined { instructions: 1025, limit: 1024 }) assign inlined 1025>1024 @euler.rs x2 ; Cut(Materialised { instances: 3 }) assign materialised x3 @euler.rs x2 ; Cut(Shared { weight: 12 }) pad shared weight 12 @euler.rs x2 ; Inline assign inline @euler.rs x2 ; Inline assign materialise subs=4 @euler.rs x2 ; Inline assign materialise subs=8 @euler.rs x2 ; Inline flip inline @euler.rs x8 ; Inline neg inline @euler.rs x2 ; Inline pad inline @euler.rs x2 ; Staging assign direct @euler.rs x2 ; Staging flip direct @euler.rs x8 ; Staging neg direct @euler.rs x2 ; Staging pad direct @euler.rs x2
-cfd/bc/ghost2d|156x122|c|ld=7 fl=1 sy=1 al=12 kb=7 kc=7
+cfd/bc/ghost2d|156x122|c|ld=8 fl=1 sy=1 al=12 kb=8 kc=8
 cfd/bc/ghost2d|156x122|w|ld=7 fl=1 sy=1
 cfd/bc/ghost2d|156x122|s|=
-cfd/bc/ghost2d|256x192|c|ld=7 fl=1 sy=1 al=4
+cfd/bc/ghost2d|256x192|c|ld=8 fl=1 sy=1 al=4
 cfd/bc/ghost2d|256x192|w|ld=7 fl=1 sy=1
 cfd/bc/ghost2d|256x192|s|=
 cfd/bc/ghost3d||dc|Coarsen assign coarsen 1 @euler.rs x2 ; Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen flip coarsen 1 @euler.rs x11 ; Coarsen neg coarsen 1 @euler.rs x2 ; Cut(Inlined { instructions: 1025, limit: 1024 }) assign inlined 1025>1024 @euler.rs x4 ; Cut(Materialised { instances: 3 }) assign materialised x3 @euler.rs x2 ; Cut(Materialised { instances: 9 }) assign materialised x9 @euler.rs x3 ; Inline assign inline @euler.rs x2 ; Inline assign materialise subs=2 @euler.rs x3 ; Inline assign materialise subs=5 @euler.rs x2 ; Inline assign materialise subs=8 @euler.rs x4 ; Inline flip inline @euler.rs x13 ; Inline neg inline @euler.rs x2 ; Staging assign direct @euler.rs x2 ; Staging flip direct @euler.rs x13 ; Staging neg direct @euler.rs x2
-cfd/bc/ghost3d|48x40x12|c|ld=10 fl=1 sy=1 al=18 kb=10 kc=10
+cfd/bc/ghost3d|48x40x12|c|ld=10 fl=1 sy=1 al=18 kb=9 kc=9
 cfd/bc/ghost3d|48x40x12|w|ld=9 fl=1 sy=1
 cfd/bc/ghost3d|48x40x12|s|=
 cfd/bc/ghost3d|48x40x24|c|ld=8 fl=1 sy=1 kb=2 kc=2
@@ -122,6 +122,7 @@ cfd/implicit/2d_coeffs|256x192|c|ld=15 fl=1 sy=1
 cfd/implicit/2d_coeffs|256x192|w|=
 cfd/implicit/2d_coeffs|256x192|s|=
 cfd/implicit/2d_step||dc|Coarsen assign coarsen 1 @euler.rs x2 ; Coarsen elementwise coarsen 1 @launch.rs x6 ; Coarsen flip coarsen 1 @euler.rs x4 ; Coarsen mul coarsen 1 @euler.rs x8 ; Coarsen neg coarsen 1 @euler.rs x2 ; Coarsen select coarsen 1 @euler.rs x2 ; Coarsen sub coarsen 1 @euler.rs x2 ; Cut(Inlined { instructions: 1025, limit: 1024 }) assign inlined 1025>1024 @euler.rs x2 ; Cut(Materialised { instances: 3 }) assign materialised x3 @euler.rs x2 ; Cut(Shared { weight: 12 }) pad shared weight 12 @euler.rs x2 ; Cut(Shared { weight: 13 }) mul shared weight 13 @euler.rs x8 ; Cut(Shared { weight: 456 }) sub shared weight 456 @euler.rs x2 ; Cut(Shared { weight: 60 }) mul shared weight 60 @euler.rs x4 ; Inline assign inline @euler.rs x2 ; Inline assign materialise subs=4 @euler.rs x2 ; Inline assign materialise subs=8 @euler.rs x2 ; Inline flip inline @euler.rs x8 ; Inline mul inline @euler.rs x2 ; Inline neg inline @euler.rs x2 ; Inline pad inline @euler.rs x2 ; Inline sub inline @euler.rs x2 ; LineSolvePlan tridiagonal thomas parts block=4 @linalg.rs x8 ; ReducePlan reduce two-pass groups=19 @euler.rs ; ReducePlan reduce two-pass groups=48 @euler.rs ; Staging assign direct @euler.rs x2 ; Staging flip direct @euler.rs x8 ; Staging mul staged tile=32x16 subs=6 @euler.rs x2 ; Staging neg direct @euler.rs x2 ; Staging pad direct @euler.rs x2 ; Staging sub staged tile=32x16 subs=2 @euler.rs x2
+cfd/implicit/2d_step||dw|Coarsen assign coarsen 1 @euler.rs x2 ; Coarsen elementwise coarsen 1 @launch.rs x7 ; Coarsen flip coarsen 1 @euler.rs x4 ; Coarsen mul coarsen 1 @euler.rs x6 ; Coarsen neg coarsen 1 @euler.rs x2 ; Coarsen select coarsen 1 @euler.rs x2 ; Coarsen sub coarsen 1 @euler.rs x3 ; Cut(Inlined { instructions: 1025, limit: 1024 }) assign inlined 1025>1024 @euler.rs x2 ; Cut(Materialised { instances: 2 }) mul materialised x2 @euler.rs ; Cut(Materialised { instances: 2 }) reduce materialised x2 @euler.rs ; Cut(Materialised { instances: 3 }) assign materialised x3 @euler.rs x2 ; Cut(Shared { weight: 12 }) pad shared weight 12 @euler.rs x2 ; Cut(Shared { weight: 13 }) mul shared weight 13 @euler.rs x4 ; Cut(Shared { weight: 456 }) sub shared weight 456 @euler.rs ; Cut(Shared { weight: 60 }) mul shared weight 60 @euler.rs x2 ; Inline assign inline @euler.rs x2 ; Inline assign materialise subs=4 @euler.rs x2 ; Inline assign materialise subs=8 @euler.rs x2 ; Inline flip inline @euler.rs x8 ; Inline mul inline @euler.rs x3 ; Inline mul materialise subs=4 @euler.rs ; Inline neg inline @euler.rs x2 ; Inline pad inline @euler.rs x2 ; Inline reduce materialise subs=1 @euler.rs ; Inline sub inline @euler.rs ; LineSolvePlan tridiagonal thomas parts block=4 @linalg.rs x8 ; ReducePlan reduce two-pass groups=19 @euler.rs ; ReducePlan reduce two-pass groups=48 @euler.rs ; Staging assign direct @euler.rs x2 ; Staging flip direct @euler.rs x8 ; Staging mul staged tile=32x16 subs=1 @euler.rs ; Staging mul staged tile=32x16 subs=4 @euler.rs ; Staging mul staged tile=32x16 subs=6 @euler.rs ; Staging neg direct @euler.rs x2 ; Staging pad direct @euler.rs x2 ; Staging sub staged tile=32x16 subs=2 @euler.rs
 cfd/implicit/2d_step|156x122|c|ld=24 fl=1 sy=1 rb=1 rbb=4 al=1 kb=6 kc=8
 cfd/implicit/2d_step|156x122|w|ld=21 fl=1 sy=1
 cfd/implicit/2d_step|156x122|s|=
@@ -249,7 +250,7 @@ cfd/mg/restrict2d|256x192|c|ld=2 fl=1 sy=1 al=2
 cfd/mg/restrict2d|256x192|w|ld=2 fl=1 sy=1
 cfd/mg/restrict2d|256x192|s|=
 cfd/mg/restrict3d||dc|Coarsen elementwise coarsen 1 @launch.rs x12
-cfd/mg/restrict3d||dw|Coarsen elementwise coarsen 1 @launch.rs x9 ; PlanReplay add replay @poisson.rs ; PlanReplay mul replay @poisson.rs x2
+cfd/mg/restrict3d||dw|Coarsen elementwise coarsen 1 @launch.rs x10 ; PlanReplay mul replay @poisson.rs x2
 cfd/mg/restrict3d|48x40x12|c|ld=6 fl=1 sy=1 kb=2 kc=2
 cfd/mg/restrict3d|48x40x12|w|ld=6 fl=1 sy=1
 cfd/mg/restrict3d|48x40x12|s|=
@@ -257,7 +258,7 @@ cfd/mg/restrict3d|48x40x24|c|ld=6 fl=1 sy=1 al=1
 cfd/mg/restrict3d|48x40x24|w|ld=6 fl=1 sy=1
 cfd/mg/restrict3d|48x40x24|s|=
 cfd/mg/vcycle2d||dc|Coarsen elementwise coarsen 1 @launch.rs x32 ; Inline add inline @poisson.rs x67 ; PlanReplay add replay @poisson.rs x5 ; Staging add staged tile=32x16 subs=1 @poisson.rs x67
-cfd/mg/vcycle2d||dw|Coarsen elementwise coarsen 1 @launch.rs x30 ; Inline add inline @poisson.rs x47 ; PlanReplay add replay @poisson.rs x27 ; Staging add staged tile=32x16 subs=1 @poisson.rs x47
+cfd/mg/vcycle2d||dw|Coarsen elementwise coarsen 1 @launch.rs x21 ; Inline add inline @poisson.rs x37 ; PlanReplay add replay @poisson.rs x46 ; Staging add staged tile=32x16 subs=1 @poisson.rs x37
 cfd/mg/vcycle2d|160x128:2cy|c|ld=52 fl=1 sy=1 kb=3 kc=3
 cfd/mg/vcycle2d|160x128:2cy|w|ld=52 fl=1 sy=1
 cfd/mg/vcycle2d|160x128:2cy|s|=

@@ -71,7 +71,6 @@ compute/boundary/tri_small|n=16|c|ld=1 fl=1 sy=1 kc=1
 compute/boundary/tri_small|n=16|w|ld=1 fl=1 sy=1
 compute/boundary/tri_small|n=16|s|=
 compute/comprehension/ab,cd->abcd/einsum||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Comprehension comprehension generic-reduce @comprehension.rs x2 ; TransposeFusion elementwise generic @launch.rs x2
-compute/comprehension/ab,cd->abcd/einsum||dw|Coarsen elementwise coarsen 1 @launch.rs ; Comprehension comprehension generic-reduce @comprehension.rs x2 ; PlanReplay comprehension replay @comprehension.rs ; TransposeFusion elementwise generic @launch.rs
 compute/comprehension/ab,cd->abcd/einsum|32^4|c|ld=1 fl=1 sy=1
 compute/comprehension/ab,cd->abcd/einsum|32^4|w|=
 compute/comprehension/ab,cd->abcd/einsum|32^4|s|=
@@ -425,6 +424,7 @@ compute/imageops/grad|480x270|c|ld=1 fl=1 sy=1 kc=1
 compute/imageops/grad|480x270|w|ld=1 fl=1 sy=1
 compute/imageops/grad|480x270|s|=
 compute/imageops/hist_equal||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Inline take inline @imageops.rs ; OpaquePlan hist_equal opaque::image_hist_equal @imageops.rs ; ReducePlan min merged @imageops.rs ; ScanPlan scan chunk_single @axis.rs ; Staging take direct @imageops.rs
+compute/imageops/hist_equal||dw|Coarsen elementwise coarsen 1 @launch.rs ; Inline take inline @imageops.rs ; OpaquePlan hist_equal opaque::image_hist_equal @imageops.rs ; PlanReplay cast replay @imageops.rs ; ReducePlan min merged @imageops.rs ; ScanPlan scan chunk_single @axis.rs ; Staging take direct @imageops.rs
 compute/imageops/hist_equal|480x270|c|ld=4 fl=1 sy=1 al=2 kb=4 kc=4
 compute/imageops/hist_equal|480x270|w|ld=4 fl=1 sy=1
 compute/imageops/hist_equal|480x270|s|=
@@ -881,12 +881,12 @@ compute/regions/confidence_cc_8seeds_3it|480x270|c|ld=25 fl=1 sy=1
 compute/regions/confidence_cc_8seeds_3it|480x270|w|=
 compute/regions/confidence_cc_8seeds_3it|480x270|s|=
 compute/regions/deconv_landweber_10it||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; OpaquePlan iterative_deconv opaque::vision_deconv @regions.rs ; SpectralPlan irfft spectral::real_inv_fused @deconv.rs ; SpectralPlan irfft spectral::stockham @deconv.rs ; SpectralPlan rfft spectral::real_fwd_staged @deconv.rs ; SpectralPlan rfft spectral::stockham @deconv.rs
-compute/regions/deconv_landweber_10it||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; OpaquePlan iterative_deconv opaque::vision_deconv @regions.rs ; PlanReplay slice replay @deconv.rs ; SpectralPlan irfft spectral::real_inv_fused @deconv.rs ; SpectralPlan irfft spectral::stockham @deconv.rs ; SpectralPlan rfft spectral::real_fwd_staged @deconv.rs ; SpectralPlan rfft spectral::stockham @deconv.rs
+compute/regions/deconv_landweber_10it||dw|Coarsen elementwise coarsen 1 @launch.rs ; OpaquePlan iterative_deconv opaque::vision_deconv @regions.rs ; PlanReplay pad replay @deconv.rs ; PlanReplay slice replay @deconv.rs ; SpectralPlan irfft spectral::real_inv_fused @deconv.rs ; SpectralPlan irfft spectral::stockham @deconv.rs ; SpectralPlan rfft spectral::real_fwd_staged @deconv.rs ; SpectralPlan rfft spectral::stockham @deconv.rs
 compute/regions/deconv_landweber_10it|480x270|c|ld=10 fl=1 sy=1 al=4 kb=1 kc=4
 compute/regions/deconv_landweber_10it|480x270|w|ld=10 fl=1 sy=1
 compute/regions/deconv_landweber_10it|480x270|s|=
 compute/regions/deconv_richardson_lucy_5it||dc|Coarsen elementwise coarsen 1 @launch.rs x15 ; Inline slice inline @deconv.rs ; OpaquePlan iterative_deconv opaque::vision_deconv @regions.rs ; PlanReplay mul replay @deconv.rs x3 ; PlanReplay select replay @deconv.rs x3 ; SpectralPlan irfft spectral::real_inv_fused @deconv.rs x10 ; SpectralPlan irfft spectral::stockham @deconv.rs x10 ; SpectralPlan rfft spectral::real_fwd_staged @deconv.rs x10 ; SpectralPlan rfft spectral::stockham @deconv.rs x10 ; Staging slice direct @deconv.rs
-compute/regions/deconv_richardson_lucy_5it||dw|Coarsen elementwise coarsen 1 @launch.rs x10 ; OpaquePlan iterative_deconv opaque::vision_deconv @regions.rs ; PlanReplay mul replay @deconv.rs x5 ; PlanReplay select replay @deconv.rs x5 ; PlanReplay slice replay @deconv.rs ; SpectralPlan irfft spectral::real_inv_fused @deconv.rs x10 ; SpectralPlan irfft spectral::stockham @deconv.rs x10 ; SpectralPlan rfft spectral::real_fwd_staged @deconv.rs x10 ; SpectralPlan rfft spectral::stockham @deconv.rs x10
+compute/regions/deconv_richardson_lucy_5it||dw|Coarsen elementwise coarsen 1 @launch.rs x9 ; OpaquePlan iterative_deconv opaque::vision_deconv @regions.rs ; PlanReplay mul replay @deconv.rs x5 ; PlanReplay pad replay @deconv.rs ; PlanReplay select replay @deconv.rs x5 ; PlanReplay slice replay @deconv.rs ; SpectralPlan irfft spectral::real_inv_fused @deconv.rs x10 ; SpectralPlan irfft spectral::stockham @deconv.rs x10 ; SpectralPlan rfft spectral::real_fwd_staged @deconv.rs x10 ; SpectralPlan rfft spectral::stockham @deconv.rs x10
 compute/regions/deconv_richardson_lucy_5it|480x270|c|ld=73 fl=1 sy=1 al=3
 compute/regions/deconv_richardson_lucy_5it|480x270|w|ld=73 fl=1 sy=1
 compute/regions/deconv_richardson_lucy_5it|480x270|s|=

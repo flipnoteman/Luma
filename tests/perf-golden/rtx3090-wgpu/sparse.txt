@@ -106,7 +106,7 @@ sparse/spmv/banded_floor|2M rows 9999994 nnz|c|ld=2 fl=1 sy=1 al=2
 sparse/spmv/banded_floor|2M rows 9999994 nnz|w|ld=2 fl=1 sy=1
 sparse/spmv/banded_floor|2M rows 9999994 nnz|s|=
 sparse/spmv/banded_running||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen elementwise coarsen 2 @launch.rs ; ScanPlan scan chunk_three_pass @axis.rs x2 ; ScanPlan scan chunk_three_pass @run.rs ; ScanPlan scan rows @run.rs x2
-sparse/spmv/banded_running||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; PlanReplay sub replay @spmv.rs x2 ; ScanPlan scan chunk_three_pass @axis.rs x2 ; ScanPlan scan chunk_three_pass @run.rs ; ScanPlan scan rows @run.rs x2
+sparse/spmv/banded_running||dw|Coarsen elementwise coarsen 1 @launch.rs ; PlanReplay mul replay @spmv.rs ; PlanReplay sub replay @spmv.rs x2 ; ScanPlan scan chunk_three_pass @axis.rs x2 ; ScanPlan scan chunk_three_pass @run.rs ; ScanPlan scan rows @run.rs x2
 sparse/spmv/banded_running|16384 rows 81914 nnz|c|ld=5 fl=1 sy=1 al=5
 sparse/spmv/banded_running|16384 rows 81914 nnz|w|ld=5 fl=1 sy=1
 sparse/spmv/banded_running|16384 rows 81914 nnz|s|=
@@ -153,7 +153,7 @@ sparse/spmv/powerlaw_floor|2M rows 22929722 nnz (longest row 62148)|c|ld=2 fl=1 
 sparse/spmv/powerlaw_floor|2M rows 22929722 nnz (longest row 62148)|w|ld=2 fl=1 sy=1
 sparse/spmv/powerlaw_floor|2M rows 22929722 nnz (longest row 62148)|s|=
 sparse/spmv/powerlaw_running||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen elementwise coarsen 2 @launch.rs ; ScanPlan scan chunk_three_pass @axis.rs x2 ; ScanPlan scan chunk_three_pass @run.rs ; ScanPlan scan rows @run.rs x2
-sparse/spmv/powerlaw_running||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; PlanReplay sub replay @spmv.rs x2 ; ScanPlan scan chunk_three_pass @axis.rs x2 ; ScanPlan scan chunk_three_pass @run.rs ; ScanPlan scan rows @run.rs x2
+sparse/spmv/powerlaw_running||dw|PlanReplay mul replay @spmv.rs x2 ; PlanReplay sub replay @spmv.rs x2 ; ScanPlan scan chunk_three_pass @axis.rs x2 ; ScanPlan scan chunk_three_pass @run.rs ; ScanPlan scan rows @run.rs x2
 sparse/spmv/powerlaw_running|16384 rows 179340 nnz (longest row 2212)|c|ld=5 fl=1 sy=1 al=5
 sparse/spmv/powerlaw_running|16384 rows 179340 nnz (longest row 2212)|w|ld=5 fl=1 sy=1
 sparse/spmv/powerlaw_running|16384 rows 179340 nnz (longest row 2212)|s|=

@@ -218,6 +218,7 @@ cfd/lines/stack_b5|156x122:j|c|ld=1 fl=1 sy=1
 cfd/lines/stack_b5|156x122:j|w|=
 cfd/lines/stack_b5|156x122:j|s|=
 cfd/mg/prolong2d_bilinear||dc|Coarsen elementwise coarsen 1 @launch.rs x10 ; Inline select inline @poisson.rs x2 ; Staging select direct @poisson.rs x2
+cfd/mg/prolong2d_bilinear||dw|Coarsen elementwise coarsen 1 @launch.rs x6 ; Inline select inline @poisson.rs x2 ; PlanReplay mul replay @poisson.rs x4 ; Staging select direct @poisson.rs x2
 cfd/mg/prolong2d_bilinear|160x128|c|ld=5 fl=1 sy=1 kb=5 kc=5
 cfd/mg/prolong2d_bilinear|160x128|w|ld=5 fl=1 sy=1
 cfd/mg/prolong2d_bilinear|160x128|s|=
@@ -241,7 +242,7 @@ cfd/mg/prolong3d_pc|48x40x12|c|ld=1 fl=1 sy=1 kb=1 kc=1
 cfd/mg/prolong3d_pc|48x40x12|w|ld=1 fl=1 sy=1
 cfd/mg/prolong3d_pc|48x40x12|s|=
 cfd/mg/restrict2d||dc|Coarsen elementwise coarsen 1 @launch.rs x4
-cfd/mg/restrict2d||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; PlanReplay mul replay @poisson.rs x2
+cfd/mg/restrict2d||dw|PlanReplay add replay @poisson.rs x2 ; PlanReplay mul replay @poisson.rs x2
 cfd/mg/restrict2d|160x128|c|ld=2 fl=1 sy=1 kb=1 kc=1
 cfd/mg/restrict2d|160x128|w|ld=2 fl=1 sy=1
 cfd/mg/restrict2d|160x128|s|=
@@ -249,15 +250,15 @@ cfd/mg/restrict2d|700x512|c|ld=2 fl=1 sy=1
 cfd/mg/restrict2d|700x512|w|=
 cfd/mg/restrict2d|700x512|s|=
 cfd/mg/restrict3d||dc|Coarsen elementwise coarsen 1 @launch.rs x12
-cfd/mg/restrict3d||dw|Coarsen elementwise coarsen 1 @launch.rs x10 ; PlanReplay mul replay @poisson.rs x2
+cfd/mg/restrict3d||dw|Coarsen elementwise coarsen 1 @launch.rs x4 ; PlanReplay add replay @poisson.rs x6 ; PlanReplay mul replay @poisson.rs x2
 cfd/mg/restrict3d|128x96x32|c|ld=6 fl=1 sy=1 al=1
 cfd/mg/restrict3d|128x96x32|w|ld=6 fl=1 sy=1
 cfd/mg/restrict3d|128x96x32|s|=
 cfd/mg/restrict3d|48x40x12|c|ld=6 fl=1 sy=1 kb=2 kc=2
 cfd/mg/restrict3d|48x40x12|w|ld=6 fl=1 sy=1
 cfd/mg/restrict3d|48x40x12|s|=
-cfd/mg/vcycle2d||dc|Coarsen elementwise coarsen 1 @launch.rs x224 ; Inline add inline @poisson.rs x149 ; PlanReplay add replay @poisson.rs x35 ; Staging add direct @poisson.rs x148 ; Staging add staged tile=64x32 subs=1 @poisson.rs
-cfd/mg/vcycle2d||dw|Coarsen elementwise coarsen 1 @launch.rs x129 ; Inline add inline @poisson.rs x78 ; PlanReplay add replay @poisson.rs x130 ; Staging add direct @poisson.rs x77 ; Staging add staged tile=64x32 subs=1 @poisson.rs
+cfd/mg/vcycle2d||dc|Coarsen elementwise coarsen 1 @launch.rs x171 ; Inline add inline @poisson.rs x108 ; PlanReplay add replay @poisson.rs x88 ; Staging add direct @poisson.rs x107 ; Staging add staged tile=64x32 subs=1 @poisson.rs
+cfd/mg/vcycle2d||dw|Coarsen elementwise coarsen 1 @launch.rs x102 ; Inline add inline @poisson.rs x62 ; PlanReplay add replay @poisson.rs x158 ; Staging add direct @poisson.rs x62
 cfd/mg/vcycle2d|160x128:5cy|c|ld=130 fl=1 sy=1 kb=3 kc=3
 cfd/mg/vcycle2d|160x128:5cy|w|ld=130 fl=1 sy=1
 cfd/mg/vcycle2d|160x128:5cy|s|=

@@ -120,6 +120,7 @@ cfd/implicit/2d_coeffs|700x512|c|ld=13 fl=1 sy=1
 cfd/implicit/2d_coeffs|700x512|w|=
 cfd/implicit/2d_coeffs|700x512|s|=
 cfd/implicit/2d_step||dc|Coarsen assign coarsen 1 @euler.rs x2 ; Coarsen elementwise coarsen 1 @launch.rs x7 ; Coarsen flip coarsen 1 @euler.rs x2 ; Coarsen mul coarsen 1 @euler.rs x4 ; Coarsen neg coarsen 1 @euler.rs x2 ; Coarsen select coarsen 1 @euler.rs x2 ; Coarsen sub coarsen 1 @euler.rs x2 ; Cut(Inlined { instructions: 1025, limit: 1024 }) assign inlined 1025>1024 @euler.rs x2 ; Cut(Shared { weight: 456 }) sub shared weight 456 @euler.rs x2 ; Cut(Shared { weight: 60 }) mul shared weight 60 @euler.rs x2 ; Inline assign inline @euler.rs x2 ; Inline assign materialise subs=8 @euler.rs x2 ; Inline flip inline @euler.rs x6 ; Inline mul inline @euler.rs x2 ; Inline neg inline @euler.rs x2 ; Inline sub inline @euler.rs x2 ; LineSolvePlan tridiagonal thomas parts block=4 @linalg.rs x8 ; ReducePlan reduce two-pass groups=19 @euler.rs ; ReducePlan reduce two-pass groups=350 @euler.rs ; Staging assign direct @euler.rs x2 ; Staging flip direct @euler.rs x6 ; Staging mul staged tile=32x16 subs=6 @euler.rs x2 ; Staging neg direct @euler.rs x2 ; Staging sub direct @euler.rs ; Staging sub staged tile=32x16 subs=2 @euler.rs
+cfd/implicit/2d_step||dw|Coarsen assign coarsen 1 @euler.rs x2 ; Coarsen elementwise coarsen 1 @launch.rs x7 ; Coarsen flip coarsen 1 @euler.rs x2 ; Coarsen mul coarsen 1 @euler.rs x4 ; Coarsen neg coarsen 1 @euler.rs x2 ; Coarsen select coarsen 1 @euler.rs x2 ; Coarsen sub coarsen 1 @euler.rs x2 ; Cut(Inlined { instructions: 1025, limit: 1024 }) assign inlined 1025>1024 @euler.rs x2 ; Cut(Shared { weight: 456 }) sub shared weight 456 @euler.rs ; Cut(Shared { weight: 60 }) mul shared weight 60 @euler.rs x2 ; Inline assign inline @euler.rs x2 ; Inline assign materialise subs=8 @euler.rs x2 ; Inline flip inline @euler.rs x6 ; Inline mul inline @euler.rs x3 ; Inline neg inline @euler.rs x2 ; Inline reduce inline @euler.rs ; Inline sub inline @euler.rs ; LineSolvePlan tridiagonal thomas parts block=4 @linalg.rs x8 ; ReducePlan reduce two-pass groups=19 @euler.rs ; ReducePlan reduce two-pass groups=350 @euler.rs ; Staging assign direct @euler.rs x2 ; Staging flip direct @euler.rs x6 ; Staging mul staged tile=16x16 subs=8 @euler.rs ; Staging mul staged tile=32x16 subs=2 @euler.rs ; Staging mul staged tile=32x16 subs=6 @euler.rs ; Staging neg direct @euler.rs x2 ; Staging reduce direct @euler.rs ; Staging sub direct @euler.rs
 cfd/implicit/2d_step|156x122|c|ld=19 fl=1 sy=1 rb=1 rbb=4 al=2 kb=4 kc=6
 cfd/implicit/2d_step|156x122|w|ld=17 fl=1 sy=1
 cfd/implicit/2d_step|156x122|s|=
@@ -247,15 +248,15 @@ cfd/mg/restrict2d|700x512|c|ld=2 fl=1 sy=1
 cfd/mg/restrict2d|700x512|w|=
 cfd/mg/restrict2d|700x512|s|=
 cfd/mg/restrict3d||dc|Coarsen elementwise coarsen 1 @launch.rs x12
-cfd/mg/restrict3d||dw|Coarsen elementwise coarsen 1 @launch.rs x9 ; PlanReplay add replay @poisson.rs ; PlanReplay mul replay @poisson.rs x2
+cfd/mg/restrict3d||dw|Coarsen elementwise coarsen 1 @launch.rs x10 ; PlanReplay mul replay @poisson.rs x2
 cfd/mg/restrict3d|128x96x32|c|ld=6 fl=1 sy=1 al=1
 cfd/mg/restrict3d|128x96x32|w|ld=6 fl=1 sy=1
 cfd/mg/restrict3d|128x96x32|s|=
 cfd/mg/restrict3d|48x40x12|c|ld=6 fl=1 sy=1 kb=2 kc=2
 cfd/mg/restrict3d|48x40x12|w|ld=6 fl=1 sy=1
 cfd/mg/restrict3d|48x40x12|s|=
-cfd/mg/vcycle2d||dc|Coarsen elementwise coarsen 1 @launch.rs x260 ; Inline add inline @poisson.rs x180 ; Staging add direct @poisson.rs x180
-cfd/mg/vcycle2d||dw|Coarsen elementwise coarsen 1 @launch.rs x154 ; Inline add inline @poisson.rs x90 ; PlanReplay add replay @poisson.rs x106 ; Staging add direct @poisson.rs x90
+cfd/mg/vcycle2d||dc|Coarsen elementwise coarsen 1 @launch.rs x172 ; Inline add inline @poisson.rs x108 ; PlanReplay add replay @poisson.rs x88 ; Staging add direct @poisson.rs x108
+cfd/mg/vcycle2d||dw|Coarsen elementwise coarsen 1 @launch.rs x102 ; Inline add inline @poisson.rs x62 ; PlanReplay add replay @poisson.rs x158 ; Staging add direct @poisson.rs x62
 cfd/mg/vcycle2d|160x128:5cy|c|ld=130 fl=1 sy=1 kb=3 kc=3
 cfd/mg/vcycle2d|160x128:5cy|w|ld=130 fl=1 sy=1
 cfd/mg/vcycle2d|160x128:5cy|s|=

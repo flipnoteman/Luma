@@ -256,8 +256,8 @@ cfd/mg/restrict3d|128x96x32|s|=
 cfd/mg/restrict3d|48x40x12|c|ld=6 fl=1 sy=1 kb=2 kc=2
 cfd/mg/restrict3d|48x40x12|w|ld=6 fl=1 sy=1
 cfd/mg/restrict3d|48x40x12|s|=
-cfd/mg/vcycle2d||dc|Coarsen elementwise coarsen 1 @launch.rs x231 ; Coarsen elementwise coarsen 2 @launch.rs x29 ; Inline add inline @poisson.rs x180 ; Staging add direct @poisson.rs x180
-cfd/mg/vcycle2d||dw|Coarsen elementwise coarsen 1 @launch.rs x133 ; Coarsen elementwise coarsen 2 @launch.rs x21 ; Inline add inline @poisson.rs x90 ; PlanReplay add replay @poisson.rs x106 ; Staging add direct @poisson.rs x90
+cfd/mg/vcycle2d||dc|Coarsen elementwise coarsen 1 @launch.rs x149 ; Coarsen elementwise coarsen 2 @launch.rs x23 ; Inline add inline @poisson.rs x108 ; PlanReplay add replay @poisson.rs x88 ; Staging add direct @poisson.rs x108
+cfd/mg/vcycle2d||dw|Coarsen elementwise coarsen 1 @launch.rs x87 ; Coarsen elementwise coarsen 2 @launch.rs x15 ; Inline add inline @poisson.rs x62 ; PlanReplay add replay @poisson.rs x158 ; Staging add direct @poisson.rs x62
 cfd/mg/vcycle2d|160x128:5cy|c|ld=130 fl=1 sy=1 kb=3 kc=3
 cfd/mg/vcycle2d|160x128:5cy|w|ld=130 fl=1 sy=1
 cfd/mg/vcycle2d|160x128:5cy|s|=
