@@ -29,6 +29,7 @@ const TILE_WORDS: u32 = 2048;
 const WORKGROUP: u32 = 256;
 /// Longest line the kernel sorts.
 const MAX_LINE: u32 = TILE_WORDS;
+// K6 (REPLAY-K6): kept. The kernel beats the radix route 2.4x or more on every row up to 2048 cells (3080L cuda): this is its capacity.
 /// Longest line sorted by it on the CPU backend, where the `n log^2 n` comparisons of the network
 /// cost more than the passes of the radix sort from a few hundred elements on (measured: even at
 /// 256, 1M elements 24 ms against 25 ms; at 16 elements 7 ms against 25 ms; a GPU wins up to 2048

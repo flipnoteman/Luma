@@ -1971,6 +1971,7 @@ pub(super) fn mapped_bindings(inputs: &[Arc<Storage>], bases: &[Arc<Storage>]) -
 /// histogram of 256 bins of 10M `f32` on an RTX 3090 took 0.0632 ms with 1024 workgroups, 0.0512
 /// with 246 (2 to 4 per multiprocessor all took 0.050-0.051, 1 per multiprocessor 0.070).
 const PRIVATE_GROUPS: u32 = 246;
+// K6 (REPLAY-K6): kept; no model separates the group counts (same-address atomics have no cost term).
 
 /// Runs the program `fused` (tail [`Tail::StoreMapped`], [`Tail::Scatter`] or [`Tail::ScatterAdd`]) over `n` elements,
 /// writing into the buffers of `bases` (output `j` is `bases[j]`): one launch, counted as an
@@ -2152,6 +2153,7 @@ pub(crate) struct BlockSource {
 /// multiprocessors, and a reduction over a spilled array (`spill/column_sweep`) paid about 70 us per call over the plain kernels for it.
 /// The block states are small (a segment of 2^25 elements leaves 4096 of them), so the merge that folds them costs next to nothing.
 pub(crate) const CANONICAL_BLOCK_MAX: usize = 1 << 13;
+// K6: kept. The block defines the bits of a segmented reduction, so no estimate may move it.
 
 /// The elements of a canonical block of a reduction over segments of `seg_len` elements: at most [`CANONICAL_BLOCK_MAX`], and a divisor
 /// of `seg_len` (a power of two), so that every segment is a whole number of blocks and the block index is global.

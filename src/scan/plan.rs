@@ -38,6 +38,8 @@ pub(crate) fn strided_block(n: u32, lines: u32, tuning: &Tuning) -> Option<u32> 
 /// against a block of 16 cells and a second pass that folds the 16 partial results of a line. Lines
 /// of up to [`FEW_LINES_MIN_CELLS`] cells (and the many-lined ones) keep one invocation each.
 const FEW_LINES: u32 = 1024;
+// K6 (REPLAY-K6): the strided block target and these cutoffs are kept; blocks of 64 beat the target by 25-30 % at 1024x1024, and a whole-line
+// walk beats fold-walk by 21-38 % at n 257..16384 with fewer than 65536 lines, on both GPUs and backends (candidate measured retunes).
 const FEW_LINES_MIN_CELLS: u32 = 64;
 
 /// [`strided_block`] for a reduction: blocked also for short lines when there are few of them.

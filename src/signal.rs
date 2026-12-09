@@ -41,6 +41,7 @@ pub(crate) const FIR_DIRECT_MAX: usize = 256;
 /// Filters at least this long use the FFT convolution when the signal is a single vector (see
 /// `Array::fir`).
 pub(crate) const FIR_FFT_MIN: usize = 384;
+// K6 (REPLAY-K6): kept (the FFT changes bits). On wgpu the FFT beat blocks by up to 84 % from 257 taps, even at batch 64.
 /// Batches of this many signals or more are filtered by blocks of taps, which handle the batch
 /// in one launch, instead of one FFT convolution per signal.
 pub(crate) const FIR_FFT_MAX_BATCH: usize = 16;

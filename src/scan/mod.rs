@@ -84,6 +84,8 @@ pub(crate) const REDUCE_CHUNK: u32 = 16384;
 /// workgroup per line (128 invocations for 33 cells) was 6 ms for 2^26 cells, a group of lines
 /// 0.4 ms; from 256 cells on a workgroup per line is as fast.
 pub(crate) const SHORT_LINE: u32 = 255;
+// K6 (REPLAY-K6): kept as the incumbent. The model's m is above 1 on every cell, so it does not decide this; the replay found the
+// rows pass with width 64 up to 28 % faster than width 32 for lines of 128..256, and chunks 27 % faster at 255, on both GPUs and backends.
 
 /// The longest line the short-line passes take: `forced` (`LUMA_FORCE` `scan-short`, `reduce-short`) or [`SHORT_LINE`], and never a line
 /// that does not fit [`ROWS_TILE`] at one line a group.
@@ -109,6 +111,7 @@ const WARP_AHEAD: u32 = 1;
 /// against 0.214 / 0.255; on an RTX 3080 Laptop (48 multiprocessors) 128 lines already run at
 /// the bandwidth of a copy and 64 lines beat the other passes too.
 pub(crate) const WARP_MIN_LINES: u32 = 128;
+// K6 (REPLAY-K6): kept; the replay rows around `scaled(128)` lines are `cumsum_*_c_*`.
 /// Strided lines up to this many cells are walked by one invocation each.
 const SHORT_STRIDED: u32 = 256;
 /// A strided pass with this many lines or more has enough invocations without blocks.

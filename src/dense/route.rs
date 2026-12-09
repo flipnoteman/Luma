@@ -292,6 +292,8 @@ const MAX_SHIFT_TERMS: usize = 33;
 /// of them, the CPU's, which is the highest of the backends the GEMM is fast on. The GEMM does `rows` multiply-adds per output, the sum
 /// `width`.
 const SHIFT_TERM_COST: usize = 60;
+// K6 (REPLAY-K6): kept; the sum of shifts beat the dense product by up to 99 % on wgpu and 71 % on cuda (3080L) where this rule says dense.
+// A cost term for the dense route (written-out matrix and GEMM) is needed before the model can decide.
 
 /// Whether the fused sum of `width` shifted copies of the right-hand side of a product with a banded `rows x rows` matrix costs less than the
 /// GEMM of the dense matrix: `width * SHIFT_TERM_COST < rows` (the right-hand side's columns scale both alike).
