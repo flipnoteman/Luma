@@ -111,7 +111,7 @@ impl SelState {
     #[cold]
     #[inline(never)]
     pub(super) fn sampled(&self) -> bool {
-        self.hits.fetch_add(1, Ordering::Relaxed).wrapping_add(1) % 16 == 0
+        self.hits.fetch_add(1, Ordering::Relaxed).wrapping_add(1).is_multiple_of(16)
     }
 
     /// The context adopted its device parameters (`Context::params`): nothing selected under others is answered again.
