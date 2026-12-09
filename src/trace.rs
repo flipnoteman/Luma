@@ -1068,7 +1068,7 @@ fn fingerprint(plan: &Plan, probes: &[Buffer], slots: &[Slot], outputs: &[Out]) 
     }
     let (mut next_pack, mut next_transient, mut next_captured) = (0, 0, 0);
     let mut mix = Mix::new(plan.commands().len() as u64);
-    for RecordedLaunch { kernel, workgroups, size, args } in plan.commands() {
+    for RecordedLaunch { kernel, workgroups, size, args, .. } in plan.commands() {
         mix.word(kernel.id);
         workgroups.iter().chain(size).for_each(|&word| mix.word(u64::from(word)));
         mix.word(args.len() as u64);

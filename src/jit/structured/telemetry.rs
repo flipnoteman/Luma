@@ -614,8 +614,7 @@ impl Telemetry {
         self.trials.load(Ordering::Relaxed) != 0 && epoch <= self.timing_until.load(Ordering::Relaxed)
     }
 
-    /// Whether any site has not settled (tests).
-    #[cfg(test)]
+    /// Whether any site has not settled.
     pub(crate) fn trialing(&self) -> bool {
         self.trials.load(Ordering::Relaxed) != 0
     }

@@ -22,10 +22,13 @@
 //! `ceil(trial_ns / saving_ns)`: until then the site runs the incumbent, an override never runs unverified, and a program that does not
 //! launch that often never pays for a check (the rent-or-buy rule: the trial costs at most what the saving it could have made did).
 //!
-//! **Plans and tapes.** The plan cache and trace following record the kernels a step launches and replay them without deciding again, so
-//! a step recorded while a site is being checked would bake whichever route the launch ran, whatever the verdict. While a recording is
-//! open the site runs its incumbent (the plan cache makes the plan again where it can, as it does for a kernel it would wait for), and
-//! when the site keeps its challenger the plan epoch moves so that what was recorded meanwhile is made again with the kept route.
+//! **Plans, tapes and traces.** The plan cache and trace following record a step as the launches `run_store` was asked for, and a replay asks
+//! it again, so the route is decided at every launch of a replayed step and a step that is recorded is timed like any other. A loop traced
+//! by `iterate_all` is different: its launches are recorded, not run, and replayed `steps` times from the recording, so a decision made
+//! while tracing is the route of every replay. The launch of a site that is being checked is then recorded with a [`Mark`], and the replays
+//! of the recording time it as the launches of the route it was recorded with (one route a traced call; the call after it traces the other
+//! one, as the routes alternate), and no graph of the replays is captured while a site is being checked. A recording that nothing replays
+//! with timings (a compiled callable, a graph) runs the incumbent.
 //!
 //! **Bounded cost.** A site runs at most `2 * (trials + 1)` launches in each of two rounds before it settles; the route it runs while it
 //! waits for timings is the incumbent, and it settles on the incumbent when no progress is made in as many decisions as a batch holds or
@@ -132,7 +135,12 @@ fn patience(ctx: &Context) -> u64 {
 /// Whether a launch of this thread can be timed on the device now: not captured into a recording (it would not run), not profiled (the
 /// profile runs launches one by one and times them itself).
 fn timeable(ctx: &Context) -> bool {
-    ctx.caps().contains(Caps::TELEMETRY) && !ctx.recording_here() && !ctx.is_profiling() && !super::plancache::recording()
+    ctx.caps().contains(Caps::TELEMETRY) && !ctx.recording_here() && !ctx.is_profiling()
+}
+
+/// Whether a launch of this thread can be measured now: [`timeable`], or recorded into a traced loop whose replays time it.
+fn measurable(ctx: &Context) -> bool {
+    timeable(ctx) || (ctx.caps().contains(Caps::TELEMETRY) && !ctx.is_profiling() && ctx.recording_marked())
 }
 
 /// The record of one site where the model overrode its incumbent.
@@ -148,8 +156,9 @@ pub(crate) struct Override {
     /// The id the site's timings are kept under.
     site: u32,
     state: State,
-    /// Whether a plan or a tape was made while the site was timing its routes, and holds the incumbent.
-    baked: bool,
+    /// By route, how many replays of launches recorded with a mark have asked to be timed (the first of a route is not): the marks of the
+    /// recordings of one route share it, so that a route gets `trials` timed replays however its recordings are replayed.
+    issued: [std::sync::Arc<std::sync::atomic::AtomicU32>; 2],
     /// The count of sites that are timing their routes (see `Telemetry::begin_trial`), held while this one is.
     trying: Option<std::sync::Arc<std::sync::atomic::AtomicU32>>,
 }
@@ -206,7 +215,7 @@ impl Override {
         if let State::Waiting(wait) = state {
             super::w5trace::override_begun(ctx, class.name(), len_class, (incumbent, challenger), said, wait);
         }
-        let mut site = Override { class, len_class, incumbent, challenger, est_ratio: said.ratio, site: 0, state, baked: false, trying: None };
+        let mut site = Override { class, len_class, incumbent, challenger, est_ratio: said.ratio, site: 0, state, issued: Default::default(), trying: None };
         if site.state == State::Waiting(0) {
             site.start(ctx);
         }
@@ -258,31 +267,41 @@ impl Override {
             State::Waiting(_) => unreachable!("a site that waited has started"),
             State::Kept => self.challenger,
             State::Reverted => self.incumbent,
-            State::Trying(_) if super::plancache::recording() => {
-                // A plan or a tape made of this evaluation holds the route it runs, for every replay: the incumbent's, which needs no
-                // timing to be right. The plan cache makes the plan again where it can (a kernel it would have to wait for is the same case,
-                // see `note_building`), and a challenger that is kept makes them again (see `settle`).
-                super::plancache::note_building();
-                self.baked = true;
-                self.incumbent
-            }
-            // (A launch that cannot be timed runs the incumbent: it would learn nothing.)
+            // (A launch that cannot be measured runs the incumbent: it would learn nothing.)
             State::Trying(trial) => {
                 let k = trials(ctx);
+                let trial = self.refreshed(ctx, trial);
                 let wants = |which: usize| trial.launched[which] == 0 || trial.requested[which] < k;
-                if wants(1) && trial.launched[1] <= trial.launched[0] && timeable(ctx) { self.challenger } else { self.incumbent }
+                if wants(1) && trial.launched[1] <= trial.launched[0] && measurable(ctx) { self.challenger } else { self.incumbent }
             }
         }
     }
 
-    /// A launch that runs `route` is made at the site: the tag it is to be timed under, if it is one of the timed launches.
+    /// `trial` with the timed replays that launches recorded with a mark have asked for since counted as requested.
+    fn refreshed(&self, ctx: &Context, mut trial: Trial) -> Trial {
+        let k = trials(ctx);
+        for (requested, issued) in trial.requested.iter_mut().zip(&self.issued) {
+            let timed = issued.load(std::sync::atomic::Ordering::Relaxed).saturating_sub(1).min(u32::from(k)) as u8;
+            *requested = (*requested).max(timed);
+        }
+        trial
+    }
+
+    /// A launch that runs `route` is made at the site: the tag it is to be timed under, if it is one of the timed launches. A launch that is
+    /// recorded into a traced loop is marked instead, so that the replays of the recording time it (`tag` is `None`).
     pub(crate) fn commit(&mut self, ctx: &Context, route: u8) -> Option<SampleTag> {
-        let State::Trying(mut trial) = self.state else { return None };
+        let State::Trying(trial) = self.state else { return None };
+        let mut trial = self.refreshed(ctx, trial);
         let which = usize::from(route == self.challenger);
         trial.launched[which] = trial.launched[which].saturating_add(1);
         let mut tag = None;
-        if trial.launched[which] > 1 && trial.requested[which] < trials(ctx) && timeable(ctx) {
-            tag = ctx.jit().telemetry.begin_route(ctx, RouteKey { site: self.site, route: which as u8 });
+        let key = RouteKey { site: self.site, route: which as u8 };
+        if ctx.recording_here() {
+            if trial.requested[which] < trials(ctx) && measurable(ctx) {
+                ctx.mark_next_launch(Mark::new(key, u32::from(trials(ctx)), std::sync::Arc::clone(&self.issued[which])));
+            }
+        } else if trial.launched[which] > 1 && trial.requested[which] < trials(ctx) && timeable(ctx) {
+            tag = ctx.jit().telemetry.begin_route(ctx, key);
             if tag.is_some() {
                 trial.requested[which] += 1;
                 ctx.count(Counter::OverrideTrial);
@@ -295,7 +314,8 @@ impl Override {
 
     /// Settles the site if its timings are in (or it has waited for them as long as a batch holds).
     fn look(&mut self, ctx: &Context) {
-        let State::Trying(mut trial) = self.state else { return };
+        let State::Trying(trial) = self.state else { return };
+        let mut trial = self.refreshed(ctx, trial);
         let k = trials(ctx);
         let telemetry = &ctx.jit().telemetry;
         let (incumbent, challenger) = (RouteKey { site: self.site, route: 0 }, RouteKey { site: self.site, route: 1 });
@@ -331,6 +351,9 @@ impl Override {
         if trial.round == 0 {
             let now = calls(ctx);
             ctx.jit().telemetry.keep_timing(now + patience(ctx));
+            for issued in &self.issued {
+                issued.store(0, std::sync::atomic::Ordering::Relaxed);
+            }
             self.state = State::Trying(Trial { requested: [0; 2], round: 1, idle: 0, progress: 0, since: now, ..trial });
         } else {
             self.settle(ctx, false, None);
@@ -343,10 +366,6 @@ impl Override {
         self.give_back();
         telemetry.route_forget(self.site);
         self.state = if kept { State::Kept } else { State::Reverted };
-        if kept && self.baked {
-            // The plans and tapes made meanwhile run the incumbent: a new epoch retires them, and the next ones hold the kept route.
-            ctx.jit().plan_epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
         ctx.count(if kept { Counter::OverrideVerified } else { Counter::OverrideReverted });
         if let (false, Some(ratio)) = (kept, measured) {
             telemetry.observe_error(self.class.index(), (self.est_ratio / ratio - 1.0).abs());
@@ -371,6 +390,35 @@ impl Override {
     }
 }
 
+/// A launch recorded into a traced loop for a site that is being checked: the replays of the recording time it as launches of `route`, up
+/// to `timed` for the route in all (the first replay of the route is not timed: the kernel is cold).
+#[derive(Debug)]
+pub(crate) struct Mark {
+    route: RouteKey,
+    timed: u32,
+    issued: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl Mark {
+    fn new(route: RouteKey, timed: u32, issued: std::sync::Arc<std::sync::atomic::AtomicU32>) -> Mark {
+        Mark { route, timed, issued }
+    }
+
+    /// The tag the next replay of the launch is timed under, if it is one of the timed ones and the site is still being checked.
+    pub(crate) fn tag(&self, ctx: &Context) -> Option<SampleTag> {
+        if !ctx.jit().telemetry.trialing() || !timeable(ctx) {
+            return None;
+        }
+        let replay = self.issued.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if replay == 0 || replay > self.timed {
+            return None;
+        }
+        let tag = ctx.jit().telemetry.begin_route(ctx, self.route)?;
+        ctx.count(Counter::OverrideTrial);
+        Some(tag)
+    }
+}
+
 /// Runs `launch`, a launch of the store kernel of `key` over `len` elements, timing it as a sample of its route if a site that is being
 /// checked has it among its timed launches. One relaxed load more than the launch otherwise.
 #[inline(always)]
@@ -390,6 +438,8 @@ fn timed_trial<T, E>(ctx: &Context, key: &FusedKey, len: usize, launch: impl FnO
     if let Some(tag) = tag {
         jit.telemetry.finish_route(ctx, tag, launched.is_ok());
     }
+    // (A launch that was not captured leaves its mark for the next one: it is dropped.)
+    ctx.forget_mark();
     launched
 }
 

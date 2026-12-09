@@ -37,6 +37,8 @@ pub(crate) struct RecordedLaunch {
     pub workgroups: [u32; 3],
     pub size: [u32; 3],
     pub args: Vec<ArgRef>,
+    /// Where the launch is one of the routes of a check of the model's override (see `jit::verify`): its replays are timed for it.
+    pub mark: Option<crate::jit::verify::Mark>,
 }
 
 /// One captured argument of a launch.
@@ -92,20 +94,30 @@ impl RecordedLaunch {
     /// [`RecordedLaunch::encode`] with the substitution as a map (see [`RecordedLaunch::raw_args_mapped`]).
     pub(crate) fn encode_mapped(&self, ctx: &Context, subst: &FxMap<u64, &Buffer>, indirect: Option<(&Buffer, u64)>) -> Result<()> {
         let args = self.raw_args_mapped(subst);
-        match indirect {
+        self.timed(ctx, || match indirect {
             Some((buffer, offset)) => ctx.launch_indirect(&self.kernel, buffer, offset, self.size, self.workgroups, &args),
             None => ctx.launch(&self.kernel, self.workgroups, self.size, &args),
-        }
+        })
     }
 
     /// Encodes the launch with storage buffers replaced per `subst` (simultaneous, by `==`).
     /// The workgroup counts come from `indirect` (buffer, byte offset) when given.
     pub(crate) fn encode(&self, ctx: &Context, subst: &[(Buffer, Buffer)], indirect: Option<(&Buffer, u64)>) -> Result<()> {
         let args = self.raw_args(subst);
-        match indirect {
+        self.timed(ctx, || match indirect {
             Some((buffer, offset)) => ctx.launch_indirect(&self.kernel, buffer, offset, self.size, self.workgroups, &args),
             None => ctx.launch(&self.kernel, self.workgroups, self.size, &args),
+        })
+    }
+
+    /// `launch`, timed as a sample of the route of the launch's mark if the mark asks for this replay to be.
+    fn timed(&self, ctx: &Context, launch: impl FnOnce() -> Result<()>) -> Result<()> {
+        let tag = self.mark.as_ref().and_then(|mark| mark.tag(ctx));
+        let launched = launch();
+        if let Some(tag) = tag {
+            ctx.jit().telemetry.finish_route(ctx, tag, launched.is_ok());
         }
+        launched
     }
 }
 
@@ -142,6 +154,10 @@ pub(crate) struct Recording {
     pub runs: bool,
     /// Of a recording that runs: the buffers (by id) of the arrays pinned that existed before it.
     pub foreign: Vec<u64>,
+    /// The replays of this recording time the launches that are marked (see [`Context::begin_recording_marked`]).
+    marked: bool,
+    /// The mark the next captured launch takes (see [`Context::mark_next_launch`]).
+    next_mark: Option<crate::jit::verify::Mark>,
 }
 
 /// The state of this thread's recording on a context; a thread without an entry has none.
@@ -195,16 +211,22 @@ impl Context {
     /// recording (active or aborted) on the context already. Other threads' recordings do not
     /// matter.
     pub(crate) fn begin_recording(&self, seed: Vec<(Arc<Storage>, Arc<Storage>)>) -> bool {
-        self.begin_recording_as(seed, false)
+        self.begin_recording_as(seed, false, false)
+    }
+
+    /// [`Context::begin_recording`] for a recording whose replays time the launches that are marked (the loop of `iterate_all`, traced again
+    /// by every call): a check of the model's override records its launches with a mark and the replays measure them.
+    pub(crate) fn begin_recording_marked(&self, seed: Vec<(Arc<Storage>, Arc<Storage>)>) -> bool {
+        self.begin_recording_as(seed, false, true)
     }
 
     /// [`Context::begin_recording`] for a recording whose launches also run as they are captured: the traced code is the real call, and
     /// the commands are kept for replays of it (no seeds: nothing is replayed into probes).
     pub(crate) fn begin_recording_running(&self) -> bool {
-        self.begin_recording_as(Vec::new(), true)
+        self.begin_recording_as(Vec::new(), true, false)
     }
 
-    fn begin_recording_as(&self, seed: Vec<(Arc<Storage>, Arc<Storage>)>, runs: bool) -> bool {
+    fn begin_recording_as(&self, seed: Vec<(Arc<Storage>, Arc<Storage>)>, runs: bool, marked: bool) -> bool {
         // A recording starts from committed state: deferred steps would otherwise run after it started and be captured.
         if self.commit_schedules().is_err() {
             return false;
@@ -230,6 +252,8 @@ impl Context {
                         generations: FxMap::default(),
                         runs,
                         foreign: Vec::new(),
+                        marked,
+                        next_mark: None,
                     })),
                 ));
                 true
@@ -383,6 +407,21 @@ impl Context {
         self.with_recording(|recording| recording.runs).unwrap_or(false)
     }
 
+    /// Whether this thread's recording is one whose replays time the launches that are marked.
+    pub(crate) fn recording_marked(&self) -> bool {
+        self.with_recording(|recording| recording.marked).unwrap_or(false)
+    }
+
+    /// The next launch this thread's recording captures is marked with `mark`.
+    pub(crate) fn mark_next_launch(&self, mark: crate::jit::verify::Mark) {
+        self.with_recording(|recording| recording.next_mark = Some(mark));
+    }
+
+    /// Drops the mark that no launch took.
+    pub(crate) fn forget_mark(&self) {
+        self.with_recording(|recording| recording.next_mark = None);
+    }
+
     /// Captures a launch if this thread is recording.
     pub(super) fn capture(&self, kernel: &KernelCore, workgroups: [u32; 3], size: [u32; 3], args: &[RawArg<'_>]) -> bool {
         self.with_recording(|recording| {
@@ -399,7 +438,8 @@ impl Context {
                     RawArg::Uniform(data) => ArgRef::Uniform(data.into()),
                 })
                 .collect();
-            recording.cmds.push(RecordedLaunch { kernel, workgroups, size, args });
+            let mark = recording.next_mark.take();
+            recording.cmds.push(RecordedLaunch { kernel, workgroups, size, args, mark });
         })
         .is_some()
     }

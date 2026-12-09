@@ -170,22 +170,57 @@ fn timings_that_disagree_are_taken_again_once_and_then_the_incumbent_stays() {
 }
 
 #[test]
-fn while_a_recording_is_open_the_incumbent_runs_and_a_kept_challenger_retires_what_was_recorded() {
+fn a_plan_or_a_tape_that_is_recorded_is_timed_like_any_other_launch() {
     use crate::jit::plancache::{recording_set, WALKING};
     let ctx = cpu(Check::Measure);
-    let (mut recorded, mut untouched) = (site(&ctx), site(&ctx));
-    let epoch = ctx.jit().plan_epoch();
+    let mut site = site(&ctx);
+    // The plan cache records what `run_store` was asked for and decides again at every replay: a recorded launch runs, and is timed.
     recording_set(WALKING, true);
-    // A plan or a tape made now holds what the launch runs: the incumbent, never the challenger nobody timed.
-    assert_eq!((recorded.route(&ctx), recorded.commit(&ctx, INCUMBENT).is_none()), (INCUMBENT, true));
+    let (routes, timed) = launches(&ctx, &mut site, 2 * (K as usize + 1));
     recording_set(WALKING, false);
-    for site in [&mut recorded, &mut untouched] {
-        launches(&ctx, site, 2 * (K as usize + 2));
-        report(&ctx, site, &[100.0; 4], &[130.0; 4]);
-        assert_eq!(site.route(&ctx), CHALLENGER);
+    assert_eq!(routes[..2], [CHALLENGER, INCUMBENT]);
+    assert_eq!(timed, 2 * K as usize);
+}
+
+#[test]
+fn the_replays_of_a_traced_loop_time_the_launches_a_site_marked_for_the_route_they_were_recorded_with() {
+    let ctx = cpu(Check::Measure);
+    let mut site = site(&ctx);
+    let id = site.site_id();
+    let samples = |route: u8| ctx.jit().telemetry.route_samples(RouteKey { site: id, route });
+    // A recording that nothing times (no marks) runs the incumbent and records nothing.
+    assert!(ctx.begin_recording(Vec::new()));
+    assert_eq!(site.route(&ctx), INCUMBENT);
+    launch_fill(&ctx).unwrap();
+    assert!(ctx.end_recording().unwrap().cmds[0].mark.is_none());
+    // The traces of two calls: the challenger's, then the incumbent's.
+    let mut recordings = Vec::new();
+    for route in [CHALLENGER, INCUMBENT] {
+        assert!(ctx.begin_recording_marked(Vec::new()));
+        assert_eq!(site.route(&ctx), route);
+        assert!(site.commit(&ctx, route).is_none(), "a recorded launch is timed by its replays");
+        launch_fill(&ctx).unwrap();
+        let recording = ctx.end_recording().unwrap();
+        assert!(recording.cmds[0].mark.is_some());
+        recordings.push(recording);
     }
-    // The epoch moved once, for the site whose plans hold the incumbent; the other did not move it again.
-    assert_eq!(ctx.jit().plan_epoch(), epoch + 1);
+    assert_eq!(count(&ctx, Counter::OverrideTrial), 0);
+    // A loop replays its trace: the first replay is not timed (the kernel is cold), the next `K` are, and no more.
+    for recording in &recordings {
+        for _ in 0..3 * K {
+            recording.cmds[0].encode(&ctx, &[], None).unwrap();
+        }
+    }
+    for _ in 0..100 {
+        ctx.sync().unwrap();
+        ctx.jit().telemetry.drain(&ctx);
+        if samples(0) == K && samples(1) == K {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!((samples(0), samples(1)), (K, K));
+    assert_eq!(count(&ctx, Counter::OverrideTrial), 2 * u64::from(K));
 }
 
 #[test]
@@ -296,6 +331,30 @@ fn the_launches_of_a_site_are_timed_by_the_backend_and_the_site_settles_on_what_
     launched.coarsen = settled;
     super::timed(&ctx, &launched, len, || launch_fill(&ctx)).unwrap();
     assert_eq!(count(&ctx, Counter::OverrideTrial), timed);
+}
+
+#[test]
+fn a_loop_that_replays_its_trace_a_few_times_a_call_gets_its_timings_over_several_calls() {
+    let ctx = cpu(Check::Measure);
+    let mut site = site(&ctx);
+    let (mut routes, mut kept) = (Vec::new(), Vec::new());
+    // Each call traces the loop again (the routes alternate, the challenger first) and replays the trace three times: two timed replays
+    // a call, so `K` of a route take `K / 2` calls of it.
+    for _ in 0..4 {
+        assert!(ctx.begin_recording_marked(Vec::new()));
+        let route = site.route(&ctx);
+        routes.push(route);
+        site.commit(&ctx, route);
+        launch_fill(&ctx).unwrap();
+        let recording = ctx.end_recording().unwrap();
+        for _ in 0..3 {
+            recording.cmds[0].encode(&ctx, &[], None).unwrap();
+        }
+        kept.push(recording);
+        ctx.sync().unwrap();
+    }
+    assert_eq!(routes, [CHALLENGER, INCUMBENT, CHALLENGER, INCUMBENT]);
+    assert_eq!(count(&ctx, Counter::OverrideTrial), 2 * u64::from(K), "every route got its timed replays and not more");
 }
 
 mod persona {

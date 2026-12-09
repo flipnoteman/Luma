@@ -110,6 +110,7 @@ fn replayed_all<T: ScalarType, const N: usize>(
 ) -> Outcome<[Array<T>; N]> {
     let ctx = init[0].context();
     let (mut trace, probes) = Trace::prepare(&init)?;
+    trace.time_replays();
     let site = jit::Site::new(location, TypeId::of::<T>(), N, trace.init[0].len());
     let mut attempt = jit::Attempt::begin(ctx, site, &trace.init, &trace.probe_storages, steps);
     trace.begin()?;
@@ -241,7 +242,9 @@ fn trace_unrolled<T: ScalarType, const N: usize>(
     if depth < 2 {
         return Ok(None);
     }
-    let (mut trace, probes) = Trace::start(&init)?;
+    let (mut trace, probes) = Trace::prepare(&init)?;
+    trace.time_replays();
+    trace.begin()?;
     let Ok(probes): std::result::Result<[Array<T>; N], _> = probes.try_into() else { unreachable!() };
     if !trace.recording() {
         return Ok(None);
@@ -390,7 +393,9 @@ impl Array<f32> {
     /// `iterate` for a state of one buffer: stencils run time-blocked, any other step is traced
     /// once and its recorded launches replayed.
     fn replayed(&self, steps: usize, step: impl Fn(&Array<f32>) -> Array<f32>) -> Outcome<Array<f32>> {
-        let (mut trace, mut probes) = Trace::start(&[self])?;
+        let (mut trace, mut probes) = Trace::prepare(&[self])?;
+        trace.time_replays();
+        trace.begin()?;
         let Some(probe) = probes.pop() else { unreachable!() };
         let started = Instant::now();
         let first = step(&probe);

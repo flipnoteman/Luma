@@ -570,7 +570,9 @@ impl Stepper {
             Ok(())
         };
         let ctx = &self.plan.context();
-        if ctx.recording_here() || ctx.is_profiling() {
+        if ctx.recording_here() || ctx.is_profiling() || ctx.jit().telemetry.trialing() {
+            // (A graph holds its launches as they were encoded, none of them timed: while a check of the model's override is going the
+            // replays go on their own, and a launch that is marked is timed.)
             return plain(2);
         }
         let launches = self.plan.launches() as u32;
@@ -697,6 +699,8 @@ pub(crate) struct Trace {
     pub(crate) init: Vec<Arc<Storage>>,
     pub(crate) probe_storages: Vec<Arc<Storage>>,
     recording: bool,
+    /// The replays of the recording time the launches a check of the model's override marked (see [`Trace::time_replays`]).
+    timed: bool,
 }
 
 impl Trace {
@@ -719,7 +723,7 @@ impl Trace {
     /// replayed with them swapped for real arrays. `None` (nothing started) if this thread has a
     /// recording on the context already.
     pub(crate) fn start_unseeded(ctx: &Context, probes: Vec<Arc<Storage>>) -> Option<Trace> {
-        ctx.begin_recording(Vec::new()).then(|| Trace { ctx: ctx.clone(), init: Vec::new(), probe_storages: probes, recording: true })
+        ctx.begin_recording(Vec::new()).then(|| Trace { ctx: ctx.clone(), init: Vec::new(), probe_storages: probes, recording: true, timed: false })
     }
 
     /// [`Trace::start`] without starting the recording: the caller may launch for real first
@@ -736,12 +740,18 @@ impl Trace {
             probe_storages.push(Arc::clone(probe.storage()?));
             probes.push(probe);
         }
-        Ok((Trace { ctx, init: storages, probe_storages, recording: false }, probes))
+        Ok((Trace { ctx, init: storages, probe_storages, recording: false, timed: false }, probes))
+    }
+
+    /// The loop of this trace is traced again by every call and replays the recording with the timings of `jit::verify`: a check of the model's
+    /// override may record its launches with marks and the replays measure them. Before [`Trace::begin`].
+    pub(crate) fn time_replays(&mut self) {
+        self.timed = true;
     }
 
     pub(crate) fn begin(&mut self) -> std::result::Result<(), Failure> {
         let seed: Vec<_> = self.init.iter().cloned().zip(self.probe_storages.iter().cloned()).collect();
-        self.recording = self.ctx.begin_recording(seed.clone());
+        self.recording = if self.timed { self.ctx.begin_recording_marked(seed.clone()) } else { self.ctx.begin_recording(seed.clone()) };
         if !self.recording {
             for (from, to) in &seed {
                 self.ctx.copy_storage(from, to)?;
