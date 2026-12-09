@@ -56,6 +56,7 @@ impl JitState {
     }
 
     /// [`JitState::acquire`] of a kernel that this process has not built.
+    #[cfg_attr(not(test), allow(dead_code, reason = "see `JitState::acquire`"))]
     pub(super) fn acquire_indexed(&self, ctx: &Context, material: &(impl std::hash::Hash + ?Sized)) -> Acquire {
         Self::acquire_marked(self.index_stem(ctx, material).as_ref().map(|(index, stem)| (&**index, stem.as_str())))
     }

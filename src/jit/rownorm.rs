@@ -92,15 +92,16 @@ fn calls_to_pay(load_ns: f64, saving_ns: f64) -> f64 {
     (load_ns / saving_ns).ceil().max(1.0)
 }
 
-/// Whether the kernel of `plan` is to be acquired by this call (K7, W5 5a-8): a kernel this process has in memory is used at once, as is one
-/// that must be built (a cold start is exempt from the first-call rule, and nothing says what a build costs); one that is on disk waits for
-/// the loading to be paid for: the site runs the chain as launches, as it did, until it has made `ceil(H8 / saving)` calls, `saving` being the
+/// Whether the kernel of `plan` is to be acquired by this call (K7, W5 5a-8): a kernel this process has in memory is used at once, as is any
+/// kernel before this process has loaded one from the index (nothing says what a load costs, and a cold start is exempt from the first-call
+/// rule); a kernel this process has not got waits for its acquisition to be paid for (a load from the index, or a build, which costs more, so
+/// that the wait is no longer than it should be): the site runs the chain as launches, as it did, until it has made `ceil(H8 / saving)` calls, `saving` being the
 /// model's estimate of the launches less the kernel's, and H8 what a load from the index costs (see [`DiskLoads::estimate`]). A call that
 /// waits is no plan to keep (the next call asks again).
 fn acquisition_pays(ctx: &Context, plan: &Plan, config: Config, estimate: &Estimate) -> bool {
     let jit = ctx.jit();
     let key = plan.key(config);
-    if jit.scan_resident(&key) || jit.acquire_indexed(ctx, &("scan", &key)) != super::Acquire::OnDisk {
+    if jit.scan_resident(&key) {
         return true;
     }
     let (Some(load_ns), Some(first)) = (jit.disk_loads.estimate(ctx), plan.stages.iter().find_map(|stage| site(&stage.structured))) else { return true };
