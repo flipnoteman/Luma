@@ -241,7 +241,15 @@ pub(crate) fn diag_of_product(array: &Array<f32>, location: &'static Location<'s
         return None;
     }
     let form = run.build_form(location)?;
-    if matches!(form.origin, Origin::Api(OpTag::Matmul { tf32: Some(true) })) {
+    // A product that runs in TF32 (asked for, or by the numerics on a device with tensor cores) keeps its kernel: the dot products of the
+    // diagonal are exact `f32` and would change the result by the rounding of the operands. Whether this call is a rewrite then must not depend
+    // on whether the product is unforced (the site's mode, an `explain` that keeps it so): the answer is the same either way.
+    let tf32 = match form.origin {
+        Origin::Api(OpTag::Matmul { tf32: Some(request) }) => request,
+        Origin::Api(OpTag::Matmul { tf32: None }) => ctx.numerics().tf32_matmul() && ctx.caps().contains(crate::caps::Caps::TF32),
+        _ => false,
+    };
+    if tf32 {
         return None;
     }
     // Under `Numerics::algebraic`, a large product reads its right operand strided: stage the transpose (W4-R4R5c).

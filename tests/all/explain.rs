@@ -119,11 +119,9 @@ fn explain_prints_the_report() {
 
 #[test]
 fn the_tier_one_shadow_pass_changes_nothing() {
-    // `diag(a·b)` and `trace(a·b)` are exact rewrites (they run, they are not suggestions); explaining them runs the shadow pass of
-    // tier 1 over every form and must leave the results as they are. Exact is exact `f32` semantics: under the default numerics a
-    // product runs in TF32 where the device has tensor cores, and `explain` keeps the product unforced so that the rules see it, so
-    // the diagonal is then the exact dot products, which differ from the TF32 product by its rounding (see `Numerics::strict`).
-    let ctx = Context::with_options(ContextOptions::default().numerics(Numerics::strict())).unwrap();
+    // `diag(a·b)` and `trace(a·b)` are exact rewrites at the default numerics (they run, they are not suggestions); explaining them
+    // runs the shadow pass of tier 1 over every form and must leave the results as they are.
+    let ctx = Context::new().unwrap();
     let n = 128;
     let (a, b) = (square(&ctx, n, 9), square(&ctx, n, 10));
     let want = a.matmul(&b).diag(0).sum().item().unwrap();
