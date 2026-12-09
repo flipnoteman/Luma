@@ -8,6 +8,8 @@
 //! - `sumaxis:N:LINES:AXIS[:u32]`: the sum along axis 0 of `[N, LINES]` (contiguous lines) or axis 1 of `[LINES, N]` (strided lines);
 //! - `cumsum:N:LINES:AXIS[:u32]`: the same shapes, an inclusive scan;
 //! - `cumsumexpr:N:LINES:AXIS:u32`: the scan of a pending expression (`x + 1`), which a scan kernel may compute in its first read;
+//! - `defer:LINES:N:SIBLINGS`: SIBLINGS reductions (sum, max, min) along axis 1 of the same pending `[LINES, N]` operand (the bias gradients
+//!   of a layer): left pending to be recorded together, or made at the call (`axis-defer`); timed by wall clock, since profiling disables the deferral;
 //! - `scatter:COUNT:BINS[:u32]`: `put_add` of COUNT values into BINS bins (`f32` unless `u32`);
 //! - `sortaxis:N:LINES[:u32]`: a sort of every line of `[N, LINES]` along axis 0 (`f32` unless `u32`);
 //! - `fir:N:K:BATCH`: a FIR filter of K taps over BATCH signals of N samples;
@@ -57,6 +59,7 @@ enum Data {
     Cumsum { x: Array<f32>, axis: usize },
     CumsumU { x: Array<u32>, axis: usize },
     CumsumExprU { x: Array<u32>, axis: usize },
+    Defer { x: Array<f32>, siblings: usize },
     Scatter { idx: Array<u32>, vals: Array<f32>, bins: usize },
     ScatterU { idx: Array<u32>, vals: Array<u32>, bins: usize },
     SortAxis { x: Array<f32> },
@@ -74,6 +77,7 @@ fn setup(ctx: &Context, op: &str) -> Result<Data> {
     Ok(match f[0] {
         "sum" if unsigned => Data::SumU { x: Array::from_slice_on(ctx, &words(n(1), 1000, 1), n(1))? },
         "sum" => Data::Sum { x: Array::from_slice_on(ctx, &values(n(1), 1), n(1))? },
+        "defer" => Data::Defer { x: Array::from_slice_on(ctx, &values(n(1) * n(2), 7), [n(1), n(2)])?, siblings: n(3) },
         "cumsumexpr" => {
             let (len, lines, axis) = (n(1), n(2), n(3));
             let shape = if axis == 0 { [len, lines] } else { [lines, len] };
@@ -136,6 +140,14 @@ fn call(data: &Data) -> Result<()> {
         Data::Cumsum { x, axis } => x.cumsum(*axis).eval(),
         Data::CumsumU { x, axis } => x.cumsum(*axis).eval(),
         Data::CumsumExprU { x, axis } => (x + 1u32).cumsum(*axis).eval(),
+        Data::Defer { x, siblings } => {
+            let y = x * 2.0f32 + 1.0f32;
+            let outs = [y.sum_axis(1), y.max_axis(1), y.min_axis(1)];
+            for out in &outs[..*siblings] {
+                out.eval()?;
+            }
+            Ok(())
+        }
         Data::Scatter { idx, vals, bins } => {
             let mut base = Array::<f32>::zeros_on(idx.context(), *bins)?;
             base.put_add(idx, vals)?;

@@ -77,6 +77,11 @@ def rows():
                 alts[f"b{k}"] = (f"scan-strided:{k}", "")
             add(f"cumsum_{ty}_s_{n}x{lines}", "cumsum", f"cumsum:{n}:{lines}:1{suffix}", alts)
 
+    # -- TU6 / RD6: an axis reduction left pending to be recorded with its siblings, or made at once (wall clock) --
+    for cells in (1 << 13, 1 << 15, 1 << 17, 1 << 19, 1 << 21, 1 << 23):
+        for siblings in (1, 3):
+            add(f"defer_{cells}_s{siblings}", "defer", f"defer:{cells // 256}:256:{siblings}", {"auto": ("", ""), "pending": ("axis-defer:0", ""), "now": ("axis-defer:100000000000", "")})
+
     # -- FA4: the look-back scan computing a pending operand in its own kernel --
     for log in (13, 15, 17, 19, 20, 21, 23, 25):
         add(f"cumsumexpr_u32_2e{log}", "cumsumexpr", f"cumsumexpr:{1 << log}:1:0:u32", {"auto": ("", ""), "fused": ("scan-lookback-fused:0", ""), "unfused": ("scan-lookback-fused:4294967295", ""), "chunk": ("scan-lookback:off", "")})
@@ -146,6 +151,25 @@ def job(args):
             print(f"## FAILED {rid} {out.stderr[-400:]}", flush=True)
 
 
+def losses(args):
+    """Rows where an alternative beats the incumbent by more than the threshold, in every GPU and backend: the evidence recorded at each constant."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import w5k6_eval as E
+
+    print("| GPU | backend | row | incumbent (us) | best alternative | us | gain |")
+    print("|---|---|---|---|---|---|---|")
+    for gpu, logs in args.logs:
+        for backend, d in sorted(E.parse(logs).items()):
+            for rid, row in d["rows"].items():
+                alts = row["alts"]
+                if "auto" not in alts or (args.family and row["family"] not in args.family.split(",")):
+                    continue
+                base = alts["auto"]["dev_min"] if rid.split("_")[0] != "defer" else alts["auto"]["wall_min"]
+                best = min(((v["dev_min"], k) for k, v in alts.items() if v["dev_min"] == v["dev_min"]), default=None)
+                if best and best[0] / base - 1 < -args.threshold:
+                    print(f"| {gpu} | {backend} | {rid} | {base:.2f} | {best[1]} | {best[0]:.2f} | {best[0] / base - 1:+.0%} |")
+
+
 def load_floor(path, gpu, backend):
     import json
 
@@ -207,7 +231,15 @@ if __name__ == "__main__":
     e.add_argument("--gpu", action="append", required=True, help="3090=LOG,LOG 3080l=LOG,LOG (logs of one GPU, comma separated)")
     e.add_argument("--params", required=True, help="directory with params-3090.json, params-3080l.json")
     e.add_argument("--backend", default="")
+    ls = sub.add_parser("losses")
+    ls.add_argument("--gpu", action="append", required=True)
+    ls.add_argument("--threshold", type=float, default=0.10)
+    ls.add_argument("--family", default="")
     args = ap.parse_args()
+    if args.cmd == "losses":
+        args.logs = [(g.split("=")[0], g.split("=", 1)[1].split(",")) for g in args.gpu]
+        losses(args)
+        sys.exit(0)
     if args.cmd == "job":
         job(args)
     else:
