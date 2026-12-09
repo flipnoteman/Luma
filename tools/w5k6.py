@@ -136,6 +136,96 @@ def rows():
     return out
 
 
+def extra_rows():
+    """Rows beyond the replay's, around the measured retunes of `perf-k6-retune` (the A/B of `ab` only): lengths between the replay's,
+    shapes next to the strided ones, more batches and lengths of the FIR, more widths and sizes of the banded product."""
+    out = []
+
+    def add(rid, family, op):
+        out.append((rid, family, op, {"auto": ("", "")}))
+
+    for n in (128, 160, 192, 224):
+        lines = TOTAL_SMALL // n
+        add(f"sumaxis_c_{n}x{lines}", "sumaxis", f"sumaxis:{n}:{lines}:0")
+        add(f"cumsum_f32_c_{n}x{lines}", "cumsum", f"cumsum:{n}:{lines}:0")
+    for n, lines in ((512, 1024), (2048, 1024), (4096, 1024), (1024, 2048), (2048, 2048), (1024, 4096), (8192, 512), (2048, 512)):
+        add(f"sumaxis_s_{n}x{lines}", "sumaxis", f"sumaxis:{n}:{lines}:1")
+    for n, lines in ((257, 8192), (512, 8192), (1024, 8192), (1024, 12288), (2048, 16384), (4096, 16384), (1024, 32768), (257, 32768), (1024, 4096), (512, 4096)):
+        add(f"cumsum_f32_s_{n}x{lines}", "cumsum", f"cumsum:{n}:{lines}:1")
+    for n in (1 << 16, 1 << 20):
+        for k in (257, 384, 512, 1024, 2048):
+            for batch in (1, 2, 4, 8, 16):
+                if n * batch <= 1 << 24:
+                    add(f"fir_{n}_{k}_b{batch}", "fir", f"fir:{n}:{k}:{batch}")
+    for n, width, k in ((512, 9, 16), (512, 17, 16), (512, 33, 16), (512, 33, 256), (1024, 17, 16), (1024, 17, 256), (2048, 33, 16), (2048, 33, 64)):
+        add(f"bandmm_{n}_w{width}_k{k}", "bandmm", f"bandmm:{n}:{width}:{k}")
+    return out
+
+
+def run_row(exe, backend, op, rounds, alts="auto="):
+    out = subprocess.run([exe, "--backend", backend, "--op", op, "--rounds", str(rounds), "--alts", alts], env=dict(os.environ, LUMA_TELEMETRY="off"), capture_output=True, text=True)
+    return [l for l in out.stdout.splitlines() if l.startswith("RESULT")]
+
+
+def ab(args):
+    """The same rows with two binaries (`--a` the base, `--b` the new), alternated: A B for one row, B A for the next; a row that differs by more than
+    3 % in wall or device time in either direction runs again, B A A B. One RESULT line a run: `ab_side=A|B` and the `auto` alternative's numbers."""
+    only = set(args.only.split(",")) if args.only else None
+    families = set(args.family.split(",")) if args.family else None
+    pattern = re.compile(args.match) if args.match else None
+    chosen_rows = [r for r in rows() + extra_rows() if not (only and r[0] not in only) and not (families and r[1] not in families) and not (pattern and not pattern.search(r[0]))]
+
+    def field(line, key):
+        m = re.search(rf"\b{key}=(\S+)", line)
+        return float(m.group(1)) if m else float("nan")
+
+    for index, (rid, family, op, _) in enumerate(chosen_rows):
+        print(f"## ROW {rid} {family} {op}", flush=True)
+        order = ["A", "B"] if index % 2 == 0 else ["B", "A"]
+        exe = {"A": args.a, "B": args.b}
+        got = {"A": [], "B": []}
+        for side in order:
+            for line in run_row(exe[side], args.backend, op, args.rounds):
+                got[side].append(line)
+                print(f"RESULT ab_side={side} {line.removeprefix('RESULT ')}", flush=True)
+        a, b = got["A"], got["B"]
+        if a and b:
+            wall, dev = field(b[0], "wall_us") / field(a[0], "wall_us"), field(b[0], "dev_us") / field(a[0], "dev_us")
+            if not (0.97 <= wall <= 1.03 and (dev != dev or 0.97 <= dev <= 1.03)):
+                for side in order[::-1]:
+                    for line in run_row(exe[side], args.backend, op, args.rounds):
+                        print(f"RESULT ab_side={side} {line.removeprefix('RESULT ')}", flush=True)
+
+
+def abeval(args):
+    """Ratios new/base of every row of `ab` logs: wall and device time (the medians of the rows' runs of each side)."""
+    import statistics
+
+    for gpu, logs in args.logs:
+        data = {}
+        for path in logs:
+            row = None
+            for line in open(path):
+                if line.startswith("## ROW"):
+                    row = line.split()[2]
+                elif line.startswith("RESULT") and row:
+                    m = dict(re.findall(r'(\w+)=("[^"]*"|\S+)', line))
+                    try:
+                        data.setdefault((path.split("-")[-2] if False else os.path.basename(path), row), {"A": [], "B": []})[m["ab_side"]].append((float(m["wall_us"]), float(m["dev_us"]), m["chosen"]))
+                    except (KeyError, ValueError):
+                        pass
+        print(f"## {gpu}")
+        print("| log | row | base wall | new wall | wall ratio | base dev | new dev | dev ratio | decision |")
+        print("|---|---|---|---|---|---|---|---|---|")
+        for (log, row), v in sorted(data.items()):
+            if not v["A"] or not v["B"]:
+                continue
+            aw, bw = statistics.median(x[0] for x in v["A"]), statistics.median(x[0] for x in v["B"])
+            ad, bd = statistics.median(x[1] for x in v["A"]), statistics.median(x[1] for x in v["B"])
+            same = v["A"][0][2] == v["B"][0][2]
+            print(f"| {log} | {row} | {aw:.2f} | {bw:.2f} | {bw / aw:.3f} | {ad:.2f} | {bd:.2f} | {bd / ad:.3f} | {'same' if same else 'changed: ' + v['A'][0][2][:40] + ' -> ' + v['B'][0][2][:40]} |")
+
+
 def job(args):
     exe = os.environ.get("W5K6_EXE", "target/release/examples/w5k6_rows")
     only = set(args.only.split(",")) if args.only else None
@@ -228,6 +318,16 @@ if __name__ == "__main__":
     j.add_argument("--only", default="")
     j.add_argument("--family", default="")
     j.add_argument("--rounds", type=int, default=3)
+    a = sub.add_parser("ab")
+    a.add_argument("--a", required=True)
+    a.add_argument("--b", required=True)
+    a.add_argument("--backend", default="cuda")
+    a.add_argument("--only", default="")
+    a.add_argument("--family", default="")
+    a.add_argument("--match", default="", help="a regular expression of the row ids")
+    a.add_argument("--rounds", type=int, default=2)
+    ae = sub.add_parser("abeval")
+    ae.add_argument("--gpu", action="append", required=True, help="3090=LOG,LOG 3080l=LOG,LOG")
     e = sub.add_parser("eval")
     e.add_argument("--gpu", action="append", required=True, help="3090=LOG,LOG 3080l=LOG,LOG (logs of one GPU, comma separated)")
     e.add_argument("--params", required=True, help="directory with params-3090.json, params-3080l.json")
@@ -241,7 +341,13 @@ if __name__ == "__main__":
         args.logs = [(g.split("=")[0], g.split("=", 1)[1].split(",")) for g in args.gpu]
         losses(args)
         sys.exit(0)
-    if args.cmd == "job":
+    if args.cmd == "abeval":
+        args.logs = [(g.split("=")[0], g.split("=", 1)[1].split(",")) for g in args.gpu]
+        abeval(args)
+        sys.exit(0)
+    if args.cmd == "ab":
+        ab(args)
+    elif args.cmd == "job":
         job(args)
     else:
         args.logs = [(g.split("=")[0], g.split("=", 1)[1].split(",")) for g in args.gpu]
