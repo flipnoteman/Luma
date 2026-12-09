@@ -285,20 +285,22 @@ impl Array<f32> {
 /// on the GPUs, measured).
 const MAX_SHIFT_TERMS: usize = 33;
 
-/// Rows per diagonal at which the fused sum of shifts costs what the GEMM does: a term of the sum is an elementwise multiply-add
-/// with the diagonal's index arithmetic (about 60 times the time of a multiply-add of the GEMM on the CPU backend, `1024 x 64`: 9
-/// diagonals 0.108 ms against 0.183 dense, 33 equal; `512`: 9 diagonals 0.062 against 0.034), and on the GPUs 25 to 125 times (RTX 3090:
-/// 9 diagonals of `4096 x 64` in 0.032 ms against 0.32; the shader GEMM of wgpu: 33 diagonals 0.575 against 0.573). One figure for all
-/// of them, the CPU's, which is the highest of the backends the GEMM is fast on. The GEMM does `rows` multiply-adds per output, the sum
-/// `width`.
-const SHIFT_TERM_COST: usize = 60;
-// K6 (REPLAY-K6): kept; the sum of shifts beat the dense product by up to 99 % on wgpu and 71 % on cuda (3080L) where this rule says dense.
-// A cost term for the dense route (written-out matrix and GEMM) is needed before the model can decide.
-
+/// Rows per diagonal at which the fused sum of shifts costs what the GEMM does (`Tuning::banded_shift_cost`): a term of the sum is an
+/// elementwise multiply-add with the diagonal's index arithmetic (about 60 times the time of a multiply-add of the GEMM on the CPU backend,
+/// `1024 x 64`: 9 diagonals 0.108 ms against 0.183 dense, 33 equal; `512`: 9 diagonals 0.062 against 0.034), and on the GPUs 25 to 125 times
+/// (RTX 3090: 9 diagonals of `4096 x 64` in 0.032 ms against 0.32). 60 is the CPU's, the highest of the backends the GEMM is fast on, and it is
+/// kept for CUDA: there the dense product has the lower wall time on every row below the rule that the replay measured (RTX 3090 and 3080
+/// Laptop, `w5k6` `bandmm_*`), because the 33 terms cost 60 to 100 us of host time that the device time they save, up to 20 us, does not repay.
+/// On the wgpu hardware devices the shader GEMM of a product with few columns is slow (`256 x 16`: 127 us on the 3090, 139 us on the 3080 Laptop;
+/// `1024 x 16`: 500 and 546 us), and 30 is the cost at which the rule agrees with every measured wgpu row on both GPUs: 33 diagonals of 1024
+/// rows (wall time 0.19 and 0.22 of the dense product's) change to the sum, and no row changes that the dense product wins (9 diagonals of 256
+/// rows with 256 columns: sum 1.09 and 1.29 times the dense wall time; 64 rows: 1.04 to 1.92). The GEMM does `rows` multiply-adds per
+/// output, the sum `width`.
+///
 /// Whether the fused sum of `width` shifted copies of the right-hand side of a product with a banded `rows x rows` matrix costs less than the
-/// GEMM of the dense matrix: `width * SHIFT_TERM_COST < rows` (the right-hand side's columns scale both alike).
-fn banded_shifts_win(width: usize, rows: usize, forced: Option<bool>) -> bool {
-    width <= MAX_SHIFT_TERMS && forced.unwrap_or_else(|| width.saturating_mul(SHIFT_TERM_COST) < rows)
+/// GEMM of the dense matrix: `width * cost < rows` (the right-hand side's columns scale both alike).
+fn banded_shifts_win(width: usize, rows: usize, cost: usize, forced: Option<bool>) -> bool {
+    width <= MAX_SHIFT_TERMS && forced.unwrap_or_else(|| width.saturating_mul(cost) < rows)
 }
 
 /// `lhs * rhs` for a left operand known to be a permutation or banded, under `Numerics::exact_finite` (the dropped terms are
@@ -324,7 +326,7 @@ pub(crate) fn route_product(lhs: &Array<f32>, rhs: &Array<f32>, location: &'stat
     }
     let (lo, hi) = props.band?;
     let (lo, hi) = (lo as usize, hi as usize);
-    if lo >= k || hi >= k || !banded_shifts_win(lo + hi + 1, k, crate::tuning::forced!(ctx.tuning(), banded_shifts, bool)) {
+    if lo >= k || hi >= k || !banded_shifts_win(lo + hi + 1, k, ctx.tuning().banded_shift_cost, crate::tuning::forced!(ctx.tuning(), banded_shifts, bool)) {
         return None;
     }
     note_route(ctx, "matmul", location, "banded-shifts");

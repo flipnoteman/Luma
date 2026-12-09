@@ -268,6 +268,10 @@ pub(crate) struct Tuning {
     /// The measured error of the estimates of the two Cholesky routes on this backend (COST-MODEL §3.3, `m_class`): the tiled kernel replaces the
     /// blocked route only when its estimate is below the blocked route's by this many thousandths. `u32::MAX` until measured: never.
     pub(crate) chol_margin_permille: u32,
+    /// Rows per diagonal at which the fused sum of shifts of a product with a banded matrix costs what the GEMM of the dense matrix does: the
+    /// sum is chosen for `width * banded_shift_cost < rows` (see `dense::route`). 60 where the GEMM is fast (the CPU backend, CUDA); 30 on
+    /// the wgpu hardware devices, whose shader GEMM is slower on the skinny products of a banded matrix.
+    pub(crate) banded_shift_cost: usize,
     /// Multiprocessors (compute units) of the device, 82 (the RTX 3090 the occupancy-derived plan
     /// constants were measured on) when the backend cannot tell. See [`Tuning::scaled`].
     pub(crate) compute_units: u32,
@@ -518,6 +522,7 @@ impl Tuning {
         lookback_scan: false,
         ticket_wait: false,
         chol_margin_permille: u32::MAX,
+        banded_shift_cost: 60,
         compute_units: REFERENCE_COMPUTE_UNITS,
         resident_threads_per_unit: REFERENCE_RESIDENT_THREADS,
     };
@@ -574,6 +579,7 @@ impl Tuning {
         lookback_scan: false,
         ticket_wait: false,
         chol_margin_permille: u32::MAX,
+        banded_shift_cost: 60,
         compute_units: REFERENCE_COMPUTE_UNITS,
         resident_threads_per_unit: REFERENCE_RESIDENT_THREADS,
     };
@@ -627,6 +633,7 @@ impl Tuning {
         lookback_scan: false,
         ticket_wait: false,
         chol_margin_permille: u32::MAX,
+        banded_shift_cost: 60,
         compute_units: REFERENCE_COMPUTE_UNITS,
         resident_threads_per_unit: REFERENCE_RESIDENT_THREADS,
     };
@@ -678,6 +685,9 @@ impl Tuning {
             _ => info.backend == BackendKind::Cuda,
         };
         tuning.ticket_wait = matches!(info.backend, BackendKind::Cuda | BackendKind::Cpu) || (info.backend == BackendKind::Wgpu && !info.cpu);
+        if info.backend == BackendKind::Wgpu && !info.cpu {
+            tuning.banded_shift_cost = 30;
+        }
         tuning.chol_margin_permille = match info.backend {
             BackendKind::Cuda => 240,
             BackendKind::Wgpu if !info.cpu => 320,
