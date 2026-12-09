@@ -156,7 +156,6 @@
    "lines": 1854
   },
   "src/context/policy.rs": {
-   "env_read": 2,
    "global_unjustified": 1
   },
   "src/context/record.rs": {
@@ -345,10 +344,8 @@
   "src/jit/structured/opaque.rs": {
    "allow_dead": 3
   },
-  "src/jit/structured/select.rs": {
-   "env_read": 1,
-   "global_unjustified": 5,
-   "lines": 1916
+  "src/jit/structured/select/cache.rs": {
+   "global_justified": 3
   },
   "src/jit/structured/sites.rs": {
    "ptr_identity": 1
