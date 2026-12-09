@@ -13,10 +13,10 @@ ml/attention/causal|T512 d64|c|ld=4 fl=1 sy=1
 ml/attention/causal|T512 d64|w|=
 ml/attention/causal|T512 d64|s|=
 ml/attention/heads||dc|Epilogue epilogue absorbed 1 ops @attention.rs x24 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(false), narrow Some(false), waste Some(1), claimable false") @attention.rs x24 ; MatmulPlan matmul tiled 128x32 split=1 aligned @attention.rs x24 ; MatmulPlan matmul tiled 64x64 split=1 aligned @attention.rs x24
-ml/attention/heads|H16 T128 d64|c|ld=66 fl=1 sy=1 al=16
+ml/attention/heads|H16 T128 d64|c|ld=65 fl=1 sy=1 al=16
 ml/attention/heads|H16 T128 d64|w|ld=64 fl=1 sy=1 al=1
 ml/attention/heads|H16 T128 d64|s|ld=64 fl=1 sy=1
-ml/attention/heads|H8 T512 d64|c|ld=34 fl=1 sy=1 al=8 kb=1 kc=1
+ml/attention/heads|H8 T512 d64|c|ld=33 fl=1 sy=1 al=8
 ml/attention/heads|H8 T512 d64|w|ld=32 fl=1 sy=1 al=1
 ml/attention/heads|H8 T512 d64|s|ld=32 fl=1 sy=1
 ml/attention/single||dc|Epilogue epilogue absorbed 1 ops @attention.rs x5 ; Epilogue epilogue separate: operand reduces the chain @attention.rs x3 ; Epilogue max_axis separate: operand shape @attention.rs x3 ; Epilogue sum_axis separate: operand shape @attention.rs x3 ; MatmulPlan matmul tiled 128x128 split=1 aligned @attention.rs x3 ; MatmulPlan matmul tiled 128x32 split=1 aligned @attention.rs x3 ; MatmulPlan matmul tiled 128x32 split=4 aligned @attention.rs ; MatmulPlan matmul tiled 64x64 split=1 aligned @attention.rs x3 ; ReducePlan max_axis axis @attention.rs x3 ; ReducePlan sum_axis axis @attention.rs x3

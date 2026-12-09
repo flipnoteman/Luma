@@ -71,6 +71,7 @@ compute/boundary/tri_small|n=16|c|ld=1 fl=1 sy=1 kc=1
 compute/boundary/tri_small|n=16|w|ld=1 fl=1 sy=1
 compute/boundary/tri_small|n=16|s|=
 compute/comprehension/ab,cd->abcd/einsum||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen elementwise coarsen 2 @launch.rs ; Comprehension comprehension generic-reduce @comprehension.rs x2 ; TransposeFusion elementwise generic @launch.rs x2
+compute/comprehension/ab,cd->abcd/einsum||dw|Coarsen elementwise coarsen 1 @launch.rs ; Comprehension comprehension generic-reduce @comprehension.rs x2 ; PlanReplay comprehension replay @comprehension.rs ; TransposeFusion elementwise generic @launch.rs
 compute/comprehension/ab,cd->abcd/einsum|32^4|c|ld=1 fl=1 sy=1
 compute/comprehension/ab,cd->abcd/einsum|32^4|w|=
 compute/comprehension/ab,cd->abcd/einsum|32^4|s|=
@@ -206,6 +207,7 @@ compute/comprehension/ijk,lj->ikl/hand|i=k=32 j=64|c|ld=2 fl=1 sy=1
 compute/comprehension/ijk,lj->ikl/hand|i=k=32 j=64|w|=
 compute/comprehension/ijk,lj->ikl/hand|i=k=32 j=64|s|=
 compute/comprehension/ijl,ljk->ik/einsum||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen elementwise coarsen 2 @launch.rs ; MatmulPlan matmul gemm 128x128 split=1 @comprehension.rs ; MatmulPlan matmul gemm 128x64 split=1 @comprehension.rs ; MatmulPlan matmul gemm 64x64 split=6 @comprehension.rs
+compute/comprehension/ijl,ljk->ik/einsum||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; MatmulPlan matmul gemm 128x128 split=1 @comprehension.rs ; MatmulPlan matmul gemm 128x64 split=1 @comprehension.rs ; MatmulPlan matmul gemm 64x64 split=6 @comprehension.rs ; PlanReplay copy replay @comprehension.rs
 compute/comprehension/ijl,ljk->ik/einsum|i=k=1024 j=l=64|c|ld=2 fl=1 sy=1
 compute/comprehension/ijl,ljk->ik/einsum|i=k=1024 j=l=64|w|=
 compute/comprehension/ijl,ljk->ik/einsum|i=k=1024 j=l=64|s|=
@@ -1016,8 +1018,8 @@ compute/props/band_matmul_w9_dense|[4096,4096] x [512,4096]|s|=
 compute/props/band_matmul_w9_dense|[4096,4096] x [64,4096]|c|ld=2 fl=1 sy=1
 compute/props/band_matmul_w9_dense|[4096,4096] x [64,4096]|w|=
 compute/props/band_matmul_w9_dense|[4096,4096] x [64,4096]|s|=
-compute/props/band_solve_block4||dc|Coarsen elementwise coarsen 1 @launch.rs x6 ; Cut(Shared { weight: 720 }) select shared weight 720 @route.rs ; Inline broadcast inline @route.rs x3 ; Inline select inline @route.rs ; LineSolvePlan tridiagonal cyclic block=4 workgroup=256 shift=3 @linalg.rs ; Rewrite solve_banded block-tridiagonal @props.rs ; Staging broadcast direct @route.rs x3 ; Staging select direct @route.rs
-compute/props/band_solve_block4||dw|Coarsen elementwise coarsen 1 @launch.rs x5 ; Cut(Shared { weight: 720 }) select shared weight 720 @route.rs ; Inline broadcast inline @route.rs x3 ; Inline select inline @route.rs ; LineSolvePlan tridiagonal cyclic block=4 workgroup=256 shift=3 @linalg.rs ; PlanReplay transpose replay @route.rs ; Rewrite solve_banded block-tridiagonal @props.rs ; Staging broadcast direct @route.rs x3 ; Staging select direct @route.rs
+compute/props/band_solve_block4||dc|Coarsen elementwise coarsen 1 @launch.rs x5 ; Inline broadcast inline @route.rs x3 ; LineSolvePlan tridiagonal cyclic block=4 workgroup=256 shift=3 @linalg.rs ; Rewrite solve_banded block-tridiagonal @props.rs ; Staging broadcast direct @route.rs x3
+compute/props/band_solve_block4||dw|Coarsen elementwise coarsen 1 @launch.rs x3 ; Inline broadcast inline @route.rs x3 ; LineSolvePlan tridiagonal cyclic block=4 workgroup=256 shift=3 @linalg.rs ; PlanReplay transpose replay @route.rs x2 ; Rewrite solve_banded block-tridiagonal @props.rs ; Staging broadcast direct @route.rs x3
 compute/props/band_solve_block4|n=8192 band=(4,4)|c|ld=7 fl=1 sy=1 al=2 kb=3 kc=4
 compute/props/band_solve_block4|n=8192 band=(4,4)|w|ld=7 fl=1 sy=1
 compute/props/band_solve_block4|n=8192 band=(4,4)|s|=
