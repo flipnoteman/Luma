@@ -1,6 +1,7 @@
 //! Tests of [`super`]: the calibration and the probes measured at open.
 
 use super::*;
+use crate::counters::Counter;
 use crate::jit::cost::DiskLoads;
 
 #[test]
@@ -209,7 +210,7 @@ fn every_probe_stops_at_its_deadline() {
     private_cache("probes");
     // The probes alone: nothing is stored, so this does not share the calibration file with the test above.
     let ctx = scratch_context();
-    let budget = std::time::Duration::from_millis(4);
+    ctx.set_counting(true);
     let (dram, f32, l2) = (ctx.params().dram_gbs, ctx.params().f32_ops_per_ns, ctx.params().l2_bytes);
     type Probe<'a> = Box<dyn Fn(Instant) -> Option<f64> + 'a>;
     let probes: [(&str, Probe<'_>); 7] = [
@@ -221,10 +222,19 @@ fn every_probe_stops_at_its_deadline() {
         ("alu", Box::new(|d| probe::alu_parallelism(&ctx, f32, dram, d))),
         ("graph", Box::new(|d| probe::graph(&ctx, d).map(|g| g[0]))),
     ];
+    // What a probe did is counted in launches, not timed: a deadline is a point in time the probe checks before each repetition, so a
+    // deadline that has passed when the probe starts must stop it before it launches anything, however loaded the machine is.
+    let launches = |ctx: &Context| {
+        let counts = ctx.counts();
+        counts.get(Counter::LaunchDirect) + counts.get(Counter::LaunchIndirect) + counts.get(Counter::LaunchGraph)
+    };
     for (name, probe) in &probes {
-        let start = Instant::now();
-        probe(start + budget);
-        assert!(start.elapsed() < budget + std::time::Duration::from_millis(80), "{name}: {:?}", start.elapsed());
+        let before = launches(&ctx);
+        assert_eq!(probe(Instant::now()), None, "{name}: a probe with no time left measures nothing");
+        assert_eq!(launches(&ctx), before, "{name}: launched after its deadline");
+        // And the deadline is the only thing that stops it early: given a minute, the probe launches.
+        probe(Instant::now() + std::time::Duration::from_secs(60));
+        assert!(launches(&ctx) > before, "{name}: a probe with time left launches");
     }
 }
 

@@ -46,7 +46,7 @@ fn view<'a>(lhs: &'a A, rhs: &'a A, tf32: Tf32Request) -> ContractionView<'a> {
 
 #[test]
 fn a_product_of_one_term_is_an_elementwise_product_plus_zero() {
-    let ctx = open(Laziness::Eager, Numerics::default());
+    let ctx = open(Laziness::Eager, Numerics::strict());
     let (ha, hb) = (values(6, 0), values(4, 3));
     let a = A::from_slice_on(&ctx, &ha, [1, 6]).unwrap();
     let b = A::from_slice_on(&ctx, &hb, [4, 1]).unwrap();
@@ -61,6 +61,49 @@ fn a_product_of_one_term_is_an_elementwise_product_plus_zero() {
     plain.jit().set_simplify(true);
     let (pa, pb) = (A::from_slice_on(&plain, &ha, [1, 6]).unwrap(), A::from_slice_on(&plain, &hb, [4, 1]).unwrap());
     assert_eq!(bits(&pa.matmul_f32(&pb)), want);
+}
+
+/// Values with full mantissas: a product of two is not exact in TF32.
+fn inexact(len: usize, seed: usize) -> Vec<f32> {
+    (0..len).map(|i| ((i * 7 + seed) as f32 * 0.37).sin() + 1.5).collect()
+}
+
+/// Whether the default numerics run a product in TF32 on this device.
+fn tf32_here(ctx: &Context) -> bool {
+    ctx.numerics().tf32_matmul() && ctx.caps().contains(crate::caps::Caps::TF32)
+}
+
+#[test]
+fn a_product_of_one_term_and_the_diagonal_of_a_product_keep_a_tf32_kernel_and_rewrite_an_exact_one() {
+    // Operands whose products are inexact in TF32: the rewrite of either (exact `f32` arithmetic) would change the result.
+    let n = 12;
+    let (ha, hb) = (inexact(n, 11), inexact(n, 12));
+    let ctx = open(Laziness::Eager, Numerics::default());
+    let (a, b) = (A::from_slice_on(&ctx, &ha, [1, n]).unwrap(), A::from_slice_on(&ctx, &hb, [n, 1]).unwrap());
+    ctx.record_decisions(true);
+    let one_term = a.matmul(&b);
+    let fired = rewrites(&ctx).iter().any(|rule| rule == "contract_k1");
+    let want = if tf32_here(&ctx) { bits(&a.matmul_tf32(&b)) } else { bits(&a.matmul_f32(&b)) };
+    assert_eq!(bits(&one_term), want, "the result is that of the product the numerics ask for");
+    assert_eq!(fired, !tf32_here(&ctx), "a one-term product is rewritten exactly when it does not run in TF32");
+    // The diagonal of a lazy product, as above.
+    let lazy = open(Laziness::Lazy, Numerics::default());
+    let (ma, mb) = (A::from_slice_on(&lazy, &inexact(n * n, 13), [n, n]).unwrap(), A::from_slice_on(&lazy, &inexact(n * n, 14), [n, n]).unwrap());
+    lazy.record_decisions(true);
+    let diagonal = ma.matmul(&mb).diag(0);
+    let rewritten = rewrites(&lazy).iter().any(|rule| rule == "diag_of_product");
+    let eager = open(Laziness::Eager, Numerics::default());
+    let (ea, eb) = (A::from_slice_on(&eager, &inexact(n * n, 13), [n, n]).unwrap(), A::from_slice_on(&eager, &inexact(n * n, 14), [n, n]).unwrap());
+    let forced = ea.matmul(&eb).diag(0).to_vec().unwrap();
+    if tf32_here(&lazy) {
+        assert_eq!(bits(&diagonal), forced.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), "the diagonal is the same whether the product was lazy or not");
+    } else {
+        // Exact `f32` either way, summed in another order.
+        for (got, want) in diagonal.to_vec().unwrap().iter().zip(&forced) {
+            assert!((got - want).abs() <= 1e-5 * want.abs(), "{got} against {want}");
+        }
+    }
+    assert_eq!(rewritten, !tf32_here(&lazy), "the diagonal of a product is rewritten exactly when the product does not run in TF32");
 }
 
 #[test]

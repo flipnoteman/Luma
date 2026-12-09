@@ -6,8 +6,7 @@
 
 use std::panic::Location;
 
-use super::registry::RuleInfo;
-#[cfg(test)]
+use super::registry::{RuleInfo, Rid};
 use super::registry::RuleId;
 #[cfg(debug_assertions)]
 use super::scope::same_src;
@@ -15,7 +14,7 @@ use crate::context::Context;
 use crate::jit::comprehension::lower::{lowers, output_dims};
 #[cfg(debug_assertions)]
 use crate::jit::comprehension::DimKind;
-use crate::jit::comprehension::{Comprehension, Origin};
+use crate::jit::comprehension::{Comprehension, OpTag, Origin};
 #[cfg(debug_assertions)]
 use crate::jit::Src;
 use crate::numerics::Numerics;
@@ -58,12 +57,26 @@ pub(super) fn run(mut form: Comprehension, ctx: &Context, rules: &[T1Rule], nume
     form
 }
 
+/// Whether the product `origin` made runs in TF32: asked for, or by the numerics on a device with tensor cores. A rule that replaces such a
+/// product by `f32` arithmetic would change its result by the rounding of the operands, and then whether the rule fires (the site's mode, an
+/// `explain` that keeps products unforced) would change the answer: the product keeps its kernel.
+pub(crate) fn runs_in_tf32(origin: &Origin, ctx: &Context) -> bool {
+    match origin {
+        Origin::Api(OpTag::Matmul { tf32: Some(request) }) => *request,
+        Origin::Api(OpTag::Matmul { tf32: None }) => ctx.numerics().tf32_matmul() && ctx.caps().contains(crate::caps::Caps::TF32),
+        _ => false,
+    }
+}
+
 /// The first rule that makes a valid, lowerable form, in table order; the ones that made an invalid one are noted.
 fn first<'a>(form: &Comprehension, rules: &'a [T1Rule], numerics: &Numerics, ctx: &Context, location: &'static Location<'static>) -> Option<(&'a T1Rule, Comprehension)> {
     let mut rejected: Vec<(&'static str, &'static str)> = Vec::new();
     let mut found = None;
     for rule in rules {
         if !rule.info.allowed(numerics) {
+            continue;
+        }
+        if rule.info.id == RuleId(Rid::ContractK1 as u16) && runs_in_tf32(&form.origin, ctx) {
             continue;
         }
         let Some(mut new) = (rule.apply)(form, numerics) else { continue };
