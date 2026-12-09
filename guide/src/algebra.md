@@ -106,7 +106,7 @@ Every rewrite belongs to a class, measured against exact `f32` semantics. The fl
 | --- | --- | --- | --- |
 | Exact | always on | nothing | `x * 1`, `-(-x)`; `diag(a b)` as the exact n² form |
 | ExactFinite | `exact_finite` | nothing for finite inputs (infinities, NaN differ) | `x - x`, `x == x`; `matmul` of a banded matrix as shifted, scaled copies; `matmul` and `solve` of a permutation as row gathers; `solve` of a diagonal matrix as a division |
-| Reassociating | `reassociate` | the rounding | the order of an `einsum`; `(s a) b` as `s (a b)`; `x / c` as `x * (1 / c)` |
+| Reassociating | `reassociate` | the rounding | the order of an `einsum`; `(s a) b` as `s (a b)`; `x / c` as `x * (1 / c)`; a `fir` of 257 taps or more as an FFT convolution or as blocks of taps, whichever is faster |
 | Reformulating | `reformulate` | signed zeros, infinities, NaN | `a I` as `a`; `a diag(v)` as `a ⊙ v`; `sum(a b)` as two sums and a vector product; the order of `(a b) v`; `solve` and `det` of a triangle as `solve_triangular` and the product of the diagonal; `x + 0`, `x * 0`, `x / x` |
 
 `Numerics::default()` and `strict()` turn the three flags off, so the dense path runs and no bit changes (the exact rewrites

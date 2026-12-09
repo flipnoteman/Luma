@@ -73,13 +73,6 @@ fn overlap(a: &ConvAttrs, ctx: &Context) -> (u32, Option<u32>) {
     (log_n, crate::fft::overlap_choice(a.kernel_len, a.out_len, log_n, a.tile_log, crate::tuning::forced!(ctx.tuning(), fft_blocked, bool)).map(|(log_b, _)| log_b))
 }
 
-/// The filter length and batch at which a filter longer than the direct kernel's taps changes from blocks of taps to the FFT: the library's,
-/// or the forced (`LUMA_FORCE` `fir-fft`, `fir-batch`). `FIR_DIRECT_MAX` is the direct kernel's capacity, not a crossover.
-fn fir_limits(ctx: &Context) -> (usize, usize) {
-    let tuning = ctx.tuning();
-    (crate::tuning::forced!(tuning, fir_fft, u32).map_or(FIR_FFT_MIN, |k| k as usize), crate::tuning::forced!(tuning, fir_batch, u32).map_or(FIR_FFT_MAX_BATCH, |b| b as usize))
-}
-
 /// `fft::convolve` where the overlap-save rule picks no blocks (`blocks.filter(cost < full_cost)` is `None`).
 fn fits_fft_single(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let a = attrs(subject);
@@ -106,18 +99,41 @@ fn fits_fir_direct(subject: &Subject<'_>, _: &Context, _: &Residencies) -> Optio
     (a.stage == ConvStage::Fir && a.kernel_len as usize <= FIR_DIRECT_MAX).then_some(Params::Conv(ConvParams::NONE))
 }
 
-/// `fir_long`: `k > FIR_DIRECT_MAX && (k < FIR_FFT_MIN || batch >= FIR_FFT_MAX_BATCH)`.
+/// Whether a filter of more than [`FIR_DIRECT_MAX`] taps runs as the FFT convolution (one per signal) rather than as blocks of taps over the
+/// whole batch. By default: from [`FIR_FFT_MIN`] taps and for fewer than [`FIR_FFT_MAX_BATCH`] signals (what `Array::fir` documents), or at the
+/// forced `LUMA_FORCE` `fir-fft` and `fir-batch`. Under `Numerics::reassociate`, which lets a rewrite change how the filter rounds, whichever is
+/// faster by the measured crossover ([`reassociated_fir_fft`]).
+fn fir_fft(a: &ConvAttrs, ctx: &Context) -> bool {
+    let tuning = ctx.tuning();
+    let k = a.kernel_len as usize;
+    let (forced_fft, forced_batch) = (crate::tuning::forced!(tuning, fir_fft, u32), crate::tuning::forced!(tuning, fir_batch, u32));
+    if ctx.numerics_ref().reassociate && forced_fft.is_none() && forced_batch.is_none() {
+        return reassociated_fir_fft(a.input_len, a.kernel_len, a.batch);
+    }
+    k >= forced_fft.map_or(FIR_FFT_MIN, |k| k as usize) && (a.batch as usize) < forced_batch.map_or(FIR_FFT_MAX_BATCH, |b| b as usize)
+}
+
+/// The FFT convolution of each signal against blocks of taps of the whole batch, for a filter of `k` taps over `batch` signals of `n` samples:
+/// the FFT from 257 taps and `k >= 300 * batch^0.75 * (16384 / n)^0.4`. The blocks run at the device's multiply-add rate once `n * batch` fills
+/// it (about 10 TFLOP/s on the RTX 3090 on CUDA, 4.5 on the 3080 Laptop on wgpu) and slower below that; the FFT costs the same for every
+/// signal (about 20 us at 16384 samples, 26 at 262144, 112 to 190 at 4194304), so a longer batch or a shorter signal favours the blocks.
+/// Measured on the RTX 3090 and the 3080 Laptop, cuda and wgpu (`w5k6` rows `fir_*`: `n` of 16384 to 4194304, 257 to 8192 taps, 1 to 64
+/// signals, 106 rows each): this picks the faster of the two, by wall and device time, on 18 rows where the default (FFT from 384 taps for fewer
+/// than 16 signals) does not, and the same as the default on the other 88. The form and its three constants are the one of that family that is
+/// not slower than the default on any of the 424 measurements, with the largest gain; it is the crossover of those rows, not a model of the devices.
+fn reassociated_fir_fft(n: u32, k: u32, batch: u32) -> bool {
+    k >= 257 && f64::from(k) >= 300.0 * f64::from(batch).powf(0.75) * (16384.0 / f64::from(n.max(1))).powf(0.4)
+}
+
+/// `fir_long`: `k > FIR_DIRECT_MAX && !fir_fft`.
 fn fits_fir_blocks(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let a = attrs(subject);
     let k = a.kernel_len as usize;
-    let (fft, batch) = fir_limits(ctx);
-    (a.stage == ConvStage::Fir && k > FIR_DIRECT_MAX && (k < fft || a.batch as usize >= batch)).then(|| Params::Conv(ConvParams { blocks: k.div_ceil(FIR_DIRECT_MAX) as u32, ..ConvParams::NONE }))
+    (a.stage == ConvStage::Fir && k > FIR_DIRECT_MAX && !fir_fft(a, ctx)).then(|| Params::Conv(ConvParams { blocks: k.div_ceil(FIR_DIRECT_MAX) as u32, ..ConvParams::NONE }))
 }
 
-/// `fir_long`: the rest (`k >= FIR_FFT_MIN` and a batch of fewer than `FIR_FFT_MAX_BATCH`).
+/// `fir_long`: `k > FIR_DIRECT_MAX && fir_fft`.
 fn fits_fir_fft(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let a = attrs(subject);
-    let k = a.kernel_len as usize;
-    let (fft, batch) = fir_limits(ctx);
-    (a.stage == ConvStage::Fir && k > FIR_DIRECT_MAX && k >= fft && (a.batch as usize) < batch).then_some(Params::Conv(ConvParams::NONE))
+    (a.stage == ConvStage::Fir && a.kernel_len as usize > FIR_DIRECT_MAX && fir_fft(a, ctx)).then_some(Params::Conv(ConvParams::NONE))
 }

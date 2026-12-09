@@ -208,7 +208,9 @@ impl Array<f32> {
     /// memory). Longer filters of a single vector signal use the FFT convolution
     /// ([`Array::conv1d_fft`]) from 384 taps on (a few batched signals one by one) and otherwise
     /// a direct kernel per block of 256 taps over the whole batch (so do batches of 16 signals or
-    /// more).
+    /// more). Under [`Numerics::reassociate`](crate::Numerics::reassociate) (the FFT rounds differently from the direct form) the filter
+    /// runs as whichever of the two is faster for its length, taps and batch: the FFT from 257 taps where the signal is long
+    /// enough for it to pay, blocks of taps for the few signals of a short batch that the 384-tap rule gave the FFT.
     ///
     /// Fails (poisoned array) if `b` is empty or the batch extents do not match, and with
     /// [`LumaError::Chunked`] if an array is split over several buffers.

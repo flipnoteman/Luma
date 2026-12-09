@@ -219,7 +219,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let op = op.expect("--op NAME:ARG:..");
-    let algebraic = op.starts_with("bandmm");
+    let algebraic = op.starts_with("bandmm") || op.starts_with("fir:");
     let alts: &'static str = ALTS.get_or_init(|| alts);
     let mut all = Vec::new();
     for item in alts.split(';').map(str::trim).filter(|item| !item.is_empty()) {

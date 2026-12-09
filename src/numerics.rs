@@ -89,7 +89,8 @@ impl std::ops::BitOrAssign for Reduced {
 #[non_exhaustive]
 pub struct Numerics {
     /// Rewrites that change how an expression rounds are allowed: the constants of a chain fold (`(x * a) * b`), `x / c` becomes
-    /// `x * (1 / c)`, a power becomes a product, a quotient or a root. Float sums may change their order.
+    /// `x * (1 / c)`, a power becomes a product, a quotient or a root. Float sums may change their order. A `fir` of more than 256 taps runs as
+    /// an FFT convolution or as blocks of taps, whichever is faster.
     pub reassociate: bool,
     /// Rewrites that compute something mathematically equal in a different way are allowed (`x + 0`, `x * 0`, `x / x`,
     /// `x.powf(0)`): the two sides differ at a signed zero, an infinity or NaN.

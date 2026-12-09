@@ -335,6 +335,7 @@ shorter. The rows below are the rewrites of the three flags (`exact-finite`, `re
 | `(x * a) * b` and `(x + a) + b` combine their constants (`f32` and `f64` only) | different rounding |
 | `x / a` for a constant `a` becomes `x * (1 / a)` (`f32` and `f64` only) | different rounding |
 | `powf(x, e)` with `e` of 1, 2 or 0.5 becomes `x`, `x * x`, `sqrt(x)` | different rounding |
+| `fir` with more than 256 taps runs as an FFT convolution or as blocks of taps, whichever is faster for its length, taps and batch (the default has fixed limits: the FFT from 384 taps for fewer than 16 signals) | different rounding |
 | `Df32` adds and subtracts use the cheaper algorithm | the relative error grows with the cancellation (below `2^-47` of the larger operand, instead of `2^-46` of the result); reductions are excepted |
 
 ```rust
