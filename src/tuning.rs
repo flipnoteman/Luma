@@ -217,6 +217,8 @@ pub(crate) struct Tuning {
     pub(crate) force_chain: ChainForce,
     /// `LUMA_FORCE` classes of the layout decisions (reduce, scan, scatter, convolution, banded routes; see [`LayoutForce`]).
     pub(crate) force_layout: LayoutForce,
+    /// Whether any layout class is forced: the hot decision paths test only this, and read the class in a cold function.
+    pub(crate) any_force: bool,
     /// Whether the device's `fma` is a fused multiply-add (one rounding), so that the library's
     /// `Df32` products take the exact error of a product from it instead of splitting the
     /// factors. Measured when the device opens (see `gpu::fma`) or forced with
@@ -411,7 +413,10 @@ impl Tuning {
                     self.axis_defer_weight = 0;
                 }
                 (class, alternative) => match self.force_layout.apply(class, alternative) {
-                    Some(result) => result?,
+                    Some(result) => {
+                        result?;
+                        self.any_force = true;
+                    }
                     None => {
                         return Err(format!(
                             "LUMA_FORCE: unknown alternative `{class}:{alternative}` (stage:staged|direct, lazy:auto|on|off, read:auto|buffer|fuse, epilogue:auto|long, chol:auto|tiled|blocked, chol-tile:auto|16|32|64, coarsen:off|auto|1|2|4|8, vector:off|auto|4, gemm-tile:auto|<rows>x<cols>, gemm-split:auto|<slices>, gemm-route:auto|aligned|ragged|padded, reduce-groups:<n>, reduce-per-thread:<n>, axis-defer:<cells>, {})",
@@ -434,6 +439,18 @@ impl Tuning {
     /// A count of workgroups or lines tuned on the reference device ([`REFERENCE_COMPUTE_UNITS`]),
     /// for this device: proportional to its multiprocessors, rounded to nearest, at least 1 for a
     /// nonzero count and unchanged at the reference.
+    /// The forced alternative `pick` names, `None` when nothing is forced (one test of a bool on the hot path).
+    #[inline(always)]
+    pub(crate) fn forced<T>(&self, pick: fn(&LayoutForce) -> Option<T>) -> Option<T> {
+        if self.any_force { self.forced_slow(pick) } else { None }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn forced_slow<T>(&self, pick: fn(&LayoutForce) -> Option<T>) -> Option<T> {
+        pick(&self.force_layout)
+    }
+
     pub(crate) fn scaled(&self, reference: u32) -> u32 {
         let units = u64::from(self.compute_units.max(1));
         let scaled = (u64::from(reference) * units + u64::from(REFERENCE_COMPUTE_UNITS) / 2) / u64::from(REFERENCE_COMPUTE_UNITS);
@@ -477,6 +494,7 @@ impl Tuning {
         force_chol: CholForce::NONE,
         force_chain: ChainForce::NONE,
         force_layout: LayoutForce::NONE,
+        any_force: false,
         df_fma: false,
         df_sloppy_add: false,
         line_bytes: 32 * 1024,
@@ -530,6 +548,7 @@ impl Tuning {
         force_chol: CholForce::NONE,
         force_chain: ChainForce::NONE,
         force_layout: LayoutForce::NONE,
+        any_force: false,
         df_fma: false,
         df_sloppy_add: false,
         // All of the 48 KiB a workgroup may have: the rows of a line that fit it need no global
@@ -585,6 +604,7 @@ impl Tuning {
         force_chol: CholForce::NONE,
         force_chain: ChainForce::NONE,
         force_layout: LayoutForce::NONE,
+        any_force: false,
         df_fma: false,
         df_sloppy_add: false,
         line_bytes: 16 * 1024,

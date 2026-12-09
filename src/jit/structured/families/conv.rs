@@ -70,14 +70,14 @@ fn fits_direct(subject: &Subject<'_>, _: &Context, _: &Residencies) -> Option<Pa
 /// The padded transform's size and the overlap-save block (`None`: one transform of the whole signal).
 fn overlap(a: &ConvAttrs, ctx: &Context) -> (u32, Option<u32>) {
     let log_n = a.out_len.checked_next_power_of_two().map_or(32, u32::trailing_zeros);
-    (log_n, crate::fft::overlap_choice(a.kernel_len, a.out_len, log_n, a.tile_log, ctx.tuning().force_layout.fft_blocked).map(|(log_b, _)| log_b))
+    (log_n, crate::fft::overlap_choice(a.kernel_len, a.out_len, log_n, a.tile_log, ctx.tuning().forced(|f| f.fft_blocked)).map(|(log_b, _)| log_b))
 }
 
 /// The filter length and batch at which a filter longer than the direct kernel's taps changes from blocks of taps to the FFT: the library's,
 /// or the forced (`LUMA_FORCE` `fir-fft`, `fir-batch`). `FIR_DIRECT_MAX` is the direct kernel's capacity, not a crossover.
 fn fir_limits(ctx: &Context) -> (usize, usize) {
-    let force = &ctx.tuning().force_layout;
-    (force.fir_fft.map_or(FIR_FFT_MIN, |k| k as usize), force.fir_batch.map_or(FIR_FFT_MAX_BATCH, |b| b as usize))
+    let tuning = ctx.tuning();
+    (tuning.forced(|f| f.fir_fft).map_or(FIR_FFT_MIN, |k| k as usize), tuning.forced(|f| f.fir_batch).map_or(FIR_FFT_MAX_BATCH, |b| b as usize))
 }
 
 /// `fft::convolve` where the overlap-save rule picks no blocks (`blocks.filter(cost < full_cost)` is `None`).
