@@ -308,7 +308,7 @@ pub(crate) const RECHECK: u8 = 9;
 /// Executions of an op left alone before its stored winner is rechecked.
 const RECHECK_AFTER: u8 = 3;
 /// A stored winner is kept only if it is at least this much faster than its incumbent when measured again.
-const KEEP_MARGIN: f64 = 0.97;
+pub(crate) const KEEP_MARGIN: f64 = 0.97;
 
 /// A winner the selection applies.
 #[derive(Clone, Copy)]

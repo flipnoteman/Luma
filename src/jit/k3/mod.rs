@@ -36,6 +36,7 @@ use super::inline::{self, Verdict};
 use super::invops;
 pub(super) use super::invops::InvOps;
 use super::program::FusedKey;
+use super::verify::{self, Check, Class, Override, Said};
 use super::JitState;
 
 /// `m_K3coarsen`: the 90th percentile of |(est_A / est_B) / (meas_A / meas_B) - 1| over the 216 coarsening pairs of the replay
@@ -99,6 +100,9 @@ pub(crate) struct ProgramWork {
     /// The work of one element.
     pub(crate) element: Work,
     pub(crate) ops_inv: f64,
+    /// The route an override of the incumbent at this site (the program at this length class) has settled on, or is timing now (see
+    /// [`super::verify`]): `None` where the model has not overridden the incumbent here.
+    pub(crate) route: Option<u8>,
 }
 
 impl ProgramWork {
@@ -130,9 +134,9 @@ pub(crate) fn estimate(p: &DeviceParams, batch: BatchState, kernel: &Kernel) -> 
     batch.wall(p, false, false)
 }
 
-/// `incumbent` unless the cheapest of `alternatives` is estimated below `1 - margin` times the incumbent's `kernel`. `None` is an
-/// alternative that cannot run.
-pub(crate) fn challenge<T: Copy>(p: &DeviceParams, batch: BatchState, margin: f64, incumbent: (T, &Kernel), alternatives: impl IntoIterator<Item = (T, Kernel)>) -> T {
+/// `incumbent` unless the cheapest of `alternatives` is estimated below `1 - margin` times the incumbent's `kernel`; in that case the
+/// second answer is what the model said of the override (see [`super::verify`]). `None` is an alternative that cannot run.
+pub(crate) fn challenge<T: Copy>(p: &DeviceParams, batch: BatchState, margin: f64, incumbent: (T, &Kernel), alternatives: impl IntoIterator<Item = (T, Kernel)>) -> (T, Option<Said>) {
     let (choice, kernel) = incumbent;
     let held = estimate(p, batch, kernel);
     let mut best: Option<(T, f64)> = None;
@@ -143,8 +147,8 @@ pub(crate) fn challenge<T: Copy>(p: &DeviceParams, batch: BatchState, margin: f6
         }
     }
     match best {
-        Some((alt, t)) if t < held * (1.0 - margin) => alt,
-        _ => choice,
+        Some((alt, t)) if t < held * (1.0 - margin) => (alt, Some(Said { ratio: t / held, saving_ns: held - t })),
+        _ => (choice, None),
     }
 }
 
@@ -185,7 +189,12 @@ pub(super) struct Known {
     /// `State::epoch` when `acquired` last gained a kernel: the model looks at the program from a later call on, so that a first call
     /// (and the kernel cache's file it would read) is the incumbent's alone.
     since: u64,
+    /// The sites of this program where the model overrode the incumbent (see [`super::verify::Override`]).
+    overrides: Vec<Override>,
 }
+
+/// Most sites of one program the model may override: one a length class and decision is the use, and each costs its launches.
+const MAX_OVERRIDES: usize = 16;
 
 /// What the model knows of each program, found by a hash of the key's structure (its shape, tail and staging: a few words, where hashing
 /// the whole key was most of a look's cost on a program of hundreds of instructions) and an equality that takes the same `Arc`s of the
@@ -222,6 +231,10 @@ impl Programs {
 
     pub(super) fn get(&self, key: &FusedKey) -> Option<&Known> {
         self.slots.get(&Self::hash(key))?.iter().find(|(held, _)| Self::same(held, key)).map(|(_, known)| known)
+    }
+
+    fn get_mut(&mut self, key: &FusedKey) -> Option<&mut Known> {
+        self.slots.get_mut(&Self::hash(key))?.iter_mut().find(|(held, _)| Self::same(held, key)).map(|(_, known)| known)
     }
 
     /// The entry of `key`, made (with a copy of the key) if there is none.
@@ -329,6 +342,11 @@ impl JitState {
     pub(super) fn look(&self, ctx: &Context, key: &FusedKey) -> Option<InvOps> {
         let seen = lock(&self.k3.programs).get(key).is_some_and(|known| known.acquired != 0 && known.since < self.k3.epoch.load(Ordering::Acquire));
         if seen { self.invocation_ops(ctx, key) } else { None }
+    }
+
+    /// The calls (flushes of the batch) the context has made.
+    pub(super) fn k3_calls(&self) -> u64 {
+        self.k3.epoch.load(Ordering::Acquire)
     }
 
     /// A call ends (the batch is flushed): what was acquired until now may be looked at (see [`Known::since`]).
@@ -447,19 +465,21 @@ impl JitState {
     /// [`JitState::count_built`]). `None` (the incumbent decides) until this process has acquired the kernel of the incumbent (the first call
     /// of a program is its acquisition, K7: a first call does not also switch to a kernel it must still build or load), where the program was
     /// not counted, and where it does not lower to one kernel.
-    pub(super) fn program_work(&self, ctx: &Context, key: &FusedKey, incumbent: u8) -> Option<ProgramWork> {
+    pub(super) fn program_work(&self, ctx: &Context, key: &FusedKey, incumbent: u8, len: usize) -> Option<ProgramWork> {
         // (One lookup of the key: it is the cost of a look once the count is known.)
-        let counted: Option<(InvOps, Work)> = {
-            let programs = lock(&self.k3.programs);
-            let known = programs.get(key)?;
+        let (counted, route): (Option<(InvOps, Work)>, Option<u8>) = {
+            let mut programs = lock(&self.k3.programs);
+            let known = programs.get_mut(key)?;
             if known.acquired & (1 << incumbent.min(15)) == 0 || known.since >= self.k3.epoch.load(Ordering::Acquire) {
                 return None;
             }
+            let class = len.next_power_of_two();
+            let route = known.overrides.iter_mut().find(|site| site.is(Class::Coarsen, class, incumbent)).map(|site| site.route(ctx));
             if known.inv.is_some() || known.checked {
                 // (Known, or looked up and absent: either way nothing is read.)
-                (known.inv?, known.element?).into()
+                ((known.inv?, known.element?).into(), route)
             } else {
-                None
+                (None, route)
             }
         };
         let (inv, element) = match counted {
@@ -470,7 +490,37 @@ impl JitState {
                 (inv, lock(&self.k3.programs).get(key)?.element?)
             }
         };
-        Some(ProgramWork { element, ops_inv: inv.ops(ctx.cost_model().f64_factor.unwrap_or(32.0)) })
+        Some(ProgramWork { element, ops_inv: inv.ops(ctx.cost_model().f64_factor.unwrap_or(32.0)), route })
+    }
+
+    /// The model overrides the incumbent `incumbent` of the coarsening of `key` over `len` elements with `challenger`, estimating it at
+    /// `said.ratio` times the incumbent's time (see [`super::verify`]): the route the launch runs, the incumbent's where the context does not
+    /// check overrides and cannot trust the model, or where the program has as many overrides as it may.
+    pub(super) fn coarsen_override(&self, ctx: &Context, key: &FusedKey, len: usize, incumbent: u8, challenger: u8, said: Said) -> u8 {
+        if verify::check(ctx) == Check::Never {
+            return incumbent;
+        }
+        let mut programs = lock(&self.k3.programs);
+        let Some(known) = programs.get_mut(key) else { return incumbent };
+        if known.overrides.len() >= MAX_OVERRIDES {
+            return incumbent;
+        }
+        let mut site = Override::begin(ctx, Class::Coarsen, len.next_power_of_two(), incumbent, challenger, said);
+        let route = site.route(ctx);
+        known.overrides.push(site);
+        route
+    }
+
+    /// A launch of the plain store kernel of `key` (coarsened as `key.coarsen` says) over `len` elements is made: `Some` if a site of
+    /// this program that is timing its routes has it, with the tag it is timed under if it is one of the timed launches.
+    pub(super) fn coarsen_commit(&self, ctx: &Context, key: &FusedKey, len: usize) -> Option<Option<crate::jit::structured::telemetry::SampleTag>> {
+        if key.vec != 1 {
+            return None;
+        }
+        let mut programs = lock(&self.k3.programs);
+        let class = len.next_power_of_two();
+        let site = programs.get_mut(key)?.overrides.iter_mut().find(|site| site.trying() && site.is_len(Class::Coarsen, class) && site.has(key.coarsen))?;
+        Some(site.commit(ctx, key.coarsen))
     }
 }
 
@@ -493,16 +543,20 @@ mod tests {
         for (share, moves) in [(0.9, false), (0.78, false), (0.3, true), (0.05, true)] {
             let alt = alternative(share);
             let ratio = estimate(&p, batch, &alt) / held_ns;
-            let chosen = challenge(&p, batch, M_COARSEN, ('i', &held), [('a', alt)]);
+            let (chosen, said) = challenge(&p, batch, M_COARSEN, ('i', &held), [('a', alt)]);
             assert_eq!(chosen == 'a', ratio < 1.0 - M_COARSEN, "{share}: ratio {ratio}");
+            assert_eq!(said.map(|said| said.ratio), (chosen == 'a').then_some(ratio), "an override says what the model estimated");
+            if let Some(said) = said {
+                assert!((said.saving_ns - held_ns * (1.0 - ratio)).abs() < 1e-6, "and what it saves");
+            }
             assert_eq!(chosen == 'a', moves, "{share}: ratio {ratio}");
         }
         // The cheapest of several alternatives is the one that moves it, and none is not one.
-        let chosen = challenge(&p, batch, M_STAGE, ('i', &held), [('a', alternative(0.2)), ('b', alternative(0.05)), ('c', alternative(0.9))]);
+        let chosen = challenge(&p, batch, M_STAGE, ('i', &held), [('a', alternative(0.2)), ('b', alternative(0.05)), ('c', alternative(0.9))]).0;
         assert_eq!(chosen, 'b');
-        assert_eq!(challenge::<char>(&p, batch, M_STAGE, ('i', &held), []), 'i');
+        assert_eq!(challenge::<char>(&p, batch, M_STAGE, ('i', &held), []).0, 'i');
         // A faster alternative inside the margin is no reason to move.
-        assert_eq!(challenge(&p, batch, M_STAGE, ('i', &held), [('a', alternative(0.7))]), 'i');
-        assert_eq!(challenge(&p, batch, M_STAGE, ('i', &held), [('a', alternative(0.5))]), 'a');
+        assert_eq!(challenge(&p, batch, M_STAGE, ('i', &held), [('a', alternative(0.7))]).0, 'i');
+        assert_eq!(challenge(&p, batch, M_STAGE, ('i', &held), [('a', alternative(0.5))]).0, 'a');
     }
 }

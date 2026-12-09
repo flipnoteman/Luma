@@ -24,7 +24,7 @@ pub(super) fn postpone(busy: bool, dispatches: u32, pressure: bool) -> bool {
 
 /// Number of dispatches after which the pending batch is submitted without waiting for a sync
 /// point. Bounds how much work piles up in one command buffer.
-pub(super) const BATCH_LIMIT: u32 = 256;
+pub(crate) const BATCH_LIMIT: u32 = 256;
 
 /// A buffer bound twice to one launch, with at least one writable binding, is a validation
 /// error on some backends (usage conflict) and a data race on the others. Arrays sharing a

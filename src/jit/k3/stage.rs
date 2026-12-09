@@ -7,7 +7,7 @@ use crate::jit::program::{FusedKey, Ref};
 use crate::jit::{OpKind, ShiftKind};
 use crate::jit::staging::Staging;
 
-use super::{challenge, Work, M_STAGE};
+use super::{challenge, Work};
 
 /// The bytes the `take`s of `bodies` read from `elements` cells (one element per access: random reads), and the bytes of the inputs they
 /// read, counted once each.
@@ -86,30 +86,42 @@ pub(in crate::jit) fn plan_works(key: &FusedKey, len: usize, plans: &Plans, work
 /// `shared_gbs` (without it the repeated loads would be charged at DRAM's rate) and D6 `units` (without it the phase-serial share of a
 /// barrier kernel cannot be told; REPLAY.md §5.1 found the model wrong on the 700x512 stencils without it). It also decides where the
 /// per-invocation work of either kernel is not known: no kernel is generated to count it (see [`k3::InvOps`]), so the model waits for
-/// one that has been built or loaded; the second answer is whether it had everything it needs (or nothing to challenge).
-pub(in crate::jit) fn decide_stage(device: &StageDevice<'_>, key: &FusedKey, len: usize, env: Env, plans: &Plans, batch: BatchState) -> (bool, bool) {
+/// one that has been built or loaded.
+pub(in crate::jit) fn decide_stage(device: &StageDevice<'_>, key: &FusedKey, len: usize, env: Env, plans: &Plans, batch: BatchState) -> Staged {
     let incumbent = plans.stages(env.l2_gbs);
+    let alone = Staged { stages: incumbent, modelled: true, said: None };
     let (Some(params), false, Ok(_), Some((staging, _))) = (device.params.as_ref(), plans.forced_stage, &plans.inlined, &plans.staged) else {
-        return (incumbent, true);
+        return alone;
     };
     if params.shared_gbs.is_none() || params.units.is_none() {
-        return (incumbent, true);
+        return alone;
     }
     let workgroup = env.tuning.elementwise_workgroup;
     let (Some(direct), Some(staged)) = plan_works(key, len, plans, workgroup) else {
-        return (incumbent, true);
+        return alone;
     };
     let Some(invocation_ops) = device.invocation_ops else {
-        return (incumbent, true);
+        return alone;
     };
     let f64_factor = env.cost.f64_factor.unwrap_or(32.0);
     let mut staged_key = key.clone();
     staged_key.staging = Some(staging.clone());
     let (Some(direct_inv), Some(staged_inv)) = (invocation_ops(key), invocation_ops(&staged_key)) else {
-        return (incumbent, false);
+        return Staged { modelled: false, ..alone };
     };
     let kernels = [direct.kernel(direct_inv.ops(f64_factor)), staged.kernel(staged_inv.ops(f64_factor))];
-    (challenge(params, batch, M_STAGE, (incumbent, &kernels[usize::from(incumbent)]), [(!incumbent, kernels[usize::from(!incumbent)])]), true)
+    let (stages, said) = challenge(params, batch, device.margin, (incumbent, &kernels[usize::from(incumbent)]), [(!incumbent, kernels[usize::from(!incumbent)])]);
+    Staged { stages, modelled: true, said }
+}
+
+/// What [`decide_stage`] decided.
+pub(in crate::jit) struct Staged {
+    /// Whether the kernel stages.
+    pub(in crate::jit) stages: bool,
+    /// Whether the model had everything it needs, or had nothing to challenge.
+    pub(in crate::jit) modelled: bool,
+    /// Where the model overrode the incumbent: what it said of the override (see [`crate::jit::verify`]).
+    pub(in crate::jit) said: Option<crate::jit::verify::Said>,
 }
 
 /// `LUMA_W5_TRACE`: the work of the kernel a store launch of `key` over `len` cells runs (see `w5trace`): the staged kernel of
@@ -148,7 +160,7 @@ mod tests {
         let key = difference_key();
         let len = 1 << 22;
         let judged = |invocation_ops: &dyn Fn(&FusedKey) -> Option<InvOps>| {
-            let device = StageDevice { l2_gbs: Some(4000.0), compute_units: Some(80), params: Some(params), invocation_ops: Some(invocation_ops) };
+            let device = StageDevice { l2_gbs: Some(4000.0), compute_units: Some(80), params: Some(params), invocation_ops: Some(invocation_ops), margin: crate::jit::k3::M_STAGE };
             let (judgement, estimates) = inline::judge(&key, len, 1000, &cost, params.launch_ns(), device, &tuning, true);
             (matches!(judgement, Judgement::Run { staging: Some(_) }), estimates.modelled)
         };

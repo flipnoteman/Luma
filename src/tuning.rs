@@ -184,6 +184,9 @@ pub(crate) struct Tuning {
     pub(crate) explore_cross: bool,
     /// What the context does with the tuning file (`LUMA_TUNE`).
     pub(crate) tune_cache: crate::jit::structured::explore::TuneCache,
+    /// How the overrides of the cost model are checked: each is timed against its incumbent in the site's next launches (the default), taken
+    /// as the model decided (a persona measures nothing), or not made (nothing can time them). See `jit::verify`.
+    pub(crate) override_check: crate::jit::verify::Check,
     /// Most kernels of non-baseline strategies a family may build per context (the wgpu pipeline cache is dropped whole above
     /// its size cap). `LUMA_VARIANT_BUDGET` overrides.
     pub(crate) variant_budget: u32,
@@ -494,6 +497,7 @@ impl Tuning {
         explore_every: 0,
         explore_cross: false,
         tune_cache: crate::jit::structured::explore::TuneCache::Off,
+        override_check: crate::jit::verify::Check::Measure,
         variant_budget: 48,
         subgroups: false,
         subgroup32: false,
@@ -549,6 +553,7 @@ impl Tuning {
         explore_every: 0,
         explore_cross: false,
         tune_cache: crate::jit::structured::explore::TuneCache::Off,
+        override_check: crate::jit::verify::Check::Measure,
         variant_budget: 48,
         subgroups: false,
         subgroup32: false,
@@ -606,6 +611,7 @@ impl Tuning {
         explore_every: 0,
         explore_cross: false,
         tune_cache: crate::jit::structured::explore::TuneCache::Off,
+        override_check: crate::jit::verify::Check::Measure,
         variant_budget: 48,
         subgroups: false,
         subgroup32: false,

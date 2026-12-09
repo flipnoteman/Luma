@@ -23,7 +23,7 @@ fn ctx() -> Context {
 }
 
 /// The program `-x` over one `f32` input; `salt` (a sub-program that nothing reads) tells programs apart.
-fn negate(salt: usize) -> FusedKey {
+pub(super) fn negate(salt: usize) -> FusedKey {
     let instrs = vec![Instr { op: Op::new(OpKind::Unary(UnOp::Neg), ElemTy::F32), args: [Ref::Input(0), Ref::Unused, Ref::Unused] }];
     let subs = vec![vec![Instr { op: Op::new(OpKind::Unary(UnOp::Neg), ElemTy::F32), args: [Ref::Input(0), Ref::Unused, Ref::Unused] }]; salt];
     FusedKey {
@@ -307,9 +307,9 @@ fn the_per_invocation_work_of_a_kernel_is_known_when_it_is_built_and_to_the_next
     first.jit().kernel(&first, &mut built, &mut scalars).unwrap();
     let counted = first.jit().invocation_ops(&first, &key).expect("the kernel the program was built as is counted");
     assert!(counted.narrow > 0.0 && counted.wide == 0.0, "the element index is per-invocation work, an f32 program has no f64 work: {counted:?}");
-    assert!(first.jit().program_work(&first, &key, 1).is_none(), "the call that acquired the kernel is the incumbent's alone");
+    assert!(first.jit().program_work(&first, &key, 1, 1 << 20).is_none(), "the call that acquired the kernel is the incumbent's alone");
     first.flush().unwrap();
-    let element = first.jit().program_work(&first, &key, 1).expect("the work of an element is recorded with the count").element;
+    let element = first.jit().program_work(&first, &key, 1, 1 << 20).expect("the work of an element is recorded with the count").element;
     assert!(element.ops > 0.0 && element.bytes > 0.0, "{element:?}");
     drop(first);
     // A later process reads it before it has acquired the kernel.
@@ -318,6 +318,6 @@ fn the_per_invocation_work_of_a_kernel_is_known_when_it_is_built_and_to_the_next
     let (mut loaded, mut scalars) = (key.clone(), Vec::new());
     second.jit().kernel(&second, &mut loaded, &mut scalars).unwrap();
     second.flush().unwrap();
-    assert_eq!(second.jit().program_work(&second, &key, 1).map(|work| work.element), Some(element), "the next process reads the work of an element, it does not lower");
+    assert_eq!(second.jit().program_work(&second, &key, 1, 1 << 20).map(|work| work.element), Some(element), "the next process reads the work of an element, it does not lower");
     second.hal().disk_cache().remove_blob(&stem);
 }

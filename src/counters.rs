@@ -68,14 +68,24 @@ pub enum Counter {
     /// Kernels this process lowered to a backend kernel from their source (WGSL parsed, or Kernel IR handed to the backend) because the
     /// structural index did not supply them: a disk-warm start of a program that ran before counts none.
     KernelLowered,
+    /// Overrides of an incumbent rule by the cost model that took effect (each is checked against its incumbent unless the context
+    /// trusts the model, see `Tuning::override_check`).
+    Override,
+    /// Timed launches of the two routes of an override.
+    OverrideTrial,
+    /// Overrides whose timed launches kept the model's route.
+    OverrideVerified,
+    /// Overrides whose timed launches did not (the incumbent was as fast or faster, or the timings were too spread to say): the site
+    /// went back to its incumbent.
+    OverrideReverted,
 }
 
 /// The number of counters.
-pub const COUNTER_COUNT: usize = Counter::KernelLowered as usize + 1;
+pub const COUNTER_COUNT: usize = Counter::OverrideReverted as usize + 1;
 
 impl Counter {
     /// Every counter, in declaration order.
-    pub const ALL: [Counter; COUNTER_COUNT] = [Counter::LaunchDirect, Counter::LaunchIndirect, Counter::LaunchGraph, Counter::Flush, Counter::Sync, Counter::Readback, Counter::ReadbackBytes, Counter::TransferOut, Counter::Alloc, Counter::PoolHit, Counter::PoolMiss, Counter::KernelBuilt, Counter::KernelMemoryHit, Counter::CodegenRun, Counter::PlanHit, Counter::PlanMiss, Counter::PlanRecord, Counter::FollowRecord, Counter::FollowReplay, Counter::FollowBackoff, Counter::SelcacheHit, Counter::ExploreTrial, Counter::DiskBlobHit, Counter::DiskBlobMiss, Counter::KernelDiskLoaded, Counter::KernelCompiled, Counter::KernelLowered];
+    pub const ALL: [Counter; COUNTER_COUNT] = [Counter::LaunchDirect, Counter::LaunchIndirect, Counter::LaunchGraph, Counter::Flush, Counter::Sync, Counter::Readback, Counter::ReadbackBytes, Counter::TransferOut, Counter::Alloc, Counter::PoolHit, Counter::PoolMiss, Counter::KernelBuilt, Counter::KernelMemoryHit, Counter::CodegenRun, Counter::PlanHit, Counter::PlanMiss, Counter::PlanRecord, Counter::FollowRecord, Counter::FollowReplay, Counter::FollowBackoff, Counter::SelcacheHit, Counter::ExploreTrial, Counter::DiskBlobHit, Counter::DiskBlobMiss, Counter::KernelDiskLoaded, Counter::KernelCompiled, Counter::KernelLowered, Counter::Override, Counter::OverrideTrial, Counter::OverrideVerified, Counter::OverrideReverted];
 
     /// The counter's name in snapshots (snake case).
     pub const fn name(self) -> &'static str {
@@ -107,6 +117,10 @@ impl Counter {
             Counter::KernelDiskLoaded => "kernel_disk_loaded",
             Counter::KernelCompiled => "kernel_compiled",
             Counter::KernelLowered => "kernel_lowered",
+            Counter::Override => "override",
+            Counter::OverrideTrial => "override_trial",
+            Counter::OverrideVerified => "override_verified",
+            Counter::OverrideReverted => "override_reverted",
         }
     }
 }

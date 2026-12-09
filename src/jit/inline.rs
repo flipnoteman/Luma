@@ -873,6 +873,7 @@ pub(crate) struct Estimates {
     pub(crate) best_sub: Option<(u32, f64)>,
     /// One kernel staging the sub-programs read at several offsets in workgroup memory.
     pub(crate) staged_ns: Option<f64>,
+    pub(crate) overrode: Option<super::verify::Said>, // where the model overrode the incumbent's staging: what it said (ratio, saving), see verify
 }
 
 /// Bytes per element of the distinct inputs among the operands `refs` read.
@@ -985,25 +986,24 @@ pub(super) struct Env<'a> {
     /// The device's L2 bandwidth (GB/s, from the memory model), which the repeated input loads of a stencil go through; `None`
     /// without a measured memory model (see [`Plans::stages`]).
     pub(super) l2_gbs: Option<f64>,
-    /// The device's multiprocessors (workgroup slots are not known): below [`MIN_WAVES`] workgroups per multiprocessor the staged kernel's
-    /// tile loads are not hidden by other workgroups' work and the repeated loads of the direct kernel are not what limits it (see
-    /// [`Plans::of`]).
+    /// The device's multiprocessors (workgroup slots are not known): below [`MIN_WAVES`] workgroups per multiprocessor the staged kernel's tile
+    /// loads are not hidden by other workgroups' work and the direct kernel's repeated loads are not what limits it (see [`Plans::of`]).
     pub(super) compute_units: Option<u32>,
 }
 
 /// The per-invocation work of the kernel of a key, where known (see [`super::JitState::invocation_ops`]).
 pub(crate) type InvocationOps<'a> = dyn Fn(&FusedKey) -> Option<k3::InvOps> + 'a;
 
-/// What the staging choice knows of the device besides the cost model: the L2 bandwidth (GB/s, from the memory model), the
-/// multiprocessors (`None` where unknown), and the device parameters of the model that challenges the choice (`None`: the incumbent
-/// decides alone, see [`decide_stage`]), and what is known of the work each invocation of a kernel does of its own (see
-/// [`k3::InvOps`]): `None` for a kernel nothing has been built or loaded for (the model then cannot tell it from the incumbent).
+/// What the staging choice knows of the device besides the cost model: the L2 bandwidth (GB/s, from the memory model), the multiprocessors
+/// (`None` where unknown), the parameters of the model that challenges the choice (`None`: the incumbent decides alone, see [`decide_stage`]),
+/// and the work each invocation of a kernel does of its own (see [`k3::InvOps`]): `None` for a kernel nothing was built or loaded for.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct StageDevice<'a> {
     pub(crate) l2_gbs: Option<f64>,
     pub(crate) compute_units: Option<u32>,
     pub(crate) params: Option<DeviceParams>,
     pub(crate) invocation_ops: Option<&'a InvocationOps<'a>>,
+    pub(crate) margin: f64, // what the model overrides the incumbent with: see `crate::jit::verify::margin`
 }
 
 /// The ways of running a key as one kernel and what they cost over `elements` elements.
@@ -1442,7 +1442,7 @@ pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, la
     let run = plans.run_ns();
     let mut search = Search { env, memo: FxMap::default() };
     let first = search.evaluate_first(key, len, &plans, SEARCH_DEPTH);
-    let mut estimates = Estimates { modelled: true, inline_ns: plans.inline_ns, best_sub: first.as_ref().map(|(group, t)| (group[0], *t)), staged_ns: plans.staged_ns };
+    let mut estimates = Estimates { modelled: true, inline_ns: plans.inline_ns, best_sub: first.as_ref().map(|(group, t)| (group[0], *t)), staged_ns: plans.staged_ns, overrode: None };
     let instructions = plans.inlined.as_ref().err().map_or(cap.saturating_add(1), |&(_, instructions)| instructions);
     let over_cap = SplitReason::Inlined { instructions, limit: cap };
     match first {
@@ -1456,9 +1456,9 @@ pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, la
             (Judgement::Materialise { subs, reason }, estimates)
         }
         _ if plans.fits() => {
-            let (stages, modelled) = k3::stage::decide_stage(&device, key, len, env, &plans, BatchState::new(0.0));
-            estimates.modelled = modelled;
-            let staging = if stages { plans.staged.map(|(staging, _)| staging) } else { None };
+            let decided = k3::stage::decide_stage(&device, key, len, env, &plans, BatchState::new(0.0));
+            (estimates.modelled, estimates.overrode) = (decided.modelled, decided.said);
+            let staging = if decided.stages { plans.staged.map(|(staging, _)| staging) } else { None };
             (Judgement::Run { staging }, estimates)
         }
         _ => (Judgement::Materialise { subs: vec![plans.inlined.err().map_or(0, |(sub, _)| sub)], reason: over_cap }, estimates),

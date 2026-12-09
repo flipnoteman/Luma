@@ -535,6 +535,8 @@ mod probe {
     /// The graph sizes of [`graph`]: a step of a few launches and a block of a few dozen.
     const GRAPH_SMALL: usize = 8;
     const GRAPH_LARGE: usize = 64;
+    /// The launches of [`timed_launch`]: a trial times 2 x `telemetry_min` of them.
+    const TIMED_LAUNCHES: u32 = 16;
 
     /// The calibration's copy kernel (see [`calibrate`]): the same source, so that it is a disk hit of the kernel cache.
     fn copy() -> String {
@@ -710,6 +712,37 @@ mod probe {
         tiny(ctx, deadline, |rig| sample(deadline, MIN_REPS, MAX_REPS, || slope(ctx, rig)))
     }
 
+    /// K10: what timing a launch on the device adds to its wall, as a trial of a provisional override times its launches (armed, launched,
+    /// disarmed; the timings collected by the wait): [`TIMED_LAUNCHES`] dependent one-element launches timed, less the same launches
+    /// plain, per launch. `None` where the device cannot time launches. A difference at or under the probe's resolution is 1 ns.
+    pub(super) fn timed_launch(ctx: &Context, deadline: Instant) -> Option<f64> {
+        use crate::jit::structured::telemetry::RouteKey;
+        if !ctx.caps().contains(crate::caps::Caps::TELEMETRY) {
+            return None;
+        }
+        let telemetry = &ctx.jit().telemetry;
+        let route = RouteKey { site: telemetry.site(), route: 0 };
+        let measured = tiny(ctx, deadline, |rig| {
+            let words = [0u32, 0u32];
+            let raw = [RawArg::read(&rig.input, rig.bytes), RawArg::write(&rig.output, rig.bytes), RawArg::Uniform(bytemuck::cast_slice(&words))];
+            sample(deadline, MIN_REPS, MAX_REPS, || {
+                let (_, plain) = run(ctx, rig, 0, TIMED_LAUNCHES)?;
+                let start = Instant::now();
+                for _ in 0..TIMED_LAUNCHES {
+                    let tag = telemetry.begin_route(ctx, route).ok_or(crate::error::LumaError::Gpu("a launch is armed".into()))?;
+                    let launched = launch_1d(ctx, &rig.core, rig.threads, &raw);
+                    telemetry.finish_route(ctx, tag, launched.is_ok());
+                    launched?;
+                }
+                ctx.sync()?;
+                let timed = start.elapsed().as_secs_f64() * 1e9;
+                Ok((timed - plain) / f64::from(TIMED_LAUNCHES))
+            })
+        });
+        telemetry.route_forget(route.site);
+        measured.map(|ns| ns.max(1.0))
+    }
+
     /// The knee of a curve's throughput (`work` units per invocation): the smallest size within 90 % of the best of the sizes from
     /// `from` on. The time of a launch beyond the fixed `floor` is what the invocations cost (a kernel of 2^12 invocations takes the floor
     /// and little more, whatever it does: its rate over the whole time says nothing about how many invocations the device needs), so the
@@ -870,6 +903,7 @@ fn measure_fields(ctx: &Context, params: &DeviceParams, ids: &[u16]) -> Vec<(u16
                 numbers.zip(field::GRAPH.iter().position(|&g| g == id)).map(|(numbers, at)| numbers[at])
             }
             // D11: the slope of dependent one-element launches is the empty kernel's time plus any gap between them (D8, measured before).
+            field::TIMED_LAUNCH_NS => probe::timed_launch(ctx, deadline),
             field::KERNEL_FLOOR_NS => {
                 let gap = out.iter().find(|f| f.0 == field::GAP_NS).map(|f| f.1).filter(|v| *v > 0.0).unwrap_or(params.gap_ns);
                 probe::floor(ctx, deadline).map(|slope| (slope - gap).max(1.0))

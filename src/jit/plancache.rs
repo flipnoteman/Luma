@@ -758,7 +758,7 @@ impl Drop for Depth<'_> {
 }
 
 /// `RECORDING`: the plan cache is recording an evaluation (see [`Watching`]).
-const WALKING: u8 = 1;
+pub(super) const WALKING: u8 = 1;
 /// `RECORDING`: trace following is recording a step.
 const TAPING: u8 = 2;
 /// `RECORDING`: a structured value is being run again from its step (see [`ReplayCmd`]).
@@ -768,7 +768,7 @@ fn recording_has(flag: u8) -> bool {
     RECORDING.with(Cell::get) & flag != 0
 }
 
-fn recording_set(flag: u8, on: bool) {
+pub(super) fn recording_set(flag: u8, on: bool) {
     RECORDING.with(|recording| recording.set(if on { recording.get() | flag } else { recording.get() & !flag }));
 }
 

@@ -23,7 +23,7 @@ use crate::kernel::{self, KernelBuilder, KernelCore, KernelKey};
 use crate::jit::structured::explore::{Explore, TuneCache, TuneReport};
 use crate::tuning::{Tuning, TuningProfile};
 
-mod batch;
+pub(crate) mod batch;
 mod policy;
 mod record;
 mod transfer;
@@ -913,15 +913,14 @@ impl Context {
         let policy = Policy::resolve(options.safe);
         if options.persona.is_some() {
             tuning.telemetry_every = 0;
+        }
+        if options.persona.is_some() || !policy.online() {
             tuning.explore_every = 0;
             tuning.explore_cross = false;
             tuning.tune_cache = TuneCache::Off;
         }
-        if !policy.online() {
-            tuning.explore_every = 0;
-            tuning.explore_cross = false;
-            tuning.tune_cache = TuneCache::Off;
-        }
+        // The model's overrides: a persona runs nothing and takes them as decided; where nothing is measured they are not made.
+        tuning.override_check = if !policy.online() { crate::jit::verify::Check::Never } else if options.persona.is_some() { crate::jit::verify::Check::Trust } else { tuning.override_check };
         let caps = Caps::of(info, &*backend, &tuning).without(removed);
         let strategy_override = match options.strategy {
             Some(text) => StrategyOverride::parse(text)?,

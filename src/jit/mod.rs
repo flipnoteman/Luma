@@ -164,7 +164,7 @@ pub(crate) mod comprehension;
 mod calibrate; pub(crate) mod cost;
 mod kidx;
 mod inline; mod judgement;
-mod invops;
+mod invops; pub(crate) mod verify;
 mod epi_hook;
 mod k3;
 mod kirgen;

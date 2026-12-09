@@ -16,7 +16,7 @@ use crate::context::Context;
 use crate::tuning::{Coarsen, VectorMode};
 
 use super::cost::{op_weight, BatchState, CostModel};
-use super::k3;
+use super::{k3, verify};
 use super::program::{FusedKey, Tail};
 use super::{Edge, ElemTy, OpKind, ShiftKind};
 
@@ -56,7 +56,7 @@ pub(super) fn vectorizable(key: &FusedKey) -> bool {
 pub(super) fn plan(ctx: &Context, key: &FusedKey, single_buffers: bool, len: usize) -> (u8, u8) {
     match vector_plan(ctx, key, single_buffers, len) {
         Some(coarsen) => (coarsen, 4),
-        None => (plan_scalar(ctx, key, len), 1),
+        None => (plan_scalar(ctx, key, len, single_buffers), 1),
     }
 }
 
@@ -99,7 +99,7 @@ const VECTOR_AUTO_OPS: usize = 48;
 /// Between, `ew/saxpy` gained 0 to 3.5 % on an RTX 3080 Laptop, cuda and wgpu.
 const VECTOR_WAVES: (f64, f64) = (8.0, BANDWIDTH_WAVES);
 
-fn plan_scalar(ctx: &Context, key: &FusedKey, len: usize) -> u8 {
+fn plan_scalar(ctx: &Context, key: &FusedKey, len: usize, single_buffers: bool) -> u8 {
     let tuning = ctx.tuning();
     if tuning.coarsen == Coarsen::Off || len > (1 << 30) {
         return 1;
@@ -116,7 +116,9 @@ fn plan_scalar(ctx: &Context, key: &FusedKey, len: usize) -> u8 {
             }
             let features = Features::of(key, &ctx.cost_model());
             let incumbent = pick(&features, waves, tuning.max_live);
-            decide_coarsen(ctx, key, len, incumbent, features.live)
+            // (Arrays over several buffers are launched slab by slab from a schedule that keeps the kernel it was recorded with: an override of the
+            // incumbent there would be neither timed nor undone.)
+            if single_buffers { decide_coarsen(ctx, key, len, incumbent, features.live) } else { incumbent }
         }
     }
 }
@@ -127,13 +129,21 @@ fn plan_scalar(ctx: &Context, key: &FusedKey, len: usize) -> u8 {
 /// `JitState::program_work`) keeps the incumbent.
 fn decide_coarsen(ctx: &Context, key: &FusedKey, len: usize, incumbent: u8, live: usize) -> u8 {
     let tuning = ctx.tuning();
-    let Some(work) = ctx.jit().program_work(ctx, key, incumbent) else {
+    let jit = ctx.jit();
+    let Some(work) = jit.program_work(ctx, key, incumbent, len) else {
         return incumbent;
     };
+    // A site where the model overrode the incumbent before is checked, or has been (see `verify`): the estimates are not made again.
+    if let Some(route) = work.route {
+        return route;
+    }
     let kernel = |count: u8| work.work(len, u32::from(count), tuning.elementwise_workgroup).kernel(work.ops_inv);
     let held = kernel(incumbent);
     let alternatives = [1u8, 2, 4, 8].into_iter().filter(|&count| count != incumbent && (count == 1 || usize::from(count) * live.max(1) <= tuning.max_live)).map(|count| (count, kernel(count)));
-    k3::challenge(&ctx.params(), BatchState::new(0.0), k3::M_COARSEN, (incumbent, &held), alternatives)
+    match k3::challenge(&ctx.params(), BatchState::new(0.0), verify::margin(ctx, verify::Class::Coarsen, k3::M_COARSEN), (incumbent, &held), alternatives) {
+        (_, None) => incumbent,
+        (count, Some(said)) => jit.coarsen_override(ctx, key, len, incumbent, count, said),
+    }
 }
 
 /// Fewest waves of invocations a launch has before it is coarsened at all: with less, the invocations

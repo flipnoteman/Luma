@@ -27,12 +27,13 @@ pub(super) fn launch(ctx: &Context, key: &super::program::FusedKey, len: usize, 
     }
     let params = ctx.params();
     emit(ctx, format!(
-        "params launch_ns={:.1} dram_gbs={:.2} f32_ops_per_ns={:.2} l2_gbs={:.2} units={}",
+        "params launch_ns={:.1} dram_gbs={:.2} f32_ops_per_ns={:.2} l2_gbs={:.2} units={} timed_launch_ns={:.0}",
         params.launch_ns(),
         params.dram_gbs,
         params.f32_ops_per_ns,
         params.l2_gbs.unwrap_or(f64::NAN),
-        params.units.map_or(-1, i64::from)
+        params.units.map_or(-1, i64::from),
+        params.timed_launch_ns
     ));
     if let Some(work) = super::k3::stage::launch_work(ctx, key, len) {
         emit(ctx, format!(
@@ -69,4 +70,20 @@ pub(crate) fn profile(ctx: &Context, profile: &luma_core::Profile) {
 /// see [`super::k3`]), by label.
 pub(crate) fn built(ctx: &Context, label: &str, counted: super::invops::InvOps, f64_factor: f64) {
     emit(ctx, format!("built\t{:.1}\t{}\t{label}", counted.ops(f64_factor), counted.reads));
+}
+
+/// An override of the model that was checked (see [`super::verify`]): the pair the replay's margin `m` is made of, the model's estimate of
+/// the challenger over the incumbent's and the measured ratio of the medians (`nan` where the timings said nothing), and what became of it.
+pub(crate) fn overridden(ctx: &Context, class: &str, len_class: usize, routes: (u8, u8), estimated: f64, measured: Option<f64>, kept: bool) {
+    if enabled(ctx) {
+        let measured = measured.unwrap_or(f64::NAN);
+        emit(ctx, format!("override\t{class}\t{len_class}\t{}\t{}\t{estimated:.4}\t{measured:.4}\t{}", routes.0, routes.1, if kept { "kept" } else { "reverted" }));
+    }
+}
+
+/// An override of the model that will be checked after `wait` launches (see [`super::verify`]): what it said, and the saving that sets the wait.
+pub(crate) fn override_begun(ctx: &Context, class: &str, len_class: usize, routes: (u8, u8), said: super::verify::Said, wait: u64) {
+    if enabled(ctx) {
+        emit(ctx, format!("override-begun\t{class}\t{len_class}\t{}\t{}\t{:.4}\t{:.0}\t{wait}", routes.0, routes.1, said.ratio, said.saving_ns));
+    }
 }

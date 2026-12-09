@@ -1896,7 +1896,7 @@ fn run_store_planned(ctx: &crate::context::Context, len: usize, fused: Fused) ->
         split::record_store(ctx, step)?;
         return Ok(outputs);
     }
-    launch_store(ctx, &core, &key, &refs, &inputs, &scalars, shifted.as_ref())?;
+    super::verify::timed(ctx, &key, len, || launch_store(ctx, &core, &key, &refs, &inputs, &scalars, shifted.as_ref()))?;
     if ctx.jit().recording_decisions() {
         let (op, location) = known.or_else(super::take_origin).unwrap_or(("?", unknown_origin()));
         if op != "?" {
@@ -1950,7 +1950,7 @@ pub(crate) fn evaluate_into(node: &Arc<Node>, target: &Arc<Storage>) -> Result<(
         let step = split::Recorded { core, key, outputs: &[&**target], inputs: &inputs, scalars, shifted, name: origin.0, location: origin.1 };
         split::record_store(ctx, step)?;
     } else {
-        launch_store(ctx, &core, &key, &[&**target], &inputs, &scalars, shifted.as_ref())?;
+        super::verify::timed(ctx, &key, node.len(), || launch_store(ctx, &core, &key, &[&**target], &inputs, &scalars, shifted.as_ref()))?;
     }
     check_finite(ctx, target, node.op().out_ty())?;
     // Another thread cannot have evaluated this node: its operands were taken above.

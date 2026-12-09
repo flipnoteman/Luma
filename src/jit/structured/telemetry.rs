@@ -4,7 +4,7 @@
 //! relaxed counter increment.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::emit::Emit;
@@ -97,6 +97,16 @@ impl Cell {
         self.filled
     }
 
+    /// The median once the cell has `min_samples` samples that agree: the largest at most three times the median.
+    fn steady(&self, min_samples: u32) -> Option<f64> {
+        if u32::from(self.filled) < min_samples.max(1) {
+            return None;
+        }
+        let median = self.median();
+        let max = self.ring[..usize::from(self.filled)].iter().copied().fold(0.0f32, f32::max);
+        (median > 0.0 && f64::from(max) <= 3.0 * median).then_some(median)
+    }
+
     fn median(&self) -> f64 {
         median_of(&self.ring[..usize::from(self.filled)])
     }
@@ -152,9 +162,23 @@ fn median_of(samples: &[f32]) -> f64 {
     f64::from(sorted[sorted.len() / 2])
 }
 
+/// What the time of a sampled execution is for: a strategy's cell, or one route of a provisional override (see `jit::verify`).
+#[derive(Clone, Copy)]
+enum Target {
+    Cell(CellKey),
+    Route(RouteKey),
+}
+
+/// One route of the site of a provisional override: `route` 0 is the incumbent's, 1 the challenger's.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct RouteKey {
+    pub(crate) site: u32,
+    pub(crate) route: u8,
+}
+
 /// The launches of one sampled execution, summed as their timings arrive.
 struct Pending {
-    cell: CellKey,
+    target: Target,
     ns: f64,
     parts: u8,
     /// How many launches the execution made, once it is over.
@@ -198,6 +222,17 @@ pub(crate) struct Telemetry {
     arm: Mutex<Option<Armed>>,
     cells: Mutex<FxMap<CellKey, Cell>>,
     inflight: Mutex<FxMap<u64, Pending>>,
+    /// The timed launches of provisional overrides, by route.
+    routes: Mutex<FxMap<RouteKey, Cell>>,
+    /// Sites of provisional overrides that are timing their routes: nonzero is the one load a launch pays to know whether it may be one
+    /// of theirs.
+    trials: Arc<AtomicU32>,
+    /// The call (`JitState::k3_epoch`) until which a site may still be timing its routes: past it a launch does not look for one.
+    timing_until: AtomicU64,
+    /// The ids of the sites of provisional overrides.
+    sites: AtomicU32,
+    /// The largest error of the model on a decision it lost to its incumbent, per class (`f64` bits, see [`Telemetry::observe_error`]).
+    errors: [AtomicU64; crate::jit::verify::CLASSES],
 }
 
 impl std::fmt::Debug for Telemetry {
@@ -222,6 +257,11 @@ impl Default for Telemetry {
             arm: Mutex::new(None),
             cells: Mutex::new(FxMap::default()),
             inflight: Mutex::new(FxMap::default()),
+            routes: Mutex::new(FxMap::default()),
+            trials: Arc::new(AtomicU32::new(0)),
+            timing_until: AtomicU64::new(0),
+            sites: AtomicU32::new(0),
+            errors: std::array::from_fn(|_| AtomicU64::new(0)),
         }
     }
 }
@@ -356,7 +396,7 @@ impl Telemetry {
             inflight.clear();
             self.pending.store(0, Ordering::Relaxed);
         }
-        inflight.insert(seq, Pending { cell, ns: 0.0, parts: 0, expected: None });
+        inflight.insert(seq, Pending { target: Target::Cell(cell), ns: 0.0, parts: 0, expected: None });
         self.pending.fetch_add(1, Ordering::Relaxed);
         Begun { emit: Emit::sampled(ctx, SampleTag(seq << 8)), timer: None }
     }
@@ -381,6 +421,12 @@ impl Telemetry {
             return;
         }
         let Some((tag, launches)) = begun.emit.into_sample() else { return };
+        self.finish_tag(ctx.tuning().telemetry_min, tag, launches, done);
+    }
+
+    /// Ends the sampled execution `tag`, which made `launches` timed launches: completed now if all of them have reported, else by the one
+    /// that does.
+    fn finish_tag(&self, min_samples: u32, tag: SampleTag, launches: u8, done: bool) {
         let seq = SampleTag::seq(tag.0);
         let mut inflight = lock(&self.inflight);
         let Some(entry) = inflight.get_mut(&seq) else { return };
@@ -394,7 +440,7 @@ impl Telemetry {
             let entry = inflight.remove(&seq).expect("present");
             drop(inflight);
             self.pending.fetch_sub(1, Ordering::Relaxed);
-            self.complete(ctx.tuning().telemetry_min, entry.cell, entry.ns);
+            self.complete_target(min_samples, entry.target, entry.ns);
         }
     }
 
@@ -416,7 +462,16 @@ impl Telemetry {
             let entry = inflight.remove(&seq).expect("present");
             drop(inflight);
             self.pending.fetch_sub(1, Ordering::Relaxed);
-            self.complete(min_samples, entry.cell, entry.ns);
+            self.complete_target(min_samples, entry.target, entry.ns);
+        }
+    }
+
+    fn complete_target(&self, min_samples: u32, target: Target, ns: f64) {
+        match target {
+            Target::Cell(cell) => self.complete(min_samples, cell, ns),
+            Target::Route(route) => {
+                lock(&self.routes).entry(route).or_insert(Cell { ring: [0.0; RING], filled: 0, next: 0 }).push(ns as f32);
+            }
         }
     }
 
@@ -485,11 +540,7 @@ impl Telemetry {
     /// The median of the cell once it has `min_samples` samples that agree (the largest at most three times the median): what a
     /// decision between two strategies may rest on. A run that was contended, or that landed in a slow window of the device, spreads.
     pub(crate) fn steady(&self, cell: &CellKey, min_samples: u32) -> Option<f64> {
-        let cells = lock(&self.cells);
-        let cell = cells.get(cell).filter(|cell| u32::from(cell.filled) >= min_samples.max(1))?;
-        let median = cell.median();
-        let max = cell.ring[..usize::from(cell.filled)].iter().copied().fold(0.0f32, f32::max);
-        (median > 0.0 && f64::from(max) <= 3.0 * median).then_some(median)
+        lock(&self.cells).get(cell)?.steady(min_samples)
     }
 
     /// Forgets the samples of a cell (a decision that starts over with fresh ones).
@@ -523,6 +574,99 @@ impl Telemetry {
         }
         drop(cells);
         self.epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    // -- The routes of provisional overrides (see `jit::verify`) --
+
+    /// Starts timing the launches the calling thread makes through `Context::launch` as one sample of `route`, until
+    /// [`Telemetry::finish_route`]. `None` where the launch cannot be timed (another execution is armed already).
+    pub(crate) fn begin_route(&self, ctx: &Context, route: RouteKey) -> Option<SampleTag> {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        {
+            let mut inflight = lock(&self.inflight);
+            if inflight.len() >= MAX_INFLIGHT {
+                inflight.clear();
+                self.pending.store(0, Ordering::Relaxed);
+            }
+            inflight.insert(seq, Pending { target: Target::Route(route), ns: 0.0, parts: 0, expected: None });
+        }
+        self.pending.fetch_add(1, Ordering::Relaxed);
+        let tag = SampleTag(seq << 8);
+        if self.arm(tag) {
+            ctx.jit().selcache.armed();
+            Some(tag)
+        } else {
+            self.discard(tag);
+            None
+        }
+    }
+
+    /// Ends [`Telemetry::begin_route`]: `done` is whether the launches were made.
+    pub(crate) fn finish_route(&self, ctx: &Context, tag: SampleTag, done: bool) {
+        let launches = self.disarm();
+        ctx.jit().selcache.disarmed();
+        self.finish_tag(ctx.tuning().telemetry_min, tag, launches, done);
+    }
+
+    /// Whether any site of a provisional override is timing its routes, as of call `epoch`.
+    #[inline(always)]
+    pub(crate) fn timing(&self, epoch: u64) -> bool {
+        self.trials.load(Ordering::Relaxed) != 0 && epoch <= self.timing_until.load(Ordering::Relaxed)
+    }
+
+    /// Whether any site has not settled (tests).
+    #[cfg(test)]
+    pub(crate) fn trialing(&self) -> bool {
+        self.trials.load(Ordering::Relaxed) != 0
+    }
+
+    /// A site made progress: launches look for sites that time their routes until call `epoch`.
+    pub(crate) fn keep_timing(&self, epoch: u64) {
+        self.timing_until.fetch_max(epoch, Ordering::Relaxed);
+    }
+
+    /// A new site starts timing its routes: the count of such sites, to give back when it ends (or is dropped).
+    pub(crate) fn begin_trial(&self) -> Arc<AtomicU32> {
+        self.trials.fetch_add(1, Ordering::Relaxed);
+        Arc::clone(&self.trials)
+    }
+
+    /// The id of a new site.
+    pub(crate) fn site(&self) -> u32 {
+        self.sites.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// How many timed launches of `route` have reported.
+    pub(crate) fn route_samples(&self, route: RouteKey) -> u32 {
+        lock(&self.routes).get(&route).map_or(0, |cell| u32::from(cell.filled))
+    }
+
+    /// The median of `route` once it has `min_samples` samples that agree (see [`Telemetry::steady`]).
+    pub(crate) fn route_steady(&self, route: RouteKey, min_samples: u32) -> Option<f64> {
+        lock(&self.routes).get(&route)?.steady(min_samples)
+    }
+
+    /// A timed launch of `route` that took `ns` reported (tests: the backend that would report it measures nothing steady).
+    #[cfg(test)]
+    pub(crate) fn push_route(&self, route: RouteKey, ns: f32) {
+        lock(&self.routes).entry(route).or_insert(Cell { ring: [0.0; RING], filled: 0, next: 0 }).push(ns);
+    }
+
+    /// Forgets the samples of the routes of `site`.
+    pub(crate) fn route_forget(&self, site: u32) {
+        lock(&self.routes).retain(|key, _| key.site != site);
+    }
+
+    /// Notes that the model, on a decision of `class` it lost to its incumbent, was off by `error` (see `jit::verify`).
+    pub(crate) fn observe_error(&self, class: usize, error: f64) {
+        if error.is_finite() && error > 0.0 {
+            self.errors[class].fetch_max(error.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// The largest error [`Telemetry::observe_error`] was given for `class`, 0 if none.
+    pub(crate) fn worst_error(&self, class: usize) -> f64 {
+        f64::from_bits(self.errors[class].load(Ordering::Relaxed))
     }
 
     /// The executions of `family` that asked whether to explore so far.
@@ -765,7 +909,7 @@ mod tests {
         let telemetry = Telemetry::default();
         let cell = key(2, [4096, 1, 1, 1]);
         // Two launches of the execution with sequence number 7 report before it is over, one after.
-        telemetry.inflight.lock().unwrap().insert(7, Pending { cell, ns: 0.0, parts: 0, expected: None });
+        telemetry.inflight.lock().unwrap().insert(7, Pending { target: Target::Cell(cell), ns: 0.0, parts: 0, expected: None });
         telemetry.pending.store(1, Ordering::Relaxed);
         telemetry.absorb(1, 7 << 8, 100.0);
         telemetry.absorb(1, (7 << 8) | 1, 250.0);
