@@ -359,9 +359,9 @@ datasci/scan/cumsum_axis0||dc|ScanPlan scan warp @axis.rs
 datasci/scan/cumsum_axis0|1024x4096|c|ld=1 fl=1 sy=1 al=1
 datasci/scan/cumsum_axis0|1024x4096|w|ld=1 fl=1 sy=1
 datasci/scan/cumsum_axis0|1024x4096|s|=
-datasci/scan/cumsum_axis1||dc|ScanPlan scan fold_walk @axis.rs ; ScanPlan scan seq @run.rs
-datasci/scan/cumsum_axis1|4096x1024|c|ld=3 fl=1 sy=1 al=3
-datasci/scan/cumsum_axis1|4096x1024|w|ld=3 fl=1 sy=1
+datasci/scan/cumsum_axis1||dc|ScanPlan scan seq @axis.rs
+datasci/scan/cumsum_axis1|4096x1024|c|ld=1 fl=1 sy=1 al=1
+datasci/scan/cumsum_axis1|4096x1024|w|ld=1 fl=1 sy=1
 datasci/scan/cumsum_axis1|4096x1024|s|=
 datasci/scan/cumsum_f32_10m||dc|ScanPlan scan chunk_three_pass @axis.rs ; ScanPlan scan chunk_three_pass @run.rs ; ScanPlan scan rows @run.rs
 datasci/scan/cumsum_f32_10m|10000000|c|ld=5 fl=1 sy=1 al=5

@@ -92,7 +92,7 @@ accum/meanvar/whole_push|64x4096x256|w|ld=173 fl=1 sy=1
 accum/meanvar/whole_push|64x4096x256|s|=
 accum/topk/k100_concat||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; ScanPlan scan chunk_three_pass @radix.rs x4 ; ScanPlan scan chunk_three_pass @run.rs x4 ; ScanPlan scan rows @run.rs x4 ; SortPlan sort radix ballot @radix.rs
 accum/topk/k100_concat||dw|PlanReplay slice replay @filter.rs ; PlanReplay take replay @filter.rs ; ScanPlan scan chunk_three_pass @radix.rs x4 ; ScanPlan scan chunk_three_pass @run.rs x4 ; ScanPlan scan rows @run.rs x4 ; SortPlan sort radix ballot @radix.rs
-accum/topk/k100_concat|32x1048576|c|ld=30 fl=1 sy=1 al=12 kb=1 kc=1
+accum/topk/k100_concat|32x1048576|c|ld=30 fl=1 sy=1 al=12
 accum/topk/k100_concat|32x1048576|w|ld=30 fl=1 sy=1
 accum/topk/k100_concat|32x1048576|s|=
 accum/topk/k100_push||dc|Coarsen elementwise coarsen 1 @launch.rs x8 ; Inline select inline @topk.rs x4 ; Inline take inline @topk.rs x2 ; ScanPlan scan chunk_single @radix.rs x8 ; ScanPlan scan chunk_single @run.rs x8 ; ScanPlan scan chunk_three_pass @radix.rs x8 ; SortPlan sort radix ballot @radix.rs x4 ; Staging select direct @topk.rs x4 ; Staging take direct @topk.rs x2
