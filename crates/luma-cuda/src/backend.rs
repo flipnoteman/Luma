@@ -668,7 +668,7 @@ impl CudaBackend {
         let mut params = Params::default();
         let mut offset = 0usize;
         let scratch_bytes = if scratch.is_some() { (staging.len() as u64).max(MIN_BUFFER) } else { 0 };
-        let mut res = GraphRes { buffers: Vec::new(), kernels: Vec::new(), scratch, scratch_bytes };
+        let mut res = GraphRes { buffers: Vec::new(), kernels: Vec::new(), _scratch: scratch, scratch_bytes };
         // Without an order every launch follows the one before it (the stream's order). With one,
         // `nodes` are the launches captured and `stream_after` what the stream's capture follows now.
         let (mut nodes, mut stream_after): (Vec<sys::CUgraphNode>, Vec<usize>) = (Vec::new(), Vec::new());

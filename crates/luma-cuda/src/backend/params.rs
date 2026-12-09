@@ -3,10 +3,12 @@
 use super::*;
 
 /// A block of inline uniform bytes; keeps every inline uniform 16-byte aligned.
-#[allow(dead_code)]
 #[derive(Clone, Copy)]
 #[repr(align(16))]
-pub(super) struct Aligned16(pub(super) [u8; 16]);
+pub(super) struct Aligned16 {
+    /// Only its address and alignment are used: the bytes are written through a pointer into the vector.
+    _bytes: [u8; 16],
+}
 
 /// The kernel parameters of one launch, kept between launches to avoid allocating.
 #[derive(Default)]
@@ -51,7 +53,7 @@ impl Params {
                 (CudaArgAbi::InlineUniform { size }, RawArg::Uniform(bytes)) => {
                     // Each uniform starts on a 16-byte boundary, zero-padded to its size.
                     let at = self.inline.len();
-                    self.inline.resize(at + size.div_ceil(16), Aligned16([0; 16]));
+                    self.inline.resize(at + size.div_ceil(16), Aligned16 { _bytes: [0; 16] });
                     let n = bytes.len().min(*size);
                     // SAFETY: `n` bytes fit in the blocks just added.
                     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.inline.as_mut_ptr().add(at).cast::<u8>(), n) };

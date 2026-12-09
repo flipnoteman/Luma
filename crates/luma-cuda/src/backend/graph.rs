@@ -44,14 +44,11 @@ impl CudaKernel {
 /// What a graph keeps alive: everything its kernel nodes read, write or run.
 #[derive(Debug)]
 pub(super) struct GraphRes {
-    #[allow(dead_code)]
     pub(super) buffers: Vec<Buffer>,
-    #[allow(dead_code)]
     pub(super) kernels: Vec<RawKernel>,
-    /// Device copy of the uniforms too large to pass by value.
-    #[allow(dead_code)]
-    pub(super) scratch: Option<CudaBuffer>,
-    /// Size of `scratch`.
+    /// Device copy of the uniforms too large to pass by value; held until the graph is dropped, never read.
+    pub(super) _scratch: Option<CudaBuffer>,
+    /// Size of `_scratch`.
     pub(super) scratch_bytes: u64,
 }
 
