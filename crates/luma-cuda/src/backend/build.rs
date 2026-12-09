@@ -1,6 +1,7 @@
 //! Kernel builds: NVVM/PTX compilation through the cache, the build gate and the background cubin upgrades.
 
 use super::*;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 
 pub(super) fn check_mask(module: &KernelModule, used: Option<&[bool]>) -> Result<(), BackendError> {
     match used {
@@ -94,7 +95,7 @@ pub(super) fn compile_gemm_ptx(shared: &CudaShared, spec: &GemmSpec, hook: Optio
         let config = crate::tensor::Config::of(spec);
         (crate::tensor::ptx(&config), config.threads(), config.shared_bytes())
     };
-    if let Some(dir) = DUMP_DIR.as_deref() {
+    if let Some(dir) = shared.config.dump_dir.as_deref() {
         // Best effort: a debugging aid must not fail a compile.
         let _ = std::fs::create_dir_all(dir);
         let lanes = match spec.lanes {
@@ -114,7 +115,7 @@ pub(super) fn compile_gemm_ptx(shared: &CudaShared, spec: &GemmSpec, hook: Optio
     if bytes > 48 * 1024 {
         func.set_attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, bytes as i32).map_err(gpu)?;
     }
-    if DUMP_DIR.is_some() {
+    if shared.config.dump_dir.is_some() {
         // A tuning aid: registers, spills and resident workgroups per multiprocessor.
         let spilled = func.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES).unwrap_or(-1);
         eprintln!(
@@ -148,52 +149,70 @@ pub(super) fn compile_gemm_ptx(shared: &CudaShared, spec: &GemmSpec, hook: Optio
     })
 }
 
-/// Cold kernel builds in progress (see `CudaShared::cached_function`).
-pub(super) static BUILDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Which cold kernel builds are in progress and when the last one ended (see `CudaShared::cached_function`): the background worker of
+/// `jit::run_later` compiles only when the builds are quiet.
+#[derive(Debug, Default)]
+pub(super) struct BuildGate {
+    /// Cold builds in progress.
+    active: AtomicUsize,
+    /// When the last cold kernel build ended, microseconds after `origin`.
+    ended: AtomicU64,
+    /// The time base of `ended`: the first time the gate is asked.
+    origin: OnceLock<Instant>,
+}
 
-pub(super) struct Building;
+/// A cold build in progress: counted by its gate until dropped.
+pub(super) struct Building(Arc<BuildGate>);
 
-impl Building {
-    pub(super) fn enter() -> Building {
-        BUILDING.fetch_add(1, Ordering::Relaxed);
-        Building
+impl BuildGate {
+    /// Counts a cold build starting.
+    pub(super) fn enter(self: &Arc<Self>) -> Building {
+        self.active.fetch_add(1, Ordering::Relaxed);
+        Building(Arc::clone(self))
+    }
+
+    /// The cold builds in progress.
+    pub(super) fn active(&self) -> usize {
+        self.active.load(Ordering::Relaxed)
+    }
+
+    /// Microseconds since the first call.
+    fn since_start(&self) -> u64 {
+        self.origin.get_or_init(Instant::now).elapsed().as_micros() as u64
+    }
+
+    /// `None` when no cold build runs and none ended within the last second (a process past its warm-up: `jit::run_later`'s worker may
+    /// compile then), else how long the worker sleeps before it asks again (at most 10 ms, so that it sees the exit soon).
+    fn idle(&self) -> Option<Duration> {
+        const QUIET: u64 = 1_000_000;
+        const NAP: u64 = 10_000;
+        if self.active() > 0 {
+            return Some(Duration::from_micros(NAP));
+        }
+        let quiet = self.since_start().saturating_sub(self.ended.load(Ordering::Relaxed));
+        (quiet < QUIET).then(|| Duration::from_micros((QUIET - quiet).min(NAP)))
+    }
+
+    /// What `jit::run_later` asks before each job of its worker (see [`BuildGate::idle`]).
+    pub(super) fn idler(self: &Arc<Self>) -> impl Fn() -> Option<Duration> + Send + 'static {
+        let gate = Arc::clone(self);
+        move || gate.idle()
     }
 }
 
 impl Drop for Building {
     fn drop(&mut self) {
-        BUILD_ENDED.store(since_start(), Ordering::Relaxed);
-        BUILDING.fetch_sub(1, Ordering::Relaxed);
+        self.0.ended.store(self.0.since_start(), Ordering::Relaxed);
+        self.0.active.fetch_sub(1, Ordering::Relaxed);
     }
-}
-
-/// When the last cold kernel build ended, microseconds after [`since_start`]'s origin.
-pub(super) static BUILD_ENDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Microseconds since the first call.
-pub(super) fn since_start() -> u64 {
-    static ORIGIN: OnceLock<Instant> = OnceLock::new();
-    ORIGIN.get_or_init(Instant::now).elapsed().as_micros() as u64
-}
-
-/// `None` when no cold build runs and none ended within the last second (a process past its warm-up: `jit::run_later`'s worker may compile
-/// then), else how long the worker sleeps before it asks again (at most 10 ms, so that it sees the exit soon).
-pub(super) fn builds_idle() -> Option<Duration> {
-    const QUIET: u64 = 1_000_000;
-    const NAP: u64 = 10_000;
-    if BUILDING.load(Ordering::Relaxed) > 0 {
-        return Some(Duration::from_micros(NAP));
-    }
-    let quiet = since_start().saturating_sub(BUILD_ENDED.load(Ordering::Relaxed));
-    (quiet < QUIET).then(|| Duration::from_micros((QUIET - quiet).min(NAP)))
 }
 
 /// Starts the search for a better cubin of the kernel `func` built from `image` (see `jit::upgrade_later`) and keeps what it finds in
 /// place of the cubin of `stem`. A module load that beats every cubin is kept as the whole-program compiler's cubin of the PTX (the module
 /// load's own), made by `jit::run_later`'s worker; until then, and where that compiler is missing, as the PTX for the module load.
-pub(super) fn upgrade_kept(ctx: &Arc<CudaContext>, disk: &Arc<DiskCache>, func: &crate::jit::LoadedFunction, image: Vec<u8>, entry: &str, stem: &str) {
+pub(super) fn upgrade_kept(ctx: &Arc<CudaContext>, disk: &Arc<DiskCache>, builds: &Arc<BuildGate>, func: &crate::jit::LoadedFunction, image: Vec<u8>, entry: &str, stem: &str) {
     let whole_program = is_whole_program(stem);
-    let (ctx2, disk, stem, kept) = (Arc::clone(ctx), Arc::clone(disk), stem.to_owned(), image.clone());
+    let (ctx2, disk, builds, stem, kept) = (Arc::clone(ctx), Arc::clone(disk), Arc::clone(builds), stem.to_owned(), image.clone());
     crate::jit::upgrade_later(ctx, func, image, entry, whole_program, move |upgrade| match upgrade {
         crate::jit::Upgrade::Cubin(cubin) => {
             disk.store_blob(&stem, CUBIN_MAGIC, cubin);
@@ -205,7 +224,7 @@ pub(super) fn upgrade_kept(ctx: &Arc<CudaContext>, disk: &Arc<DiskCache>, func: 
             disk.store_blob(&module_stem, PTX_MAGIC, ptx);
             if crate::ptxjit::available() {
                 crate::jit::run_later(
-                    builds_idle,
+                    builds.idler(),
                     Box::new(move || {
                         if let Ok(cubin) = crate::jit::compile_cubin(&ctx2, &kept, true) {
                             disk.store_blob(&stem, CUBIN_MAGIC, &cubin);
@@ -222,7 +241,7 @@ pub(super) fn upgrade_kept(ctx: &Arc<CudaContext>, disk: &Arc<DiskCache>, func: 
 /// table does not know are timed on both builds, up to the exit's `deadline`, and the table the disk cache keeps grows by them.
 /// The cubins come from the cache, made during the run (or an earlier one); where one is missing the classes are left to a later process. The table is
 /// written after the cubins it names (each write is atomic), so an exit cut short leaves classes to time, never a wrong choice.
-pub(super) fn refine_gemm(ctx: &Arc<CudaContext>, disk: &DiskCache, stem: &str, bench: &crate::gemm_pick::GemmBench, pick: &crate::gemm_pick::Pick, deadline: Instant) {
+pub(super) fn refine_gemm(ctx: &Arc<CudaContext>, disk: &DiskCache, stem: &str, bench: &crate::gemm_pick::GemmBench, pick: &crate::gemm_pick::Pick, dump: bool, deadline: Instant) {
     if Instant::now() >= deadline || pick.log.is_empty() {
         return;
     }
@@ -234,7 +253,7 @@ pub(super) fn refine_gemm(ctx: &Arc<CudaContext>, disk: &DiskCache, stem: &str, 
     let before = disk.load_blob(&table_stem, PTX_MAGIC).and_then(|bytes| crate::gemm_pick::Table::from_bytes(&bytes)).unwrap_or_default();
     let (table, ratios) = crate::gemm_pick::time_classes(ctx, bench, &pick.log, &linked, &whole, before, deadline);
     log::debug!("luma-cuda: GEMM kernel {stem}: link / whole-program time by class {ratios:?}");
-    if DUMP_DIR.is_some() {
+    if dump {
         eprintln!("gemm-pick {stem}: link / whole-program time by class {ratios:?}, linked classes {:#06x}", table.linked);
     }
     if table != before {

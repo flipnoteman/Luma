@@ -15,7 +15,7 @@ use std::ffi::c_void;
 use std::fmt;
 use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaGraph, CudaStream, DriverError, result, sys};
@@ -96,10 +96,6 @@ const UNIFORM_CHUNK: usize = 1 << 20;
 
 /// Alignment of a uniform slot in device memory.
 const UNIFORM_ALIGN: usize = 256;
-
-/// `LUMA_CUDA_DUMP`: a directory that receives the NVVM IR (`.ll`), the PTX (`.ptx`) and the label
-/// (`.label`) of every kernel the backend builds or loads from the cache, named like the cache entry.
-static DUMP_DIR: LazyLock<Option<std::path::PathBuf>> = LazyLock::new(|| std::env::var_os("LUMA_CUDA_DUMP").filter(|v| !v.is_empty()).map(Into::into));
 
 /// Smallest device allocation.
 const MIN_BUFFER: u64 = 16;

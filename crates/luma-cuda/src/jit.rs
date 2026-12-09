@@ -166,7 +166,7 @@ pub(crate) fn upgrade_later(ctx: &Arc<CudaContext>, function: &LoadedFunction, p
 /// build and on a thread of their own, made the module loads of the later cold builds slower (a fully cold first call +0.5-1.2 ms of 12),
 /// so a process that keeps building leaves them to its exit. No call waits for the worker; exit waits for it, as for the relinks. At most
 /// [`LATER_QUEUE`] jobs wait; more are dropped.
-pub(crate) fn run_later(idle: fn() -> Option<Duration>, job: Box<dyn FnOnce() + Send>) {
+pub(crate) fn run_later(idle: impl Fn() -> Option<Duration> + Send + 'static, job: Box<dyn FnOnce() + Send>) {
     let mut queue = LATER.lock().unwrap_or_else(PoisonError::into_inner);
     if queue.jobs.len() >= LATER_QUEUE {
         return;

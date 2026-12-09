@@ -66,6 +66,12 @@ pub(super) struct CudaShared {
     pub(super) pool: Option<Arc<DevicePool>>,
     /// What the texture units take, `None` when the device reports no 2-D textures.
     pub(super) textures: Option<TextureCaps>,
+    /// The environment the backend was configured by, read when the device was opened.
+    pub(super) config: crate::config::CudaConfig,
+    /// Cold kernel builds in progress (the background compile worker waits for them).
+    pub(super) builds: Arc<BuildGate>,
+    /// The stems of the plain GEMM kernels that already have their worker job and exit job.
+    pub(super) picked: Mutex<std::collections::HashSet<String>>,
 }
 
 pub(super) static POOL: Mutex<Option<Arc<CudaShared>>> = Mutex::new(None);
@@ -84,7 +90,7 @@ impl CudaShared {
     /// Starts the search for a better cubin of the kernel `func` built from `image` (see `jit::upgrade_later`): the disk cache keeps it
     /// in place of the cubin of `stem` when there is one.
     pub(super) fn upgrade_later(&self, func: &crate::jit::LoadedFunction, image: Vec<u8>, entry: &str, stem: &str) {
-        upgrade_kept(&self.ctx, &self.kernels, func, image, entry, stem);
+        upgrade_kept(&self.ctx, &self.kernels, &self.builds, func, image, entry, stem);
     }
 
     /// The function `entry` of the cubin of `stem` in the disk cache; on a miss the PTX `ptx` yields (and its NVVM time) is compiled
@@ -112,7 +118,7 @@ impl CudaShared {
                 return Ok((func, Phases { nvvm: None, load: started.elapsed(), ptx_bytes: 0, stem: None }));
             }
         }
-        let _building = Building::enter();
+        let _building = self.builds.enter();
         let build = self.markers.begin(stem);
         self.kernels.note_kernel_compiled();
         let (text, nvvm) = ptx()?;
@@ -124,12 +130,12 @@ impl CudaShared {
         // Kernels being built at once: `cuModuleLoadData` serialises across threads in the driver and the compile of a cubin does not, so
         // concurrent builds make the cubin here. A lone one loads the PTX directly (a compile and a cubin load cost more: 2x the load
         // for the first kernels of a cold process) and `jit::run_later`'s worker makes the cubin the next process loads, without the JIT.
-        let func = if BUILDING.load(Ordering::Relaxed) <= 1 {
+        let func = if self.builds.active() <= 1 {
             let func = crate::jit::load_ptx(&self.ctx, &image, entry).map_err(gpu)?;
             if self.kernels.dir().is_some() {
-                let (ctx, disk, stem, entry) = (Arc::clone(&self.ctx), Arc::clone(&self.kernels), stem.to_owned(), entry.to_owned());
+                let (ctx, disk, builds, stem, entry) = (Arc::clone(&self.ctx), Arc::clone(&self.kernels), Arc::clone(&self.builds), stem.to_owned(), entry.to_owned());
                 crate::jit::run_later(
-                    builds_idle,
+                    self.builds.idler(),
                     Box::new(move || {
                         let Ok(cubin) = crate::jit::compile_cubin(&ctx, &image, whole_program) else { return };
                         disk.store_blob(&stem, CUBIN_MAGIC, &cubin);
@@ -138,7 +144,7 @@ impl CudaShared {
                         if !(whole_program && crate::ptxjit::available())
                             && let Ok(first) = crate::jit::load(&ctx, &cubin, &entry)
                         {
-                            upgrade_kept(&ctx, &disk, &first, image, &entry, &stem);
+                            upgrade_kept(&ctx, &disk, &builds, &first, image, &entry, &stem);
                         }
                     }),
                 );
@@ -182,10 +188,10 @@ impl CudaShared {
         } else if let Some(func) = cached(&link_stem) {
             (func, false)
         } else {
-            let _building = Building::enter();
+            let _building = self.builds.enter();
             self.disk.note_kernel_compiled();
             // As `cached_function`: a lone build loads the PTX, builds at once link a cubin here (and keep it, as integ did).
-            let func = if BUILDING.load(Ordering::Relaxed) <= 1 {
+            let func = if self.builds.active() <= 1 {
                 crate::jit::load_ptx(&self.ctx, &image, "main").map_err(gpu)?
             } else {
                 let cubin = crate::jit::compile_cubin(&self.ctx, &image, false).map_err(gpu)?;
@@ -201,13 +207,12 @@ impl CudaShared {
         if linked.is_none() {
             table.linked = 0;
         }
-        // One worker job and one exit job per kernel and process (a kernel can be built more than once, by callers that do not share it).
-        static PICKED: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
-        let pending = !(whole && table.timed == u16::MAX) && lock(&PICKED).get_or_insert_default().insert(stem.to_owned());
+        // One worker job and one exit job per kernel and device (a kernel can be built more than once, by callers that do not share it).
+        let pending = !(whole && table.timed == u16::MAX) && lock(&self.picked).insert(stem.to_owned());
         if pending {
             let (ctx, disk, whole_stem, link_stem, image) = (Arc::clone(&self.ctx), Arc::clone(&self.disk), stem.to_owned(), link_stem.clone(), image.clone());
             crate::jit::run_later(
-                builds_idle,
+                self.builds.idler(),
                 Box::new(move || {
                     let missing = |stem: &str| disk.load_blob(stem, CUBIN_MAGIC).is_none();
                     // At exit only what keeps a later process compile-free, at integ's cost: the link's cubin of a kernel that has neither.
@@ -232,8 +237,8 @@ impl CudaShared {
         let per_wave = func.occupancy(threads, shared_bytes as usize).unwrap_or(1).max(1) * self.info.compute_units.unwrap_or(1).max(1);
         let pick = Arc::new(crate::gemm_pick::Pick { linked, table, per_wave, log: crate::gemm_pick::ShapeLog::default() });
         if pending {
-            let (ctx, disk, stem, picked) = (Arc::clone(&self.ctx), Arc::clone(&self.disk), stem.to_owned(), Arc::clone(&pick));
-            crate::jit::run_at_exit(Box::new(move |deadline| refine_gemm(&ctx, &disk, &stem, &bench, &picked, deadline)));
+            let (ctx, disk, stem, picked, dump) = (Arc::clone(&self.ctx), Arc::clone(&self.disk), stem.to_owned(), Arc::clone(&pick), self.config.dump_dir.is_some());
+            crate::jit::run_at_exit(Box::new(move |deadline| refine_gemm(&ctx, &disk, &stem, &bench, &picked, dump, deadline)));
         }
         Ok((func, Some(pick)))
     }
@@ -292,7 +297,7 @@ impl CudaShared {
             let started = Instant::now();
             let text = self.nvvm.compile(source, major, minor).map_err(|e| BackendError::ShaderCompile(format!("kernel `{label}`:\n{e}")))?;
             let nvvm = started.elapsed();
-            if let Some(dir) = DUMP_DIR.as_deref() {
+            if let Some(dir) = self.config.dump_dir.as_deref() {
                 // Best effort: a debugging aid must not fail a compile.
                 let _ = std::fs::create_dir_all(dir);
                 let _ = std::fs::write(dir.join(format!("{stem}.ll")), source);
@@ -380,6 +385,6 @@ impl CudaShared {
         };
         let pool = if attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED)? != 0 { DevicePool::create(&ctx) } else { None };
         let textures = texture::caps(&attribute);
-        Ok(CudaShared { ctx, info, disk, kernels, markers: Arc::default(), cost: Arc::new(OnceLock::new()), l2_cache_bytes: u64::try_from(l2_bytes).ok().filter(|&n| n > 0), cc: (major, minor), stem_salt: cache::fnv1a(format!("sm_{major}{minor}\n{driver}").as_bytes()), nvvm, pool, textures })
+        Ok(CudaShared { ctx, info, disk, kernels, markers: Arc::default(), config: crate::config::CudaConfig::from_env(), builds: Arc::default(), picked: Mutex::default(), cost: Arc::new(OnceLock::new()), l2_cache_bytes: u64::try_from(l2_bytes).ok().filter(|&n| n > 0), cc: (major, minor), stem_salt: cache::fnv1a(format!("sm_{major}{minor}\n{driver}").as_bytes()), nvvm, pool, textures })
     }
 }
