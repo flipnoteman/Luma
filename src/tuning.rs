@@ -299,6 +299,12 @@ pub(crate) struct Tuning {
     /// The measured error of the estimates of the two Cholesky routes on this backend (COST-MODEL §3.3, `m_class`): the tiled kernel replaces the
     /// blocked route only when its estimate is below the blocked route's by this many thousandths. `u32::MAX` until measured: never.
     pub(crate) chol_margin_permille: u32,
+    /// The measured error of the model's estimates of staged against direct kernels on this backend (COST-MODEL §3.3, `m_K3stage`, revision 4,
+    /// pooled over both GPUs): the model overrides the staging rule only where it estimates the other kernel this many thousandths below.
+    /// A backend nobody measured keeps the margin of revision 3 (420).
+    pub(crate) stage_margin_permille: u32,
+    /// The same for the elements an invocation computes (`m_K3coarsen`; it also covers the vector alternatives, whose own class has the smaller m).
+    pub(crate) coarsen_margin_permille: u32,
     /// Rows per diagonal at which the fused sum of shifts of a product with a banded matrix costs what the GEMM of the dense matrix does: the
     /// sum is chosen for `width * banded_shift_cost < rows` (see `dense::route`). 60 where the GEMM is fast (the CPU backend, CUDA); 30 on
     /// the wgpu hardware devices, whose shader GEMM is slower on the skinny products of a banded matrix.
@@ -585,6 +591,8 @@ impl Tuning {
         lookback_scan: false,
         ticket_wait: false,
         chol_margin_permille: u32::MAX,
+        stage_margin_permille: 420,
+        coarsen_margin_permille: 240,
         banded_shift_cost: 60,
         compute_units: REFERENCE_COMPUTE_UNITS,
         resident_threads_per_unit: REFERENCE_RESIDENT_THREADS,
@@ -646,6 +654,8 @@ impl Tuning {
         lookback_scan: false,
         ticket_wait: false,
         chol_margin_permille: u32::MAX,
+        stage_margin_permille: 420,
+        coarsen_margin_permille: 240,
         banded_shift_cost: 60,
         compute_units: REFERENCE_COMPUTE_UNITS,
         resident_threads_per_unit: REFERENCE_RESIDENT_THREADS,
@@ -704,6 +714,8 @@ impl Tuning {
         lookback_scan: false,
         ticket_wait: false,
         chol_margin_permille: u32::MAX,
+        stage_margin_permille: 420,
+        coarsen_margin_permille: 240,
         banded_shift_cost: 60,
         compute_units: REFERENCE_COMPUTE_UNITS,
         resident_threads_per_unit: REFERENCE_RESIDENT_THREADS,
@@ -760,6 +772,12 @@ impl Tuning {
         if info.backend == BackendKind::Wgpu && !info.cpu {
             tuning.banded_shift_cost = 30;
         }
+        // REPLAY-MODEL4.md §7, p90 of the decision-pair error per backend over the 3080L and the 3090: stage cuda 34 %, wgpu 39 %; coarsen cuda 24 %, wgpu 22 %.
+        (tuning.stage_margin_permille, tuning.coarsen_margin_permille) = match info.backend {
+            BackendKind::Cuda => (340, 240),
+            BackendKind::Wgpu if !info.cpu => (390, 220),
+            _ => (420, 240),
+        };
         tuning.chol_margin_permille = match info.backend {
             BackendKind::Cuda => 240,
             BackendKind::Wgpu if !info.cpu => 320,

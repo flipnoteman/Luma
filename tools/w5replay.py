@@ -798,6 +798,7 @@ def decisions(args):
                     cells[(cls, gpu)].append(err)
                     cells[(cls, "pooled")].append(err)
                     cells[(cls, f"{gpu}/{backend}")].append(err)
+                    cells[(cls, backend)].append(err)
                 noise = max(a["noise"], b["noise"])
                 m = (a["measured"] - b["measured"]) / min(a["measured"], b["measured"])
                 v = verdict(a, b, vfield, noise)
@@ -837,7 +838,7 @@ def decisions(args):
     print("| scope of m | GPU | backend | class | m | rows | overrides | improved | neutral | regret | inc. regret (rows) | rows fixed |")
     print("|---|---|---|---|---|---|---|---|---|---|---|---|")
     totals = defaultdict(lambda: defaultdict(int))
-    for scope in ("pooled", "per GPU"):
+    for scope in ("pooled", "per GPU", "per backend"):
         for (gpu, backend, row, size), alts in sorted(data.items()):
             cls = decision_class(row, alts)
             if cls is None or "default" not in alts:
@@ -847,7 +848,7 @@ def decisions(args):
             if inc is None:
                 totals[(scope, gpu, backend, cls)]["unmatched"] += 1
                 continue
-            m = mclass.get((cls, "pooled" if scope == "pooled" else gpu), 0.0)
+            m = mclass.get((cls, {"pooled": "pooled", "per GPU": gpu, "per backend": backend}[scope]), 0.0)
             pick = min(names, key=lambda n: alts[n][field])
             override = pick != inc and alts[pick][field] < alts[inc][field] * (1 - m)
             t = totals[(scope, gpu, backend, cls)]
@@ -864,7 +865,7 @@ def decisions(args):
                 t[outcome] += 1
                 t["fixed"] += inc_regret and outcome == "improved"
     for (scope, gpu, backend, cls), t in sorted(totals.items()):
-        m = mclass.get((cls, "pooled" if scope == "pooled" else gpu), 0.0)
+        m = mclass.get((cls, {"pooled": "pooled", "per GPU": gpu, "per backend": backend}[scope]), 0.0)
         print(f"| {scope} | {gpu} | {backend} | {cls} | {m * 100:.0f} % | {t['rows']} | {t['overrides']} | {t['improved']} | {t['neutral']} | {t['regret']} | {t['inc_regret']} | {t['fixed']} |")
 
 

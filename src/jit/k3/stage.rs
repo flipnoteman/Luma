@@ -81,7 +81,7 @@ pub(in crate::jit) fn plan_works(key: &FusedKey, len: usize, plans: &Plans, work
 }
 
 /// Whether the kernel of `plans` runs staged: today's rule ([`Plans::stages`]) is the incumbent, and the cost model (COST-MODEL §3.1
-/// revision 4) overrides it only where it estimates the other kernel below `1 - M_STAGE` times the incumbent's (see [`k3`]). The incumbent
+/// revision 4) overrides it only where it estimates the other kernel below `1 - stage margin` times the incumbent's (see [`k3`]). The incumbent
 /// decides where either kernel does not exist, a staging is forced, or the device lacks a parameter the staged kernel's terms read: D3
 /// `shared_gbs` (without it the repeated loads would be charged at DRAM's rate) and D6 `units` (without it the phase-serial share of a
 /// barrier kernel cannot be told; REPLAY.md §5.1 found the model wrong on the 700x512 stencils without it). It also decides where the
@@ -160,7 +160,7 @@ mod tests {
         let key = difference_key();
         let len = 1 << 22;
         let judged = |invocation_ops: &dyn Fn(&FusedKey) -> Option<InvOps>| {
-            let device = StageDevice { l2_gbs: Some(4000.0), compute_units: Some(80), params: Some(params), invocation_ops: Some(invocation_ops), margin: crate::jit::k3::M_STAGE };
+            let device = StageDevice { l2_gbs: Some(4000.0), compute_units: Some(80), params: Some(params), invocation_ops: Some(invocation_ops), margin: crate::jit::k3::stage_margin(&crate::tuning::Tuning::for_tests()) };
             let (judgement, estimates) = inline::judge(&key, len, 1000, &cost, params.launch_ns(), device, &tuning, true);
             (matches!(judgement, Judgement::Run { staging: Some(_) }), estimates.modelled)
         };

@@ -124,7 +124,7 @@ fn plan_scalar(ctx: &Context, key: &FusedKey, len: usize, single_buffers: bool) 
 }
 
 /// The elements per invocation of a launch whose incumbent rule ([`pick`]) says `incumbent`: the cost model (COST-MODEL §3.1 revision 4)
-/// overrides it only where it estimates another count at `1 - M_COARSEN` times the incumbent's or less (see [`k3`]). The counts are the
+/// overrides it only where it estimates another count at `1 - coarsen margin` times the incumbent's or less (see [`k3`]). The counts are the
 /// ones [`pick`] may take: 1, 2, 4, 8 with the copies' live values within `Tuning::max_live`. A program the model cannot describe (see
 /// `JitState::program_work`) keeps the incumbent.
 fn decide_coarsen(ctx: &Context, key: &FusedKey, len: usize, incumbent: u8, live: usize) -> u8 {
@@ -143,7 +143,7 @@ fn decide_coarsen(ctx: &Context, key: &FusedKey, len: usize, incumbent: u8, live
     let kernel = |count: u8| work.work(len, u32::from(count), tuning.elementwise_workgroup).kernel(work.ops_inv);
     let held = kernel(incumbent);
     let alternatives = [1u8, 2, 4, 8].into_iter().filter(|&count| count != incumbent && (count == 1 || usize::from(count) * live.max(1) <= tuning.max_live)).map(|count| (count, kernel(count)));
-    match k3::challenge(&ctx.params(), BatchState::new(0.0), verify::margin(ctx, verify::Class::Coarsen, k3::M_COARSEN), (incumbent, &held), alternatives) {
+    match k3::challenge(&ctx.params(), BatchState::new(0.0), verify::margin(ctx, verify::Class::Coarsen, k3::coarsen_margin(ctx.tuning())), (incumbent, &held), alternatives) {
         (_, None) => {
             jit.coarsen_kept(key, len, incumbent);
             incumbent

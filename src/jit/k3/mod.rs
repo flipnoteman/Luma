@@ -8,7 +8,7 @@
 //!
 //! with `m` the class's measured model error on decisions (§3.3). Both margins are the pooled 90th percentile over the replay's
 //! decision pairs, both GPUs and both backends (REPLAY.md §3.6, round 3, `kernel_floor_ns` added; recomputed on revision 4 in
-//! REPLAY-MODEL4.md): [`M_COARSEN`] 24 %, [`M_STAGE`] 36 %. Nothing here is fitted to a row.
+//! REPLAY-MODEL4.md): stage cuda 34 %, wgpu 39 %, coarsen cuda 24 %, wgpu 22 % (per backend, `Tuning`). Nothing here is fitted to a row.
 //!
 //! **The model's inputs cost nothing at a call.** What an invocation does of its own (`ops_inv`, [`InvOps`]) is counted from the Kernel
 //! IR of a kernel when the process generates it anyway, and kept (in memory by the key of the program, in the kernel cache by a file per
@@ -39,14 +39,18 @@ use super::program::FusedKey;
 use super::verify::{self, Check, Class, Override, Said};
 use super::JitState;
 
-/// `m_K3coarsen`: the 90th percentile of |(est_A / est_B) / (meas_A / meas_B) - 1| over the 216 coarsening pairs of the replay
-/// (3080L and 3090, cuda and wgpu), REPLAY.md §3.6 round 3 (pooled 24 %; per GPU 25 % and 23 %); the same on revision 4 (the model terms it
-/// changed do not enter these kernels).
-pub(crate) const M_COARSEN: f64 = 0.24;
+// The margins `m_K3coarsen` and `m_K3stage` are per backend, in `Tuning::stage_margin_permille` and `coarsen_margin_permille`: the 90th percentile of
+// |(est_A / est_B) / (meas_A / meas_B) - 1| over the decision pairs of the replay (3080L and 3090 pooled), COST-MODEL revision 4, REPLAY-MODEL4.md §7.
 
-/// `m_K3stage`: the same over the 32 staged/direct pairs, with the kernel floor added to the device time. Revision 3 had 42 % (REPLAY.md §3.6
-/// round 3); revision 4 (no knee, the phase latency of a barrier kernel: REPLAY-MODEL4.md) has 36 % (cuda 34 %, wgpu 39 %).
-pub(crate) const M_STAGE: f64 = 0.36;
+/// The stage margin of `tuning` as a fraction.
+pub(crate) fn stage_margin(tuning: &crate::tuning::Tuning) -> f64 {
+    f64::from(tuning.stage_margin_permille) / 1000.0
+}
+
+/// The coarsening margin of `tuning` as a fraction.
+pub(crate) fn coarsen_margin(tuning: &crate::tuning::Tuning) -> f64 {
+    f64::from(tuning.coarsen_margin_permille) / 1000.0
+}
 
 /// What one kernel moves and computes, as the planner describes it: whole-kernel totals (see [`Kernel`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -572,8 +576,8 @@ mod tests {
         for (share, moves) in [(0.9, false), (0.78, false), (0.3, true), (0.05, true)] {
             let alt = alternative(share);
             let ratio = estimate(&p, batch, &alt) / held_ns;
-            let (chosen, said) = challenge(&p, batch, M_COARSEN, ('i', &held), [('a', alt)]);
-            assert_eq!(chosen == 'a', ratio < 1.0 - M_COARSEN, "{share}: ratio {ratio}");
+            let (chosen, said) = challenge(&p, batch, coarsen_margin(&crate::tuning::Tuning::for_tests()), ('i', &held), [('a', alt)]);
+            assert_eq!(chosen == 'a', ratio < 1.0 - coarsen_margin(&crate::tuning::Tuning::for_tests()), "{share}: ratio {ratio}");
             assert_eq!(said.map(|said| said.ratio), (chosen == 'a').then_some(ratio), "an override says what the model estimated");
             if let Some(said) = said {
                 assert!((said.saving_ns - held_ns * (1.0 - ratio)).abs() < 1e-6, "and what it saves");
@@ -581,11 +585,11 @@ mod tests {
             assert_eq!(chosen == 'a', moves, "{share}: ratio {ratio}");
         }
         // The cheapest of several alternatives is the one that moves it, and none is not one.
-        let chosen = challenge(&p, batch, M_STAGE, ('i', &held), [('a', alternative(0.2)), ('b', alternative(0.05)), ('c', alternative(0.9))]).0;
+        let chosen = challenge(&p, batch, stage_margin(&crate::tuning::Tuning::for_tests()), ('i', &held), [('a', alternative(0.2)), ('b', alternative(0.05)), ('c', alternative(0.9))]).0;
         assert_eq!(chosen, 'b');
-        assert_eq!(challenge::<char>(&p, batch, M_STAGE, ('i', &held), []).0, 'i');
+        assert_eq!(challenge::<char>(&p, batch, stage_margin(&crate::tuning::Tuning::for_tests()), ('i', &held), []).0, 'i');
         // A faster alternative inside the margin is no reason to move.
-        assert_eq!(challenge(&p, batch, M_STAGE, ('i', &held), [('a', alternative(0.7))]).0, 'i');
-        assert_eq!(challenge(&p, batch, M_STAGE, ('i', &held), [('a', alternative(0.5))]).0, 'a');
+        assert_eq!(challenge(&p, batch, stage_margin(&crate::tuning::Tuning::for_tests()), ('i', &held), [('a', alternative(0.7))]).0, 'i');
+        assert_eq!(challenge(&p, batch, stage_margin(&crate::tuning::Tuning::for_tests()), ('i', &held), [('a', alternative(0.5))]).0, 'a');
     }
 }

@@ -101,7 +101,7 @@ impl JitState {
             }
             found
         };
-        let margin = verify::margin(ctx, verify::Class::Stage, k3::M_STAGE);
+        let margin = verify::margin(ctx, verify::Class::Stage, k3::stage_margin(ctx.tuning()));
         let device = || inline::StageDevice { l2_gbs: ctx.memory_model().map(|memory| memory.l2_gbs), compute_units: ctx.units(), params: Some(ctx.params()), invocation_ops: Some(&invocation_ops), margin };
         let staging_on = ctx.tuning().staging && self.staging_enabled();
         // The incumbent's judgement of the program, for an override that is checked: the rules alone decide.
@@ -227,7 +227,7 @@ mod tests {
         (params.shared_gbs, params.units) = (Some(8000.0), Some(80));
         let work = |narrow: f64| Some(InvOps { narrow, ..InvOps::default() });
         let invocation_ops = |key: &program::FusedKey| if key.staging.is_some() { work(3.0) } else { work(3.0e6) };
-        let device = inline::StageDevice { l2_gbs: Some(4000.0), compute_units: Some(80), params: Some(params), invocation_ops: Some(&invocation_ops), margin: k3::M_STAGE };
+        let device = inline::StageDevice { l2_gbs: Some(4000.0), compute_units: Some(80), params: Some(params), invocation_ops: Some(&invocation_ops), margin: k3::stage_margin(&crate::tuning::Tuning::for_tests()) };
         inline::judge(&difference_key(), 1 << 20, 1000, &CostModel::TEST, params.launch_ns(), device, &crate::tuning::Tuning::for_tests(), true)
     }
 
