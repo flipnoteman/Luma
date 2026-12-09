@@ -15,10 +15,6 @@ pub mod field {
     pub const SYNC_NS: u16 = 3;
     /// D8: device-side time between dependent kernels of one batch, nanoseconds.
     pub const GAP_NS: u16 = 4;
-    /// D7b: invocations in flight that saturate DRAM.
-    pub const MEM_PARALLELISM: u16 = 5;
-    /// D7c: invocations that saturate the ALUs.
-    pub const ALU_PARALLELISM: u16 = 6;
     /// H8: loading a built kernel from the disk index, nanoseconds: the median of the loads a process made (see `JitState::indexed`).
     pub const DISK_LOAD_NS: u16 = 7;
     /// H1: host nanoseconds per thousand instructions of luma's own host work, from the time of a probe of known instruction count.
@@ -38,10 +34,12 @@ pub mod field {
     /// K10: what one launch timed on the device (as a trial of an override times its launches) adds to the wall of a launch, nanoseconds: the
     /// median over dependent one-element launches of the difference to the same launches untimed.
     pub const TIMED_LAUNCH_NS: u16 = 20;
-    /// Retired ids, never reused: 8 and 9 were diagnostics of the exit measurement, `0x100 | id` counted its samples.
-    pub const RETIRED: [u16; 2] = [8, 9];
+    /// Retired ids, never reused: 5 and 6 were D7b and D7c, the invocation counts that saturate DRAM and the ALUs (swept by a probe; COST-MODEL
+    /// revision 4 has no such knee: memory time is derated by Little's law from D1 and D9), 8 and 9 were diagnostics of the exit measurement,
+    /// `0x100 | id` counted its samples.
+    pub const RETIRED: [u16; 4] = [5, 6, 8, 9];
     /// The fields the calibration at open measures, in the order it takes them (COST-MODEL §2). [`DISK_LOAD_NS`] is measured by real loads.
-    pub const MEASURED_AT_OPEN: [u16; 13] = [HOST_NS_PER_KINSTR, SUBMIT_NS, FLUSH_NS, SYNC_NS, GAP_NS, MEM_PARALLELISM, ALU_PARALLELISM, KERNEL_FLOOR_NS, CAPTURE_NS, CAPTURE_LAUNCH_NS, GRAPH_SAVED_LAUNCH_NS, GRAPH_REPLAY_NS, TIMED_LAUNCH_NS];
+    pub const MEASURED_AT_OPEN: [u16; 11] = [HOST_NS_PER_KINSTR, SUBMIT_NS, FLUSH_NS, SYNC_NS, GAP_NS, KERNEL_FLOOR_NS, CAPTURE_NS, CAPTURE_LAUNCH_NS, GRAPH_SAVED_LAUNCH_NS, GRAPH_REPLAY_NS, TIMED_LAUNCH_NS];
     /// What a probe that was tried and gave no number leaves as the field's value: the field is not measured again (until a number replaces
     /// it), and is not adopted.
     pub const TRIED: f64 = -1.0;
@@ -96,14 +94,11 @@ pub struct DeviceParams {
     pub units: Option<u32>,
     /// D7a: resident threads per compute unit.
     pub resident_threads_per_unit: u32,
-    /// D7b: invocations in flight that saturate DRAM; `None`: the model does not derate memory time.
-    pub mem_parallelism: Option<f64>,
-    /// D7c: invocations that saturate the ALUs; `None`: `2 * f32_ops_per_ns`, as `kernel_ns_on` has it.
-    pub alu_parallelism: Option<f64>,
     /// D8: device time between dependent kernels of a batch, nanoseconds (on a [`Release::AtFlush`]
     /// backend also the gap between a flush and the device starting).
     pub gap_ns: f64,
-    /// D9: nanoseconds per dependent load; cross-checks D7b.
+    /// D9: nanoseconds per dependent load. The model derates memory time with it where invocations keep too little in flight (Little's law:
+    /// `dram_gbs * latency_ns / 4` invocations keep DRAM busy) and charges a walk of dependent cells a latency each; `None`: neither term.
     pub latency_ns: Option<f64>,
     /// D10: how many times slower a random read of a table beyond the L2 is than a streamed one (the memory model's `gather_factor`);
     /// `None` without a memory model: gathers are charged as streams.
@@ -170,8 +165,6 @@ impl DeviceParams {
             f64_factor: cost.f64_factor,
             units: None,
             resident_threads_per_unit: Self::RESIDENT_THREADS_PER_UNIT,
-            mem_parallelism: None,
-            alu_parallelism: None,
             gap_ns: 0.0,
             latency_ns: None,
             gather_factor: None,
@@ -230,11 +223,6 @@ impl DeviceParams {
         self.shared_gbs.unwrap_or(self.dram_gbs)
     }
 
-    /// D7c with its default.
-    pub fn alu_parallelism(&self) -> f64 {
-        self.alu_parallelism.unwrap_or(2.0 * self.f32_ops_per_ns)
-    }
-
     /// Whether `id` was measured.
     pub fn is_measured(&self, id: u16) -> bool {
         self.measured & (1 << id) != 0
@@ -275,7 +263,7 @@ impl DeviceParams {
     /// Takes the stored `fields` (ids this version does not know are ignored; values that are not positive numbers are ignored).
     pub fn adopt(&mut self, fields: &[(u16, f64)]) {
         let value_of = |id: u16| fields.iter().rev().find(|f| f.0 == id).map(|f| f.1).filter(|v| v.is_finite() && *v > 0.0);
-        for id in [field::HOST_NS_PER_KINSTR, field::SUBMIT_NS, field::FLUSH_NS, field::SYNC_NS, field::GAP_NS, field::MEM_PARALLELISM, field::ALU_PARALLELISM, field::KERNEL_FLOOR_NS, field::DISK_LOAD_NS, field::TIMED_LAUNCH_NS]
+        for id in [field::HOST_NS_PER_KINSTR, field::SUBMIT_NS, field::FLUSH_NS, field::SYNC_NS, field::GAP_NS, field::KERNEL_FLOOR_NS, field::DISK_LOAD_NS, field::TIMED_LAUNCH_NS]
             .into_iter()
             .chain(field::GRAPH)
         {
@@ -286,8 +274,6 @@ impl DeviceParams {
                 field::FLUSH_NS => self.flush_ns = value,
                 field::SYNC_NS => self.sync_ns = value,
                 field::GAP_NS => self.gap_ns = value,
-                field::MEM_PARALLELISM => self.mem_parallelism = Some(value),
-                field::ALU_PARALLELISM => self.alu_parallelism = Some(value),
                 field::CAPTURE_NS => self.capture_ns = value,
                 field::CAPTURE_LAUNCH_NS => self.capture_launch_ns = value,
                 field::GRAPH_SAVED_LAUNCH_NS => self.graph_saved_launch_ns = value,

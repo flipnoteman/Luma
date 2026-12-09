@@ -9,7 +9,8 @@ with the measured times: estimated vs measured, rank agreement of the alternativ
     tools/w5replay.py collect DIR... --gpu NAME [-o replay.csv] [--params params.json]      raw job output -> CSV (+ parameters)
     tools/w5replay.py eval    replay.csv [--params params.json] [--onchip l1|shared] [--model v1|v2|v3|v3add]   the tables (v3 = COST-MODEL §3.1 revision 3) (markdown)
     tools/w5replay.py report  --csv a.csv b.csv --params a.json b.json                         the decision tables of REPLAY.md
-    tools/w5replay.py decisions --csv a.csv b.csv --params a.json b.json [--field wall3|wall3a]  wrong pairs, m_class (COST-MODEL §3.3 rev 3), the margin rule
+    tools/w5replay.py decisions --csv a.csv b.csv --params a.json b.json [--field wall3|wall3a|wall4]  wrong pairs, m_class (COST-MODEL §3.3 rev 3), the margin rule
+                                                                                              (wall4: revision 4, tools/w5model.py; `tools/w5model4.py` compares the revisions on K3, K4 and K6)
     tools/w5replay.py c1 LOG -o c1.json                                                       H2, H4, H5, D8, release policy, floor, profiler overhead
 
 `job` needs `cargo build --release --features luma/w5-trace -p luma-bench -p luma --example w5replay_rows --example bench_pde` first (the gpuq command in
@@ -356,6 +357,10 @@ def device_ns(p, k, model="v1"):
     repeated loads at D3 `shared_gbs` (build `p` with `onchip="shared"`) and the kernel floor D11 as a minimum, `max(t, floor)`. Occupancy is
     not a term (the resident workgroups are D7a / threads). `v3add` is v3 with the floor added to the time instead of taken as a minimum
     (the variant REPLAY.md round 2 found to rank the 156x122 rows right)."""
+    if model == "v4":
+        import w5model
+
+        return w5model.device_ns({**p, "resident": RESIDENT_THREADS}, k, w5model.VARIANTS["rev4"])
     inv = k["groups"] * k["threads"]
     v3 = model in ("v3", "v3add")
     ops = k["ops"] + (inv * k["ops_inv"] if v3 else 0.0)
@@ -392,7 +397,7 @@ def wall_ns(p, backend, kernels, sync=True, model="v1"):
         for k, c in zip(kernels, counts):
             if step < c:
                 seq.append(device_ns(p, k, model))
-    c1 = p["c1"] if model in ("v3", "v3add") else None
+    c1 = p["c1"] if model in ("v3", "v3add", "v4") else None
     if c1 is None:
         h, gap = p["launch_ns"], p["gap_ns"]
         h4, h5 = (27_000.0 if backend == "wgpu" else 0.0), 0.0
@@ -584,6 +589,7 @@ def summarise(csv_path, params_path, onchip="l1"):
                 "est1": sum(device_ns(p, k, "v1") * k["launches"] for k in ks) / 1e3, "est2": sum(device_ns(p, k, "v2") * k["launches"] for k in ks) / 1e3,
                 "est3": sum(device_ns(p3, k, "v3") * k["launches"] for k in ks) / 1e3, "est3a": sum(device_ns(p3, k, "v3add") * k["launches"] for k in ks) / 1e3,
                 "wall1": wall_ns(p, key[1], ks, model="v1") / 1e3 if ks else float("nan"), "wall3": wall_ns(p3, key[1], ks, model="v3") / 1e3 if ks else float("nan"), "wall3a": wall_ns(p3, key[1], ks, model="v3add") / 1e3 if ks else float("nan"),
+                "est4": sum(device_ns(p3, k, "v4") * k["launches"] for k in ks) / 1e3, "wall4": wall_ns(p3, key[1], ks, model="v4") / 1e3 if ks else float("nan"),
                 "flags": ",".join(sorted({f"{'S' if k['staged'] else 'D'}{k['coarsen']}v{k['vec']}" for k in ks})), "n": len(ks),
             }
     return out
@@ -773,6 +779,7 @@ def load_all(args):
 def decisions(args):
     data = load_all(args)
     field = args.field
+    vfield = "est4" if field.endswith("4") else "est3"  # the device estimate of the same revision, for the wrong-pair lists
     cells = defaultdict(list)  # (class, gpu) -> pair errors
     wrong = []
     pairs_by_class = defaultdict(lambda: defaultdict(int))
@@ -793,13 +800,13 @@ def decisions(args):
                     cells[(cls, f"{gpu}/{backend}")].append(err)
                 noise = max(a["noise"], b["noise"])
                 m = (a["measured"] - b["measured"]) / min(a["measured"], b["measured"])
-                v = verdict(a, b, "est3", noise)
+                v = verdict(a, b, vfield, noise)
                 pairs_by_class[cls][v] += 1
                 if v == "NO":
-                    wrong.append((cls, gpu, backend, row, size, names[i], names[j], m, (a["est3"] - b["est3"]) / min(a["est3"], b["est3"]), noise))
-    print("## Wrong pairs of v3 (revision 3), with the measured gap\n")
+                    wrong.append((cls, gpu, backend, row, size, names[i], names[j], m, (a[vfield] - b[vfield]) / min(a[vfield], b[vfield]), noise))
+    print(f"## Wrong pairs of {'v4 (revision 4)' if vfield == 'est4' else 'v3 (revision 3)'}, with the measured gap\n")
     print("Stencil and pde rows, every pair (A − B over the faster, measured wall):\n")
-    print("| class | GPU | backend | row | size | A / B | measured A vs B | est v3 A vs B | noise |")
+    print(f"| class | GPU | backend | row | size | A / B | measured A vs B | est {'v4' if vfield == 'est4' else 'v3'} A vs B | noise |")
     print("|---|---|---|---|---|---|---|---|---|")
     for cls, gpu, be, row, size, an, bn, m, e, noise in wrong:
         if cls in ("K3-stage", "K3-materialise"):
@@ -813,7 +820,7 @@ def decisions(args):
             groups[(cls, row, gpu, be)].append((abs(m), abs(e) < 1e-9))
     for (cls, row, gpu, be), v in sorted(groups.items()):
         print(f"| {cls} | {row} | {gpu} | {be} | {len(v)} | {sum(1 for _, tie in v if tie)} | {sum(1 for _, tie in v if not tie)} | {max(g for g, _ in v) * 100:.0f} % |")
-    print("\nPair verdicts by class (est v3 against the measured wall; tie = within the noise):\n")
+    print(f"\nPair verdicts by class (est {'v4' if vfield == 'est4' else 'v3'} against the measured wall; tie = within the noise):\n")
     print("| class | yes | tie | NO |\n|---|---|---|---|")
     for cls, t in sorted(pairs_by_class.items()):
         print(f"| {cls} | {t['yes']} | {t['tie']} | {t['NO']} |")
@@ -882,14 +889,14 @@ def main():
     e.add_argument("--params", default="")
     e.add_argument("--onchip", choices=["l1", "shared"], default="l1")
     e.add_argument("--gap", default="0", help="D8: ns added to every kernel (the device-side time between dependent kernels), or `launch` for the launch cost")
-    e.add_argument("--model", choices=["v1", "v2", "v3", "v3add"], default="v1", help="v1: COST-MODEL §3.1 as written; v2: phase-serial barrier kernels; v3: v2 + ops_inv + gather + occupancy + the C1 numbers")
+    e.add_argument("--model", choices=["v1", "v2", "v3", "v3add"], default="v1", help="v1: COST-MODEL §3.1 as written; v2: phase-serial barrier kernels; v3: v2 + ops_inv + gather + occupancy + the C1 numbers (revision 4 is the `wall4` field of `decisions`)")
     c = sub.add_parser("c1")
     c.add_argument("log")
     c.add_argument("-o", "--output", default="c1.json")
     d = sub.add_parser("decisions")
     d.add_argument("--csv", nargs="+", required=True)
     d.add_argument("--params", nargs="+", required=True)
-    d.add_argument("--field", default="wall3", help="the estimate: wall3 (§3.2 with C1, rev 3), est3 (device), wall3a / est3a (floor added)")
+    d.add_argument("--field", default="wall3", help="the estimate: wall3 (§3.2 with C1, rev 3), est3 (device), wall3a / est3a (floor added), wall4 / est4 (revision 4: COST-MODEL §3.1)")
     r = sub.add_parser("report")
     r.add_argument("--csv", nargs="+", required=True)
     r.add_argument("--params", nargs="+", required=True)

@@ -112,7 +112,7 @@ pub(crate) fn op_weight(op: &Op, cost: &CostModel) -> f64 {
 /// difference margin the model never overrides this rule. The constant stays until the lazy route's cold-path host cost is modelled.
 pub(crate) const LAZY_ROUTE_EXTRA_NS: f64 = 1000.0;
 
-/// One kernel (COST-MODEL §3.1, revision 3): `groups` workgroups of `threads` invocations, whole-kernel bytes, and operations split
+/// One kernel (COST-MODEL §3.1, revision 4): `groups` workgroups of `threads` invocations, whole-kernel bytes, and operations split
 /// per element and per invocation. The matrix-unit term (`mma`) belongs to the GEMM class (5b) and is not here yet.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Kernel {
@@ -138,32 +138,22 @@ pub(crate) struct Kernel {
     /// Whether every group does equally long work (GEMM tiles, staged stencil tiles), so that the groups of the busiest unit decide
     /// and, with few waves, the phases of a barrier kernel cannot overlap.
     pub(crate) uniform_groups: bool,
+    /// Cells each invocation visits one after another, each waiting for the last (a scan or fold along a line, the taps of a
+    /// sequential walk): the invocation takes at least that many `DeviceParams::latency_ns`. 0 for a kernel with no such walk.
+    pub(crate) walk: f64,
 }
 
 impl Kernel {
     /// A kernel of `groups` workgroups of `threads` invocations with `ops` operations in all.
     #[cfg(test)]
     pub(crate) fn tiled(groups: u64, threads: u32, bytes_dram: f64, bytes_onchip: f64, ops: f64, uniform_groups: bool) -> Kernel {
-        Kernel { groups, threads, invocations: groups as f64 * f64::from(threads), elems: 1.0, bytes_dram, bytes_gather: 0.0, gather_table: 0.0, bytes_onchip, ops_elem: ops, ops_inv: 0.0, uniform_groups }
+        Kernel { groups, threads, invocations: groups as f64 * f64::from(threads), elems: 1.0, bytes_dram, bytes_gather: 0.0, gather_table: 0.0, bytes_onchip, ops_elem: ops, ops_inv: 0.0, uniform_groups, walk: 0.0 }
     }
 
     /// A kernel known by its totals and its invocations alone (no tail quantisation).
     pub(crate) fn flat(bytes: f64, ops: f64, invocations: f64) -> Kernel {
-        Kernel { groups: 0, threads: 0, invocations, elems: 1.0, bytes_dram: bytes, bytes_gather: 0.0, gather_table: 0.0, bytes_onchip: 0.0, ops_elem: ops, ops_inv: 0.0, uniform_groups: false }
+        Kernel { groups: 0, threads: 0, invocations, elems: 1.0, bytes_dram: bytes, bytes_gather: 0.0, gather_table: 0.0, bytes_onchip: 0.0, ops_elem: ops, ops_inv: 0.0, uniform_groups: false, walk: 0.0 }
     }
-}
-
-/// The share of its peak a unit of parallelism `invocations` reaches when `knee` invocations saturate it (never below a thousandth,
-/// as `kernel_ns_on` has had it).
-fn efficiency(invocations: f64, knee: f64) -> f64 {
-    (invocations / knee).clamp(1e-3, 1.0)
-}
-
-/// The arithmetic efficiency of `invocations` invocations: with D7c at its default of `2 * f32_ops_per_ns` it is the `busy` of
-/// the saturation term `kernel_ns_on` had before the model (`SATURATION_PER_OP_RATE` of 2 invocations per operation per nanosecond).
-#[allow(dead_code)] // today's estimates use `kernel_ns`; the test pins the equality
-pub(crate) fn alu_eff(p: &DeviceParams, invocations: f64) -> f64 {
-    efficiency(invocations, p.alu_parallelism())
 }
 
 /// The numbers [`device_ns`] reads, small enough to build for every estimate (`kernel_ns` runs per node in the planner).
@@ -171,8 +161,7 @@ pub(crate) fn alu_eff(p: &DeviceParams, invocations: f64) -> f64 {
 struct Rates {
     dram_gbs: f64,
     f32_ops_per_ns: f64,
-    alu_parallelism: f64,
-    mem_parallelism: Option<f64>,
+    latency_ns: Option<f64>,
     onchip_gbs: f64,
     units: Option<u32>,
     resident_threads: u32,
@@ -187,8 +176,7 @@ impl Rates {
         Rates {
             dram_gbs: p.dram_gbs,
             f32_ops_per_ns: p.f32_ops_per_ns,
-            alu_parallelism: p.alu_parallelism(),
-            mem_parallelism: p.mem_parallelism,
+            latency_ns: p.latency_ns,
             onchip_gbs: p.onchip_gbs(),
             units: p.units,
             resident_threads: p.resident_threads_per_unit,
@@ -204,8 +192,7 @@ impl Rates {
         Rates {
             dram_gbs: cost.bandwidth_gbs,
             f32_ops_per_ns: cost.f32_ops_per_ns,
-            alu_parallelism: 2.0 * cost.f32_ops_per_ns,
-            mem_parallelism: None,
+            latency_ns: None,
             onchip_gbs: cost.bandwidth_gbs,
             units: None,
             resident_threads: DeviceParams::RESIDENT_THREADS_PER_UNIT,
@@ -216,18 +203,22 @@ impl Rates {
     }
 }
 
-/// Device nanoseconds of one kernel (COST-MODEL §3.1, revision 3): memory and arithmetic time, each derated where too few invocations
-/// run to saturate it; the slower of the two (on-chip traffic adds to the memory time); for kernels of uniform groups no less than the
-/// busiest unit's share of the arithmetic and, with few waves, plus the share of the phases that cannot overlap; and the empty
-/// kernel's time (D11) on top.
+/// Bytes one invocation keeps in flight: one 32-bit access (the Little's-law share of [`device_ns`]; kernels whose invocations keep more in
+/// flight are written out with more invocations' worth of bytes by the planners, not described here).
+const ACCESS_BYTES: f64 = 4.0;
+
+/// Device nanoseconds of one kernel (COST-MODEL §3.1, revision 4): memory time, derated by Little's law where the invocations keep too
+/// little in flight to saturate DRAM (`dram_gbs * latency_ns / 4` invocations do; D9 is measured, and a device without it is not
+/// derated); the slower of that (on-chip traffic adds to it), the arithmetic time and the dependent walk of an invocation (`walk` cells
+/// each waiting a `latency_ns`); for kernels of uniform groups no less than the busiest unit's share of the arithmetic and, with few waves,
+/// plus the share of the phases that cannot overlap and of the empty kernel's time again (the load, barrier and store chain); and the
+/// empty kernel's time (D11) on top. There is no arithmetic derating and no invocation count that is measured (revision 3's D7b and D7c).
 pub(crate) fn device_ns(p: &DeviceParams, k: &Kernel) -> f64 {
     device_core(&Rates::of(p), k)
 }
 
 #[inline(always)]
 fn device_core(r: &Rates, k: &Kernel) -> f64 {
-    let mem_eff = r.mem_parallelism.map_or(1.0, |knee| efficiency(k.invocations, knee));
-    let alu_eff = efficiency(k.invocations, r.alu_parallelism);
     let mut ops = k.elems * k.ops_elem;
     if k.ops_inv != 0.0 {
         ops += k.invocations * k.ops_inv;
@@ -237,20 +228,28 @@ fn device_core(r: &Rates, k: &Kernel) -> f64 {
         let fits = r.l2_bytes.is_some_and(|l2| k.gather_table <= l2);
         bytes += k.bytes_gather * if fits { 1.0 } else { r.gather_factor.unwrap_or(1.0) };
     }
+    // Little's law: DRAM is busy when `dram_gbs * latency_ns` bytes are in flight, `ACCESS_BYTES` an invocation.
+    let mem_eff = r.latency_ns.map_or(1.0, |latency| (k.invocations * ACCESS_BYTES / (r.dram_gbs * latency)).clamp(1e-3, 1.0));
     let t_dram = bytes / (r.dram_gbs * mem_eff);
     let t_chip = if k.bytes_onchip != 0.0 { k.bytes_onchip / r.onchip_gbs } else { 0.0 };
-    let t_alu = ops / (r.f32_ops_per_ns * alu_eff);
-    let fluid = (t_dram + t_chip).max(t_alu);
+    let t_alu = ops / r.f32_ops_per_ns;
+    let mut fluid = (t_dram + t_chip).max(t_alu);
+    if let (Some(latency), true) = (r.latency_ns, k.walk != 0.0) {
+        fluid = fluid.max(k.walk * latency);
+    }
     let t = match r.units.filter(|_| k.uniform_groups && k.groups > 0) {
         Some(units) => {
             let units = f64::from(units);
             let per_unit_groups = (k.groups as f64 / units).ceil();
             let t_alu_q = per_unit_groups * (ops / k.groups as f64) / (r.f32_ops_per_ns / units);
             // The phase-serial share: with every group resident at once the loads, the compute and the stores of a barrier kernel
-            // run in lock step and add instead of overlapping; from one wave up the share falls as 1 / waves.
+            // run in lock step and add instead of overlapping; from one wave up the share falls as 1 / waves. The chain of a tile (its
+            // loads, the barrier, its stores) is also a latency the fluid terms do not have, as long as another tile cannot hide it:
+            // one more empty-kernel time (REPLAY-MODEL4 §3: the staged stencils run 1.5-4 us a launch over their fluid estimate on every
+            // device and size).
             let resident_groups = f64::from((r.resident_threads / k.threads.max(1)).max(1));
             let serial = 1.0 / (k.groups as f64 / (units * resident_groups)).max(1.0);
-            fluid.max(t_alu_q) + (t_dram + t_chip + t_alu - fluid).max(0.0) * serial
+            fluid.max(t_alu_q) + (t_dram + t_chip + t_alu - fluid).max(0.0) * serial + r.floor_ns * serial
         }
         None => fluid,
     };
@@ -326,12 +325,17 @@ pub(crate) fn kernel_ns(cost: &CostModel, launch_ns: f64, bytes: f64, ops: f64) 
     launch_ns + device_core(&Rates::of_cost(cost), &Kernel::flat(bytes, ops, f64::INFINITY))
 }
 
-/// [`kernel_ns`] for a kernel that runs `invocations` invocations: one that runs fewer than the arithmetic units need to be saturated
-/// leaves them idle (a kernel of 20 000 cells does not run at the throughput calibration measures over a million, and a kernel that staged
-/// a region in workgroup tiles of 512 cells has half the invocations of one of 256; see [`alu_eff`]).
+/// [`kernel_ns`] for a kernel that runs `invocations` invocations, **as the incumbent rules have it** (not the model's [`device_ns`]): one that
+/// runs fewer than the arithmetic units need to be saturated leaves them idle (a kernel of 20 000 cells does not run at the throughput
+/// calibration measures over a million, and a kernel that staged a region in workgroup tiles of 512 cells has half the invocations of one of
+/// 256). The arithmetic rate is scaled by `busy`, the share of 2 invocations per operation per nanosecond (`SATURATION_PER_OP_RATE`) that run.
+/// The model's [`device_ns`] does not have it: replayed on kernels of 16K to 200K invocations, a derating by an invocation count (measured, or
+/// this one) put estimates 10 to 1000 times off (COST-MODEL revision 4). The rules that call this keep today's decisions until their classes
+/// move onto the model.
 #[inline]
 pub(crate) fn kernel_ns_on(cost: &CostModel, launch_ns: f64, bytes: f64, ops: f64, invocations: f64) -> f64 {
-    launch_ns + device_core(&Rates::of_cost(cost), &Kernel::flat(bytes, ops, invocations))
+    let busy = (invocations / (2.0 * cost.f32_ops_per_ns)).clamp(1e-3, 1.0);
+    launch_ns + (bytes / cost.bandwidth_gbs).max(ops / (cost.f32_ops_per_ns * busy))
 }
 
 /// The 2-D reads of a kernel that could go through the texture units, as the decision of
@@ -552,16 +556,15 @@ mod tests {
             let params = DeviceParams::from_cost(&cost, launch_ns);
             assert_eq!(params.launch_ns(), launch_ns, "at its defaults the launch is the host's call");
             assert_eq!(kernel_ns(&cost, params.launch_ns(), bytes, ops).to_bits(), old_kernel_ns(&cost, launch_ns, bytes, ops).to_bits(), "{cost:?} {bytes} {ops}");
-            // ... and what a batch of one gives through the recurrence.
+            // ... and what a batch of one gives through the recurrence: with no D9 the model has no invocation count either.
             let batch = |inv: f64| BatchState::new(0.0).push(&params, &Kernel::flat(bytes, ops, inv), 0.0);
             assert_eq!(batch(f64::INFINITY).to_bits(), kernel_ns(&cost, launch_ns, bytes, ops).to_bits());
-            assert_eq!(batch(invocations).to_bits(), kernel_ns_on(&cost, launch_ns, bytes, ops, invocations).to_bits());
+            assert_eq!(batch(invocations).to_bits(), kernel_ns(&cost, launch_ns, bytes, ops).to_bits());
+            // The incumbents' estimate with the saturation term keeps today's formula.
             assert_eq!(kernel_ns_on(&cost, launch_ns, bytes, ops, invocations).to_bits(), old_kernel_ns_on(&cost, launch_ns, bytes, ops, invocations).to_bits(), "{cost:?} {bytes} {ops} {invocations}");
-            // D7c at its default of 2 f32 rates: the efficiency is today's `busy`.
-            assert_eq!(alu_eff(&params, invocations).to_bits(), old_busy(&cost, invocations).to_bits(), "{cost:?} {invocations}");
-            // The arithmetic and memory terms of a flat kernel, the way the old formula had them.
+            // The arithmetic and memory terms of a flat kernel are the slower of the two.
             let flat = Kernel::flat(bytes, ops, invocations);
-            assert_eq!(device_ns(&params, &flat).to_bits(), (bytes / cost.bandwidth_gbs).max(ops / (cost.f32_ops_per_ns * old_busy(&cost, invocations))).to_bits());
+            assert_eq!(device_ns(&params, &flat).to_bits(), (bytes / cost.bandwidth_gbs).max(ops / cost.f32_ops_per_ns).to_bits());
         }
     }
 
@@ -612,7 +615,7 @@ mod tests {
     }
 
     #[test]
-    fn tail_quantisation_and_too_few_invocations_slow_a_kernel() {
+    fn tail_quantisation_slows_a_kernel() {
         let mut p = DeviceParams::from_cost(&CostModel::NVIDIA, DeviceParams::default_submit_ns(luma_core::TuningProfile::Nvidia));
         // 512 tiles of 256 invocations on 82 units: 7 rounds where 6.24 would do (COST-MODEL §3.1).
         let ops = 512.0 * 256.0 * 4096.0;
@@ -623,10 +626,49 @@ mod tests {
         assert!((quantised / fluid - 7.0 / (512.0 / 82.0)).abs() < 1e-9, "{}", quantised / fluid);
         let ragged = Kernel { uniform_groups: false, ..tiles };
         assert_eq!(device_ns(&p, &ragged), fluid, "groups of unequal work are not quantised");
-        // Fewer invocations than D7b leave DRAM idle.
-        p.mem_parallelism = Some(40_000.0);
-        let copy = |inv: f64| device_ns(&p, &Kernel::flat(1e6, 0.0, inv));
-        assert!((copy(20_000.0) / copy(1e9) - 2.0).abs() < 1e-9);
     }
 
+    #[test]
+    fn too_few_invocations_in_flight_leave_dram_idle_by_littles_law() {
+        let mut p = DeviceParams::from_cost(&CostModel::NVIDIA, 2900.0);
+        let copy = |p: &DeviceParams, inv: f64| device_ns(p, &Kernel::flat(1e6, 0.0, inv));
+        // Without D9 there is no derating.
+        assert_eq!(copy(&p, 100.0), 1e6 / CostModel::NVIDIA.bandwidth_gbs);
+        // 40 ns at 740 GB/s keeps 29.6 KB in flight: 7400 invocations of 4 bytes saturate DRAM, half of them half of it.
+        p.latency_ns = Some(40.0);
+        let knee = CostModel::NVIDIA.bandwidth_gbs * 40.0 / 4.0;
+        assert!((copy(&p, knee) / copy(&p, 1e9) - 1.0).abs() < 1e-12);
+        assert!((copy(&p, knee / 2.0) / copy(&p, 1e9) - 2.0).abs() < 1e-9);
+        // The share never falls below a thousandth, and arithmetic time is not derated by the invocations at all.
+        assert!((copy(&p, 1.0) / copy(&p, 1e9) - 1000.0).abs() < 1e-6);
+        let alu = |inv: f64| device_ns(&p, &Kernel::flat(0.0, 1e6, inv));
+        assert_eq!(alu(10.0), alu(1e9));
+    }
+
+    #[test]
+    fn an_invocation_that_walks_cells_waits_for_each_of_them() {
+        let mut p = DeviceParams::from_cost(&CostModel::NVIDIA, 2900.0);
+        let walker = |walk: f64| Kernel { walk, ..Kernel::flat(4e6, 0.0, 1e6) };
+        // Without D9 the walk costs nothing; with it, a latency a cell, when that is more than the bytes take.
+        assert_eq!(device_ns(&p, &walker(1000.0)), device_ns(&p, &walker(0.0)));
+        p.latency_ns = Some(50.0);
+        assert_eq!(device_ns(&p, &walker(1000.0)), 50_000.0);
+        assert_eq!(device_ns(&p, &walker(1.0)), device_ns(&p, &walker(0.0)), "a short walk hides under the bytes");
+        // An empty kernel's time is added to either.
+        p.kernel_floor_ns = 1800.0;
+        assert_eq!(device_ns(&p, &walker(1000.0)), 51_800.0);
+    }
+
+    #[test]
+    fn a_barrier_kernel_pays_the_empty_kernels_time_again_while_its_groups_cannot_overlap() {
+        let mut p = DeviceParams::from_cost(&CostModel::NVIDIA, 2900.0);
+        (p.units, p.kernel_floor_ns) = (Some(82), 1800.0);
+        let tiles = |groups: u64| Kernel::tiled(groups, 256, 0.0, 0.0, 0.0, true);
+        // 80 tiles on 82 units: one wave, nothing hides the chain of a tile.
+        assert_eq!(device_ns(&p, &tiles(80)), 2.0 * 1800.0);
+        // Ten waves (6 resident groups of 256 on each of 82 units): a tenth of it.
+        assert!((device_ns(&p, &tiles(4920)) - (1800.0 + 180.0)).abs() < 1e-9);
+        // Groups that are not alike are not tiles of a barrier kernel.
+        assert_eq!(device_ns(&p, &Kernel { uniform_groups: false, ..tiles(80) }), 1800.0);
+    }
 }

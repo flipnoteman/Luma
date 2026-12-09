@@ -543,10 +543,6 @@ mod probe {
         kernel_source("", "f32", "in0[i]", "", "x")
     }
 
-    fn alu() -> String {
-        kernel_source("", "f32", "in0[i]", "x = x * 1.0001 + 0.5;", "x")
-    }
-
     /// The median of `samples` and their interquartile range.
     fn median_spread(mut samples: Vec<f64>) -> (f64, f64) {
         samples.sort_by(f64::total_cmp);
@@ -684,29 +680,6 @@ mod probe {
         over.map(|(g, spread)| if g > spread { g } else { 1.0 })
     }
 
-    /// The time per launch, nanoseconds, of a kernel over 2^10 .. 2^23 invocations (`k` loop steps); each point is the median of up to 5
-    /// timings of a few dependent launches. `None` when the deadline came before the last point.
-    pub(super) fn curve(ctx: &Context, source: String, label: &str, k: u32, deadline: Instant) -> Option<Vec<(u32, f64)>> {
-        let cap = u32::try_from(ctx.max_buffer_bytes() / 4).unwrap_or(u32::MAX);
-        let top = (1u32 << 23).min(cap);
-        let mut rig = Rig::new(ctx, source, label, 1, top).ok()?;
-        let mut points = Vec::new();
-        let mut n = 1u32 << 10;
-        let mut done = Instant::now() < deadline;
-        while done && n <= top {
-            rig.threads = n;
-            let reps = if n <= 1 << 16 { 16 } else if n <= 1 << 19 { 8 } else { 2 };
-            let ns = sample(deadline, 3, 5, || Ok(run(ctx, &rig, k, reps)?.1 / f64::from(reps)));
-            done = ns.is_some();
-            if let Some(ns) = ns {
-                points.push((n, ns));
-            }
-            n *= 2;
-        }
-        rig.release(ctx);
-        done.then_some(points)
-    }
-
     /// The time of a launch that does nothing: the slope of dependent one-element launches (what C1 calls the floor).
     pub(super) fn floor(ctx: &Context, deadline: Instant) -> Option<f64> {
         tiny(ctx, deadline, |rig| sample(deadline, MIN_REPS, MAX_REPS, || slope(ctx, rig)))
@@ -741,45 +714,6 @@ mod probe {
         });
         telemetry.route_forget(route.site);
         measured.map(|ns| ns.max(1.0))
-    }
-
-    /// The knee of a curve's throughput (`work` units per invocation): the smallest size within 90 % of the best of the sizes from
-    /// `from` on. The time of a launch beyond the fixed `floor` is what the invocations cost (a kernel of 2^12 invocations takes the floor
-    /// and little more, whatever it does: its rate over the whole time says nothing about how many invocations the device needs), so the
-    /// rate is over the time less the floor, but never over less than a quarter of the time.
-    pub(super) fn knee_of(points: &[(u32, f64)], work: f64, floor: f64, from: u32) -> Option<f64> {
-        let rate = |&(n, ns): &(u32, f64)| work * f64::from(n) / (ns - floor).max(0.25 * ns);
-        let plateau = points.iter().filter(|p| p.0 >= from).map(rate).fold(0.0, f64::max);
-        points.iter().filter(|p| p.0 >= from).find(|point| rate(point) >= 0.9 * plateau).map(|&(n, _)| f64::from(n)).filter(|_| plateau > 0.0)
-    }
-
-    /// The loop steps of the arithmetic kernel for a device whose arithmetic runs `f32_ops_per_ns` and memory `dram_gbs`: at least four
-    /// times the operations per byte at which the two take equally long, so that the kernel is arithmetic-bound at every size (the
-    /// calibration's 512 steps are 3.7 times that on an RTX 3090; fewer steps made this a second copy-bound curve).
-    pub(super) fn alu_steps(f32_ops_per_ns: f64, dram_gbs: f64) -> u32 {
-        // 2 operations and 8 bytes per element and step count: ops per byte = 2 k / 8.
-        ((16.0 * f32_ops_per_ns / dram_gbs).ceil() as u32).clamp(16, 2048)
-    }
-
-    /// The smallest size of a copy sweep whose traffic (8 bytes an invocation) is DRAM's: twice the L2, at least 8 MiB. Below it the
-    /// sweep measures the cache (a copy of 4 MB reads 40 % faster than one of 32 MB).
-    pub(super) fn dram_from(l2_bytes: Option<u64>) -> u32 {
-        let bytes = l2_bytes.map_or(8 << 20, |l2| (2 * l2).max(8 << 20));
-        ((bytes / 8) as u32).next_power_of_two()
-    }
-
-    /// D7b: invocations at which the copy kernel reaches 90 % of its DRAM-bound bandwidth (see [`dram_from`]), net of the launch floor. A
-    /// device that already saturates DRAM at the first size past its L2 gives that size: the knee is no larger.
-    pub(super) fn mem_parallelism(ctx: &Context, l2_bytes: Option<u64>, deadline: Instant) -> Option<f64> {
-        let curve = curve(ctx, copy(), "CostCopy", 0, deadline)?;
-        knee_of(&curve, 8.0, floor(ctx, deadline)?, dram_from(l2_bytes))
-    }
-
-    /// D7c: invocations at which the arithmetic kernel reaches 90 % of its plateau rate, net of the launch floor.
-    pub(super) fn alu_parallelism(ctx: &Context, f32_ops_per_ns: f64, dram_gbs: f64, deadline: Instant) -> Option<f64> {
-        let k = alu_steps(f32_ops_per_ns, dram_gbs);
-        let curve = curve(ctx, alu(), "CostAlu", k, deadline)?;
-        knee_of(&curve, 2.0 * f64::from(k), floor(ctx, deadline)?, 0)
     }
 
     /// K8: what capturing a graph costs and what replaying one saves, from graphs of [`GRAPH_SMALL`] and [`GRAPH_LARGE`] launches of the
@@ -896,8 +830,6 @@ fn measure_fields(ctx: &Context, params: &DeviceParams, ids: &[u16]) -> Vec<(u16
             field::FLUSH_NS => probe::flush(ctx, deadline),
             field::SYNC_NS => probe::sync(ctx, deadline),
             field::GAP_NS => probe::gap(ctx, params.dram_gbs, deadline),
-            field::MEM_PARALLELISM => probe::mem_parallelism(ctx, params.l2_bytes, deadline),
-            field::ALU_PARALLELISM => probe::alu_parallelism(ctx, params.f32_ops_per_ns, params.dram_gbs, deadline),
             field::CAPTURE_NS | field::CAPTURE_LAUNCH_NS | field::GRAPH_SAVED_LAUNCH_NS | field::GRAPH_REPLAY_NS => {
                 let numbers = *graph.get_or_insert_with(|| probe::graph(ctx, deadline));
                 numbers.zip(field::GRAPH.iter().position(|&g| g == id)).map(|(numbers, at)| numbers[at])

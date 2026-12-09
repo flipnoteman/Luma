@@ -81,11 +81,11 @@ fn calibrating_a_context_with_small_chunks_leaves_it_usable() {
 fn parameters_adopt_stored_fields_and_ignore_the_rest() {
     use luma_core::hal::params::field;
     let mut p = DeviceParams::TEST;
-    p.adopt(&[(field::SUBMIT_NS, 4000.0), (field::FLUSH_NS, -1.0), (900, 5.0), (field::SYNC_NS, f64::NAN), (field::GAP_NS, 700.0), (field::MEM_PARALLELISM, field::TRIED)]);
+    p.adopt(&[(field::SUBMIT_NS, 4000.0), (field::FLUSH_NS, -1.0), (900, 5.0), (field::SYNC_NS, f64::NAN), (field::GAP_NS, 700.0), (field::KERNEL_FLOOR_NS, field::TRIED)]);
     assert_eq!(p.submit_ns, 4000.0);
     assert_eq!(p.gap_ns, 700.0);
     assert_eq!(p.flush_ns, 0.0, "a value that is not positive leaves the default");
-    assert_eq!(p.mem_parallelism, None, "a probe that was tried and gave nothing is no value");
+    assert_eq!(p.kernel_floor_ns, 0.0, "a probe that was tried and gave nothing is no value");
     assert_eq!(p.measured, (1 << field::SUBMIT_NS) | (1 << field::GAP_NS));
 }
 
@@ -213,15 +213,13 @@ fn every_probe_stops_at_its_deadline() {
     // The probes alone: nothing is stored, so this does not share the calibration file with the test above.
     let ctx = scratch_context();
     ctx.set_counting(true);
-    let (dram, f32, l2) = (ctx.params().dram_gbs, ctx.params().f32_ops_per_ns, ctx.params().l2_bytes);
+    let dram = ctx.params().dram_gbs;
     type Probe<'a> = Box<dyn Fn(Instant) -> Option<f64> + 'a>;
-    let probes: [(&str, Probe<'_>); 7] = [
+    let probes: [(&str, Probe<'_>); 5] = [
         ("submit", Box::new(|d| probe::submit(&ctx, d))),
         ("flush", Box::new(|d| probe::flush(&ctx, d))),
         ("sync", Box::new(|d| probe::sync(&ctx, d))),
         ("gap", Box::new(|d| probe::gap(&ctx, dram, d))),
-        ("mem", Box::new(|d| probe::mem_parallelism(&ctx, l2, d))),
-        ("alu", Box::new(|d| probe::alu_parallelism(&ctx, f32, dram, d))),
         ("graph", Box::new(|d| probe::graph(&ctx, d).map(|g| g[0]))),
     ];
     // What a probe did is counted in launches, not timed: a deadline is a point in time the probe checks before each repetition, so a
@@ -257,43 +255,6 @@ fn print_the_open_cost() {
         let warm = Instant::now();
         let _ = scratch_context();
         println!("warm open: {:?}", warm.elapsed());
-    }
-}
-
-/// The curves D7b and D7c are read from, printed (`--run-ignored only --no-capture` on a device): what each kernel does over the sizes
-/// of the sweep, and the knees.
-#[test]
-#[ignore = "a device report, not a check"]
-fn print_the_exit_probe_curves() {
-    let ctx = scratch_context();
-    let p = ctx.params();
-    let far = Instant::now() + std::time::Duration::from_secs(120);
-    let tiny_floor = {
-        let rig = Rig::new(&ctx, kernel_source("", "f32", "in0[i]", "", "x"), "CostLaunch", 1, 1).unwrap();
-        let ns = rig.time(&ctx, 0, 0, 64).unwrap();
-        rig.release(&ctx);
-        ns
-    };
-    println!("device f32 {:.0} ops/ns, dram {:.0} GB/s, balance {:.1} ops/B, launch floor {:.0} ns", p.f32_ops_per_ns, p.dram_gbs, p.f32_ops_per_ns / p.dram_gbs, tiny_floor);
-    let copy_curve = probe::curve(&ctx, kernel_source("", "f32", "in0[i]", "", "x"), "CostCopy", 0, far).unwrap();
-    let floor = probe::floor(&ctx, far).unwrap();
-    let from = probe::dram_from(p.l2_bytes);
-    println!("floor {floor:.0} ns, DRAM sizes from 2^{} (L2 {:?})", from.ilog2(), p.l2_bytes);
-    let print = |name: &str, points: &[(u32, f64)], work: f64, unit: &str, from: u32| {
-        let best = points.iter().map(|&(n, ns)| work * f64::from(n) / ns).fold(0.0, f64::max);
-        println!("{name}: knee net of the floor {:?}, over the whole time {:?}", probe::knee_of(points, work, floor, from), probe::knee_of(points, work, 0.0, 0));
-        for &(n, ns) in points {
-            let rate = work * f64::from(n) / ns;
-            let net = work * f64::from(n) / (ns - floor).max(0.25 * ns);
-            println!("  n 2^{:<2} {:>9.2} us {:>9.1} {unit} {:>5.1} % of the best; net of the floor {:>9.1}", n.ilog2(), ns / 1e3, rate, 100.0 * rate / best, net);
-        }
-    };
-    print("copy (D7b)", &copy_curve, 8.0, "GB/s", from);
-    let alu = || kernel_source("", "f32", "in0[i]", "x = x * 1.0001 + 0.5;", "x");
-    let chosen = probe::alu_steps(p.f32_ops_per_ns, p.dram_gbs);
-    for k in [128, chosen, 4 * chosen] {
-        let curve = probe::curve(&ctx, alu(), "CostAlu", k, far).unwrap();
-        print(&format!("alu k={k}{} (D7c)", if k == chosen { " (chosen)" } else { "" }), &curve, 2.0 * f64::from(k), "ops/ns", 0);
     }
 }
 

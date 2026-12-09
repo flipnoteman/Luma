@@ -1,4 +1,4 @@
-//! K3, staging and coarsening, on the cost model (COST-MODEL §3.1 revision 3, §3.3; wave 5a-7).
+//! K3, staging and coarsening, on the cost model (COST-MODEL §3.1 revision 4, §3.3; wave 5a-7, revised in 5b-6).
 //!
 //! The decisions of [`super::inline::judge`] (stage or not) and [`super::coarsen`] (elements per invocation) are today's rules, which
 //! stay as the incumbents. The model runs beside them as a **challenger**: it describes each alternative as a [`Kernel`], estimates the
@@ -7,8 +7,8 @@
 //! `est(alternative) < est(incumbent) * (1 - m)`
 //!
 //! with `m` the class's measured model error on decisions (§3.3). Both margins are the pooled 90th percentile over the replay's
-//! decision pairs, both GPUs and both backends (REPLAY.md §3.6, round 3, `kernel_floor_ns` added): [`M_COARSEN`] 24 %, [`M_STAGE`]
-//! 42 %. Nothing here is fitted to a row.
+//! decision pairs, both GPUs and both backends (REPLAY.md §3.6, round 3, `kernel_floor_ns` added; recomputed on revision 4 in
+//! REPLAY-MODEL4.md): [`M_COARSEN`] 24 %, [`M_STAGE`] 36 %. Nothing here is fitted to a row.
 //!
 //! **The model's inputs cost nothing at a call.** What an invocation does of its own (`ops_inv`, [`InvOps`]) is counted from the Kernel
 //! IR of a kernel when the process generates it anyway, and kept (in memory by the key of the program, in the kernel cache by a file per
@@ -40,12 +40,13 @@ use super::verify::{self, Check, Class, Override, Said};
 use super::JitState;
 
 /// `m_K3coarsen`: the 90th percentile of |(est_A / est_B) / (meas_A / meas_B) - 1| over the 216 coarsening pairs of the replay
-/// (3080L and 3090, cuda and wgpu), REPLAY.md §3.6 round 3 (pooled 24 %; per GPU 25 % and 23 %).
+/// (3080L and 3090, cuda and wgpu), REPLAY.md §3.6 round 3 (pooled 24 %; per GPU 25 % and 23 %); the same on revision 4 (the model terms it
+/// changed do not enter these kernels).
 pub(crate) const M_COARSEN: f64 = 0.24;
 
-/// `m_K3stage`: the same over the 32 staged/direct pairs, with the kernel floor added to the device time (REPLAY.md §3.6 round 3:
-/// 58 % with the floor as a minimum, 42 % added; PLAN §5b decision 9).
-pub(crate) const M_STAGE: f64 = 0.42;
+/// `m_K3stage`: the same over the 32 staged/direct pairs, with the kernel floor added to the device time. Revision 3 had 42 % (REPLAY.md §3.6
+/// round 3); revision 4 (no knee, the phase latency of a barrier kernel: REPLAY-MODEL4.md) has 36 % (cuda 34 %, wgpu 39 %).
+pub(crate) const M_STAGE: f64 = 0.36;
 
 /// What one kernel moves and computes, as the planner describes it: whole-kernel totals (see [`Kernel`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -89,6 +90,7 @@ impl Work {
             ops_elem: if self.elements > 0.0 { self.ops / self.elements } else { 0.0 },
             ops_inv,
             uniform_groups: self.uniform,
+            walk: 0.0,
         }
     }
 }

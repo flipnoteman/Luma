@@ -123,7 +123,7 @@ fn plan_scalar(ctx: &Context, key: &FusedKey, len: usize, single_buffers: bool) 
     }
 }
 
-/// The elements per invocation of a launch whose incumbent rule ([`pick`]) says `incumbent`: the cost model (COST-MODEL §3.1 revision 3)
+/// The elements per invocation of a launch whose incumbent rule ([`pick`]) says `incumbent`: the cost model (COST-MODEL §3.1 revision 4)
 /// overrides it only where it estimates another count at `1 - M_COARSEN` times the incumbent's or less (see [`k3`]). The counts are the
 /// ones [`pick`] may take: 1, 2, 4, 8 with the copies' live values within `Tuning::max_live`. A program the model cannot describe (see
 /// `JitState::program_work`) keeps the incumbent.
