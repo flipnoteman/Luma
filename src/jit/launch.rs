@@ -407,13 +407,13 @@ pub(crate) fn evaluate_group(nodes: &[Arc<Node>]) {
     if crate::host::try_eval_group(nodes) {
         return;
     }
-    // A loop leaf has no operands to fuse: running its plan is its evaluation.
+    // A loop leaf has no operands to fuse: running its plan is its evaluation. A node nobody holds that a launch read inline (the views a forced lazy product reads) is no root.
     for node in nodes.iter().filter(|node| node.is_pending() && (node.looped().is_some() || node.deferred().is_some())) {
         let _ = node.force();
     }
     let roots: Vec<(Arc<Node>, Args)> = nodes
         .iter()
-        .filter(|node| node.is_pending())
+        .filter(|node| node.is_pending() && !(node.fused.load(Ordering::Relaxed) && node.handles.load(Ordering::Relaxed) == 0))
         .filter_map(|node| node.operands().map(|args| (Arc::clone(node), args)))
         .collect();
     // A root that another root reads through views would be recomputed at every index it is read

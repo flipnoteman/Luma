@@ -667,3 +667,21 @@ fn an_expression_waiting_to_be_evaluated_that_reads_the_product_does_not_deadloc
         ctx.set_assume_busy(false);
     }
 }
+
+#[test]
+fn a_group_does_not_evaluate_a_node_that_a_launch_read_inline_and_nobody_holds() {
+    // A forced lazy product reads the expressions it was made of inside its kernel, and a sweep (a sync) that took them as roots would build a
+    // kernel to copy them (on a first call). An array that holds its node still gets its value.
+    let ctx = context(Laziness::Eager);
+    let a = A::from_slice_on(&ctx, &ints(K * M, 1), [K, M]).unwrap();
+    let held = &a * 2.0;
+    let unheld = (&a * 3.0).pending().unwrap().clone();
+    let kept = held.pending().unwrap().clone();
+    for node in [&unheld, &kept] {
+        node.fused.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    crate::jit::launch::evaluate_group(&[unheld.clone(), kept.clone()]);
+    assert!(unheld.is_pending(), "nobody holds it and a launch read it inline");
+    assert!(!kept.is_pending(), "an array holds it");
+    assert_eq!(held.to_vec().unwrap(), ints(K * M, 1).iter().map(|v| v * 2.0).collect::<Vec<_>>());
+}
