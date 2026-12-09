@@ -763,8 +763,6 @@ const WALKING: u8 = 1;
 const TAPING: u8 = 2;
 /// `RECORDING`: a structured value is being run again from its step (see [`ReplayCmd`]).
 const REPLAYING: u8 = 4;
-/// `RECORDING`: a lazy site probed since the last evaluation (see [`note_probe`]).
-const PROBED: u8 = 8;
 
 fn recording_has(flag: u8) -> bool {
     RECORDING.with(Cell::get) & flag != 0
@@ -1830,12 +1828,6 @@ fn finished_recording(node: &Node, storage: &Storage) {
     }
 }
 
-/// A lazy site probes: the evaluation that comes next is not recorded as a plan (the graph of a probe is atypical by construction: the
-/// site decides otherwise from its next call on, so the structure would never be met again and the recording is wasted).
-pub(super) fn note_probe() {
-    recording_set(PROBED, true);
-}
-
 /// Evaluates `pending` (the nodes `eval` asked for that are still pending, all of this thread's)
 /// with `run`, which plans and launches, or from the plan an earlier evaluation of the same
 /// structure left.
@@ -1861,8 +1853,6 @@ pub(super) fn evaluate(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce
 #[inline(always)]
 fn evaluate_planned(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Vec<Arc<Node>>)) {
     let Some(first) = pending.first() else { return run(pending) };
-    let probed = recording_has(PROBED);
-    recording_set(PROBED, false);
     // A tape is made of an evaluation the plan cache could have cached, and of no other.
     let skip = jit.plan_skip.load(Ordering::Relaxed);
     if skip > 0 {
@@ -1949,11 +1939,6 @@ fn evaluate_planned(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Ve
         Some((_, Some(_))) => {
             note_miss(jit);
             taint_tape("the structure is one the plan cache cannot replay");
-            walk.clear();
-            run(pending);
-        }
-        Some((_, None)) if probed => {
-            taint_tape("the graph holds the probe of a lazy site");
             walk.clear();
             run(pending);
         }
