@@ -163,6 +163,67 @@ pub(super) struct Known {
     acquired: u16,
 }
 
+/// What the model knows of each program, found by a hash of the key's structure (its shape, tail and staging: a few words, where hashing
+/// the whole key was most of a look's cost on a program of hundreds of instructions) and an equality that takes the same `Arc`s of the
+/// instructions as equal without comparing them. The key is the program with one element per invocation (see [`JitState::counted_key`]).
+#[derive(Debug, Default)]
+pub(super) struct Programs {
+    slots: crate::gpu::hash::FxMap<u64, Vec<(FusedKey, Known)>>,
+    len: usize,
+}
+
+impl Programs {
+    fn hash(key: &FusedKey) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = FxHasher::default();
+        (key.shape, key.tail, key.guard, key.staging.is_some(), key.outputs.len()).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn same(a: &FusedKey, b: &FusedKey) -> bool {
+        (std::sync::Arc::ptr_eq(&a.instrs, &b.instrs) || a.instrs == b.instrs)
+            && (std::sync::Arc::ptr_eq(&a.subs, &b.subs) || a.subs == b.subs)
+            && a.tail == b.tail
+            && a.in_place == b.in_place
+            && a.runs == b.runs
+            && a.input_tys == b.input_tys
+            && a.scalar_tys == b.scalar_tys
+            && a.outputs == b.outputs
+            && a.spans == b.spans
+            && a.tile == b.tile
+            && a.staging == b.staging
+            && a.guard == b.guard
+            && a.params == b.params
+    }
+
+    pub(super) fn get(&self, key: &FusedKey) -> Option<&Known> {
+        self.slots.get(&Self::hash(key))?.iter().find(|(held, _)| Self::same(held, key)).map(|(_, known)| known)
+    }
+
+    /// The entry of `key`, made (with a copy of the key) if there is none.
+    fn slot(&mut self, key: &FusedKey) -> &mut Known {
+        if self.len >= 4096 {
+            self.slots.clear();
+            self.len = 0;
+        }
+        let list = self.slots.entry(Self::hash(key)).or_default();
+        let at = match list.iter().position(|(held, _)| Self::same(held, key)) {
+            Some(at) => at,
+            None => {
+                list.push((key.clone(), Known::default()));
+                self.len += 1;
+                list.len() - 1
+            }
+        };
+        &mut list[at].1
+    }
+
+    #[cfg(test)]
+    pub(super) fn values(&self) -> impl Iterator<Item = &Known> {
+        self.slots.values().flatten().map(|(_, known)| known)
+    }
+}
+
 /// What is known of a kernel when it is generated: its [`InvOps`] and the work of one element of its program, kept together so that the
 /// model's first look at a program is a lookup, with no lowering.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -229,11 +290,8 @@ impl JitState {
             return known.inv;
         }
         let loaded = self.counted_stem(ctx, key).and_then(|stem| ctx.hal().disk_cache().load_blob(&stem, COUNTED_MAGIC)).and_then(|bytes| decode(&bytes));
-        let mut known = lock(&self.k3);
-        if known.len() >= 4096 {
-            known.clear();
-        }
-        let known = known.entry(key.clone()).or_default();
+        let mut programs = lock(&self.k3);
+        let known = programs.slot(key);
         // (A kernel of the program may have been counted since the lookup.)
         known.checked = true;
         if let (None, Some(loaded)) = (known.inv, loaded) {
@@ -290,14 +348,15 @@ impl JitState {
     /// If the kernel was generated in this process its count becomes the one the model reads for the program, and is kept for later
     /// processes.
     pub(super) fn know_kernel(&self, ctx: &Context, planned: FusedKey, built: &FusedKey, coarsen: u8) {
-        let generated = lock(&self.k3_built).get(built).copied();
+        // (What this process generated is taken once: the lookup hashes the whole key, which a launch that finds its kernel built need not.)
+        let generated = {
+            let mut counted = lock(&self.k3_built);
+            if counted.is_empty() { None } else { counted.remove(built) }
+        };
         let stem = generated.and_then(|_| self.counted_stem(ctx, &planned));
         let mut map = lock(&self.k3);
-        if map.len() >= 4096 {
-            map.clear();
-        }
         let traced = super::w5trace::enabled(ctx).then(|| planned.clone());
-        let known = map.entry(planned).or_default();
+        let known = map.slot(&planned);
         known.acquired |= 1 << coarsen.min(15);
         if let (Some(counted), None) = (generated, known.inv) {
             (known.inv, known.element) = (Some(counted.inv), counted.element);
@@ -345,13 +404,28 @@ impl JitState {
     /// of a program is its acquisition, K7: a first call does not also switch to a kernel it must still build or load), where the program was
     /// not counted, and where it does not lower to one kernel.
     pub(super) fn program_work(&self, ctx: &Context, key: &FusedKey, incumbent: u8) -> Option<ProgramWork> {
-        let acquired = lock(&self.k3).get(key).is_some_and(|known| known.acquired & (1 << incumbent.min(15)) != 0);
-        if !acquired {
-            return None;
-        }
-        // (Reads the kernel cache's file once if no kernel of the program was generated here.)
-        let inv = self.invocation_ops(ctx, key)?;
-        let element = lock(&self.k3).get(key)?.element?;
+        // (One lookup of the key: it is the cost of a look once the count is known.)
+        let counted: Option<(InvOps, Work)> = {
+            let programs = lock(&self.k3);
+            let known = programs.get(key)?;
+            if known.acquired & (1 << incumbent.min(15)) == 0 {
+                return None;
+            }
+            if known.inv.is_some() || known.checked {
+                // (Known, or looked up and absent: either way nothing is read.)
+                (known.inv?, known.element?).into()
+            } else {
+                None
+            }
+        };
+        let (inv, element) = match counted {
+            Some(counted) => counted,
+            // (Reads the kernel cache's file once if no kernel of the program was generated here.)
+            None => {
+                let inv = self.invocation_ops(ctx, key)?;
+                (inv, lock(&self.k3).get(key)?.element?)
+            }
+        };
         Some(ProgramWork { element, ops_inv: inv.ops(ctx.cost_model().f64_factor.unwrap_or(32.0)) })
     }
 }

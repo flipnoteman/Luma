@@ -3398,7 +3398,7 @@ pub(crate) struct JitState {
     /// so repeating a step skips lowering and rewriting `key` on every launch.
     fast_kernels: Mutex<FxMap<u64, Vec<FastKernel>>>,
     /// What the cost model knows of the kernels of this context's programs (see [`k3::Known`]).
-    k3: Mutex<FxMap<program::FusedKey, k3::Known>>,
+    k3: Mutex<k3::Programs>,
     /// The kernels whose per-invocation work was counted in this process and is not in the kernel cache yet: the name of the file and its
     /// content. Written when the context closes (see [`JitState::k3_take`]).
     k3_pending: Mutex<Vec<(String, [u8; k3::COUNTED_BYTES])>>,
@@ -3640,7 +3640,7 @@ impl JitState {
         JitState {
             kernels: BuildCache::default(),
             fast_kernels: Mutex::new(FxMap::default()),
-            k3: Mutex::new(FxMap::default()),
+            k3: Mutex::default(),
             k3_pending: Mutex::new(Vec::new()),
             k3_built: Mutex::new(FxMap::default()),
             k3_env: OnceLock::new(),
