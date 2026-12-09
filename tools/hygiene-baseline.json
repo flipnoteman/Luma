@@ -54,7 +54,7 @@
   },
   "crates/luma-core/src/hal/mod.rs": {
    "global_unjustified": 3,
-   "lines": 2302
+   "lines": 2300
   },
   "crates/luma-core/src/hal/null.rs": {
    "unsafe_no_safety": 2
@@ -153,7 +153,7 @@
    "allow_dead": 1,
    "env_read": 9,
    "global_unjustified": 3,
-   "lines": 1854
+   "lines": 1852
   },
   "src/context/policy.rs": {
    "global_unjustified": 1
@@ -253,7 +253,7 @@
   },
   "src/jit/inline.rs": {
    "allow_dead": 1,
-   "lines": 2151
+   "lines": 1512
   },
   "src/jit/kidx.rs": {
    "allow_dead": 2,
@@ -354,7 +354,7 @@
    "allow_dead": 6
   },
   "src/jit/tests.rs": {
-   "lines": 5547
+   "lines": 5545
   },
   "src/jit/w5trace.rs": {
    "allow_dead": 1
