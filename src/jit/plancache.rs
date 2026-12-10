@@ -26,7 +26,7 @@
 use std::cell::{Cell, RefCell};
 use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Weak};
+use std::sync::{Arc, Weak};
 
 use crate::array::Storage;
 use crate::context::Context;
@@ -42,8 +42,12 @@ use super::rerun::Mix;
 use super::rownorm;
 use super::structured::strategy::{extra, table, FamilyTag, Params, StrategyId};
 use super::structured::Structured;
+use gate::trace;
 use super::{current_thread, ElemTy, JitState, Node, Src};
 
+mod gate;
+pub(in crate::jit) use gate::enabled_by;
+pub(in crate::jit) use gate::{usable, usable_cheap, ENV, EXPLAINING};
 mod table;
 pub(in crate::jit) use table::Table;
 mod rows;
@@ -51,16 +55,6 @@ mod structured_replay;
 use rows::{replay_row, RowStep};
 pub(in crate::jit) use rows::row_launched;
 use structured_replay::replay_structured;
-
-/// Environment variable that switches the cache off (`off`, `0`, `false`, `no`) or makes it
-/// print what it does (`trace`).
-pub(super) const ENV: &str = "LUMA_PLAN_CACHE";
-
-/// Whether the plan cache is on when the environment variable is `value`: on unless `off`, `0`,
-/// `false` or `no`.
-pub(super) fn enabled_by(value: Option<&str>) -> bool {
-    !value.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"))
-}
 
 /// Times a graph with structured values is run as ever before the cache walks it to its end and records it. Recording a structured
 /// plan costs `R` (the walk of the whole graph, which a hit pays again, and the recorder) and a hit saves `S` over the evaluation without
@@ -589,28 +583,6 @@ pub(super) fn stamp(jit: &JitState, ctx: &Context) -> u64 {
     let stamp = mix.a ^ mix.b;
     STAMP.set(Some((words, stamp)));
     stamp
-}
-
-/// `JitState::plan_cache`: the cache is on.
-pub(super) const PLAN_CACHE_ON: u8 = 1;
-/// `JitState::plan_cache`: `Context::explain` is running; the cache is not used, and its plans stay.
-pub(super) const EXPLAINING: u8 = 2;
-
-/// Whether evaluations of `ctx` may use the cache now (the cheapest checks first: this runs for
-/// every `eval`).
-pub(super) fn usable(jit: &JitState, ctx: &Context) -> bool {
-    jit.plan_cache.load(Ordering::Relaxed) == PLAN_CACHE_ON
-        && !recording_has(WALKING)
-        && !ctx.check_finite()
-        && !ctx.recording_here()
-        && !ctx.is_profiling()
-        && !ctx.can_run_on_host()
-}
-
-/// The checks of [`usable`] that cost a load or a field (the others take a lock of the backend or of the context's recordings, which a step
-/// that is started in a thousand more should not pay for): a step that fails them is recorded in vain.
-pub(super) fn usable_cheap(jit: &JitState, ctx: &Context) -> bool {
-    jit.plan_cache.load(Ordering::Relaxed) == PLAN_CACHE_ON && !recording_has(WALKING) && !ctx.check_finite()
 }
 
 thread_local! {
@@ -2019,12 +1991,6 @@ impl Drop for Watching {
         recording_set(WALKING, false);
         RECORDER.with_borrow_mut(|slot| slot.take());
     }
-}
-
-/// Whether `LUMA_PLAN_CACHE=trace`.
-fn trace() -> bool {
-    static TRACE: LazyLock<bool> = LazyLock::new(|| std::env::var(ENV).is_ok_and(|value| value.trim().eq_ignore_ascii_case("trace")));
-    *TRACE
 }
 
 /// Notes an evaluation that found no plan, and makes the cache sit out the next ones after a run
