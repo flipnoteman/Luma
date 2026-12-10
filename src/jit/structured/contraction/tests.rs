@@ -245,9 +245,10 @@ fn a_tf32_product_takes_the_tile_with_the_shortest_predicted_time() {
     };
     let ragged = Some(GemmLanes::Scalar);
     // Ragged products on an RTX 3090 (82 multiprocessors), us of 128 x 128 | 128 x 64 | 64 x 128 | 64 x 64 in the grid of the plan:
-    // 1001^3 is 64 tiles of 128 x 128, one round (88 | 89 | 92 | 98); 1201^3 100, two rounds of which the second is mostly empty
+    // 1001^3 is 64 tiles of 128 x 128, one round (88 | 89 | 92 | 98), but fewer than two workgroups a multiprocessor: the plan would split K
+    // (a second launch, 5 % slower in the benchmark), so it keeps the 64 x 64; 1201^3 100, two rounds of which the second is mostly empty
     // (195 | 161 | 166 | 156); 1801^3 225 (434 | 459 | 475 | 499); 2001^3 256 (626 | 605 | 625 | 655).
-    assert_eq!(tile(1001, 1001, 1001, 82, ragged), (128, 128));
+    assert_eq!(tile(1001, 1001, 1001, 82, ragged), (64, 64));
     assert_eq!(tile(1201, 1201, 1201, 82, ragged), (64, 64));
     assert_eq!(tile(1801, 1801, 1801, 82, ragged), (128, 128));
     assert_eq!(tile(2001, 2001, 2001, 82, ragged), (128, 64));
@@ -263,6 +264,8 @@ fn a_tf32_product_takes_the_tile_with_the_shortest_predicted_time() {
     assert_eq!(tile(4097, 4097, 4097, 48, ragged), (128, 128));
     // Below two tiles of the smallest size a multiprocessor the plan takes the smallest tile and splits K.
     assert_eq!(tf32_tiles(512, 512, 4096, &Tuning::for_tests(), &TILES, None), &TILES);
+    // A K that the steps of 16 do not divide leaves the menu to the plan (100000 x 64 x 100: 128 x 64 ran 21 % behind 64 x 64).
+    assert_eq!(tf32_tiles(100_000, 64, 100, &Tuning::for_tests(), &TILES, None), &TILES);
     // A forced tile is the plan's to take.
     let forced = Tuning { force_gemm: crate::tuning::GemmForce { tile: Some((128, 64)), ..crate::tuning::GemmForce::NONE }, ..Tuning::for_tests() };
     assert_eq!(tf32_tiles(2001, 2001, 2001, &forced, &TILES, ragged), &TILES);

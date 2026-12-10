@@ -348,8 +348,9 @@ pub(super) const TF32_SHORT_WAVES: u32 = 8;
 /// The TF32 tiles (largest first) an `m x k` by `k x n` product picks from, for the kernel that copies its operands with `lanes` (`None`:
 /// the 16-byte ones of the aligned kernel): all of them, except over a K of at most [`TF32_SHORT_K`] where the largest fills fewer than
 /// [`TF32_SHORT_WAVES`] rounds of the device, which takes the smallest (and keeps the whole menu to [`gemm_plan`]'s rule otherwise); over
-/// a longer K the one tile [`tf32_tile_time`] predicts the shortest, where the smallest tile has [`gemm_plan`]'s two tiles a
-/// multiprocessor (below that the plan takes the smallest tile and splits K). A forced
+/// a longer K the one tile [`tf32_tile_time`] predicts the shortest among those with [`gemm_plan`]'s two tiles a multiprocessor (below
+/// that the plan splits K into a second launch), as long as the smallest tile has them (else the plan takes it and splits K), and where
+/// the 16-byte kernel's steps of 16 divide K. A forced
 /// tile (`gemm-tile`) and tiles the model does not know leave the menu whole. Not a batch of products (see [`batched_tile`]): the batched
 /// kernel runs short-K batches faster on 128 x 128 (`bhqd,bhkd->bhqk` of 64 products of 512 x 64 x 512: 110 against 118 us on 64 x 64 on
 /// an RTX 3090, equal on an RTX 3080 Laptop).
@@ -363,12 +364,19 @@ pub(super) fn tf32_tiles<'t>(m: u32, n: u32, k: u32, tuning: &Tuning, tiles: &'t
     if k <= TF32_SHORT_K {
         return if count < units.saturating_mul(2).saturating_mul(TF32_SHORT_WAVES) { &tiles[tiles.len() - 1..] } else { tiles };
     }
-    if m.div_ceil(least_rows).saturating_mul(n.div_ceil(least_cols)) < units.saturating_mul(2) {
+    // A K that the steps of 16 of the 16-byte kernel do not divide runs the 128 x 64 tile 20 % behind the 64 x 64 on narrow products
+    // (100000 x 64 x 100: 110 against 90 us on an RTX 3090, 21 % on an RTX 3080 Laptop), which the model does not see: the old rule stays.
+    if m.div_ceil(least_rows).saturating_mul(n.div_ceil(least_cols)) < units.saturating_mul(2) || (lanes.is_none() && k % 16 != 0) {
         return tiles;
     }
     let scalar = lanes == Some(GemmLanes::Scalar);
     let mut best: Option<(usize, f64)> = None;
     for (at, &tile) in tiles.iter().enumerate() {
+        // Fewer than two workgroups a multiprocessor makes the plan split K, a second launch (1001^3 ragged on the 3090: 5 % slower on
+        // 128 x 128 split 2 than on the 64 x 64 it had; band_matmul_w9_dense 4096 x 512, first call 15 % slower).
+        if m.div_ceil(tile.0).saturating_mul(n.div_ceil(tile.1)) < units.saturating_mul(2) {
+            continue;
+        }
         let Some(time) = tf32_tile_time(tile, scalar, [m, n, k], units) else { return tiles };
         if best.is_none_or(|(_, top)| time < top) {
             best = Some((at, time));
@@ -388,9 +396,9 @@ pub(super) fn tf32_tiles<'t>(m: u32, n: u32, k: u32, tuning: &Tuning, tiles: &'t
 /// element) cost 14 % more, the big tile's 24 %.
 ///
 /// Fitted over 120 products (60 on each of an RTX 3090 and an RTX 3080 Laptop: ragged and aligned sizes of 501 to 4097, short K down to
-/// 128, a few layer shapes, each with every tile): the geometric-mean regret of the pick against the best tile is 1.014 on the 3090 and
-/// 1.012 on the laptop, the largest tile that gives two tiles a multiprocessor 1.064 and 1.018; fitted on a random half of the products
-/// and checked on the other it is 1.012-1.018 and 1.016-1.024. `None` for a tile the kernels do not have.
+/// 128, a few layer shapes, each with every tile; `tools/tf32-grid.csv` has 9 narrow-N products more per device that the rule is checked
+/// on): the geometric-mean regret of the pick against the best tile is 1.031 on the 3090 and 1.021 on the laptop over all 138, the
+/// largest tile that gives two tiles a multiprocessor 1.073 and 1.028. `None` for a tile the kernels do not have.
 fn tf32_tile_time(tile: (u32, u32), scalar: bool, [m, n, k]: [u32; 3], units: u32) -> Option<f64> {
     let (resident, rate) = match (tile, scalar) {
         ((128, 128), false) => (2, 1.0),

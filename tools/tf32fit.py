@@ -50,10 +50,13 @@ def two_tiles_a_unit(shape, units):
 
 
 def pick(shape, route, units, p):
-    """The tile the plan takes: the model's, where the smallest tile has two tiles a multiprocessor (below that the old rule and K split)."""
-    if -(-shape[0] // 64) * -(-shape[1] // 64) < 2 * units:
+    """The tile the plan takes: the model's among the tiles with two workgroups a multiprocessor (below that, and over a K that the steps of
+    16 of the aligned kernel do not divide, the old rule and K split)."""
+    m, n, k = shape
+    if -(-m // 64) * -(-n // 64) < 2 * units or (route == "aligned" and k % 16):
         return two_tiles_a_unit(shape, units)
-    return min(TILES, key=lambda t: cost(shape, t, route, units, p))
+    fits = [t for t in TILES if -(-m // t[0]) * -(-n // t[1]) >= 2 * units]
+    return min(fits, key=lambda t: cost(shape, t, route, units, p))
 
 
 def load(path):
