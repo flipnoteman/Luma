@@ -14,8 +14,8 @@ pub(super) struct Measured {
 }
 
 thread_local! {
-    /// The roots of the expressions being flattened on this thread, outermost first.
-    pub(super) static FLATTENING: std::cell::RefCell<Vec<*const Node>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The ids of the roots of the expressions being flattened on this thread, outermost first.
+    pub(super) static FLATTENING: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 thread_local! {
@@ -45,7 +45,7 @@ impl Drop for Computing {
 pub(crate) struct Flattening(usize);
 
 impl Flattening {
-    pub(crate) fn enter(roots: impl Iterator<Item = *const Node>) -> Self {
+    pub(crate) fn enter(roots: impl Iterator<Item = u64>) -> Self {
         FLATTENING.with_borrow_mut(|flying| {
             let before = flying.len();
             flying.extend(roots);

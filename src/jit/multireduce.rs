@@ -232,7 +232,7 @@ impl JitState {
                 continue;
             }
             let operand = candidate.operand();
-            if flying.contains(&Arc::as_ptr(operand)) || computing.iter().any(|&id| operand.below_contains(id) || operand.id == id) {
+            if flying.contains(&operand.id) || computing.iter().any(|&id| operand.below_contains(id) || operand.id == id) {
                 continue;
             }
             if !unresolved_leaves(operand).is_some_and(|leaves| leaves.is_empty()) {
@@ -267,7 +267,7 @@ impl JitState {
             let operand = candidate.operand();
             !taken.contains(&Arc::as_ptr(candidate))
                 && candidate.follows(ctx, first)
-                && !flying.contains(&Arc::as_ptr(operand))
+                && !flying.contains(&operand.id)
                 && !computing.iter().any(|&id| operand.below_contains(id) || operand.id == id)
                 && unresolved_leaves(operand).is_some_and(|leaves| leaves.is_empty())
         })

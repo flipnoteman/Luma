@@ -218,7 +218,7 @@ impl JitState {
                 || node.thread != me
                 || !node.is_pending()
                 || node.fused.load(Ordering::Relaxed)
-                || flying.contains(&Arc::as_ptr(&node))
+                || flying.contains(&node.id)
                 || computing.iter().any(|&id| node.below_contains(id))
                 || node.id == seed.id
             {

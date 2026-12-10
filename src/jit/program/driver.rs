@@ -68,7 +68,7 @@ fn flatten_unpacked(
     tail: Tail,
     probes: &[u64],
 ) -> Result<Fused, Failure> {
-    let flattening = Flattening::enter(roots.iter().map(|(root, _)| Arc::as_ptr(root)));
+    let flattening = Flattening::enter(roots.iter().map(|(root, _)| root.id()));
     loop {
         let mut fused = flatten_once(roots, tail, probes)?;
         if let Some((first, _)) = roots.first() {
