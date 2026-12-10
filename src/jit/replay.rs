@@ -277,12 +277,58 @@ const CAPTURE_ATTEMPTS: u32 = 3;
 /// A captured graph with its device memory counted as resident.
 type Counted = (Arc<dyn ExecGraph>, Accounted);
 
+/// What the captures this context made cost over what the calibration's probes said a capture of that many launches costs
+/// ([`luma_core::DeviceParams::capture_cost_ns`]): the least ratio seen. The probes capture the same launch over and over with every
+/// cache warm; a loop captures its own launches (more arguments, other kernels) once, between the rest of its work, and a capture of six
+/// launches of `cfd/muscl/3d_iterate` took 24 us on an RTX 3090 where the probes' line says 7. A capture also keeps the device waiting
+/// for the launches that follow it, so a graph whose replays save less than the capture really cost makes the call longer (that row, 4
+/// replays of 3.3 us: +30 us).
+///
+/// The first capture of a context is not counted: it makes the capture stream and meets the driver's first-use costs, which no capture
+/// after it pays (`cfd/heat/2d_replay`: a ratio of several hundreds from it stopped every graph after it). The least ratio, not the last
+/// or the mean, so that one slow capture (a preempted thread, a page fault) does not stop a context from capturing for good: nothing is
+/// captured, and so nothing is seen, once the scale is too high.
+#[derive(Debug)]
+pub(crate) struct CaptureSeen {
+    ratio: std::sync::atomic::AtomicU64,
+    first: std::sync::atomic::AtomicBool,
+}
+
+impl CaptureSeen {
+    pub(crate) fn new() -> Self {
+        CaptureSeen { ratio: std::sync::atomic::AtomicU64::new(f64::INFINITY.to_bits()), first: std::sync::atomic::AtomicBool::new(true) }
+    }
+
+    /// How many times more than the probes said a capture costs here: 1 until one was seen, and never less (a capture cheaper than the
+    /// probes found it is not trusted to stay so).
+    pub(crate) fn scale(&self, ctx: &Context) -> f64 {
+        // (A context whose parameters were injected, a persona, measures nothing: its decisions are a function of the numbers it was given.)
+        if ctx.params_frozen() {
+            return 1.0;
+        }
+        let seen = f64::from_bits(self.ratio.load(std::sync::atomic::Ordering::Relaxed));
+        if seen.is_finite() { seen.max(1.0) } else { 1.0 }
+    }
+
+    /// A capture took `took_ns` where the probes' line said `modelled_ns`.
+    pub(crate) fn note(&self, ctx: &Context, modelled_ns: f64, took_ns: f64) {
+        if ctx.params_frozen() || self.first.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        if modelled_ns > 0.0 && took_ns.is_finite() && took_ns > 0.0 {
+            let ratio = took_ns / modelled_ns;
+            let _ = self.ratio.try_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |bits| (ratio < f64::from_bits(bits)).then_some(ratio.to_bits()));
+        }
+    }
+}
+
 /// Captured graphs by what they replay, `None` for what the backend could not capture in
 /// [`CAPTURE_ATTEMPTS`] tries. A graph names the buffers it was captured with: the owner of a
 /// cache clears it when one of them is replaced.
 ///
 /// A graph is captured when it pays: once the replays the callers asked for add up to
-/// [`luma_core::DeviceParams::paying_replays`] (`ceil(capture_ns / saved_per_replay_ns)`, both measured per backend, see COST-MODEL §3.3): the
+/// [`luma_core::DeviceParams::paying_replays`] (`ceil(capture_ns / saved_per_replay_ns)`, both measured per backend, the capture's scaled by
+/// what the captures of this context cost over the probes' line: [`CaptureSeen`]; see COST-MODEL §3.3): the
 /// caller about to replay it often enough, or an owner kept across runs replaying it again. Until then the caller replays the
 /// launches one by one. Where a replay saves nothing it is never captured.
 pub(crate) struct GraphCache<K> {
@@ -312,7 +358,7 @@ impl<K: Hash + Eq + Copy> GraphCache<K> {
         if let Some(graph) = lock(&self.graphs).get(&key) {
             return graph.as_ref().map(|(graph, _)| Arc::clone(graph));
         }
-        let need = self.ctx.params().paying_replays(launches)?;
+        let need = self.ctx.params().paying_replays(launches, self.ctx.jit().capture_seen.scale(&self.ctx))?;
         let asked = {
             let mut asked = lock(&self.asked);
             let n = asked.entry(key).or_insert(0);
@@ -322,7 +368,11 @@ impl<K: Hash + Eq + Copy> GraphCache<K> {
         if asked < need {
             return None;
         }
+        let started = std::time::Instant::now();
         let graph = build();
+        if graph.is_some() {
+            self.ctx.jit().capture_seen.note(&self.ctx, self.ctx.params().capture_cost_ns(launches), started.elapsed().as_secs_f64() * 1e9);
+        }
         let Some(graph) = graph else {
             // Asked again on the next call, until it has failed [`CAPTURE_ATTEMPTS`] times.
             let failures = {

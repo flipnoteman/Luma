@@ -1388,7 +1388,7 @@ impl GateLoop {
         if i0 > 0 && !self.ctx.recording_here() && !self.ctx.is_profiling() {
             let launches = self.stepper.plan().launches() + usize::from(self.gate.is_some());
             let (unit, replays) = if self.compiled { (len, usize::MAX) } else { (self.unit(), ahead / self.unit()) };
-            let worth = self.compiled || self.ctx.params().loop_unit_pays(unit * launches, replays, i0 * launches);
+            let worth = self.compiled || self.ctx.params().loop_unit_pays(unit * launches, replays, i0 * launches, self.ctx.jit().capture_seen.scale(&self.ctx));
             if len >= unit && worth && let Some(graph) = self.graph(i0, unit, replays)? {
                 let count = len / unit;
                 for _ in 0..count {

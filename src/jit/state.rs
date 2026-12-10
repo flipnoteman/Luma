@@ -93,6 +93,8 @@ pub(crate) struct JitState {
     pub(super) kidx_env: OnceLock<u64>,
     /// The timed loads from the index, for H8 (see [`cost::DiskLoads`]).
     pub(super) disk_loads: cost::DiskLoads,
+    /// What the graphs this context captured cost over what the calibration said (see [`replay::CaptureSeen`]).
+    pub(crate) capture_seen: replay::CaptureSeen,
     /// Whether a kernel loaded from the structural index is checked against a fresh build (see [`JitState::verify_indexed`]).
     pub(super) kidx_verify: AtomicBool,
     /// What the first axis reduction made since the last `eval_all` reads (see [`JitState::note_axis_site`]).
@@ -280,6 +282,7 @@ impl JitState {
             kidx_pending: Mutex::new(Vec::new()),
             kidx_env: OnceLock::new(),
             disk_loads: cost::DiskLoads::default(),
+            capture_seen: replay::CaptureSeen::new(),
             kidx_verify: AtomicBool::new(policy.verify_index()),
             axis_first_read: Mutex::new(multireduce::FirstRead::default()),
             axis_merged: AtomicU32::new(0),

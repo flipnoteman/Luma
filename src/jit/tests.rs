@@ -5279,7 +5279,7 @@ fn graph_launches_are_counted() {
     let x = f32s(&ctx, &values(1000, 35, 0.0, 1.0));
     let (stepper, _) = trace_staged(&x, 4, false);
     // A graph is captured when it pays: at once for many replays.
-    stepper.run_steps(2 + 2 * ctx.params().paying_replays(2 * stepper.plan().launches()).expect("a replay saves something")).unwrap();
+    stepper.run_steps(2 + 2 * ctx.params().paying_replays(2 * stepper.plan().launches(), 1.0).expect("a replay saves something")).unwrap();
     assert!(ctx.counts().get(crate::Counter::LaunchGraph) >= 1);
 }
 

@@ -939,7 +939,7 @@ impl Context {
                 cost: OnceLock::new(),
                 memory: OnceLock::new(),
                 params: OnceLock::new(),
-                params_frozen: options.device_params.is_some(),
+                params_frozen: options.device_params.is_some() || options.persona.is_some(),
                 reduce_counter: OnceLock::new(),
                 builtins: BuildCache::default(),
                 chirps: Mutex::new(std::collections::HashMap::new()),
@@ -1084,7 +1084,7 @@ impl Context {
         self.inner.calibrated
     }
 
-    /// Whether the parameters were injected (`ContextOptions::device_params`) and so never measured.
+    /// Whether the parameters were injected (`ContextOptions::device_params`, or a persona's) and so never measured.
     pub(crate) fn params_frozen(&self) -> bool {
         self.inner.params_frozen
     }

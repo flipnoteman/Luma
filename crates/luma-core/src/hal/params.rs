@@ -241,23 +241,27 @@ impl DeviceParams {
 
     /// The launches a loop of unknown length makes one by one before it captures a graph of `launches` launches: as many as capturing costs
     /// (a launch recorded one by one costs `submit_ns`). A loop that stops sooner never gets a capture back, and one that goes on has
-    /// spent no more than the capture would have cost (the rent-or-buy rule: at most twice the best choice either way).
-    pub fn warm_launches(&self, launches: usize) -> usize {
-        (self.capture_cost_ns(launches) / self.submit_ns.max(1.0)).ceil() as usize
+    /// spent no more than the capture would have cost (the rent-or-buy rule: at most twice the best choice either way). `capture_scale`
+    /// is how many times more the captures of the context cost than [`DeviceParams::capture_cost_ns`] said (see `jit::replay::CaptureSeen`; 1
+    /// where none was seen): the probes capture the same launch again and again with every cache warm, a loop captures once between its
+    /// own work.
+    pub fn warm_launches(&self, launches: usize, capture_scale: f64) -> usize {
+        (self.capture_cost_ns(launches) * capture_scale / self.submit_ns.max(1.0)).ceil() as usize
     }
 
     /// Whether a one-shot loop captures a unit of `launches` launches now, having made `made` launches one by one and with `replays` of
     /// the unit to go: the replays pay ([`DeviceParams::paying_replays`]) and the loop has made as many launches as the capture costs
     /// ([`DeviceParams::warm_launches`]).
-    pub fn loop_unit_pays(&self, launches: usize, replays: usize, made: usize) -> bool {
-        self.paying_replays(launches).is_some_and(|need| replays >= need) && made >= self.warm_launches(launches)
+    pub fn loop_unit_pays(&self, launches: usize, replays: usize, made: usize, capture_scale: f64) -> bool {
+        self.paying_replays(launches, capture_scale).is_some_and(|need| replays >= need) && made >= self.warm_launches(launches, capture_scale)
     }
 
-    /// The replays after which capturing a graph of `launches` launches has paid for itself: `ceil(capture / saving)`. `None` where
-    /// a replay saves nothing, so that no number of them pays.
-    pub fn paying_replays(&self, launches: usize) -> Option<usize> {
+    /// The replays after which capturing a graph of `launches` launches has paid for itself: `ceil(capture / saving)`, the capture cost
+    /// `capture_scale` times what the probes measured (see [`DeviceParams::warm_launches`]). `None` where a replay saves nothing, so that no
+    /// number of them pays.
+    pub fn paying_replays(&self, launches: usize, capture_scale: f64) -> Option<usize> {
         let saving = self.replay_saving_ns(launches);
-        (saving > 0.0).then(|| (self.capture_cost_ns(launches) / saving).ceil().max(1.0) as usize)
+        (saving > 0.0).then(|| (self.capture_cost_ns(launches) * capture_scale / saving).ceil().max(1.0) as usize)
     }
 
     /// Takes the stored `fields` (ids this version does not know are ignored; values that are not positive numbers are ignored).

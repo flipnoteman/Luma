@@ -182,17 +182,44 @@ fn open_measures_child() {
 #[test]
 fn a_graph_pays_after_the_replays_its_capture_costs() {
     let p = DeviceParams::TEST;
-    assert_eq!((p.paying_replays(1), p.paying_replays(64)), (Some(8), Some(8)), "the defaults are the 8 replays asked for before capture was priced");
+    assert_eq!((p.paying_replays(1, 1.0), p.paying_replays(64, 1.0)), (Some(8), Some(8)), "the defaults are the 8 replays asked for before capture was priced");
     let mut m = p;
     m.capture_ns = 10_000.0;
     m.capture_launch_ns = 2_000.0;
     m.graph_saved_launch_ns = 500.0;
     m.graph_replay_ns = 1_000.0;
     // 32 launches: 74 us to capture, 15 us saved per replay.
-    assert_eq!(m.paying_replays(32), Some(5));
-    assert_eq!(m.paying_replays(2), None, "two launches save less than the replay costs");
+    assert_eq!(m.paying_replays(32, 1.0), Some(5));
+    assert_eq!(m.paying_replays(2, 1.0), None, "two launches save less than the replay costs");
     m.submit_ns = 1_000.0;
-    assert_eq!(m.warm_launches(32), 74, "as many launches one by one as the capture costs");
+    assert_eq!(m.warm_launches(32, 1.0), 74, "as many launches one by one as the capture costs");
+    // Captures that cost three times what the probes said take three times the replays and the launches.
+    assert_eq!((m.paying_replays(32, 3.0), m.warm_launches(32, 3.0)), (Some(15), 222));
+    assert!(m.loop_unit_pays(32, 5, 74, 1.0) && !m.loop_unit_pays(32, 5, 74, 3.0), "a loop of five replays captured at the probes' price and does not at three times it");
+    assert!(m.loop_unit_pays(32, 15, 222, 3.0));
+}
+
+/// K8: a context learns what its captures cost from the ones it made (`cfd/muscl/3d_iterate`: the probes' line said 7 us for a capture
+/// of 24, and a graph of four replays that saved 13 us made the call 30 us longer).
+#[test]
+fn a_context_takes_its_captures_for_what_they_cost() {
+    use crate::jit::replay::CaptureSeen;
+    let ctx = scratch_context();
+    let seen = CaptureSeen::new();
+    assert_eq!(seen.scale(&ctx), 1.0, "before any capture the probes' line stands");
+    seen.note(&ctx, 3_300.0, 900_000.0);
+    assert_eq!(seen.scale(&ctx), 1.0, "the first capture of a context pays what no other does, and counts for nothing");
+    seen.note(&ctx, 7_300.0, 24_400.0);
+    assert!((seen.scale(&ctx) - 24_400.0 / 7_300.0).abs() < 1e-9);
+    seen.note(&ctx, 7_300.0, 60_000.0);
+    assert!((seen.scale(&ctx) - 24_400.0 / 7_300.0).abs() < 1e-9, "one slow capture does not raise it: nothing would be captured, and so seen, again");
+    seen.note(&ctx, 7_300.0, 14_600.0);
+    assert_eq!(seen.scale(&ctx), 2.0, "a cheaper capture lowers it");
+    seen.note(&ctx, 7_300.0, 3_000.0);
+    assert_eq!(seen.scale(&ctx), 1.0, "captures that cost less than the probes' line leave the line as it is");
+    seen.note(&ctx, 0.0, 5_000.0);
+    seen.note(&ctx, 7_300.0, f64::NAN);
+    assert_eq!(seen.scale(&ctx), 1.0, "no number is no sample");
 }
 
 /// K8: the probe of graph capture and replay gives four positive numbers where the device captures graphs, and none where it does not.
