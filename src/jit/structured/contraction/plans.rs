@@ -320,10 +320,11 @@ pub(super) fn f32_split(tuning: &Tuning, tiles: u32, k: u32, bytes: u64, max_byt
 pub(super) fn f32_tile_rate(tile: (u32, u32), workgroups: u32, units: u32, useful: f64) -> f64 {
     let area = tile.0 * tile.1;
     if area >= 32768 {
-        // 128 x 256: eight warps, one workgroup per multiprocessor, so the last round of workgroups counts whole (1.15 the rate of
-        // 64 x 128 at 4096^3 on an RTX 3080 Laptop).
+        // 128 x 256: eight warps, one workgroup per multiprocessor, so the last round of workgroups counts whole (1.2 the rate of
+        // 64 x 128 at 4096^3 once the lanes of a warp read 2-wavefront fragments: the best fit over 54 products on an RTX 3090 and an
+        // RTX 3080 Laptop, where it was 1.15).
         let waves = f64::from(workgroups) / f64::from(units.max(1));
-        return 1.15 * useful * waves / waves.ceil().max(1.0);
+        return 1.2 * useful * waves / waves.ceil().max(1.0);
     }
     let (rate, warps) = match area {
         8192.. => (1.0, 4.0),
@@ -356,12 +357,13 @@ pub(super) fn tf32_tiles<'t>(m: u32, n: u32, k: u32, tuning: &Tuning, tiles: &'t
 }
 
 /// The factor of the predicted rate of `tile` over a K of `k` with which a plan compares it (see [`f32_tile_rate`]). The eight-warp
-/// 128 x 256 tile: its pipeline (three stages of 16 where `B` runs along `n`, else four of 8) fills 24 to 32 of K before the first multiply-add (the four-warp tiles' stages, and their several
+/// 128 x 256 tile: its pipeline (three stages of 16 where `B` runs along `n`, else four of 8) takes the time of about 40 of K (fitted over 54
+/// products of both devices) before the multiply-adds run at full rate (the four-warp tiles' stages, and their several
 /// workgroups a multiprocessor, hide theirs), so a short K loses to the four-warp tiles (4096 x 32 x 4096 in 107.5 us against 95.2 on
-/// 64 x 128 on an RTX 3090, 225 against 211 on an RTX 3080 Laptop); and it must be ahead by [`F32_WIDE_MARGIN`], past the noise of the
-/// model. It runs only where its rounds of `workgroups` (one a multiprocessor of `units`) are at least [`F32_WIDE_ROUNDS_FULL`] full.
+/// 64 x 128 on an RTX 3090, 225 against 211 on an RTX 3080 Laptop). It runs only where its rounds of `workgroups` (one a multiprocessor of
+/// `units`) are at least [`F32_WIDE_ROUNDS_FULL`] full.
 pub(super) fn f32_tile_fill(tile: (u32, u32), k: u32, workgroups: u32, units: u32) -> f64 {
-    const FILL_K: f64 = 24.0;
+    const FILL_K: f64 = 40.0;
     if tile.0 * tile.1 < 32768 {
         return 1.0;
     }
@@ -369,18 +371,15 @@ pub(super) fn f32_tile_fill(tile: (u32, u32), k: u32, workgroups: u32, units: u3
     if rounds / rounds.ceil().max(1.0) < F32_WIDE_ROUNDS_FULL {
         return 0.0;
     }
-    f64::from(k) / (f64::from(k) + FILL_K) / F32_WIDE_MARGIN
+    f64::from(k) / (f64::from(k) + FILL_K)
 }
 
-/// How full the rounds of the eight-warp `f32` tile must be (see [`f32_tile_fill`]). Its rate model counts a partial last round, but
-/// where that round is mostly empty the four-warp tiles run as fast or faster, and they are what 0.5.2 ran: 4096^3 on an RTX 3090
-/// (512 tiles, 6.24 rounds, 89 % full) in 6.03 ms on 64 x 128 against 6.14 on 128 x 256 in `afcompare` (6.18 against 6.11 in `xcompare`).
-/// 4096^3 on an RTX 3080 Laptop (97 %) and 8192^3 on both (99 %) keep it.
-pub(super) const F32_WIDE_ROUNDS_FULL: f64 = 0.95;
-
-/// How far the eight-warp `f32` tile's predicted rate must be ahead of the four-warp tiles' (see [`f32_tile_fill`]). 4096^3 runs on it on
-/// an RTX 3080 Laptop (13.4 against 15.2 ms), as do 4096 x 256 x 4096 and longer K there (758 against 815 us).
-pub(super) const F32_WIDE_MARGIN: f64 = 1.015;
+/// How full the rounds of the eight-warp `f32` tile must be (see [`f32_tile_fill`]). Its rate model counts a partial last round, and the
+/// four-warp tiles run as fast where that round is less than about 80 % full (a product of 128 tiles on the 3090, 78 %: 2048^3, 8192 x
+/// 512 x 2048 and 2048 x 2048 x 8192 within 1-3 % either way); from 85 % the eight-warp tile is ahead on both devices: 4096^3 on an RTX
+/// 3090 (512 tiles, 89 %) 5.77 ms against 5.89, 3072^3 2.50 against 2.57, 2048^3 on an RTX 3080 Laptop (128 tiles of 48, 89 %) 1.66
+/// against 1.85, 8192 x 512 x 2048 1.72 against 1.96.
+pub(super) const F32_WIDE_ROUNDS_FULL: f64 = 0.85;
 
 /// The plan of an `m x k` by `k x n` product on the backend's own kernels (tensor cores, or with
 /// `exact` the ordinary cores) with one of `tiles` (largest first). Tensor-core tiles: the largest

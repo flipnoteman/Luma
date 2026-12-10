@@ -186,18 +186,21 @@ fn an_f32_gemm_plan_picks_the_tile_with_the_best_predicted_rate() {
     assert!(p.slices >= 4 && p.groups.iter().product::<u32>() >= 256, "{p:?}");
     let p = plan(128, 128, 1 << 18, 82);
     assert!(p.groups.iter().product::<u32>() >= 900, "{p:?}");
-    // The eight-warp 128 x 256 tile where its rounds of one workgroup per multiprocessor are nearly full, the others elsewhere.
+    // The eight-warp 128 x 256 tile where its rounds of one workgroup per multiprocessor are at least 85 % full, the others elsewhere.
     const WITH_WIDE: [(u32, u32); 7] = [(128, 256), (64, 128), (128, 64), (64, 64), (64, 32), (32, 64), (32, 32)];
     let wide = |m, n, k, units: u32| gemm_plan(m, n, k, &Tuning { compute_units: units, ..Tuning::for_tests() }, GEMM_HALF_TILES_PER_SM, &WITH_WIDE, [false; 2], GemmUnit::Fma, 65535, u64::MAX).unwrap().tile;
-    // 512 tiles are 6.24 rounds of the 3090 (89 % full): 64 x 128, as 0.5.2.
-    assert_eq!(wide(4096, 4096, 4096, 82), tile(64, 128));
+    // 512 tiles are 6.24 rounds of the 3090 (89 % full) and 10.7 of the laptop.
+    assert_eq!(wide(4096, 4096, 4096, 82), tile(128, 256));
     assert_eq!(wide(4096, 4096, 4096, 48), tile(128, 256));
     assert_eq!(wide(8192, 8192, 8192, 82), tile(128, 256));
+    // 128 tiles are 1.56 rounds of the 3090 (78 %) and 2.67 of the laptop (89 %).
     assert_eq!(wide(2048, 2048, 2048, 82), tile(64, 128));
+    assert_eq!(wide(2048, 2048, 2048, 48), tile(128, 256));
     assert_eq!(wide(1024, 1024, 1024, 48), tile(64, 128));
     assert_eq!(wide(256, 1024, 1024, 82), tile(32, 32));
     // Over a short K the four-warp tiles: the skinny products and an attention `Q K^T`, on both devices; the laptop takes the eight-warp tile
-    // from a K of 256, the 3090 over 4096^2 below a K of about 3000 not.
+    // from a K of 256, the 3090 over 4096^2 from a K of about 1000, where the model is early (the eight-warp tile takes 1.50 ms against
+    // 1.44 at 1024 and 2.90 against 2.86 at 2048 there, and is ahead from about 3000: 5.77 against 5.89 at 4096).
     for units in [82, 48] {
         assert_eq!(wide(4096, 4096, 32, units), tile(64, 128));
         assert_eq!(wide(16384, 1024, 32, units), tile(64, 128));
@@ -207,7 +210,7 @@ fn an_f32_gemm_plan_picks_the_tile_with_the_best_predicted_rate() {
     assert_eq!(wide(4096, 4096, 256, 48), tile(128, 256));
     assert_eq!(wide(4096, 4096, 512, 48), tile(128, 256));
     assert_eq!(wide(4096, 4096, 512, 82), tile(64, 128));
-    assert_eq!(wide(4096, 4096, 2048, 82), tile(64, 128));
+    assert_eq!(wide(4096, 4096, 4096, 82), tile(128, 256));
     assert_eq!(wide(8192, 8192, 64, 82), tile(64, 128));
 }
 
