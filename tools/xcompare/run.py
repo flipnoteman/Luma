@@ -2,7 +2,7 @@
 """xcompare driver: inputs once, every available runner, agreement check, timing rounds, results.jsonl.
 
 usage: run.py [--cases cases.toml] [--runners luma,burn-cuda,burn-wgpu,cupy,jax] [--only ID,ID]
-              [--rounds 3] [--out DIR] [--work DIR] [--keep-work] [--commit SHA] [--device NAME]
+              [--rounds 3] [--out DIR] [--work DIR] [--keep-work] [--commit SHA] [--device NAME] [--pin CPULIST]
        run.py --self-test        (CPU only: reference + agreement check on tiny sizes with a fake runner)
 
 Protocol of a runner (see README.md); all four runners speak it:

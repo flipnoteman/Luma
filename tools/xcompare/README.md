@@ -98,7 +98,17 @@ gpuq wait ID
 
 `run.py` options: `--runners luma,burn-cuda,burn-wgpu,cupy,jax` (default all, unavailable ones are skipped),
 `--only ID,ID`, `--rounds N` (3), `--cases FILE`, `--work DIR` (inputs, references and outputs; a temp dir by
-default, about 2 GB for the full list), `--keep-work`, `--device NAME`, `--commit SHA`.
+default, about 2 GB for the full list), `--keep-work`, `--device NAME`, `--commit SHA`, `--pin CPULIST` (the cores
+the runner processes run on, `taskset -c`).
+Pin timing runs (`--pin 0-7` on the desktop): a first call is a few hundred microseconds of host work, and a task of another process on its core delays it by a scheduler
+slice, about 3 ms, in one round of the three: it shows as a `first_ms` of 3.5 ms where the case's other rounds say 0.4 ms. Every row of `results.jsonl` keeps the `first_ms` of each round (`firsts`),
+and for luma what each first call did (`first_counts`: kernels loaded from the disk cache, compiled, built, launches, and the
+context switches of the thread, the involuntary ones being the preemptions): a first call that is slow with the same counts as the others was disturbed from outside.
+
+The luma runner explains a first call with `--diag N` (instead of timing, with the other arguments of the timing phase): calls 0 to N-1 of each case, each as
+`{"event":"diag","case":..,"call":i,"record_ms":..,"issue_ms":..,"total_ms":..,"counts":{..}}` (record = building the lazy expression, issue = record
+plus enqueue, total = plus the sync; `counts` the event counters that moved during the call, see `luma::Counter`). `XC_PERF_CASE=ID XC_PERF_CTL=FIFO` makes it
+start and stop `perf record --control fifo:FIFO -D -1` around the first call of that case alone.
 `report.py FILE [--out FILE | --out-dir DIR]` writes `results/<device slug>.md` by default.
 
 Self-tests (CPU only, no GPU): `python3 run.py --self-test` (reference, agreement check, rotation, a failing
