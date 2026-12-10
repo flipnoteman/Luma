@@ -396,6 +396,7 @@ cfd/poisson/cg3d_device|48x40x12:30it|c|ld=180 fl=1 sy=1 kb=2 kc=2
 cfd/poisson/cg3d_device|48x40x12:30it|w|ld=180 fl=1 sy=1
 cfd/poisson/cg3d_device|48x40x12:30it|s|=
 cfd/poisson/cg3d_iterate||dc|Coarsen add coarsen 1 @poisson.rs x2 ; Coarsen elementwise coarsen 1 @launch.rs x8 ; Cut(Shared { weight: 92 }) neg shared weight 92 @poisson.rs x2 ; Inline add inline @poisson.rs x2 ; Inline neg inline @poisson.rs x2 ; Inline sum inline @poisson.rs x2 ; ReducePlan sum two-pass groups=23 @poisson.rs x3 ; ReducePlan sum two-pass groups=384 @poisson.rs x3 ; Staging add direct @poisson.rs x2 ; Staging neg direct @poisson.rs x2 ; Staging sum direct @poisson.rs x2
+cfd/poisson/cg3d_iterate||dw|Coarsen add coarsen 1 @poisson.rs x2 ; Coarsen elementwise coarsen 1 @launch.rs x7 ; Cut(Shared { weight: 92 }) neg shared weight 92 @poisson.rs x2 ; Inline add inline @poisson.rs x2 ; Inline neg inline @poisson.rs x2 ; Inline sum inline @poisson.rs x2 ; PlanReplay mul replay @poisson.rs ; ReducePlan sum two-pass groups=23 @poisson.rs x3 ; ReducePlan sum two-pass groups=384 @poisson.rs x3 ; Staging add direct @poisson.rs x2 ; Staging neg direct @poisson.rs x2 ; Staging sum direct @poisson.rs x2
 cfd/poisson/cg3d_iterate|128x96x32:30it|c|ld=185 fl=1 sy=1 al=4
 cfd/poisson/cg3d_iterate|128x96x32:30it|w|=
 cfd/poisson/cg3d_iterate|128x96x32:30it|s|=
