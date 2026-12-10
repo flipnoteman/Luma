@@ -3,11 +3,6 @@
 use super::*;
 
 
-// -- Serializing the writes of the ids of nodes that were made without them ----------------------
-
-/// Serializes the writes of [`make_ids`] (the cells are read without a lock, see [`crate::jit::IdsCell`]).
-pub(super) static IDS_LOCK: Mutex<()> = Mutex::new(());
-
 /// Makes the ids of `root` and of every node below it that was made without them (see
 /// [`crate::jit::SPECIAL_LAZY`]), operands first and without recursion.
 #[cold]
@@ -54,7 +49,7 @@ pub(super) fn fill(node: &Node) {
         // Evaluated meanwhile: nothing reads what is below a node that is not pending.
         None => no_ids(),
     };
-    let _guard = IDS_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = node.context().jit().follow.ids_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if node.special.load(Ordering::Acquire) & SPECIAL_LAZY != 0 {
         // SAFETY: the flag is set and the lock held: nobody reads the cell, nobody else writes it.
         unsafe { node.write_ids(ids) };

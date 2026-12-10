@@ -115,6 +115,9 @@ pub(super) struct Shared {
     /// its steps are neither recorded nor followed, and leave the kinds as they were.
     paused: AtomicBool,
     stats: Arc<Stats>,
+    /// Serializes the writes of [`make_ids`] to the cells of this context's nodes (the cells are read without a lock, see
+    /// [`crate::jit::IdsCell`]).
+    ids_lock: Mutex<()>,
 }
 
 impl Shared {
@@ -124,7 +127,7 @@ impl Shared {
     }
 
     pub(super) fn new(counters: Arc<Counters>) -> Shared {
-        Shared { #[cfg(test)] on: AtomicBool::new(true), owner: AtomicU64::new(0), shared: AtomicBool::new(false), paused: AtomicBool::new(false), stats: Arc::new(Stats { counters, ..Stats::default() }) }
+        Shared { #[cfg(test)] on: AtomicBool::new(true), owner: AtomicU64::new(0), shared: AtomicBool::new(false), paused: AtomicBool::new(false), stats: Arc::new(Stats { counters, ..Stats::default() }), ids_lock: Mutex::new(()) }
     }
 
     #[cfg(test)]
