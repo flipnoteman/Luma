@@ -13,11 +13,13 @@ pub(super) struct Measured {
     tmp: Vec<u64>,
 }
 
+// global: the nesting of this thread's own flattenings: it is a property of one thread's call stack, not of the context.
 thread_local! {
     /// The ids of the roots of the expressions being flattened on this thread, outermost first.
     pub(super) static FLATTENING: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+// global: the nodes this thread's call stack is computing; a property of one thread, which asks whether a node waits on one of them.
 thread_local! {
     /// The ids of the nodes this thread is computing (see [`Node::force`]), outermost first.
     pub(super) static COMPUTING: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -66,6 +68,7 @@ impl Drop for Flattening {
     }
 }
 
+// global: scratch vectors of this thread's `measure`, kept so that a `create` allocates nothing; owned by a context they would need a lock or one set per thread.
 thread_local! {
     pub(super) static MEASURED: std::cell::RefCell<Measured> = const { std::cell::RefCell::new(Measured { inputs: Vec::new(), below: Vec::new(), decoded: Vec::new(), tmp: Vec::new() }) };
 }
