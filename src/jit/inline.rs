@@ -528,7 +528,6 @@ pub(crate) enum Judgement {
 
 /// The estimated times [`judge`] compared, in nanoseconds.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(test), allow(dead_code))] // only tests read them (as the text of the judgement)
 pub(crate) struct Estimates {
     /// Whether the cost model had what it needed to challenge the staging choice, or has nothing to challenge: false only where a
     /// program with a staged kernel was judged without the per-invocation work of one of its two kernels (see [`StageDevice`]).
@@ -540,6 +539,9 @@ pub(crate) struct Estimates {
     /// One kernel staging the sub-programs read at several offsets in workgroup memory.
     pub(crate) staged_ns: Option<f64>,
     pub(crate) overrode: Option<super::verify::Said>, // where the model overrode the incumbent's staging: what it said (ratio, saving), see verify
+    /// What running staged saves over the one kernel without staging, as [`Plans::stages`] weighed them (infinite where the program
+    /// does not fit one kernel unstaged); `None` where the program does not run staged.
+    pub(crate) staging_saves_ns: Option<f64>,
 }
 
 /// Bytes per element of the distinct inputs among the operands `refs` read.
@@ -805,6 +807,14 @@ impl Plans {
             Some(t) => t + repeated(self.repeated.1) < STAGE_MARGIN * (self.inline_ns + repeated(self.repeated.0)),
             None => false,
         }
+    }
+
+    /// What a staged kernel saves over the one kernel without staging in the same terms [`Plans::stages`] weighs: the time of the one,
+    /// repeated loads included, less the time of the other.
+    fn staging_saves_ns(&self, l2_gbs: Option<f64>) -> Option<f64> {
+        let repeated = |bytes: f64| l2_gbs.filter(|&gbs| gbs > 0.0).map_or(0.0, |gbs| bytes / (L1_PER_L2 * gbs));
+        let direct = if self.inlined.is_ok() { self.inline_ns + repeated(self.repeated.0) } else { f64::INFINITY };
+        self.staged_ns.map(|t| direct - (t + repeated(self.repeated.1)))
     }
 
     /// The estimated time of the program as one kernel, the way it will run. A program that
@@ -1108,7 +1118,7 @@ pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, la
     let run = plans.run_ns();
     let mut search = Search { env, memo: FxMap::default() };
     let first = search.evaluate_first(key, len, &plans, SEARCH_DEPTH);
-    let mut estimates = Estimates { modelled: true, inline_ns: plans.inline_ns, best_sub: first.as_ref().map(|(group, t)| (group[0], *t)), staged_ns: plans.staged_ns, overrode: None };
+    let mut estimates = Estimates { modelled: true, inline_ns: plans.inline_ns, best_sub: first.as_ref().map(|(group, t)| (group[0], *t)), staged_ns: plans.staged_ns, overrode: None, staging_saves_ns: None };
     let instructions = plans.inlined.as_ref().err().map_or(cap.saturating_add(1), |&(_, instructions)| instructions);
     let over_cap = SplitReason::Inlined { instructions, limit: cap };
     match first {
@@ -1124,6 +1134,8 @@ pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, la
         _ if plans.fits() => {
             let decided = k3::stage::decide_stage(&device, key, len, env, &plans, BatchState::new(0.0));
             (estimates.modelled, estimates.overrode) = (decided.modelled, decided.said);
+            // What a launch saves by running staged: the model's saving where it overrode the incumbent, else the incumbent's own estimate.
+            estimates.staging_saves_ns = if !decided.stages { None } else { decided.said.map(|said| said.saving_ns).or_else(|| plans.staging_saves_ns(env.l2_gbs)) };
             let staging = if decided.stages { plans.staged.map(|(staging, _)| staging) } else { None };
             (Judgement::Run { staging }, estimates)
         }

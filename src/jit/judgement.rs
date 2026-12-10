@@ -76,6 +76,18 @@ impl JudgementEntry {
 }
 
 impl JitState {
+    /// What running `key` staged saves over the one kernel without staging, nanoseconds, as its judgement estimated it (see
+    /// [`inline::Estimates::staging_saves_ns`]); `None` where it was not judged at this length class or is not judged to run staged.
+    pub(crate) fn staging_saves_ns(&self, ctx: &Context, key: &program::FusedKey, len: usize) -> Option<f64> {
+        use std::hash::{Hash, Hasher};
+        let cap = self.max_inlined(ctx.tuning());
+        let class = len.next_power_of_two();
+        let mut hasher = FxHasher::default();
+        (cap, key.shape, class).hash(&mut hasher);
+        let judgements = lock(&self.judgements);
+        judgements.get(&hasher.finish())?.iter().find(|entry| entry.is(cap, class, key))?.estimates.staging_saves_ns
+    }
+
     /// How to run `key` (which [`inlines`](program::FusedKey::inlines)) over about `len`
     /// elements, found once per program structure and length class (see [`inline::judge`]).
     pub(crate) fn judgement(&self, ctx: &Context, key: &program::FusedKey, len: usize, op: &'static str, location: &'static Location<'static>) -> Arc<Judgement> {

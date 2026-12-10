@@ -160,6 +160,7 @@ pub(crate) mod assign;
 pub(crate) mod calls;
 mod codegen;
 mod coarsen;
+mod k7;
 pub(crate) mod comprehension;
 mod calibrate; pub(crate) mod cost;
 mod kidx;
@@ -3174,7 +3175,6 @@ type NativeAgain<'a> = dyn Fn(&luma_core::hal::kidx::IndexedKernel) -> Option<lu
 
 /// Where a kernel stands (see [`JitState::acquire`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code, reason = "the staging decision (W5 5a-8) asks `JitState::acquire`; the build path reads the marker itself"))]
 pub(crate) enum Acquire {
     /// Built by this process.
     InMemory,
@@ -3297,6 +3297,8 @@ pub(crate) struct JitState {
     last_staging: Mutex<Option<staging::Staging>>,
     /// What judging a program (see [`inline::judge`]) found, by the structure of the program.
     judgements: Mutex<FxMap<u64, Vec<judgement::JudgementEntry>>>,
+    /// Launches a site made while its staged kernel was not built (see `k7`), by the hash of its key.
+    site_launches: Mutex<FxMap<u64, u32>>,
     /// The estimates of the last judgement made, as text (tests).
     #[cfg(test)]
     last_judgement: Mutex<Option<String>>,
@@ -3464,6 +3466,7 @@ impl JitState {
             #[cfg(test)]
             last_staging: Mutex::new(None),
             judgements: Mutex::new(FxMap::default()),
+            site_launches: Mutex::new(FxMap::default()),
             #[cfg(test)]
             last_judgement: Mutex::new(None),
             structures: Mutex::new(FxMap::default()),

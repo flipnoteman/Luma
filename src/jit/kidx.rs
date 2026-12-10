@@ -47,7 +47,6 @@ impl JitState {
     /// one with its binary in the kernel cache (its marker is there), or neither. A memory lookup and a stat; nothing is built, loaded or
     /// waited for. A backend that keeps no binaries by name (wgpu: its pipeline cache is one blob of the driver's) answers `InMemory`
     /// or `Unknown`.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the staging decision (W5 5a-8) asks it; the build path reads the marker itself"))]
     pub(crate) fn acquire(&self, ctx: &Context, key: &program::FusedKey) -> Acquire {
         if self.kernels.get(key).is_some() {
             return Acquire::InMemory;
@@ -56,7 +55,6 @@ impl JitState {
     }
 
     /// [`JitState::acquire`] of a kernel that this process has not built.
-    #[cfg_attr(not(test), allow(dead_code, reason = "see `JitState::acquire`"))]
     pub(super) fn acquire_indexed(&self, ctx: &Context, material: &(impl std::hash::Hash + ?Sized)) -> Acquire {
         Self::acquire_marked(self.index_stem(ctx, material).as_ref().map(|(index, stem)| (&**index, stem.as_str())))
     }

@@ -1774,8 +1774,10 @@ fn settle_staging(key: &mut FusedKey, len: usize) {
 /// own, and building it takes the call that first needs it 0.5 to 2 ms even from the disk cache (the source it is keyed by is
 /// generated first), where the kernel that ran the program before is built. Such a call runs that kernel and the staged one is built on
 /// the compile pool (see [`JitState::kernel_ahead`]), taken by the call that finds it built, as every call after it. Without a built
-/// kernel for the program, or with the staged one ready or building here, the call takes the kernel it asked for.
-fn staged_or_direct(ctx: &crate::context::Context, key: &mut FusedKey, scalars: &mut Vec<u32>, tiled: bool, single: bool, len: usize) -> Result<Arc<crate::kernel::KernelCore>, Failure> {
+/// kernel for the program, or with the staged one ready or building here, the call takes the kernel it asked for. Both routes are
+/// estimated with what acquiring their kernel costs (W5 5a-8, see [`JitState::staged_beats_direct`]): the staged kernel loaded from the
+/// structural index at once, where that costs less than staging saves; a kernel on neither the index nor in memory is built on the pool.
+fn staged_or_direct(ctx: &crate::context::Context, key: &mut FusedKey, scalars: &mut Vec<u32>, tiled: bool, single: bool, len: usize, origin: (&'static str, &'static Location<'static>)) -> Result<Arc<crate::kernel::KernelCore>, Failure> {
     let jit = ctx.jit();
     if key.staging.is_some() && !jit.kernel_built(key) {
         let mut direct = key.clone();
@@ -1785,6 +1787,19 @@ fn staged_or_direct(ctx: &crate::context::Context, key: &mut FusedKey, scalars: 
         }
         (direct.coarsen, direct.vec) = super::coarsen::plan(ctx, &direct, single, len);
         if jit.kernel_known(ctx, &direct, scalars) {
+            let (step, load) = jit.staged_beats_direct(ctx, key, scalars, len);
+            if step == super::k7::K7Step::Load {
+                log::debug!("luma: staged kernel loaded at launch {} of its site (H8 {:.0} ns, saving {:.0} ns per launch)", load.launch, load.load_ns, load.saves_ns);
+                if jit.recording_decisions() {
+                    let label = format!("staged loaded at launch {} (H8 {:.0} ns, saving {:.0} ns per launch)", load.launch, load.load_ns, load.saves_ns);
+                    jit.note_decision(Decision::new(origin.0, origin.1, DecisionSite::Staging, label));
+                }
+                return Ok(jit.kernel(ctx, key, scalars)?);
+            }
+            if step == super::k7::K7Step::Defer {
+                *key = direct;
+                return Ok(jit.kernel(ctx, key, scalars)?);
+            }
             if let Some(core) = jit.kernel_ahead(ctx, key, scalars)? {
                 #[cfg(feature = "w5-trace")]
                 super::w5trace::launch(ctx, key, len, &core);
@@ -1862,7 +1877,7 @@ fn run_store_planned(ctx: &crate::context::Context, len: usize, fused: Fused) ->
     let single = Storage::segment_count_of(ctx, len, ElemTy::F32.layout()) == 1 && inputs.iter().all(|input| input.as_seg().segment_count() == 1);
     (key.coarsen, key.vec) = super::coarsen::plan(ctx, &key, single, len);
     note_coarsen(ctx, &key, origin);
-    let core = staged_or_direct(ctx, &mut key, &mut scalars, shifted.is_none(), single, len)?;
+    let core = staged_or_direct(ctx, &mut key, &mut scalars, shifted.is_none(), single, len, origin)?;
 
     let taken_over = reused.is_some();
     let outputs = match reused {
@@ -1936,7 +1951,7 @@ pub(crate) fn evaluate_into(node: &Arc<Node>, target: &Arc<Storage>) -> Result<(
     let single = target.as_seg().segment_count() == 1 && inputs.iter().all(|input| input.as_seg().segment_count() == 1);
     (key.coarsen, key.vec) = super::coarsen::plan(ctx, &key, single, node.len());
     note_coarsen(ctx, &key, origin);
-    let core = staged_or_direct(ctx, &mut key, &mut scalars, shifted.is_none(), single, node.len())?;
+    let core = staged_or_direct(ctx, &mut key, &mut scalars, shifted.is_none(), single, node.len(), origin)?;
     if split::deferred(ctx, &key, &[&**target], &inputs) {
         let step = split::Recorded { core, key, outputs: &[&**target], inputs: &inputs, scalars, shifted, name: origin.0, location: origin.1 };
         split::record_store(ctx, step)?;
