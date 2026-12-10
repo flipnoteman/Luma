@@ -405,21 +405,45 @@ impl Drop for StreamGate {
     }
 }
 
+/// The body of `draining_never_blocks_on_unfinished_work`, in a process of its own: the gate holds the whole device, and in a process whose
+/// other tests run on threads one of them loading a module (which waits for every stream) could hold the driver's lock while this
+/// thread's launch waits for it, with the gate waiting for this thread.
 #[test]
 fn draining_never_blocks_on_unfinished_work() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["backend::tests::draining_child", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
+        .env("LUMA_OWN_PROCESS", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+#[ignore = "run by draining_never_blocks_on_unfinished_work in a child process"]
+fn draining_child() {
+    if std::env::var_os("LUMA_OWN_PROCESS").is_none() {
+        println!("SKIPPED: only the test that starts this one gives it a process of its own");
+        return;
+    }
     let Some((backend, spec)) = gemm_backend() else { return };
     let kernel = gemm_kernel(&backend, &spec);
-    // Everything the launch needs is made (and the backend's staging has served a launch) before the gate closes: a thread of this process
-    // that calls the driver while it is closed waits for it, and so would a call here that allocates.
-    launch_gemm(&backend, &kernel, &spec, 64, 64, 64);
+    // Everything the launch needs is made before the gate closes: the buffers, and what the first launch of a kernel makes (a function loaded
+    // from its module, the timing events, a slot of the uniform ring). The driver calls that synchronize the device (loading a module, say)
+    // wait for the gate, so one made by the launch below would hold this thread until the gate gave up.
+    let mut out = Vec::new();
+    backend.time_next_launch(1);
+    launch_gemm(&backend, &kernel, &spec, 1024, 1024, 1024);
     backend.sync(Duration::ZERO).unwrap();
+    backend.drain_launch_times(&mut out);
+    assert_eq!(out.len(), 1, "{out:?}");
+    out.clear();
     let launch = gemm_launch(&backend, &kernel, &spec, 1024, 1024, 1024);
     backend.time_next_launch(3);
     // The launch is queued behind the gate: unfinished at the drain whatever the load on the host.
     let gate = StreamGate::close(&backend);
     launch();
     backend.flush_batch().unwrap();
-    let mut out = Vec::new();
     backend.drain_launch_times(&mut out);
     assert!(out.is_empty(), "{out:?}");
     assert!(backend.pending.load(Ordering::Relaxed) == 0 && lock(&backend.state).timed.len() == 1);
