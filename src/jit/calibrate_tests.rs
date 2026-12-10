@@ -89,12 +89,11 @@ fn parameters_adopt_stored_fields_and_ignore_the_rest() {
     assert_eq!(p.measured, (1 << field::SUBMIT_NS) | (1 << field::GAP_NS));
 }
 
-/// Gives this test a cache directory of its own (the runner starts a process per test, so the variable is the test's): the
-/// calibration file it stores into is shared with no other test.
+/// Gives a report that runs alone (`--run-ignored only`) a cache directory of its own.
 fn private_cache(name: &str) {
     let dir = std::env::temp_dir().join(format!("luma-cost-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    // SAFETY: set before the test opens a context or starts a thread.
+    // SAFETY: set before the report opens a context or starts a thread.
     unsafe { std::env::set_var("LUMA_CACHE_DIR", dir) };
 }
 
@@ -102,9 +101,38 @@ fn scratch_context() -> Context {
     Context::with_options(crate::ContextOptions::default()).unwrap()
 }
 
+/// A context that calibrates and measures nothing at open (so it reads and stores nothing of the calibration file): for the probes.
+fn probe_context() -> Context {
+    Context::with_options(crate::ContextOptions::default().calibrate(false)).unwrap()
+}
+
+/// The tests of what the calibration file holds run in a process of their own (see `testkit::run_with_own_cache`): the file of a process
+/// is the one its backend opened first, and the other tests of this binary run as threads of that process, opening calibrated contexts
+/// that store fields into it. `child` is the ignored test that has the body.
+fn in_own_process(child: &str) {
+    crate::testkit::run_with_own_cache(&format!("jit::calibrate::tests::{child}"));
+}
+
+/// Whether this is a child that [`in_own_process`] started (by hand it does nothing, for the cache would be the user's).
+fn in_child() -> bool {
+    let child = crate::testkit::own_cache().is_some();
+    if !child {
+        println!("SKIPPED: only the test that starts this one gives it a cache of its own");
+    }
+    child
+}
+
 #[test]
 fn a_context_with_frozen_params_never_measures() {
-    private_cache("frozen");
+    in_own_process("frozen_params_child");
+}
+
+#[test]
+#[ignore = "run by a_context_with_frozen_params_never_measures in a child process with a cache of its own"]
+fn frozen_params_child() {
+    if !in_child() {
+        return;
+    }
     let ctx = Context::with_options(crate::ContextOptions::default().device_params(DeviceParams::TEST)).unwrap();
     assert!(ctx.params_frozen());
     assert_eq!(ctx.params().submit_ns, DeviceParams::TEST.submit_ns);
@@ -113,14 +141,22 @@ fn a_context_with_frozen_params_never_measures() {
     assert!(!measure_at_open(&ctx, &mut params));
     assert_eq!(ctx.disk_cache().load_fields(), before);
     assert_eq!(params.submit_ns, DeviceParams::TEST.submit_ns);
-    let uncalibrated = Context::with_options(crate::ContextOptions::default().calibrate(false)).unwrap();
+    let uncalibrated = probe_context();
     let mut params = uncalibrated.params();
     assert!(!measure_at_open(&uncalibrated, &mut params), "no calibration to extend");
 }
 
 #[test]
 fn an_open_with_missing_fields_measures_them_once_and_no_later_open_does() {
-    private_cache("open");
+    in_own_process("open_measures_child");
+}
+
+#[test]
+#[ignore = "run by an_open_with_missing_fields_measures_them_once_and_no_later_open_does in a child process with a cache of its own"]
+fn open_measures_child() {
+    if !in_child() {
+        return;
+    }
     use luma_core::hal::params::field;
     // A probe that runs into its deadline stores nothing, so that a later open retries (the contract of `measure_fields`): what this
     // test checks is what the probes store, so their deadlines cannot expire however loaded the machine is.
@@ -163,8 +199,7 @@ fn a_graph_pays_after_the_replays_its_capture_costs() {
 /// Prints them (`--nocapture`): the numbers the cadence of capturing reads (PLAN 5b-6).
 #[test]
 fn the_graph_probe_measures_where_the_device_captures_graphs() {
-    private_cache("graphprobe");
-    let ctx = scratch_context();
+    let ctx = probe_context();
     if let Some([capture, per_launch, saved, replay]) = probe::graph(&ctx, Instant::now() + std::time::Duration::from_secs(60)) {
         println!("K8 graph probe on {:?}: capture {capture:.0} ns + {per_launch:.0} ns per launch; replay saves {saved:.0} ns per launch less {replay:.0} ns", ctx.backend());
         assert!([capture, per_launch, saved, replay].iter().all(|ns| ns.is_finite() && *ns >= 1.0));
@@ -175,7 +210,15 @@ fn the_graph_probe_measures_where_the_device_captures_graphs() {
 
 #[test]
 fn a_measured_field_is_not_overwritten_by_a_later_run() {
-    private_cache("keep");
+    in_own_process("keep_child");
+}
+
+#[test]
+#[ignore = "run by a_measured_field_is_not_overwritten_by_a_later_run in a child process with a cache of its own"]
+fn keep_child() {
+    if !in_child() {
+        return;
+    }
     use luma_core::hal::params::field;
     let ctx = scratch_context();
     ctx.disk_cache().store_calibration(&ctx.cost_model(), ctx.memory_model().as_ref());
@@ -186,7 +229,15 @@ fn a_measured_field_is_not_overwritten_by_a_later_run() {
 
 #[test]
 fn disk_loads_store_their_median_once_after_the_minimum_count() {
-    private_cache("h8");
+    in_own_process("disk_loads_child");
+}
+
+#[test]
+#[ignore = "run by disk_loads_store_their_median_once_after_the_minimum_count in a child process with a cache of its own"]
+fn disk_loads_child() {
+    if !in_child() {
+        return;
+    }
     use luma_core::hal::params::field;
     let ctx = scratch_context();
     ctx.disk_cache().store_calibration(&ctx.cost_model(), ctx.memory_model().as_ref());
@@ -209,9 +260,8 @@ fn disk_loads_store_their_median_once_after_the_minimum_count() {
 
 #[test]
 fn every_probe_stops_at_its_deadline() {
-    private_cache("probes");
-    // The probes alone: nothing is stored, so this does not share the calibration file with the test above.
-    let ctx = scratch_context();
+    // The probes alone: nothing is stored.
+    let ctx = probe_context();
     ctx.set_counting(true);
     let dram = ctx.params().dram_gbs;
     type Probe<'a> = Box<dyn Fn(Instant) -> Option<f64> + 'a>;
@@ -274,8 +324,7 @@ fn host_probe_instructions() {
 /// H1: the probe of luma's host speed gives a positive number on every backend. Prints it (`--nocapture`).
 #[test]
 fn the_host_probe_gives_nanoseconds_per_thousand_instructions() {
-    private_cache("hostprobe");
-    let ctx = scratch_context();
+    let ctx = probe_context();
     let ns = probe::host(&ctx, Instant::now() + std::time::Duration::from_secs(10)).expect("the probe finishes");
     println!("H1 on {:?}: {ns:.1} ns per thousand instructions (default {})", ctx.backend(), DeviceParams::HOST_NS_PER_KINSTR);
     assert!(ns.is_finite() && ns > 1.0 && ns < 10_000.0);
