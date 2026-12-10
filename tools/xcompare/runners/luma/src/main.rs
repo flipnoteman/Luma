@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use luma::{Array, ConvSpec, Context, ContextOptions, Numerics, C32};
+use luma::{Array, ConvSpec, Context, ContextOptions, Counter, Numerics, C32};
 use serde_json::{json, Value};
 
 type L = Array<f32>;
@@ -26,10 +26,12 @@ struct Args {
     tf32: bool,
     time: bool,
     only: Vec<String>,
+    /// `--diag N`: instead of timing, report calls 0..N of each case with the host split and the counter deltas of each call.
+    diag: usize,
 }
 
 fn args() -> Args {
-    let mut a = Args { probe: false, cases: PathBuf::new(), inputs: PathBuf::new(), outputs: PathBuf::new(), tf32: false, time: false, only: vec![] };
+    let mut a = Args { probe: false, cases: PathBuf::new(), inputs: PathBuf::new(), outputs: PathBuf::new(), tf32: false, time: false, only: vec![], diag: 0 };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         match k.as_str() {
@@ -39,6 +41,7 @@ fn args() -> Args {
             "--outputs" => a.outputs = it.next().unwrap().into(),
             "--variant" => a.tf32 = it.next().unwrap() == "tf32",
             "--phase" => a.time = it.next().unwrap() == "time",
+            "--diag" => a.diag = it.next().unwrap().parse().unwrap(),
             "--only" => a.only = it.next().unwrap().split(',').filter(|s| !s.is_empty()).map(String::from).collect(),
             other => panic!("unknown argument {other}"),
         }
@@ -342,6 +345,33 @@ fn bench(ctx: &Context, run: &Run) -> Value {
     json!({"median_ms": ts[ts.len() / 2], "min_ms": ts[0], "first_ms": first, "reps": reps})
 }
 
+/// Calls 0..`calls` of `run`, each split into record (`run`), issue (`eval_all`) and sync, with the counters that moved during it.
+fn diagnose(ctx: &Context, run: &Run, case: &str, variant: &str, calls: usize) {
+    ctx.set_counting(true);
+    for call in 0..calls {
+        let before = ctx.counts();
+        let t = Instant::now();
+        let outs = run();
+        let record = t.elapsed().as_secs_f64() * 1e3;
+        let f: Vec<&L> = outs.iter().filter_map(|(_, o)| if let Out::F(a) = o { Some(a) } else { None }).collect();
+        if !f.is_empty() {
+            luma::eval_all(&f).unwrap();
+        }
+        for (_, o) in &outs {
+            if let Out::C(a) = o {
+                a.eval().unwrap();
+            }
+        }
+        let issue = t.elapsed().as_secs_f64() * 1e3;
+        ctx.sync().unwrap();
+        let total = t.elapsed().as_secs_f64() * 1e3;
+        let after = ctx.counts();
+        let moved: serde_json::Map<String, Value> = Counter::ALL.iter().filter(|&&c| after.get(c) != before.get(c)).map(|&c| (c.name().to_string(), json!(after.get(c) - before.get(c)))).collect();
+        emit(json!({"event": "diag", "case": case, "variant": variant, "call": call, "record_ms": record, "issue_ms": issue, "total_ms": total, "counts": moved}));
+    }
+    ctx.set_counting(false);
+}
+
 fn main() {
     let a = args();
     if a.probe {
@@ -376,7 +406,10 @@ fn main() {
             Ok(Err(why)) => emit(base("skipped", json!({"reason": why}))),
             Ok(Ok((run, note))) => {
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if a.time {
+                    if a.diag > 0 {
+                        diagnose(&ctx, &run, id, variant, a.diag);
+                        json!({})
+                    } else if a.time {
                         bench(&ctx, &run)
                     } else {
                         let outs = run();
