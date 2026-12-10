@@ -178,7 +178,9 @@ impl Shared {
 /// The calling thread's ordinal (a `const` cell: no lazy-initialisation check on the hot paths that ask whose call it is).
 #[inline]
 fn thread_ordinal() -> u64 {
+    // global: thread ordinals are unique in the process (a context records which thread follows it), handed out once per thread.
     static NEXT: AtomicU64 = AtomicU64::new(1);
+    // global: this thread's ordinal; a `const` cell, so that the hot paths that ask whose call it is pay no lazy-initialisation check.
     thread_local! {
         static ORDINAL: Cell<u64> = const { Cell::new(0) };
     }

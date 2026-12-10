@@ -5,6 +5,7 @@ use super::*;
 
 // -- Other ways a step ends -------------------------------------------------------------------------
 
+// global: how deep this thread is in the cuts of a `create`; a property of one thread's call stack.
 thread_local! {
     /// How many `settle`s (the cuts inside `create`) this thread is in.
     pub(super) static SETTLING: Cell<u32> = const { Cell::new(0) };
@@ -26,6 +27,7 @@ impl Drop for Settling {
     }
 }
 
+// global: the hand-off between `escape` and `read_end` of one read on one thread.
 thread_local! {
     /// The node whose read ends the step being recorded (0: none), and the recording it ends (see [`escape`], [`read_end`]).
     pub(super) static READ_NODE: Cell<u64> = const { Cell::new(0) };

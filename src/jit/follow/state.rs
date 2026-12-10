@@ -117,6 +117,8 @@ pub(super) struct State {
     pub(super) phase: Phase,
 }
 
+// global: the follow state is one thread's record of the steps it made (tapes, kinds, backoff): a thread follows per context, and a thread's steps are not the context's.
+// `GATE` is read by every `create`: a thread-local `Cell` is a load, and a field shared by the threads of a context would be shared state.
 thread_local! {
     pub(super) static STATE: RefCell<State> = const { RefCell::new(State { jit: 0, stats: None, kinds: Vec::new(), clock: 0, streak: 0, phase: Phase::Idle }) };
     /// Whether the calls of this thread need to be looked at: false while the step is neither
