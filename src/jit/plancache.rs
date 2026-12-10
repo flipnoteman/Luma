@@ -73,6 +73,9 @@ const MAX_NODES: usize = 1 << 14;
 const MISSES_BEFORE_SKIPPING: u32 = 6;
 const MAX_SKIP: u32 = 64;
 
+/// Nodes a walk takes room for before it starts (what it needs beyond is made by doubling).
+const FIRST_WALK: usize = 64;
+
 /// Entries of the walk's tables that stay allocated between walks.
 const SCRATCH_KEPT: usize = 1 << 14;
 
@@ -393,6 +396,10 @@ impl Walk {
         }
         let width = hi.checked_sub(lo).and_then(|span| usize::try_from(span).ok()).map_or(0, |span| span.saturating_add(1));
         let expected: usize = roots.iter().map(|root| root.size()).sum();
+        // A walk holds at most the operations the roots stand above: a first walk takes room for that many (up to [`FIRST_WALK`]) at once,
+        // not by doubling from nothing.
+        self.nodes.reserve(expected.min(FIRST_WALK));
+        self.stack.reserve(expected.min(FIRST_WALK));
         if width != 0 && width <= expected.saturating_mul(64).saturating_add(1024) {
             self.base = lo;
             self.dense.resize(width, NONE);
