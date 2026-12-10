@@ -4,6 +4,9 @@
 //! native product, skinny, tiled. The aligned ones, the CPU's, skinny and tiled are baselines, each its own rank group; the ragged
 //! and the padded kernel of one precision share a group and are ranked by cost (same bits, so either may stand in for the other).
 
+/// The sources that decide how the family's strategies run (`explore::source_revision_of`).
+pub(crate) const SOURCES: [&str; 10] = [include_str!("mod.rs"), include_str!("params.rs"), include_str!("table.rs"), include_str!("gemm.rs"), include_str!("syrk.rs"), include_str!("shader.rs"), include_str!("epilogue.rs"), include_str!("launch.rs"), include_str!("batched.rs"), include_str!("plans.rs")];
+
 use std::panic::Location;
 use std::sync::Arc;
 
@@ -42,15 +45,15 @@ mod batched;
 mod plans;
 #[cfg(test)]
 mod tests;
-pub use params::*;
-pub use table::*;
-pub use gemm::*;
-pub use syrk::*;
-pub use shader::*;
-pub use epilogue::*;
-pub use launch::*;
-pub use batched::*;
-pub use plans::*;
+pub(crate) use params::*;
+pub(crate) use table::*;
+pub(in crate::jit::structured) use gemm::*;
+use syrk::*;
+use shader::*;
+pub(crate) use epilogue::*;
+use launch::*;
+pub(crate) use batched::*;
+pub(crate) use plans::*;
 // -- the value --
 
 /// Which precision a product asks for: the context's numerics (`Default`, `matmul`), full `f32` (`matmul_f32`, batched products), or

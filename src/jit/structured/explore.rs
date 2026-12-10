@@ -131,27 +131,12 @@ pub(crate) fn source_revision_of(family: FamilyTag) -> u64 {
         use luma_core::hal::cache::source_revision;
         let common = include_str!("strategy.rs");
         let mut all = [source_revision(&[common]); FAMILY_COUNT];
-        let mut set = |family: FamilyTag, sources: &[&str]| {
-            let mut all_sources = vec![common];
-            all_sources.extend_from_slice(sources);
-            all[family.index()] = source_revision(&all_sources);
-        };
+        let mut set = |family: FamilyTag, sources: &[&str]| all[family.index()] = source_revision(&[&[common], sources].concat());
         set(FamilyTag::Reduce, &[include_str!("../../reduce/strategies.rs")]);
         set(FamilyTag::Sort, &[include_str!("families/sort.rs")]);
         set(FamilyTag::Scan, &[include_str!("families/scan.rs")]);
         set(FamilyTag::Scatter, &[include_str!("families/scatter.rs")]);
-        set(FamilyTag::Contraction, &[
-            include_str!("contraction/mod.rs"),
-            include_str!("contraction/params.rs"),
-            include_str!("contraction/table.rs"),
-            include_str!("contraction/gemm.rs"),
-            include_str!("contraction/syrk.rs"),
-            include_str!("contraction/shader.rs"),
-            include_str!("contraction/epilogue.rs"),
-            include_str!("contraction/launch.rs"),
-            include_str!("contraction/batched.rs"),
-            include_str!("contraction/plans.rs"),
-        ]);
+        set(FamilyTag::Contraction, &super::contraction::SOURCES);
         set(FamilyTag::LineSolve, &[include_str!("families/line_solve.rs")]);
         set(FamilyTag::Factor, &[include_str!("families/factor.rs")]);
         set(FamilyTag::Conv, &[include_str!("families/conv.rs")]);
