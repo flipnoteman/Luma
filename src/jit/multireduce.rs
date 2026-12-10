@@ -564,7 +564,8 @@ impl JitState {
             Tuned::Merged => false,
             Tuned::Exploring => tune.want_plain,
         };
-        if !sites.is_empty() {
+        // A loop on the merged route with no plain site marked (the usual state) has nothing to mark or to remove.
+        if !sites.is_empty() && (plain || self.axis_plain_sites.load(Ordering::Relaxed) != 0) {
             let mut plains = lock(&self.axis_plain);
             let mut made = site;
             for (seen, _) in sites {
