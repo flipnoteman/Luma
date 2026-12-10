@@ -238,13 +238,20 @@
   "src/jit/comprehension/mod.rs": {
    "allow_dead": 1
   },
+  "src/jit/cons.rs": {
+   "global_justified": 2
+  },
   "src/jit/cost.rs": {
    "allow_dead": 2
   },
-  "src/jit/follow.rs": {
-   "global_unjustified": 10,
-   "lines": 1924,
-   "ptr_identity": 1
+  "src/jit/follow/ends.rs": {
+   "global_justified": 3
+  },
+  "src/jit/follow/mod.rs": {
+   "global_justified": 2
+  },
+  "src/jit/follow/state.rs": {
+   "global_justified": 4
   },
   "src/jit/hostexec.rs": {
    "allow_dead": 4,
@@ -256,6 +263,9 @@
   "src/jit/kidx.rs": {
    "env_read": 1
   },
+  "src/jit/knobs.rs": {
+   "env_read": 1
+  },
   "src/jit/launch.rs": {
    "global_unjustified": 1,
    "lines": 3249
@@ -263,14 +273,17 @@
   "src/jit/looped.rs": {
    "global_unjustified": 1
   },
+  "src/jit/measure.rs": {
+   "global_justified": 3
+  },
   "src/jit/mod.rs": {
-   "env_read": 3,
-   "global_unjustified": 13,
-   "lines": 4920,
-   "unsafe_no_safety": 1
+   "global_justified": 4
   },
   "src/jit/multireduce.rs": {
    "ptr_identity": 1
+  },
+  "src/jit/node.rs": {
+   "global_justified": 4
   },
   "src/jit/placement.rs": {
    "allow_dead": 2
@@ -315,14 +328,11 @@
   "src/jit/stack.rs": {
    "ptr_identity": 1
   },
+  "src/jit/state.rs": {
+   "env_read": 2
+  },
   "src/jit/structured/boundary.rs": {
    "allow_dead": 1
-  },
-  "src/jit/structured/contraction.rs": {
-   "allow_dead": 1,
-   "env_read": 1,
-   "global_unjustified": 1,
-   "lines": 2754
   },
   "src/jit/structured/emit.rs": {
    "allow_dead": 1
