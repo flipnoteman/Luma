@@ -318,9 +318,14 @@ fn write_outputs(dir: &Path, outs: &[(String, Out)]) {
 
 fn bench(ctx: &Context, run: &Run) -> Value {
     let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+    ctx.set_counting(true);
+    let before = ctx.counts();
     let t = Instant::now();
     eval(ctx, &run());
     let first = ms(t);
+    let after = ctx.counts();
+    ctx.set_counting(false);
+    let first_counts = moved(before, after);
     // A call of seconds: the first call was the warm-up and 3 repetitions are timed.
     let reps = if first > 2000.0 {
         3
@@ -342,7 +347,12 @@ fn bench(ctx: &Context, run: &Run) -> Value {
         })
         .collect();
     ts.sort_by(f64::total_cmp);
-    json!({"median_ms": ts[ts.len() / 2], "min_ms": ts[0], "first_ms": first, "reps": reps})
+    json!({"median_ms": ts[ts.len() / 2], "min_ms": ts[0], "first_ms": first, "first_counts": first_counts, "reps": reps})
+}
+
+/// The counters that moved between two readings.
+fn moved(before: luma::Counts, after: luma::Counts) -> serde_json::Map<String, Value> {
+    Counter::ALL.iter().filter(|&&c| after.get(c) != before.get(c)).map(|&c| (c.name().to_string(), json!(after.get(c) - before.get(c)))).collect()
 }
 
 /// Calls 0..`calls` of `run`, each split into record (`run`), issue (`eval_all`) and sync, with the counters that moved during it.
@@ -366,7 +376,7 @@ fn diagnose(ctx: &Context, run: &Run, case: &str, variant: &str, calls: usize) {
         ctx.sync().unwrap();
         let total = t.elapsed().as_secs_f64() * 1e3;
         let after = ctx.counts();
-        let moved: serde_json::Map<String, Value> = Counter::ALL.iter().filter(|&&c| after.get(c) != before.get(c)).map(|&c| (c.name().to_string(), json!(after.get(c) - before.get(c)))).collect();
+        let moved = moved(before, after);
         emit(json!({"event": "diag", "case": case, "variant": variant, "call": call, "record_ms": record, "issue_ms": issue, "total_ms": total, "counts": moved}));
     }
     ctx.set_counting(false);

@@ -527,6 +527,9 @@ def summarise(status, timing):
             row["median_ms"] = statistics.median(x["median_ms"] for x in t)
             row["min_ms"] = min(x["min_ms"] for x in t)
             row["first_ms"] = statistics.median(x.get("first_ms", float("nan")) for x in t)
+            row["firsts"] = [x.get("first_ms") for x in t]
+            if any(x.get("first_counts") for x in t):
+                row["first_counts"] = [x.get("first_counts") for x in t]
             row["reps"] = t[0].get("reps")
             row["rounds"] = [x["median_ms"] for x in t]
             row["note"] = t[0].get("note", st.get("note", ""))
