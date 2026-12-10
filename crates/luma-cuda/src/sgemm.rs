@@ -591,8 +591,11 @@ pub(crate) fn ptx(config: &Config) -> String {
             frags(&mut w, 0);
         }
         let set = kk % 2;
+        // Serpentine: the columns of every other row of outputs run backwards, so that a row's last multiply-add and the next row's first
+        // share the `B` operand (and a row's own share `A`). Every output's chain over `k` is unchanged.
         for i in 0..tm {
-            for j in 0..tn {
+            for jj in 0..tn {
+                let j = if i % 2 == 1 { tn - 1 - jj } else { jj };
                 p!(w, "fma.rn.f32 %c{0}, %fa{set}x{i}, %fb{set}x{j}, %c{0};", i * tn + j);
             }
         }
