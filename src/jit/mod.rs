@@ -304,11 +304,14 @@ const MAX_INPUTS_ENV: &str = "LUMA_FUSION_MAX_INPUTS";
 /// Set to `off` to disable speculation at readbacks (see [`speculate`]).
 const SPECULATE_ENV: &str = "LUMA_SPECULATE";
 
+// global: a hand-off between the strategy that knows the flops and the launch that notes them, both on the calling thread inside one call. A context is
+// shared by threads, so a `JitState` field would mix their calls; the value never outlives the call. Written only while decisions are recorded.
 thread_local! {
     /// Floating-point operations the next launch computes, where the strategy that makes it knows them (read by `note_launch`).
     static LAUNCH_FLOPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+// global: the same hand-off between a flatten and the launch it makes, on one thread inside one call; per thread, not per context, as threads share a context.
 thread_local! {
     /// The operation and location of the node whose expression was flattened last, for `explain` to claim its launch with (the
     /// nodes of a flattened program are dropped before it launches). Set only while decisions are recorded.
@@ -325,6 +328,7 @@ pub(crate) fn take_origin() -> Option<(&'static str, &'static Location<'static>)
     ORIGIN.take()
 }
 
+// global: the same hand-off between the strategy being lowered and the decision that records it, on one thread inside one call; written only while decisions are recorded.
 thread_local! {
     /// Hints the strategy being lowered noted for `explain`, taken by the decision that records its choice (see `select::record`).
     static HINTS: std::cell::RefCell<Vec<luma_core::Hint>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -345,6 +349,8 @@ pub(crate) fn note_flops(flops: u64) {
     LAUNCH_FLOPS.set(flops);
 }
 
+// global: `fusion_limit` is a scope of the calling thread (the operations created on this thread inside the closure); a `JitState` field would apply it to the
+// operations other threads write in the same context.
 thread_local! {
     /// The node limit [`fusion_limit`] set on this thread.
     static FUSION_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
