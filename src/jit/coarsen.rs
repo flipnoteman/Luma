@@ -137,11 +137,17 @@ fn decide_coarsen(ctx: &Context, key: &FusedKey, len: usize, incumbent: u8, live
     if let Some(route) = work.route {
         return route;
     }
+    if work.kept {
+        return incumbent;
+    }
     let kernel = |count: u8| work.work(len, u32::from(count), tuning.elementwise_workgroup).kernel(work.ops_inv);
     let held = kernel(incumbent);
     let alternatives = [1u8, 2, 4, 8].into_iter().filter(|&count| count != incumbent && (count == 1 || usize::from(count) * live.max(1) <= tuning.max_live)).map(|count| (count, kernel(count)));
     match k3::challenge(&ctx.params(), BatchState::new(0.0), verify::margin(ctx, verify::Class::Coarsen, k3::M_COARSEN), (incumbent, &held), alternatives) {
-        (_, None) => incumbent,
+        (_, None) => {
+            jit.coarsen_kept(key, len, incumbent);
+            incumbent
+        }
         (count, Some(said)) => jit.coarsen_override(ctx, key, len, incumbent, count, said),
     }
 }

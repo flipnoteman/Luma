@@ -103,6 +103,9 @@ pub(crate) struct ProgramWork {
     /// The route an override of the incumbent at this site (the program at this length class) has settled on, or is timing now (see
     /// [`super::verify`]): `None` where the model has not overridden the incumbent here.
     pub(crate) route: Option<u8>,
+    /// Whether the model has judged this launch (length and incumbent) before and kept the incumbent (see [`JitState::coarsen_kept`]): the
+    /// estimates are a function of the program, the length and the device, which a process never changes, so they are not made again.
+    pub(crate) kept: bool,
 }
 
 impl ProgramWork {
@@ -191,10 +194,16 @@ pub(super) struct Known {
     since: u64,
     /// The sites of this program where the model overrode the incumbent (see [`super::verify::Override`]).
     overrides: Vec<Override>,
+    /// The launches `(len, incumbent)` of this program's coarsening that the model judged and left to the incumbent (at most [`MAX_KEPT`]).
+    kept: Vec<(usize, u8)>,
 }
 
 /// Most sites of one program the model may override: one a length class and decision is the use, and each costs its launches.
 const MAX_OVERRIDES: usize = 16;
+
+/// Most launches of one program whose judgement (the incumbent kept) is remembered: the lengths a program is launched with are few; past
+/// this the list starts again.
+const MAX_KEPT: usize = 16;
 
 /// What the model knows of each program, found by a hash of the key's structure (its shape, tail and staging: a few words, where hashing
 /// the whole key was most of a look's cost on a program of hundreds of instructions) and an equality that takes the same `Arc`s of the
@@ -340,7 +349,8 @@ impl JitState {
     /// [`JitState::invocation_ops`] for a judgement: `None` (the incumbent decides) until a kernel of the program has been acquired in an
     /// earlier call (see [`Known::since`]).
     pub(super) fn look(&self, ctx: &Context, key: &FusedKey) -> Option<InvOps> {
-        let seen = lock(&self.k3.programs).get(key).is_some_and(|known| known.acquired != 0 && known.since < self.k3.epoch.load(Ordering::Acquire));
+        let epoch = self.k3.epoch.load(Ordering::Acquire);
+        let seen = lock(&self.k3.programs).get(key).is_some_and(|known| known.acquired != 0 && known.since < epoch && (known.inv.is_some() || known.checked || known.since + 1 < epoch));
         if seen { self.invocation_ops(ctx, key) } else { None }
     }
 
@@ -467,19 +477,25 @@ impl JitState {
     /// not counted, and where it does not lower to one kernel.
     pub(super) fn program_work(&self, ctx: &Context, key: &FusedKey, incumbent: u8, len: usize) -> Option<ProgramWork> {
         // (One lookup of the key: it is the cost of a look once the count is known.)
-        let (counted, route): (Option<(InvOps, Work)>, Option<u8>) = {
+        let (counted, route, kept): (Option<(InvOps, Work)>, Option<u8>, bool) = {
             let mut programs = lock(&self.k3.programs);
             let known = programs.get_mut(key)?;
-            if known.acquired & (1 << incumbent.min(15)) == 0 || known.since >= self.k3.epoch.load(Ordering::Acquire) {
+            let epoch = self.k3.epoch.load(Ordering::Acquire);
+            if known.acquired & (1 << incumbent.min(15)) == 0 || known.since >= epoch {
+                return None;
+            }
+            // A count that must be read from the kernel cache waits one more call: the first calls after the acquisition read nothing.
+            if known.inv.is_none() && !known.checked && known.since + 1 >= epoch {
                 return None;
             }
             let class = len.next_power_of_two();
             let route = known.overrides.iter_mut().find(|site| site.is(Class::Coarsen, class, incumbent)).map(|site| site.route(ctx));
+            let kept = route.is_none() && known.kept.contains(&(len, incumbent));
             if known.inv.is_some() || known.checked {
                 // (Known, or looked up and absent: either way nothing is read.)
-                ((known.inv?, known.element?).into(), route)
+                ((known.inv?, known.element?).into(), route, kept)
             } else {
-                (None, route)
+                (None, route, kept)
             }
         };
         let (inv, element) = match counted {
@@ -490,7 +506,18 @@ impl JitState {
                 (inv, lock(&self.k3.programs).get(key)?.element?)
             }
         };
-        Some(ProgramWork { element, ops_inv: inv.ops(ctx.cost_model().f64_factor.unwrap_or(32.0)), route })
+        Some(ProgramWork { element, ops_inv: inv.ops(ctx.cost_model().f64_factor.unwrap_or(32.0)), route, kept })
+    }
+
+    /// The model judged the coarsening of `key` over `len` elements and keeps `incumbent`: the next launch of the same length does not judge again.
+    pub(super) fn coarsen_kept(&self, key: &FusedKey, len: usize, incumbent: u8) {
+        let mut programs = lock(&self.k3.programs);
+        if let Some(known) = programs.get_mut(key) {
+            if known.kept.len() >= MAX_KEPT {
+                known.kept.clear();
+            }
+            known.kept.push((len, incumbent));
+        }
     }
 
     /// The model overrides the incumbent `incumbent` of the coarsening of `key` over `len` elements with `challenger`, estimating it at
