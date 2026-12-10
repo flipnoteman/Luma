@@ -23,6 +23,7 @@ mod generator;
 mod einsum;
 mod oracle;
 mod regressions;
+mod regressions_schedule;
 /// The same programs with the conservative path (`ContextOptions::safe`, what `LUMA_SAFE=1` asks for) on in every context they open.
 #[path = "regressions.rs"]
 #[allow(clippy::duplicate_mod)]
