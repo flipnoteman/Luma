@@ -101,7 +101,6 @@ pub(crate) struct ContractionView<'a> {
     /// What an absorbed consumer applies to each output element (W3-U4). A strategy whose `Strategy::epilogue` is set may take it: it
     /// then returns [`Output::Epilogued`]. Any other output is the plain product, and the caller applies the program as a separate
     /// elementwise pass ([`crate::jit::structured::lazy`]).
-    #[allow(dead_code, reason = "W3-U4: the strategies that take an epilogue read it")]
     pub(crate) epilogue: Option<&'a EpiProgram>,
 }
 
