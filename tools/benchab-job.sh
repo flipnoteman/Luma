@@ -89,7 +89,8 @@ sample_run() {
   case $WARM in process) warm=1 ;; off) ;; *) [ $((t0 - last_end)) -gt 1500 ] && warm=1 ;; esac
   [ -n "$units" ] && { sel=(--group "$units"); [ $warm = 1 ] && sel+=(--warm); }
   local cache; cache=$(cache_of "$side")
-  [ -z "${MODEL:-}" ] || cp "$MODEL"/cost-*.bin "$MODEL"/fma-*.bin "$cache"/ 2>/dev/null   # the frozen model, not what the last exit added
+  local model=${MODEL_B:-}; [ "$side" != a ] || model=${MODEL_A:-}
+  [ -z "$model" ] || cp "$model"/cost-*.bin "$model"/fma-*.bin "$cache"/ 2>/dev/null   # the frozen model (the side's own file), not what the last exit added
   # CACHE=fresh: every run starts from an empty cache (cold first calls), with the job's cost model only.
   if [ "${CACHE:-}" = fresh ]; then cache=$tmp/cache; mkdir -p "$cache"; cp "$(cache_of "$side")"/cost-*.bin "$(cache_of "$side")"/fma-*.bin "$cache"/ 2>/dev/null; fi
   LUMA_BACKEND=$be LUMA_CACHE_DIR=$cache LUMA_BENCH_REF=$lab "${pin[@]}" "${flt[@]}" "$RUN_BIN" --suite "$suite" "${extra[@]}" "${sel[@]}" \
@@ -114,19 +115,31 @@ sample_run() {
 # calibrate_once BACKEND: luma measures its cost model (launch cost, bandwidth, ...) once per cache dir, and the planner's choices
 # follow it, so two sides that each measured their own differ for the whole job by the noise of that one measurement (consistent
 # 5-15 % on small cases, the same in every round, which no interleaving cancels). The B binary measures once, on a warm GPU, in a
-# scratch dir (BENCHAB_CAL=a: the A binary does, when B writes a file A cannot read); the model is copied into both side caches. Without a stored model (a contended measurement) both sides run on the
-# fixed fallback numbers (LUMA_CALIBRATE=0).
+# scratch dir (BENCHAB_CAL=a: the A binary does, when B writes a file A cannot read). The other binary then opens once on a copy of
+# that model, so that the fields it measures at open when its revision has more of them than the file (the first open after an upgrade
+# measures them: 1.1 s of probes before the first call, and a first call that regrows the device's memory pool, 0.75 ms on the 3090)
+# are in its file, measured once, and not again before every run of the job (the model is put back before every run). The legacy fields
+# of both files are the one measurement; where the other binary cannot read the file it measures its own (CAL=b with an A that predates
+# the keyed fields: use CAL=a). Each side's cache gets its own file. Without a stored model (a contended measurement) both sides run
+# on the fixed fallback numbers (LUMA_CALIBRATE=0).
 calibrate_once() {
   local cs t0; t0=$(ms)
-  cs=$(mktemp -d); MODEL=""
+  cs=$(mktemp -d); MODEL_A=""; MODEL_B=""
   rm -f "$CA"/cost-*.bin "$CA"/contended-*.bin "$CA"/fma-*.bin "$CB"/cost-*.bin "$CB"/contended-*.bin "$CB"/fma-*.bin
-  local cal="$B"; [ "${CAL:-}" != a ] || cal="$A"
+  local cal="$B" other="$A" cal_side=b; [ "${CAL:-}" != a ] || { cal="$A"; other="$B"; cal_side=a; }
   LUMA_BACKEND=$1 LUMA_CACHE_DIR=$cs "$cal" --suite none --warm >/dev/null 2>>out/stderr-b.log \
     || LUMA_BACKEND=$1 LUMA_CACHE_DIR=$cs "$cal" --suite none >/dev/null 2>>out/stderr-b.log
   if compgen -G "$cs/cost-*.bin" >/dev/null; then
-    cp "$cs"/cost-*.bin "$cs"/fma-*.bin "$CA"/ 2>/dev/null; cp "$cs"/cost-*.bin "$cs"/fma-*.bin "$CB"/ 2>/dev/null
-    if [ "${MODEL_MODE:-frozen}" != live ]; then MODEL=$(mktemp -d); cp "$cs"/cost-*.bin "$cs"/fma-*.bin "$MODEL"/ 2>/dev/null; fi
-    echo "$(date +%T) $1: one cost model for both sides ($(ls "$cs" | tr '\n' ' '))"
+    local c2; c2=$(mktemp -d); cp "$cs"/cost-*.bin "$cs"/fma-*.bin "$c2"/ 2>/dev/null
+    LUMA_BACKEND=$1 LUMA_CACHE_DIR=$c2 "$other" --suite none >/dev/null 2>>out/stderr-b.log
+    local ma=$cs mb=$c2; [ "$cal_side" = a ] || { ma=$c2; mb=$cs; }
+    cp "$ma"/cost-*.bin "$ma"/fma-*.bin "$CA"/ 2>/dev/null; cp "$mb"/cost-*.bin "$mb"/fma-*.bin "$CB"/ 2>/dev/null
+    if [ "${MODEL_MODE:-frozen}" != live ]; then
+      MODEL_A=$(mktemp -d); MODEL_B=$(mktemp -d)
+      cp "$ma"/cost-*.bin "$ma"/fma-*.bin "$MODEL_A"/ 2>/dev/null; cp "$mb"/cost-*.bin "$mb"/fma-*.bin "$MODEL_B"/ 2>/dev/null
+    fi
+    echo "$(date +%T) $1: one cost model for both sides, measured by $cal_side ($(ls "$cs" | tr '\n' ' '); the other side's file: $(ls "$c2" | tr '\n' ' '))"
+    rm -rf "$c2"
   else
     export LUMA_CALIBRATE=0
     echo "$(date +%T) $1: no cost model measured, both sides run on the fallback numbers"
