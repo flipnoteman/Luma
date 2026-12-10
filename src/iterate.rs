@@ -233,6 +233,13 @@ fn unroll_depth(steps: usize, single: &Plan, traced: Duration) -> usize {
 /// does), when they make fewer launches than `depth` steps of `single` (the plan of one step)
 /// and the cost model gives them less time. `None` when unrolling does not help, or the
 /// traced code aborted the recording.
+///
+/// `None` as soon as a step of the chain reads shifted expressions nested more levels deep than a kernel stages
+/// ([`jit::MAX_STAGES`]): the planner cuts a chain of shifted steps there (a chain of 1-D steps evaluates every third), and a chain that
+/// is not cut has to recompute the steps under each shift, which it plans in time that grows steeply with the depth and fuses into kernels
+/// no faster than the steps one by one (RTX 3080 Laptop, heat 700x512, padded 2-D steps, nested levels 2 per step: planning a body of 2 steps
+/// took 0.35 ms, 3: 1.6, 4: 4.2, 8: 13, 16: 40; the loop's first call took 0.7 ms without unrolling, 1.1 with 2 steps, 2.6 with 3). The depth
+/// the budget allows (`unroll_depth`) is a number of traces that measures the time of tracing, not of this planning.
 fn trace_unrolled<T: ScalarType, const N: usize>(
     init: [&Array<T>; N],
     depth: usize,
@@ -252,6 +259,9 @@ fn trace_unrolled<T: ScalarType, const N: usize>(
     let mut states = step(&probes);
     for _ in 1..depth {
         states = step(&states);
+        if states.iter().filter_map(|array| array.pending()).any(|node| node.shift_depth() >= jit::MAX_STAGES) {
+            return Ok(None);
+        }
     }
     // The planner evaluates the steps it does not fuse while the chain is built: those launches are
     // recorded with the rest.

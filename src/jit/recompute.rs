@@ -8,7 +8,7 @@ use super::{cost, outcome, Node, OpKind, ShiftKind, Src, MAX_NODES_LIMIT};
 use crate::tuning::cut_forced;
 
 /// Most levels of shifted lazy expressions a kernel stages in workgroup memory.
-const MAX_STAGES: u8 = 3;
+pub(crate) const MAX_STAGES: u8 = 3;
 
 /// Whether a shift (of `dims`, by `offsets`) of `node` reads its expression lazily rather than
 /// evaluated. A staged sub-program costs its expression about once per cell plus the halo,

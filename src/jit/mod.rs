@@ -241,7 +241,7 @@ pub(crate) use launch::{axis_plan, axis_reduce, axis_reduce_planned, AxisPlan, c
 pub(crate) use multireduce::unresolved_leaves;
 pub(crate) use operator::{operator_source, Operator};
 pub(crate) use readers::Readers;
-pub(crate) use recompute::{reads_gathered, recompute_shifted, recompute_viewed, worth_storing, worth_storing_over};
+pub(crate) use recompute::{MAX_STAGES, reads_gathered, recompute_shifted, recompute_viewed, worth_storing, worth_storing_over};
 use recompute::{ALWAYS_STORED_NODES, MAX_AVERAGE_WEIGHT};
 pub(crate) use rerun::{stamp, Attempt, Mix, Site};
 pub(crate) use replay::{force, force_stepped, force_traced, Forced, GraphBuilder, GraphCache, Plan, Stepper, Trace};
@@ -1423,7 +1423,7 @@ impl Node {
 
     /// Levels of shifted lazy expressions in the expression (see [`recompute_shifted`]). The plan
     /// of a loop leaf evaluates its inputs, so it has none.
-    fn shift_depth(&self) -> u8 {
+    pub(crate) fn shift_depth(&self) -> u8 {
         if self.looped().is_some() { 0 } else { self.shift_depth }
     }
 
