@@ -135,6 +135,7 @@ pub(super) struct IdsWords(std::cell::UnsafeCell<u32>);
 // SAFETY: see above: the cells are written only while `SPECIAL_LAZY` is set, by whoever holds the
 // lock of `follow`, and read only after the flag was seen cleared.
 unsafe impl Sync for IdsCell {}
+// SAFETY: the same discipline as for `IdsCell`: the word is written under the same lock, while the same flag is set.
 unsafe impl Sync for IdsWords {}
 
 /// `IdsWords`: the sparse flag.
