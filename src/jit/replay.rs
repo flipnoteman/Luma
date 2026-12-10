@@ -211,6 +211,19 @@ impl Plan {
     }
 }
 
+impl Drop for Stepper {
+    /// The placeholders go back to the pool: a loop that builds a stepper at every call then finds them there at the next.
+    fn drop(&mut self) {
+        if self.owns_probes
+            && let Some(ctx) = self.plan.ctx.upgrade()
+        {
+            for buffer in self.probes.drain(..) {
+                ctx.recycle(buffer);
+            }
+        }
+    }
+}
+
 impl Drop for Plan {
     fn drop(&mut self) {
         if let Some(ctx) = self.ctx.upgrade() {
@@ -379,6 +392,8 @@ pub(crate) struct Stepper {
     /// Counts the bytes of the placeholders standing for the probes in `probes`.
     #[allow(dead_code)]
     placeholders: Accounted,
+    /// Whether `probes` are placeholders made here (and so go back to the pool when the stepper goes) rather than the buffers of the traced arrays.
+    owns_probes: bool,
 }
 
 impl Stepper {
@@ -465,6 +480,7 @@ impl Stepper {
         let placeholders: Option<Vec<Buffer>> = probe_buffers.iter().map(|probe| ctx.alloc_buffer(16, probe.usage()).ok()).collect();
         let mut plan = plan;
         let mut counted = Accounted::new(ctx, 0);
+        let owns_probes = placeholders.is_some();
         let probe_buffers = match placeholders {
             Some(placeholders) => {
                 plan.forget_probes(&probe_buffers, &placeholders);
@@ -489,6 +505,7 @@ impl Stepper {
             inits: init.to_vec(),
             graphs: GraphCache::new(ctx),
             placeholders: counted,
+            owns_probes,
         })
     }
 
