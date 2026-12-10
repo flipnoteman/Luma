@@ -260,7 +260,7 @@
   },
   "src/jit/launch.rs": {
    "global_unjustified": 1,
-   "lines": 3252
+   "lines": 3249
   },
   "src/jit/looped.rs": {
    "global_unjustified": 1
@@ -269,7 +269,7 @@
    "allow_dead": 1,
    "env_read": 3,
    "global_unjustified": 13,
-   "lines": 4944,
+   "lines": 4935,
    "unsafe_no_safety": 1
   },
   "src/jit/multireduce.rs": {
@@ -279,10 +279,12 @@
    "allow_dead": 2
   },
   "src/jit/plancache.rs": {
-   "env_read": 1,
-   "global_unjustified": 11,
-   "lines": 2239,
-   "ptr_identity": 9
+   "global_unjustified": 10,
+   "lines": 2135,
+   "ptr_identity": 8
+  },
+  "src/jit/plancache/structured_replay.rs": {
+   "ptr_identity": 1
   },
   "src/jit/plancache_tests.rs": {
    "lines": 1122
