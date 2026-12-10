@@ -7,6 +7,8 @@ use std::sync::atomic::Ordering;
 #[cfg(any(test, debug_assertions))]
 use crate::array::Failure;
 use crate::array::Storage;
+use smallvec::SmallVec;
+
 use crate::gpu::hash::FxMap;
 
 use crate::jit::{
@@ -56,7 +58,7 @@ struct ItemSig {
 pub(super) struct Signature {
     hash: u64,
     items: Vec<ItemSig>,
-    roots: Vec<u32>,
+    roots: SmallVec<[u32; 4]>,
     tail: Tail,
 }
 
@@ -65,7 +67,7 @@ impl Graph {
     /// has no buffer (and is not an item), which the program then depends on.
     pub(super) fn signature(&self, root_at: &[u32], tail: Tail) -> Option<Signature> {
         use std::hash::{Hash, Hasher};
-        let mut buffers: Vec<*const Storage> = Vec::new();
+        let mut buffers: SmallVec<[*const Storage; 8]> = SmallVec::new();
         let mut canon = |storage: &Arc<Storage>| -> u32 {
             let ptr = Arc::as_ptr(storage);
             let at = buffers.iter().position(|&known| known == ptr).unwrap_or_else(|| {
@@ -96,7 +98,7 @@ impl Graph {
         }
         root_at.hash(&mut hasher);
         tail.hash(&mut hasher);
-        Some(Signature { hash: hasher.finish(), items, roots: root_at.to_vec(), tail })
+        Some(Signature { hash: hasher.finish(), items, roots: SmallVec::from_slice(root_at), tail })
     }
 }
 
@@ -171,7 +173,7 @@ impl Recipe {
         };
         let mut scalars: Vec<u32> = Vec::with_capacity(self.scalar_tys.len());
         // (type, start, end) of each slot's words in `scalars`, to spot scalars that now are equal.
-        let mut seen: Vec<(ElemTy, usize, usize)> = Vec::with_capacity(self.scalars.len());
+        let mut seen: SmallVec<[(ElemTy, usize, usize); 8]> = SmallVec::with_capacity(self.scalars.len());
         for &source in &self.scalars {
             let scalar = value(source)?;
             let words = &scalar.words()[..scalar.ty.slots()];
