@@ -360,6 +360,12 @@ fn diagnose(ctx: &Context, run: &Run, case: &str, variant: &str, calls: usize) {
     ctx.set_counting(true);
     for call in 0..calls {
         let before = ctx.counts();
+        let gate = (call == 0).then(|| std::env::var("XC_PERF_CASE").ok().filter(|c| c == case)).flatten().and_then(|_| std::env::var("XC_PERF_CTL").ok());
+        if let Some(ctl) = &gate {
+            // `perf record --control fifo:CTL`: samples only the first call of the case (a profiling aid; the call is not timed meaningfully).
+            let _ = std::fs::write(ctl, "enable\n");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
         let t = Instant::now();
         let outs = run();
         let record = t.elapsed().as_secs_f64() * 1e3;
@@ -375,6 +381,10 @@ fn diagnose(ctx: &Context, run: &Run, case: &str, variant: &str, calls: usize) {
         let issue = t.elapsed().as_secs_f64() * 1e3;
         ctx.sync().unwrap();
         let total = t.elapsed().as_secs_f64() * 1e3;
+        if let Some(ctl) = &gate {
+            let _ = std::fs::write(ctl, "disable\n");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
         let after = ctx.counts();
         let moved = moved(before, after);
         emit(json!({"event": "diag", "case": case, "variant": variant, "call": call, "record_ms": record, "issue_ms": issue, "total_ms": total, "counts": moved}));
