@@ -501,9 +501,12 @@ fn memory_now_follows_allocations() {
         return;
     };
     assert!(before.free <= before.total);
-    // Other processes may use the device meanwhile: one run in which free memory fell is enough.
+    // Other processes (and the other tests of this process) may use the device meanwhile: one run in which free memory fell is enough.
     let mut seen = Vec::new();
     for _ in 0..8 {
+        // The device's memory pool is the process's: what other tests freed stays in it (and so does the buffer of the last run), and an
+        // allocation it serves leaves the device's free memory where it was. Trimmed, the allocation is new memory.
+        ctx.trim().unwrap();
         let before = ctx.paging_stats().device_free_bytes.unwrap();
         let held = ctx.alloc_buffer(256 << 20, STORAGE_USAGE).unwrap();
         ctx.upload(&held, &vec![1u8; 256 << 20]).unwrap();
