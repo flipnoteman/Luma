@@ -130,6 +130,16 @@ impl GemmSource {
     }
 }
 
+/// What names the kernel of a product in the disk cache (with the revision of the code generators, the compute capability and the
+/// driver): the spec of a plain product, whose PTX the generators make from it alone, else the hash of the PTX. Two sources that make
+/// different PTX never share a key.
+fn gemm_key(spec: &GemmSpec, source: &GemmSource) -> u64 {
+    match source {
+        GemmSource::Plain(_) => cache::fnv1a(format!("{spec:?}").as_bytes()) ^ GEMM_REVISION.rotate_left(41),
+        GemmSource::Text(text) => cache::fnv1a(text.as_bytes()),
+    }
+}
+
 /// The matrix product of `spec` (tensor cores, or `f32` on the CUDA cores), loaded from its PTX.
 ///
 /// With `hook`, the module of `spec.hook` (see [`luma_core::HookId`]): its function is compiled by NVVM like any elementwise
@@ -173,11 +183,7 @@ pub(super) fn compile_gemm_ptx(shared: &CudaShared, spec: &GemmSpec, hook: Optio
     // The PTX is made by the generators, not by NVVM, and so is a function of the spec (a plain product) or of the hook's code (the hash of
     // the PTX names a hooked one), with the revision of the generators and the device's compute capability and driver: the PTX targets
     // sm_80 on every device, and a cubin of another compute capability may load and run slower, or fail and be rebuilt.
-    let key = match &source {
-        GemmSource::Plain(_) => cache::fnv1a(format!("{spec:?}").as_bytes()) ^ GEMM_REVISION.rotate_left(41),
-        GemmSource::Text(text) => cache::fnv1a(text.as_bytes()),
-    };
-    let stem = format!("cubin-g{:016x}", key ^ cuda_code_revision().rotate_left(29) ^ shared.stem_salt.rotate_left(13));
+    let stem = format!("cubin-g{:016x}", gemm_key(spec, &source) ^ cuda_code_revision().rotate_left(29) ^ shared.stem_salt.rotate_left(13));
     let bench = crate::gemm_pick::GemmBench::of(spec, threads, bytes);
     let (func, pick) = shared.cached_gemm(&stem, bench, &source, threads, bytes)?;
     func.allow_dynamic_shared(bytes).map_err(gpu)?;
@@ -324,5 +330,47 @@ pub(super) fn refine_gemm(ctx: &Arc<CudaContext>, disk: &DiskCache, stem: &str, 
     }
     if table != before {
         disk.store_blob(&table_stem, PTX_MAGIC, &table.to_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use luma_core::{GemmLanes, GemmOut};
+
+    /// The name of a plain product kernel is made from its spec without its PTX: it must tell apart every pair of specs whose PTX differs
+    /// (one name for two kernels would run a product with the wrong tile, layout or unit), and the PTX must be a function of the spec.
+    #[test]
+    fn a_plain_products_name_tells_apart_every_kernel() {
+        let mut seen: Vec<(u64, String)> = Vec::new();
+        let mut specs = Vec::new();
+        for unit in [GemmUnit::Fma, GemmUnit::Tf32, GemmUnit::F16, GemmUnit::Bf16] {
+            for (rows, cols) in [(32, 32), (64, 64), (64, 128), (128, 64), (128, 128)] {
+                for (lhs_t, rhs_t) in [(false, false), (true, false), (false, true), (true, true)] {
+                    for lanes in [GemmLanes::Vec4, GemmLanes::Vec4Tails, GemmLanes::Scalar] {
+                        let spec = GemmSpec::new(rows, cols, lhs_t, rhs_t, unit).with_lanes(lanes);
+                        specs.push(spec);
+                        specs.push(spec.with_tri(true));
+                        specs.push(spec.with_batched());
+                        specs.push(spec.with_out(GemmOut::F16));
+                        specs.push(spec.with_out(GemmOut::Bf16));
+                        if rows == cols {
+                            specs.push(spec.with_half());
+                        }
+                    }
+                }
+            }
+        }
+        for spec in specs {
+            let Ok(plain) = PlainPtx::of(&spec) else { continue };
+            let (key, text) = (gemm_key(&spec, &GemmSource::Plain(plain)), plain.text());
+            assert_eq!(text, plain.text(), "the PTX of {spec:?} is not a function of its spec");
+            if let Some((_, other)) = seen.iter().find(|(other_key, _)| *other_key == key) {
+                assert_eq!(*other, text, "{spec:?} shares its name with a kernel of other PTX");
+            } else {
+                seen.push((key, text));
+            }
+        }
+        assert!(seen.len() > 100, "the test covered {} kernels", seen.len());
     }
 }

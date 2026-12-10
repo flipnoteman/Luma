@@ -28,7 +28,7 @@ impl NativeKernel for CudaKernel {}
 
 impl CudaKernel {
     /// The function a launch on `grid` with `args` runs: the link's build of a plain product kernel for a class of launches its table gives
-    /// to it, else `func` (see `gemm_pick`). One read of the table, no lock or allocation.
+    /// to it, else `func` (see `gemm_pick`). One read of the table, no lock or allocation, but for the load of the link's build by the first launch of a class that runs it.
     #[inline]
     pub(super) fn function(&self, grid: [u32; 3], size: [u32; 3], args: &[RawArg<'_>]) -> sys::CUfunction {
         if let Some(pick) = &self.pick

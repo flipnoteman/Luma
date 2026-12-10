@@ -16,10 +16,12 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use cudarc::driver::{result, sys, CudaContext, DriverError};
+use luma_core::hal::cache::CUBIN_MAGIC;
+use luma_core::hal::DiskCache;
 use luma_core::{GemmOut, GemmSpec, GemmUnit};
 
 use crate::jit::LoadedFunction;
@@ -93,11 +95,41 @@ impl Table {
     }
 }
 
+/// The link's build of a kernel, loaded by the first launch of a class that runs it: a launch of another class never pays the module load.
+#[derive(Debug)]
+pub(crate) struct Link {
+    ctx: Arc<CudaContext>,
+    disk: Arc<DiskCache>,
+    stem: String,
+    shared_bytes: u32,
+    function: OnceLock<Option<LoadedFunction>>,
+}
+
+impl Link {
+    /// The link's build kept under `stem` in `disk`, for a kernel that runs with `shared_bytes` of workgroup memory.
+    pub(crate) fn new(ctx: Arc<CudaContext>, disk: Arc<DiskCache>, stem: String, shared_bytes: u32) -> Link {
+        Link { ctx, disk, stem, shared_bytes, function: OnceLock::new() }
+    }
+
+    /// The loaded build, loaded on the first ask (`None`: the cubin is gone or does not load: the launches run the whole-program build).
+    pub(crate) fn get(&self) -> Option<&LoadedFunction> {
+        self.function
+            .get_or_init(|| {
+                let linked = self.disk.load_blob(&self.stem, CUBIN_MAGIC).and_then(|cubin| crate::jit::load(&self.ctx, &cubin, "main").ok()).filter(|linked| linked.allow_dynamic_shared(self.shared_bytes).is_ok());
+                if linked.is_some() {
+                    self.disk.note_kernel_loaded();
+                }
+                linked
+            })
+            .as_ref()
+    }
+}
+
 /// What a launch of a kernel with a table needs: the link's build where some class takes it, the table, the resident workgroups of a wave,
 /// and the shapes of the launches of classes not timed yet.
 #[derive(Debug)]
 pub(crate) struct Pick {
-    pub(crate) linked: Option<LoadedFunction>,
+    pub(crate) linked: Option<Link>,
     pub(crate) table: Table,
     pub(crate) per_wave: u32,
     pub(crate) log: ShapeLog,
@@ -115,7 +147,7 @@ impl Pick {
             self.log.note(class, grid, size, bytes);
             return None;
         }
-        if self.table.linked & bit != 0 { self.linked.as_ref() } else { None }
+        if self.table.linked & bit != 0 { self.linked.as_ref().and_then(Link::get) } else { None }
     }
 }
 

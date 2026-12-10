@@ -278,7 +278,7 @@ fn the_linked_build_of_a_product_kernel_launches_with_the_workgroup_memory_of_th
 
     let (_, pick) = shared.cached_gemm(&stem, Some(bench), &GemmSource::Text(ptx), 128, bytes).expect("the kernel loads");
     let pick = pick.expect("the kernel has a table");
-    let linked = pick.linked.as_ref().expect("the link's build is taken");
+    let linked = pick.linked.as_ref().and_then(crate::gemm_pick::Link::get).expect("the link's build is taken");
     assert_eq!(pick.table, table);
     shared.ctx.bind_to_thread().unwrap();
     let stream = shared.ctx.new_stream().unwrap();
