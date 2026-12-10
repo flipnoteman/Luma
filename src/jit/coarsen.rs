@@ -480,13 +480,17 @@ mod tests {
         params.units = Some(82);
         params.l2_bytes = Some(6 << 20);
         params.gather_factor = Some(12.0);
-        Context::with_tuning(ContextOptions::from_env().calibrate(false).device_params(params), |tuning| {
+        let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false).device_params(params), |tuning| {
             tuning.coarsen = Coarsen::Auto;
             tuning.vector = VectorMode::Off;
             tuning.compute_units = 82;
             tuning.resident_threads_per_unit = 1536;
         })
-        .unwrap()
+        .unwrap();
+        // The decisions are read from the launches an `eval` makes: where the device is shared with the other tests of the process (wgpu's is
+        // one queue) a busy one postpones the `eval`, and its launch is made after the call that is looked at.
+        ctx.set_assume_idle(true);
+        ctx
     }
 
     /// The label of the coarsening the launches of `program` ran with.
