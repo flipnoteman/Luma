@@ -45,7 +45,7 @@ pub(in crate::jit::structured) fn fits_gemm_tf32(subject: &Subject<'_>, ctx: &Co
 /// the skinny shapes (see [`skinny_plan`]).
 pub(in crate::jit::structured) fn fits_gemm_f32(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let view = view(subject)?;
-    if ctx.tuning().native_gemm != 0 || *OWN_F32_KERNELS_OFF || gemm_force::route_elsewhere(subject, ctx, GemmRoute::Aligned) {
+    if ctx.tuning().native_gemm != 0 || ctx.jit().policy.own_gemm_off() || gemm_force::route_elsewhere(subject, ctx, GemmRoute::Aligned) {
         return None;
     }
     let geom = view.geometry()?;
@@ -84,7 +84,7 @@ pub(in crate::jit::structured) fn ragged_fits(subject: &Subject<'_>, ctx: &Conte
     let view = view(subject)?;
     let unit = gemm_unit(by);
     let exact = unit == GemmUnit::Fma;
-    if gemm_force::route_elsewhere(subject, ctx, if is_padded(by) { GemmRoute::Padded } else { GemmRoute::Ragged }) || !ctx.hal().gemm_ragged() || ctx.tuning().native_gemm != 0 || *OWN_F32_KERNELS_OFF || tf32_here(view, ctx) == exact {
+    if gemm_force::route_elsewhere(subject, ctx, if is_padded(by) { GemmRoute::Padded } else { GemmRoute::Ragged }) || !ctx.hal().gemm_ragged() || ctx.tuning().native_gemm != 0 || ctx.jit().policy.own_gemm_off() || tf32_here(view, ctx) == exact {
         return None;
     }
     let geom = view.geometry()?;
@@ -252,7 +252,7 @@ pub(super) fn fits_gemm_bf16(subject: &Subject<'_>, ctx: &Context, _: &Residenci
 pub(super) fn fits_rounded(subject: &Subject<'_>, ctx: &Context, by: StrategyId) -> Option<Params> {
     let view = view(subject)?;
     let bf16 = by == StrategyId::GEMM_BF16;
-    if view.attrs.tf32 != Tf32Request::Default || view.attrs.half || ctx.tuning().native_gemm != 0 || *OWN_F32_KERNELS_OFF {
+    if view.attrs.tf32 != Tf32Request::Default || view.attrs.half || ctx.tuning().native_gemm != 0 || ctx.jit().policy.own_gemm_off() {
         return None;
     }
     let unit = f16_unit(ctx, bf16)?;

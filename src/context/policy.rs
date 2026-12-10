@@ -12,22 +12,25 @@ pub(crate) struct Policy {
     safe: bool,
     verify_index: bool,
     selcache: CacheMode,
+    own_gemm_off: bool,
 }
 
 impl Policy {
     /// `ContextOptions::safe` or `LUMA_SAFE` (`1`, `on`, `true`, read once per process); `LUMA_KIDX_VERIFY` (`1`, `on`, `true`; `0`, `off`,
-    /// `false`), on in the unit tests of the crate if unset; `LUMA_SELCACHE` (`on`, `off`, `verify`; see [`CacheMode`]).
+    /// `false`), on in the unit tests of the crate if unset; `LUMA_SELCACHE` (`on`, `off`, `verify`; see [`CacheMode`]); `LUMA_OWN_GEMM=off`
+    /// (the backend's own `f32` product kernels are not used).
     pub(crate) fn resolve(option: bool) -> Self {
-        static ENV: OnceLock<(bool, bool, CacheMode)> = OnceLock::new();
+        static ENV: OnceLock<(bool, bool, CacheMode, bool)> = OnceLock::new();
         let on = |value: &str| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true");
-        let (safe, verify_index, selcache) = *ENV.get_or_init(|| {
+        let (safe, verify_index, selcache, own_gemm_off) = *ENV.get_or_init(|| {
             (
                 std::env::var("LUMA_SAFE").is_ok_and(|v| on(&v)),
                 std::env::var("LUMA_KIDX_VERIFY").map_or(cfg!(test), |v| on(&v)),
                 CacheMode::parse(std::env::var("LUMA_SELCACHE").ok().as_deref()),
+                std::env::var("LUMA_OWN_GEMM").is_ok_and(|v| v.trim() == "off"),
             )
         });
-        Policy { safe: option || safe, verify_index, selcache }
+        Policy { safe: option || safe, verify_index, selcache, own_gemm_off }
     }
 
     /// Whether a kernel loaded from the structural index is checked against a fresh build (see `JitState::verify_indexed`). It costs a build of
@@ -39,6 +42,12 @@ impl Policy {
     /// How the context caches its selections (see [`CacheMode`]).
     pub(crate) fn selcache(self) -> CacheMode {
         self.selcache
+    }
+
+    /// `LUMA_OWN_GEMM=off`: the backend's own `f32` product kernels (aligned, ragged and padded) are not used.
+    #[inline(always)]
+    pub(crate) fn own_gemm_off(self) -> bool {
+        self.own_gemm_off
     }
 
     /// Whether the online classes may decide (follow, plan cache, lazy sites, explore, tuning file).

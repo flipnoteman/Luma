@@ -231,10 +231,6 @@ pub(super) fn native_plan(m: u32, n: u32, k: u32, cores: u32, transposed: [bool;
     Ok(Plan { tile: MatmulTile::Native { edge, lhs_t: transposed[0], rhs_t: transposed[1] }, aligned: false, split: slices > 1, slices, kc, groups })
 }
 
-/// `LUMA_OWN_GEMM=off` keeps the `f32` products on the shader kernels even where the backend has
-/// its own (see [`run`]).
-pub(super) static OWN_F32_KERNELS_OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("LUMA_OWN_GEMM").is_ok_and(|v| v.trim() == "off"));
-
 /// Tiles per multiprocessor a tensor-core product aims for.
 pub(crate) const GEMM_HALF_TILES_PER_SM: u32 = 4;
 /// Smallest `M` and `K` of a product of the backend's own kernels (below it the tiles are mostly

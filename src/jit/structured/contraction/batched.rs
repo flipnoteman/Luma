@@ -90,7 +90,7 @@ pub(super) fn batched_tile(g: &BatchGeometry, tuning: &Tuning, tiles: &[(u32, u3
 /// one they take (the caller computes it another way); `Some(Err)` is the failure of an operand or of the launch.
 pub(crate) fn batched_gemm(lhs: &Array<f32>, rhs: &Array<f32>, g: &BatchGeometry, shape: Shape, tf32: bool) -> Option<Outcome<Array<f32>>> {
     let ctx = lhs.context();
-    if ctx.tuning().native_gemm != 0 || *OWN_F32_KERNELS_OFF || !ctx.same_as(rhs.context()) {
+    if ctx.tuning().native_gemm != 0 || ctx.jit().policy.own_gemm_off() || !ctx.same_as(rhs.context()) {
         return None;
     }
     let unit = if tf32 && ctx.caps().contains(Caps::TF32) { GemmUnit::Tf32 } else { GemmUnit::Fma };
