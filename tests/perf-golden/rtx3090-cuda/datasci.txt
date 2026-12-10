@@ -130,7 +130,7 @@ datasci/pivot/onehot_100||dw|PlanReplay cast replay @tables.rs
 datasci/pivot/onehot_100|100000x100|c|ld=1 fl=1 sy=1 al=1
 datasci/pivot/onehot_100|100000x100|w|ld=1 fl=1 sy=1
 datasci/pivot/onehot_100|100000x100|s|=
-datasci/pivot/onehot_matmul||dc|Coarsen elementwise coarsen 1 @launch.rs ; MatmulPlan matmul gemm 128x128 split=1 @tables.rs
+datasci/pivot/onehot_matmul||dc|Coarsen elementwise coarsen 1 @launch.rs ; MatmulPlan matmul gemm 128x64 split=1 @tables.rs
 datasci/pivot/onehot_matmul|100000x100x64|c|ld=2 fl=1 sy=1 al=2
 datasci/pivot/onehot_matmul|100000x100x64|w|ld=2 fl=1 sy=1
 datasci/pivot/onehot_matmul|100000x100x64|s|=

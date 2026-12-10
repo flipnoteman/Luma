@@ -179,7 +179,7 @@ compute/comprehension/ijk,kl->ijl/hand|i=j=32 k=l=128|s|=
 compute/comprehension/ijk,kl->ijl/hand|i=j=64 k=l=256|c|ld=1 fl=1 sy=1
 compute/comprehension/ijk,kl->ijl/hand|i=j=64 k=l=256|w|=
 compute/comprehension/ijk,kl->ijl/hand|i=j=64 k=l=256|s|=
-compute/comprehension/ijk,lj->ikl/einsum||dc|MatmulPlan matmul gemm 128x128 split=1 @comprehension.rs ; MatmulPlan matmul gemm 64x64 split=1 @comprehension.rs x2 ; MatmulPlan matmul gemm 64x64 split=6 @comprehension.rs
+compute/comprehension/ijk,lj->ikl/einsum||dc|MatmulPlan matmul gemm 128x64 split=1 @comprehension.rs ; MatmulPlan matmul gemm 64x64 split=1 @comprehension.rs x2 ; MatmulPlan matmul gemm 64x64 split=6 @comprehension.rs
 compute/comprehension/ijk,lj->ikl/einsum|i=k=256 j=1024|c|ld=2 fl=1 sy=1
 compute/comprehension/ijk,lj->ikl/einsum|i=k=256 j=1024|w|=
 compute/comprehension/ijk,lj->ikl/einsum|i=k=256 j=1024|s|=
@@ -192,8 +192,8 @@ compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=1024|s|=
 compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=64|c|ld=2 fl=1 sy=1
 compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=64|w|=
 compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=64|s|=
-compute/comprehension/ijk,lj->ikl/hand||dc|MatmulPlan matmul gemm 128x128 split=1 @comprehension.rs ; MatmulPlan matmul gemm 64x64 split=1 @comprehension.rs x2 ; MatmulPlan matmul gemm 64x64 split=6 @comprehension.rs
-compute/comprehension/ijk,lj->ikl/hand||dw|MatmulPlan matmul gemm 128x128 split=1 @comprehension.rs ; MatmulPlan matmul gemm 64x64 split=1 @comprehension.rs x2 ; MatmulPlan matmul gemm 64x64 split=6 @comprehension.rs ; PlanReplay permute_axes replay @comprehension.rs x3
+compute/comprehension/ijk,lj->ikl/hand||dc|MatmulPlan matmul gemm 128x64 split=1 @comprehension.rs ; MatmulPlan matmul gemm 64x64 split=1 @comprehension.rs x2 ; MatmulPlan matmul gemm 64x64 split=6 @comprehension.rs
+compute/comprehension/ijk,lj->ikl/hand||dw|MatmulPlan matmul gemm 128x64 split=1 @comprehension.rs ; MatmulPlan matmul gemm 64x64 split=1 @comprehension.rs x2 ; MatmulPlan matmul gemm 64x64 split=6 @comprehension.rs ; PlanReplay permute_axes replay @comprehension.rs x3
 compute/comprehension/ijk,lj->ikl/hand|i=k=256 j=1024|c|ld=2 fl=1 sy=1
 compute/comprehension/ijk,lj->ikl/hand|i=k=256 j=1024|w|=
 compute/comprehension/ijk,lj->ikl/hand|i=k=256 j=1024|s|=
