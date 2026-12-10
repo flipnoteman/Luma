@@ -690,8 +690,7 @@ impl Node {
         {
             return false;
         }
-        static RELEASED: std::sync::LazyLock<Arc<LumaError>> = std::sync::LazyLock::new(|| Arc::new(LumaError::Gpu("the operand of a recorded reduction was released".into())));
-        if self.result.set(Err(Arc::clone(&RELEASED))).is_err() {
+        if self.result.set(Err(Arc::new(LumaError::Gpu("the operand of a recorded reduction was released".into())))).is_err() {
             return false;
         }
         self.settled();
