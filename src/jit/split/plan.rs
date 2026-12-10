@@ -176,7 +176,7 @@ fn form(ctx: &Context, open: &Open) -> Vec<Stage> {
                     Access::Read => {
                         bind.reach == Reach::Point
                             || !written[array]
-                            || (bind.reach == Reach::Halo && expandable(open, writer[array], step, at_bind))
+                            || (bind.reach == Reach::Halo && expandable(open, start, writer[array], step, at_bind))
                     }
                     Access::Write | Access::ReadWrite => !far_read[array],
                 }
@@ -223,8 +223,10 @@ fn ghost_inputs(step: &Step) -> Vec<(usize, usize)> {
 
 /// Whether step `writer` can be recomputed over the halo that `step` reads of its output through its bind `at_bind`: the producer is a
 /// plain store of one output over points (a producer with shifts of its own cuts: radii would add) and the consumer reads the array
-/// through a ghost. Both are stores: a reduction or a re-selected step never takes part in an expansion.
-fn expandable(open: &Open, writer: usize, step: &Step, at_bind: usize) -> bool {
+/// through a ghost. Both are stores: a reduction or a re-selected step never takes part in an expansion. The producer recomputes elements
+/// outside the slab (the halos and the far strips of wrapping shifts), so what it reads must be complete there: no input of it is written
+/// by a step of the stage (`from..writer`), which only has the slabs up to the current one.
+fn expandable(open: &Open, from: usize, writer: usize, step: &Step, at_bind: usize) -> bool {
     let producer = &open.steps[writer];
     let (StepKernel::Store { key: pkey, .. }, StepKernel::Store { key: ckey, .. }) = (&producer.kernel, &step.kernel) else { return false };
     producer.n_out == 1
@@ -234,6 +236,7 @@ fn expandable(open: &Open, writer: usize, step: &Step, at_bind: usize) -> bool {
         && store_tiles(ckey).is_none()
         && producer.space == step.space
         && producer.binds[producer.n_out..].iter().all(|bind| matches!(bind.reach, Reach::Point | Reach::Whole))
+        && !open.steps[from..writer].iter().any(|earlier| earlier.binds[..earlier.n_out].iter().any(|out| producer.binds[producer.n_out..].iter().any(|input| input.array == out.array)))
         && step.shifted.is_some()
         && ghost_inputs(step).iter().any(|&(_, bind)| bind == at_bind)
 }
@@ -273,7 +276,7 @@ fn finish_with_edges(ctx: &Context, open: &Open, steps: std::ops::Range<usize>) 
                 && !entry.read_write
                 && entry.meta.len == space.len
                 && entry.segments.iter().all(|segment| Arc::strong_count(segment) == 1 && segment.home().is_none());
-            if !alone || !expandable(open, producer, step, at_bind) {
+            if !alone || !expandable(open, steps.start, producer, step, at_bind) {
                 return Err(consumer);
             }
             expansions.push(Expansion { producer: producer - steps.start, consumer: consumer - steps.start, array, k });
