@@ -91,6 +91,8 @@ pub struct Harness {
     pub list: bool,
     /// The units seen in list mode, in order, without repeats.
     pub listed: std::cell::RefCell<Vec<String>>,
+    /// In list mode, while a group selected only by a `_`-joined case filter is probed (see [`Harness::guarded`]): the cases `--only` selects in it.
+    probe: std::cell::RefCell<Option<Vec<String>>>,
     /// Cases timed (or skipped) so far: a run whose `--only` / `--group` selected none is an error (see `main`).
     pub selected: usize,
     /// Inside a [`Harness::guarded`] group that was selected.
@@ -117,7 +119,7 @@ impl Harness {
             let loc = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
             *PANIC.lock().unwrap() = format!("{msg}{loc}");
         }));
-        Harness { ctx, quick, only, suite: String::new(), records: Vec::new(), skipped: Vec::new(), iters: None, groups: None, list: false, listed: Default::default(), selected: 0, in_group: false, warmed: false, json, decisions: None, header_printed: false, counters: None, excluded_seen: Default::default(), excluded_log: Default::default() }
+        Harness { ctx, quick, only, suite: String::new(), records: Vec::new(), skipped: Vec::new(), iters: None, groups: None, list: false, listed: Default::default(), probe: Default::default(), selected: 0, in_group: false, warmed: false, json, decisions: None, header_printed: false, counters: None, excluded_seen: Default::default(), excluded_log: Default::default() }
     }
 
     /// Writes the decision log of every case that runs from now on to `path` (see
@@ -241,7 +243,10 @@ impl Harness {
             return false;
         }
         if self.list {
-            self.note_unit(Self::unit_of(&full));
+            match self.probe.borrow_mut().as_mut() {
+                Some(cases) => cases.push(full),
+                None => self.note_unit(Self::unit_of(&full)),
+            }
             return false;
         }
         if !(self.in_group || self.groups.as_ref().is_none_or(|g| g.iter().any(|g| g == Self::unit_of(&full)))) {
@@ -269,15 +274,25 @@ impl Harness {
         true
     }
 
-    /// Whether `--only` selects the group `group` of the current suite. A filter selects a group by (a substring of) its
-    /// `suite/group` name, by a name that starts with it (`compute/matmul/square`, a case of the group), or by the short
-    /// `group/case` form (`matmul/square`), since the cases of a group are named `group/...`.
+    /// Whether `--only` selects the group `group` of the current suite by its `suite/group` name, a name that starts with it at a
+    /// `/` (`compute/matmul/square`, a case of the group), or the short `group/case` form (`matmul/square`).
     fn group_wanted(&self, group: &str) -> bool {
+        self.group_named(group, '/')
+    }
+
+    /// Whether `--only` names a case joined to the group name by `_` (`cfd/heat/2d_replay` of the group `cfd/heat/2d`). Suites name
+    /// such cases this way, and a group does not know its case names before it runs, so [`Harness::guarded`] lists it only when
+    /// one of its cases is selected.
+    fn group_joined(&self, group: &str) -> bool {
+        self.group_named(group, '_')
+    }
+
+    fn group_named(&self, group: &str, sep: char) -> bool {
         let full = self.full(group);
         self.only.as_deref().is_none_or(|only| {
             only.split(',').any(|f| {
                 let f = f.trim_end_matches('$');
-                full.contains(f) || f.strip_prefix(full.as_str()).is_some_and(|rest| rest.starts_with('/')) || f.strip_prefix(group).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                full.contains(f) || f.strip_prefix(full.as_str()).is_some_and(|rest| rest.starts_with(sep)) || f.strip_prefix(group).is_some_and(|rest| rest.is_empty() || rest.starts_with(sep))
             })
         })
     }
@@ -287,12 +302,21 @@ impl Harness {
     /// with the group name (`"attention/forward"` in group `"attention"`), so that `--only`
     /// picks a group by `suite/group` or one case by `suite/group/case` or `group/case`; `--only a,b` takes several.
     pub fn guarded(&mut self, group: &str, f: impl FnOnce(&mut Harness)) {
-        if !self.group_wanted(group) {
+        let (wanted, joined) = (self.group_wanted(group), self.group_joined(group));
+        if !(wanted || joined) {
             return;
         }
         let name = self.full(group);
         if self.list {
-            self.note_unit(&name);
+            if wanted {
+                self.note_unit(&name);
+            } else {
+                *self.probe.borrow_mut() = Some(Vec::new());
+                let _ = catch_unwind(AssertUnwindSafe(|| f(self)));
+                if self.probe.borrow_mut().take().is_some_and(|cases| !cases.is_empty()) {
+                    self.note_unit(&name);
+                }
+            }
             return;
         }
         if self.note_excluded(&name) {

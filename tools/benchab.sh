@@ -166,7 +166,7 @@ if [ -n "$only" ]; then
       suites=$hit_suites
       IFS=, read -ra filters <<<"$only"
       for f in "${filters[@]}"; do
-        f=${f%\$}
+        # verbatim: a `$` anchor is the harness's exact match (a group is picked by its name, a case by its full name)
         [ -n "$(cpu_list "$suites" "$f")" ] || { echo "benchab: --only filter '$f' selects no unit of $suites (BENCHAB_ONLY_CHECK=0 skips this check for a GPU-only group)" >&2; exit 2; }
       done
     fi
