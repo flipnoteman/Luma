@@ -35,6 +35,8 @@ import tomllib
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 RUNNER_TIMEOUT = 420
+# `--pin CPULIST`: the cores every runner process of the timing phase runs on (taskset); empty = unpinned.
+PIN = ""
 ALL_RUNNERS = ["luma", "burn-cuda", "burn-wgpu", "cupy", "jax"]
 CHUNK = 1 << 23
 
@@ -338,6 +340,8 @@ class ProcRunner:
     def invoke(self, phase, variant, ids, cases_file, ws, outdir, logdir):
         cmd = self.cmd + ["--cases", cases_file, "--inputs", ws.inputs, "--outputs", outdir,
                           "--variant", variant, "--phase", phase, "--only", ",".join(ids)]
+        if PIN:
+            cmd = ["taskset", "-c", PIN] + cmd
         log = open(os.path.join(logdir, f"{self.name}-{variant}-{phase}.log"), "a")
         log.write("$ " + " ".join(cmd) + "\n")
         log.flush()
@@ -551,11 +555,13 @@ def main():
     ap.add_argument("--keep-work", action="store_true")
     ap.add_argument("--commit", default="")
     ap.add_argument("--device", default="", help="device name for the results header (default: nvidia-smi, else cpu)")
+    ap.add_argument("--pin", default="", help="CPU list the runner processes are pinned to (taskset -c): a first call is a few hundred microseconds of host work, and a task of another process on its core delays it by a scheduler slice (about 3 ms)")
     ap.add_argument("--runner-timeout", type=int, default=420, help="seconds per runner invocation; cases not reported by then are errors")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()
-    global RUNNER_TIMEOUT
+    global RUNNER_TIMEOUT, PIN
     RUNNER_TIMEOUT = a.runner_timeout
+    PIN = a.pin
     if a.self_test:
         return self_test()
 

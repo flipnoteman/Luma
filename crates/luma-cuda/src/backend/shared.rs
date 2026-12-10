@@ -176,14 +176,12 @@ impl CudaShared {
     /// one, else the build of this call. `jit::run_later`'s worker makes both cubins while the builds are quiet; at exit it makes only the
     /// link's, and only for a kernel that has neither, so a short process exits as it did before and a later one compiles nothing. Where
     /// nothing is kept, or the whole-program compiler is missing, as `cached_function`.
-    pub(super) fn cached_gemm(&self, stem: &str, bench: Option<crate::gemm_pick::GemmBench>, source: String, threads: u32, shared_bytes: u32) -> Result<(crate::jit::LoadedFunction, Option<Arc<crate::gemm_pick::Pick>>), BackendError> {
+    pub(super) fn cached_gemm(&self, stem: &str, bench: Option<crate::gemm_pick::GemmBench>, source: &GemmSource, threads: u32, shared_bytes: u32) -> Result<(crate::jit::LoadedFunction, Option<Arc<crate::gemm_pick::Pick>>), BackendError> {
         let Some(bench) = bench.filter(|_| self.disk.dir().is_some() && crate::ptxjit::available()) else {
-            return self.cached_function(stem, "main", || Ok((source, Duration::ZERO))).map(|(func, _)| (func, None));
+            return self.cached_function(stem, "main", || Ok((source.text(), Duration::ZERO))).map(|(func, _)| (func, None));
         };
         let hex = stem.trim_start_matches("cubin-g");
         let (link_stem, table_stem) = (format!("cubin-l{hex}"), format!("gpick-{hex}"));
-        let mut image = source.into_bytes();
-        image.push(0);
         let cached = |stem: &str| {
             let func = self.disk.load_blob(stem, CUBIN_MAGIC).and_then(|cubin| crate::jit::load(&self.ctx, &cubin, "main").ok());
             if func.is_some() {
@@ -198,6 +196,7 @@ impl CudaShared {
         } else {
             let _building = self.builds.enter();
             self.disk.note_kernel_compiled();
+            let image = source.image();
             // As `cached_function`: a lone build loads the PTX, builds at once link a cubin here (and keep it, as integ did).
             let func = if self.builds.active() <= 1 {
                 crate::jit::load_ptx(&self.ctx, &image, "main").map_err(gpu)?
@@ -219,7 +218,7 @@ impl CudaShared {
         // One worker job and one exit job per kernel and device (a kernel can be built more than once, by callers that do not share it).
         let pending = !(whole && table.timed == u16::MAX) && lock(&self.picked).insert(stem.to_owned());
         if pending {
-            let (ctx, disk, whole_stem, link_stem, image) = (Arc::clone(&self.ctx), Arc::clone(&self.disk), stem.to_owned(), link_stem.clone(), image.clone());
+            let (ctx, disk, whole_stem, link_stem, source) = (Arc::clone(&self.ctx), Arc::clone(&self.disk), stem.to_owned(), link_stem.clone(), source.clone());
             crate::jit::run_later(
                 self.builds.idler(),
                 Box::new(move || {
@@ -230,9 +229,11 @@ impl CudaShared {
                     } else {
                         &[(whole_stem.as_str(), true), (link_stem.as_str(), false)]
                     };
+                    // The PTX is made when a binary is missing: a warm cache never makes it.
+                    let mut image = None;
                     for &(stem, whole) in builds {
                         if missing(stem)
-                            && let Ok(cubin) = crate::jit::compile_cubin(&ctx, &image, whole)
+                            && let Ok(cubin) = crate::jit::compile_cubin(&ctx, image.get_or_insert_with(|| source.image()), whole)
                         {
                             disk.store_blob(stem, CUBIN_MAGIC, &cubin);
                         }

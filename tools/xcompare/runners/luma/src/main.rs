@@ -320,12 +320,16 @@ fn bench(ctx: &Context, run: &Run) -> Value {
     let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
     ctx.set_counting(true);
     let before = ctx.counts();
+    let switches = thread_switches();
     let t = Instant::now();
     eval(ctx, &run());
     let first = ms(t);
     let after = ctx.counts();
     ctx.set_counting(false);
-    let first_counts = moved(before, after);
+    let after_switches = thread_switches();
+    let mut first_counts = moved(before, after);
+    first_counts.insert("ctx_switch_voluntary".into(), json!(after_switches.0 - switches.0));
+    first_counts.insert("ctx_switch_involuntary".into(), json!(after_switches.1 - switches.1));
     // A call of seconds: the first call was the warm-up and 3 repetitions are timed.
     let reps = if first > 2000.0 {
         3
@@ -348,6 +352,14 @@ fn bench(ctx: &Context, run: &Run) -> Value {
         .collect();
     ts.sort_by(f64::total_cmp);
     json!({"median_ms": ts[ts.len() / 2], "min_ms": ts[0], "first_ms": first, "first_counts": first_counts, "reps": reps})
+}
+
+/// Context switches of the calling thread so far (voluntary, involuntary): a first call that the scheduler preempted shows an
+/// involuntary one, and costs a scheduler slice (about 3 ms) that no luma counter explains.
+fn thread_switches() -> (u64, u64) {
+    let status = std::fs::read_to_string("/proc/thread-self/status").unwrap_or_default();
+    let field = |name: &str| status.lines().find_map(|l| l.strip_prefix(name)).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    (field("voluntary_ctxt_switches:"), field("nonvoluntary_ctxt_switches:"))
 }
 
 /// The counters that moved between two readings.

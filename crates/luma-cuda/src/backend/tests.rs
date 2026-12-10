@@ -276,7 +276,7 @@ fn the_linked_build_of_a_product_kernel_launches_with_the_workgroup_memory_of_th
     let spec = GemmSpec::new(64, 64, false, false, GemmUnit::Fma);
     let bench = crate::gemm_pick::GemmBench::of(&spec, 128, bytes).expect("a plain product");
 
-    let (_, pick) = shared.cached_gemm(&stem, Some(bench), ptx, 128, bytes).expect("the kernel loads");
+    let (_, pick) = shared.cached_gemm(&stem, Some(bench), &GemmSource::Text(ptx), 128, bytes).expect("the kernel loads");
     let pick = pick.expect("the kernel has a table");
     let linked = pick.linked.as_ref().expect("the link's build is taken");
     assert_eq!(pick.table, table);

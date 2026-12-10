@@ -61,6 +61,75 @@ pub(super) const MAX_TIMED: usize = 64;
 /// The output tiles of the tensor-core products, largest first (see [`crate::tensor`]).
 pub(super) const TENSOR_TILES: [(u32, u32); 4] = [(128, 128), (128, 64), (64, 128), (64, 64)];
 
+/// The PTX of a plain matrix product kernel (no epilogue hook): a function of its tile configuration alone.
+#[derive(Clone, Copy)]
+pub(super) enum PlainPtx {
+    Tensor(crate::tensor::Config),
+    Sgemm(crate::sgemm::Config),
+    Half(crate::tensor16::Config16),
+}
+
+impl PlainPtx {
+    fn of(spec: &GemmSpec) -> Result<PlainPtx, BackendError> {
+        if matches!(spec.unit, GemmUnit::F16 | GemmUnit::Bf16 | GemmUnit::F16Operands | GemmUnit::Bf16Operands) {
+            crate::tensor16::Config16::of(spec).map(PlainPtx::Half).ok_or_else(|| BackendError::Unsupported(format!("no half-precision kernel for {spec:?}")))
+        } else if spec.unit == GemmUnit::Fma {
+            Ok(PlainPtx::Sgemm(crate::sgemm::Config::of(spec)))
+        } else {
+            Ok(PlainPtx::Tensor(crate::tensor::Config::of(spec)))
+        }
+    }
+
+    fn threads(self) -> u32 {
+        match self {
+            PlainPtx::Tensor(config) => config.threads(),
+            PlainPtx::Sgemm(config) => config.threads(),
+            PlainPtx::Half(config) => config.threads(),
+        }
+    }
+
+    fn shared_bytes(self) -> u32 {
+        match self {
+            PlainPtx::Tensor(config) => config.shared_bytes(),
+            PlainPtx::Sgemm(config) => config.shared_bytes(),
+            PlainPtx::Half(config) => config.shared_bytes(),
+        }
+    }
+
+    fn text(self) -> String {
+        match self {
+            PlainPtx::Tensor(config) => crate::tensor::ptx(&config),
+            PlainPtx::Sgemm(config) => crate::sgemm::ptx(&config),
+            PlainPtx::Half(config) => crate::tensor16::ptx(&config),
+        }
+    }
+}
+
+/// Where the PTX of a product kernel comes from. A plain product's PTX is made only where a binary is missing, since its disk-cache name
+/// is that of its spec (generating and hashing it cost 0.1-0.3 ms of every disk-warm first call); a hooked product's PTX holds the
+/// hook's code, so it is made first (`Text`) and its hash names the kernel.
+#[derive(Clone)]
+pub(super) enum GemmSource {
+    Plain(PlainPtx),
+    Text(String),
+}
+
+impl GemmSource {
+    pub(super) fn text(&self) -> String {
+        match self {
+            GemmSource::Plain(plain) => plain.text(),
+            GemmSource::Text(text) => text.clone(),
+        }
+    }
+
+    /// The NUL-terminated PTX the driver takes.
+    pub(super) fn image(&self) -> Vec<u8> {
+        let mut image = self.text().into_bytes();
+        image.push(0);
+        image
+    }
+}
+
 /// The matrix product of `spec` (tensor cores, or `f32` on the CUDA cores), loaded from its PTX.
 ///
 /// With `hook`, the module of `spec.hook` (see [`luma_core::HookId`]): its function is compiled by NVVM like any elementwise
@@ -84,16 +153,10 @@ pub(super) fn compile_gemm_ptx(shared: &CudaShared, spec: &GemmSpec, hook: Optio
         let ptx = crate::tensor::ptx_hooked(&config, Some(&hook)).map_err(|e| BackendError::Unsupported(format!("epilogue hook: {e}")))?;
         log::debug!("luma-cuda: epilogue hook of {spec:?}: NVVM and splice {:.1} ms", started.elapsed().as_secs_f64() * 1e3);
         extra = (operands, scalars);
-        (hook.reconcile(&ptx), config.threads(), config.shared_bytes())
-    } else if matches!(spec.unit, GemmUnit::F16 | GemmUnit::Bf16 | GemmUnit::F16Operands | GemmUnit::Bf16Operands) {
-        let config = crate::tensor16::Config16::of(spec).ok_or_else(|| BackendError::Unsupported(format!("no half-precision kernel for {spec:?}")))?;
-        (crate::tensor16::ptx(&config), config.threads(), config.shared_bytes())
-    } else if spec.unit == GemmUnit::Fma {
-        let config = crate::sgemm::Config::of(spec);
-        (crate::sgemm::ptx(&config), config.threads(), config.shared_bytes())
+        (GemmSource::Text(hook.reconcile(&ptx)), config.threads(), config.shared_bytes())
     } else {
-        let config = crate::tensor::Config::of(spec);
-        (crate::tensor::ptx(&config), config.threads(), config.shared_bytes())
+        let plain = PlainPtx::of(spec)?;
+        (GemmSource::Plain(plain), plain.threads(), plain.shared_bytes())
     };
     if let Some(dir) = shared.config.dump_dir.as_deref() {
         // Best effort: a debugging aid must not fail a compile.
@@ -104,14 +167,19 @@ pub(super) fn compile_gemm_ptx(shared: &CudaShared, spec: &GemmSpec, hook: Optio
             _ => "scalar",
         };
         let name = format!("{}-{}x{}-{}{}-{lanes}{}.ptx", match spec.unit { GemmUnit::Fma => "sgemm", GemmUnit::F16 => "tensor-f16", GemmUnit::F16Operands => "tensor-f16of32", GemmUnit::Bf16Operands => "tensor-bf16of32", GemmUnit::Bf16 => "tensor-bf16", _ => "tensor" }, spec.rows, spec.cols, u8::from(spec.lhs_transposed), u8::from(spec.rhs_transposed), spec.hook.map_or(String::new(), |id| format!("-hook{:08x}", id.0 as u32)) + if spec.batched { "-batched" } else { "" });
-        let _ = std::fs::write(dir.join(name), &source);
+        let _ = std::fs::write(dir.join(name), source.text());
     }
     shared.ctx.bind_to_thread().map_err(gpu)?;
-    // The PTX is made here, not by NVVM, and is the whole key (with the revision of the generators and the device's compute capability and
-    // driver: the PTX targets sm_80 on every device, and a cubin of another compute capability may load and run slower, or fail and be rebuilt).
-    let stem = format!("cubin-g{:016x}", cache::fnv1a(source.as_bytes()) ^ cuda_code_revision().rotate_left(29) ^ shared.stem_salt.rotate_left(13));
+    // The PTX is made by the generators, not by NVVM, and so is a function of the spec (a plain product) or of the hook's code (the hash of
+    // the PTX names a hooked one), with the revision of the generators and the device's compute capability and driver: the PTX targets
+    // sm_80 on every device, and a cubin of another compute capability may load and run slower, or fail and be rebuilt.
+    let key = match &source {
+        GemmSource::Plain(_) => cache::fnv1a(format!("{spec:?}").as_bytes()) ^ GEMM_REVISION.rotate_left(41),
+        GemmSource::Text(text) => cache::fnv1a(text.as_bytes()),
+    };
+    let stem = format!("cubin-g{:016x}", key ^ cuda_code_revision().rotate_left(29) ^ shared.stem_salt.rotate_left(13));
     let bench = crate::gemm_pick::GemmBench::of(spec, threads, bytes);
-    let (func, pick) = shared.cached_gemm(&stem, bench, source, threads, bytes)?;
+    let (func, pick) = shared.cached_gemm(&stem, bench, &source, threads, bytes)?;
     func.allow_dynamic_shared(bytes).map_err(gpu)?;
     if shared.config.dump_dir.is_some() {
         // A tuning aid: registers, spills and resident workgroups per multiprocessor.
