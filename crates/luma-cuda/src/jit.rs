@@ -6,7 +6,7 @@
 //! is what the disk cache stores (loading one takes tens of microseconds).
 
 use std::ffi::{c_void, CString};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,7 @@ pub(crate) struct LoadedFunction {
     module: sys::CUmodule,
     function: sys::CUfunction,
     /// A better build of the same kernel that a worker made after this one was in use (see [`upgrade_later`]); launches take it once it is set.
-    upgrade: Arc<OnceLock<Box<LoadedFunction>>>,
+    upgrade: Arc<Upgraded>,
 }
 
 // SAFETY: module and function are opaque driver handles usable from any thread with the context bound.
@@ -29,7 +29,7 @@ unsafe impl Sync for LoadedFunction {}
 impl LoadedFunction {
     /// The function to launch: the upgraded build once there is one.
     pub(crate) fn cu_function(&self) -> sys::CUfunction {
-        self.upgrade.get().map_or(self.function, |better| better.function)
+        self.upgrade.better.get().map_or(self.function, |better| better.function)
     }
 
     pub(crate) fn attribute(&self, attribute: sys::CUfunction_attribute) -> Result<i32, DriverError> {
@@ -46,12 +46,18 @@ impl LoadedFunction {
 
     /// Lets a launch of this function ask for `bytes` of dynamic shared memory: above 48 KiB the driver refuses (`CUDA_ERROR_INVALID_VALUE`)
     /// a launch of a function that has not opted in, and the opt-in belongs to each function, not to the kernel: every build a launch can
-    /// take (the whole-program one, the link's) needs it.
+    /// take (the whole-program one, the link's, the upgrade of either) needs it.
     pub(crate) fn allow_dynamic_shared(&self, bytes: u32) -> Result<(), DriverError> {
+        const OPT_IN: sys::CUfunction_attribute = sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES;
         if bytes <= 48 * 1024 {
             return Ok(());
         }
-        self.set_attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, bytes as i32)
+        self.upgrade.dynamic_shared.fetch_max(bytes, Ordering::SeqCst);
+        self.set_attribute(OPT_IN, bytes as i32)?;
+        match self.upgrade.better.get() {
+            Some(better) => better.set_attribute(OPT_IN, bytes as i32),
+            None => Ok(()),
+        }
     }
 
     /// Workgroups of `threads` threads and `shared_bytes` of dynamic shared memory per multiprocessor (a tuning aid).
@@ -86,7 +92,7 @@ fn function_of(ctx: &Arc<CudaContext>, module: sys::CUmodule, entry: &str) -> Re
     let name = CString::new(entry).expect("entry names have no NUL");
     // SAFETY: `module` was just loaded.
     match unsafe { result::module::get_function(module, name) } {
-        Ok(function) => Ok(LoadedFunction { ctx: Arc::clone(ctx), module, function, upgrade: Arc::new(OnceLock::new()) }),
+        Ok(function) => Ok(LoadedFunction { ctx: Arc::clone(ctx), module, function, upgrade: Arc::default() }),
         Err(e) => {
             // SAFETY: loaded above and not used after this.
             let _ = unsafe { result::module::unload(module) };
@@ -278,22 +284,47 @@ pub(crate) fn preload_compiler() {
 }
 
 /// The body of a relink thread.
-fn relink(ctx: Arc<CudaContext>, ptx: Vec<u8>, entry: String, slot: Arc<OnceLock<Box<LoadedFunction>>>, build: Build, store: impl FnOnce(Upgrade<'_>)) {
+fn relink(ctx: Arc<CudaContext>, ptx: Vec<u8>, entry: String, slot: Arc<Upgraded>, build: Build, store: impl FnOnce(Upgrade<'_>)) {
     match better_build(&ctx, &ptx, &entry, build) {
         Some(Better::Cubin(cubin)) => {
             if !Relink::closed()
                 && let Ok(better) = load(&ctx, &cubin, &entry)
-                && slot.set(Box::new(better)).is_ok()
+                && slot.install(better)
             {
                 store(Upgrade::Cubin(&cubin));
             }
         }
         Some(Better::Module(module)) => {
-            if !Relink::closed() && slot.set(Box::new(module)).is_ok() {
+            if !Relink::closed() && slot.install(module) {
                 store(Upgrade::Module);
             }
         }
         None => {}
+    }
+}
+
+/// The better build of a function, once there is one, and the workgroup memory its launches ask for (see
+/// [`LoadedFunction::allow_dynamic_shared`]): the opt-in is made on the better build too, whichever of the two comes second.
+#[derive(Debug, Default)]
+struct Upgraded {
+    better: OnceLock<Box<LoadedFunction>>,
+    dynamic_shared: AtomicU32,
+}
+
+impl Upgraded {
+    /// Makes `better` the build launches take, opted in to the workgroup memory they ask for; `false` (and nothing changes) where it
+    /// cannot opt in or a better build is there already.
+    fn install(&self, better: LoadedFunction) -> bool {
+        let asked = self.dynamic_shared.load(Ordering::SeqCst);
+        if better.allow_dynamic_shared(asked).is_err() || self.better.set(Box::new(better)).is_err() {
+            return false;
+        }
+        // A size asked for between the load above and the install is applied by `allow_dynamic_shared` if it sees the install, else here.
+        let now = self.dynamic_shared.load(Ordering::SeqCst);
+        match self.better.get() {
+            Some(better) if now != asked => better.allow_dynamic_shared(now).is_ok(),
+            _ => true,
+        }
     }
 }
 
@@ -532,4 +563,59 @@ fn block_threads(ptx: &[u8]) -> Option<u32> {
     let line = text.lines().find_map(|line| line.strip_prefix(".maxntid "))?;
     let threads = line.split(',').map(|part| part.trim().parse::<u32>().ok()).try_fold(1u32, |acc, part| part.map(|part| acc.saturating_mul(part)))?;
     (threads > 0).then_some(threads)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// More than a function takes without the opt-in (48 KiB).
+    const BYTES: u32 = 64 * 1024;
+
+    /// A context on device 0, `None` where there is none or a workgroup cannot take [`BYTES`] of shared memory.
+    fn device() -> Option<Arc<CudaContext>> {
+        let Ok(ctx) = CudaContext::new(0) else {
+            println!("SKIPPED: no CUDA device");
+            return None;
+        };
+        let optin = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN).unwrap_or(0);
+        if i64::from(optin) < i64::from(BYTES) {
+            println!("SKIPPED: the device gives a workgroup {optin} bytes of shared memory");
+            return None;
+        }
+        Some(ctx)
+    }
+
+    fn empty_kernel(ctx: &Arc<CudaContext>) -> LoadedFunction {
+        let ptx = b".version 7.8\n.target sm_80\n.address_size 64\n.visible .entry main()\n{\nret;\n}\n\0";
+        let cubin = compile_cubin(ctx, ptx, false).expect("the PTX compiles");
+        load(ctx, &cubin, "main").expect("the cubin loads")
+    }
+
+    /// One launch of the build `function` takes, with [`BYTES`] of dynamic shared memory.
+    fn launch(ctx: &Arc<CudaContext>, function: &LoadedFunction) -> Result<(), DriverError> {
+        ctx.bind_to_thread()?;
+        let stream = ctx.new_stream()?;
+        // SAFETY: the kernel takes no parameters and touches no memory; the stream is synchronised before it drops.
+        unsafe { result::launch_kernel(function.cu_function(), (1, 1, 1), (32, 1, 1), BYTES, stream.cu_stream(), &mut []) }?;
+        stream.synchronize()
+    }
+
+    #[test]
+    fn an_upgrade_takes_the_workgroup_memory_asked_before_and_after_it_is_installed() {
+        let Some(ctx) = device() else { return };
+        assert!(launch(&ctx, &empty_kernel(&ctx)).is_err(), "a function that has not opted in cannot launch with {BYTES} bytes");
+        // Asked first: the upgrade opts in as it is installed.
+        let first = empty_kernel(&ctx);
+        first.allow_dynamic_shared(BYTES).unwrap();
+        assert!(first.upgrade.install(empty_kernel(&ctx)));
+        launch(&ctx, &first).expect("the upgrade launches with the workgroup memory asked before it");
+        // Asked second: the opt-in reaches the upgrade that is there.
+        let second = empty_kernel(&ctx);
+        assert!(second.upgrade.install(empty_kernel(&ctx)));
+        second.allow_dynamic_shared(BYTES).unwrap();
+        launch(&ctx, &second).expect("the upgrade launches with the workgroup memory asked after it");
+        // One upgrade per function.
+        assert!(!second.upgrade.install(empty_kernel(&ctx)));
+    }
 }
