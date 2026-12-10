@@ -437,8 +437,8 @@ datasci/spill/column_sweep|12x4194304|s|=
 datasci/spill/recompute_sweep|12x4194304|c|fl=1 sy=1
 datasci/spill/recompute_sweep|12x4194304|w|=
 datasci/spill/recompute_sweep|12x4194304|s|=
-datasci/table/corr||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue epilogue absorbed 1 ops @tables.rs ; Epilogue epilogue chain of 1 steps became the value of its product @tables.rs ; Epilogue epilogue epilogue kernel ready true (slices 2, sides ready true) @contraction.rs ; Inline div inline @tables.rs ; MatmulPlan matmul native 32 split=2 @tables.rs ; Staging div direct @tables.rs
-datasci/table/corr||dw|Epilogue epilogue absorbed 1 ops @tables.rs ; Epilogue epilogue chain of 1 steps became the value of its product @tables.rs ; Epilogue epilogue epilogue kernel ready true (slices 2, sides ready true) @contraction.rs ; MatmulPlan matmul native 32 split=2 @tables.rs ; PlanReplay div replay @tables.rs
+datasci/table/corr||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue epilogue absorbed 1 ops @tables.rs ; Epilogue epilogue chain of 1 steps became the value of its product @tables.rs ; Epilogue epilogue epilogue kernel ready true (slices 2, sides ready true) @epilogue.rs ; Inline div inline @tables.rs ; MatmulPlan matmul native 32 split=2 @tables.rs ; Staging div direct @tables.rs
+datasci/table/corr||dw|Epilogue epilogue absorbed 1 ops @tables.rs ; Epilogue epilogue chain of 1 steps became the value of its product @tables.rs ; Epilogue epilogue epilogue kernel ready true (slices 2, sides ready true) @epilogue.rs ; MatmulPlan matmul native 32 split=2 @tables.rs ; PlanReplay div replay @tables.rs
 datasci/table/corr|100000x32|c|ld=7 fl=1 sy=1 al=8
 datasci/table/corr|100000x32|w|ld=7 fl=1 sy=1
 datasci/table/corr|100000x32|s|=

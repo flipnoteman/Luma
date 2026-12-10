@@ -56,8 +56,8 @@ jit/explore/cumsum||dc|ScanPlan scan chunk_single @run.rs ; ScanPlan scan chunk_
 jit/explore/cumsum|n=1048576|c|ld=3 fl=2 sy=2 kb=3 kc=3
 jit/explore/cumsum|n=1048576|w|ld=3 fl=2 sy=2
 jit/explore/cumsum|n=1048576|s|=
-jit/explore/matmul_large||dc|Coarsen pad coarsen 1 @contraction.rs ; MatmulPlan matmul gemm 128x128 padded split=1 @explore.rs ; MatmulPlan matmul gemm 128x256 exact ragged split=1 @explore.rs
-jit/explore/matmul_large||dw|MatmulPlan matmul gemm 128x128 padded split=1 @explore.rs ; MatmulPlan matmul gemm 128x256 exact ragged split=1 @explore.rs ; PlanReplay pad replay @contraction.rs
+jit/explore/matmul_large||dc|Coarsen pad coarsen 1 @gemm.rs ; MatmulPlan matmul gemm 128x128 padded split=1 @explore.rs ; MatmulPlan matmul gemm 128x256 exact ragged split=1 @explore.rs
+jit/explore/matmul_large||dw|MatmulPlan matmul gemm 128x128 padded split=1 @explore.rs ; MatmulPlan matmul gemm 128x256 exact ragged split=1 @explore.rs ; PlanReplay pad replay @gemm.rs
 jit/explore/matmul_large|4097x4097x4097 f32|c|ld=1 fl=2 sy=2 kc=1
 jit/explore/matmul_large|4097x4097x4097 f32|w|ld=1 fl=2 sy=2
 jit/explore/matmul_large|4097x4097x4097 f32|s|=

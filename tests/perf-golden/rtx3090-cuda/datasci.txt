@@ -439,11 +439,11 @@ datasci/spill/column_sweep|12x4194304|s|=
 datasci/spill/recompute_sweep|12x4194304|c|fl=1 sy=1
 datasci/spill/recompute_sweep|12x4194304|w|=
 datasci/spill/recompute_sweep|12x4194304|s|=
-datasci/table/corr||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue epilogue absorbed 1 ops @tables.rs ; Epilogue epilogue chain of 1 steps became the value of its product @tables.rs ; Epilogue epilogue epilogue kernel ready true (slices 164, sides ready true) @contraction.rs ; Epilogue reduce_axis separate: merge @tables.rs x2 ; Epilogue sum_axis absorbed 1 ops @tables.rs ; Epilogue sum_axis separate: operand shape @tables.rs ; Inline div inline @tables.rs ; MatmulPlan matmul gemm 64x64 split=164 @tables.rs ; ReducePlan sum_axis axis-merged @tables.rs ; Staging div direct @tables.rs
+datasci/table/corr||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue epilogue absorbed 1 ops @tables.rs ; Epilogue epilogue chain of 1 steps became the value of its product @tables.rs ; Epilogue epilogue epilogue kernel ready true (slices 164, sides ready true) @epilogue.rs ; Epilogue reduce_axis separate: merge @tables.rs x2 ; Epilogue sum_axis absorbed 1 ops @tables.rs ; Epilogue sum_axis separate: operand shape @tables.rs ; Inline div inline @tables.rs ; MatmulPlan matmul gemm 64x64 split=164 @tables.rs ; ReducePlan sum_axis axis-merged @tables.rs ; Staging div direct @tables.rs
 datasci/table/corr|1000000x32|c|ld=5 fl=1 sy=1 al=7
 datasci/table/corr|1000000x32|w|ld=5 fl=1 sy=1
 datasci/table/corr|1000000x32|s|=
-datasci/table/cov_wide||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue epilogue absorbed 1 ops @tables.rs ; Epilogue epilogue chain of 1 steps became the value of its product @tables.rs ; Epilogue epilogue epilogue kernel ready true (slices 11, sides ready true) @contraction.rs ; Epilogue sum_axis absorbed 1 ops @tables.rs ; Epilogue sum_axis separate: operand shape @tables.rs ; MatmulPlan matmul gemm 64x64 split=11 @tables.rs ; ReducePlan sum_axis axis @tables.rs
+datasci/table/cov_wide||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue epilogue absorbed 1 ops @tables.rs ; Epilogue epilogue chain of 1 steps became the value of its product @tables.rs ; Epilogue epilogue epilogue kernel ready true (slices 11, sides ready true) @epilogue.rs ; Epilogue sum_axis absorbed 1 ops @tables.rs ; Epilogue sum_axis separate: operand shape @tables.rs ; MatmulPlan matmul gemm 64x64 split=11 @tables.rs ; ReducePlan sum_axis axis @tables.rs
 datasci/table/cov_wide|100000x256|c|ld=5 fl=1 sy=1 al=5
 datasci/table/cov_wide|100000x256|w|ld=5 fl=1 sy=1
 datasci/table/cov_wide|100000x256|s|=

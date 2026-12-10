@@ -105,15 +105,15 @@ jit/ext/op_apply||dc|Extension bench_scale plain @ext.rs x64
 jit/ext/op_apply|n=1024|c|ld=64 fl=2 sy=2
 jit/ext/op_apply|n=1024|w|=
 jit/ext/op_apply|n=1024|s|=
-jit/fuse/bias_relu_1024||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @contraction.rs ; Epilogue epilogue tiled: slices 1, program applied true @fuse.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @fuse.rs
+jit/fuse/bias_relu_1024||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @epilogue.rs ; Epilogue epilogue tiled: slices 1, program applied true @fuse.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @fuse.rs
 jit/fuse/bias_relu_1024|1024x1024x1024|c|ld=1 fl=1 sy=1
 jit/fuse/bias_relu_1024|1024x1024x1024|w|=
 jit/fuse/bias_relu_1024|1024x1024x1024|s|=
-jit/fuse/bias_relu_256||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @contraction.rs ; Epilogue epilogue tiled: slices 1, program applied true @fuse.rs ; MatmulPlan matmul tiled 64x64 split=1 aligned @fuse.rs
+jit/fuse/bias_relu_256||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @epilogue.rs ; Epilogue epilogue tiled: slices 1, program applied true @fuse.rs ; MatmulPlan matmul tiled 64x64 split=1 aligned @fuse.rs
 jit/fuse/bias_relu_256|256x256x256|c|ld=1 fl=1 sy=1
 jit/fuse/bias_relu_256|256x256x256|w|=
 jit/fuse/bias_relu_256|256x256x256|s|=
-jit/fuse/bias_relu_4096||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @contraction.rs ; Epilogue epilogue tiled: slices 1, program applied true @fuse.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @fuse.rs
+jit/fuse/bias_relu_4096||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @epilogue.rs ; Epilogue epilogue tiled: slices 1, program applied true @fuse.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @fuse.rs
 jit/fuse/bias_relu_4096|4096x4096x4096|c|ld=1 fl=1 sy=1
 jit/fuse/bias_relu_4096|4096x4096x4096|w|=
 jit/fuse/bias_relu_4096|4096x4096x4096|s|=
