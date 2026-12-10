@@ -49,7 +49,7 @@ jit/compile/warm_stencil|6x8op+pad 64x64|c|ld=6 fl=7 sy=7 kb=6 kc=6
 jit/compile/warm_stencil|6x8op+pad 64x64|w|ld=6 fl=7 sy=7
 jit/compile/warm_stencil|6x8op+pad 64x64|s|=
 jit/explore/argsort||dc|SortPlan sort sweep @radix.rs
-jit/explore/argsort|n=1048576|c|ld=6 fl=2 sy=2 al=2 kc=4
+jit/explore/argsort|n=1048576|c|ld=6 fl=2 sy=2 al=3 kc=4
 jit/explore/argsort|n=1048576|w|ld=6 fl=2 sy=2
 jit/explore/argsort|n=1048576|s|=
 jit/explore/cumsum||dc|ScanPlan scan chunk_single @run.rs ; ScanPlan scan chunk_three_pass @axis.rs
@@ -78,16 +78,15 @@ jit/explore/matmul_skinny|4096x32x4096 f32|s|=
 jit/explore/matmul_skinny|4096x32x4096 tf32|c|ld=2 fl=2 sy=2 al=1 kc=2
 jit/explore/matmul_skinny|4096x32x4096 tf32|w|ld=2 fl=2 sy=2
 jit/explore/matmul_skinny|4096x32x4096 tf32|s|=
-jit/explore/matmul_square||dc|Coarsen pad coarsen 2 @gemm.rs ; MatmulPlan matmul gemm 128x64 padded split=1 @explore.rs ; MatmulPlan matmul gemm 64x128 exact ragged split=1 @explore.rs
-jit/explore/matmul_square||dw|MatmulPlan matmul gemm 128x64 padded split=1 @explore.rs ; MatmulPlan matmul gemm 64x128 exact ragged split=1 @explore.rs ; PlanReplay pad replay @gemm.rs
+jit/explore/matmul_square||dc|MatmulPlan matmul gemm 64x128 exact ragged split=1 @explore.rs ; MatmulPlan matmul gemm 64x64 ragged split=1 @explore.rs
 jit/explore/matmul_square|1001x1001x1001 f32|c|ld=1 fl=2 sy=2 kc=1
 jit/explore/matmul_square|1001x1001x1001 f32|w|ld=1 fl=2 sy=2
 jit/explore/matmul_square|1001x1001x1001 f32|s|=
-jit/explore/matmul_square|1001x1001x1001 tf32|c|ld=2 fl=2 sy=2 al=3 kb=1 kc=2
-jit/explore/matmul_square|1001x1001x1001 tf32|w|ld=2 fl=2 sy=2
+jit/explore/matmul_square|1001x1001x1001 tf32|c|ld=1 fl=2 sy=2 al=1 kc=1
+jit/explore/matmul_square|1001x1001x1001 tf32|w|ld=1 fl=2 sy=2
 jit/explore/matmul_square|1001x1001x1001 tf32|s|=
 jit/explore/sort||dc|SortPlan sort sweep @radix.rs
-jit/explore/sort|n=1048576|c|ld=6 fl=2 sy=2 al=1 kc=6
+jit/explore/sort|n=1048576|c|ld=6 fl=2 sy=2 al=2 kc=6
 jit/explore/sort|n=1048576|w|ld=6 fl=2 sy=2
 jit/explore/sort|n=1048576|s|=
 jit/ext/fn_chain||dc|Coarsen elementwise coarsen 1 vec4 @launch.rs
@@ -107,7 +106,7 @@ jit/ext/op_apply||dc|Extension bench_scale plain @ext.rs x64
 jit/ext/op_apply|n=1024|c|ld=64 fl=2 sy=2
 jit/ext/op_apply|n=1024|w|=
 jit/ext/op_apply|n=1024|s|=
-jit/fuse/bias_relu_1024||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; MatmulPlan matmul gemm 128x64 split=1 @fuse.rs
+jit/fuse/bias_relu_1024||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; MatmulPlan matmul gemm 64x64 split=1 @fuse.rs
 jit/fuse/bias_relu_1024|1024x1024x1024|c|ld=2 fl=1 sy=1 al=1 kb=1 kc=1
 jit/fuse/bias_relu_1024|1024x1024x1024|w|ld=2 fl=1 sy=1
 jit/fuse/bias_relu_1024|1024x1024x1024|s|ld=1 fl=1 sy=1 kc=1
