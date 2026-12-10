@@ -77,13 +77,21 @@ impl FileStore {
         LumaError::io("write", &self.path, Some(offset), error)
     }
 
+    /// Takes the write-backs that are done off the list. They are dropped after the lock is released, not under it: a job holds its segment,
+    /// and the last drop of a segment that is homed in the file starts a write of its own (`Context::start_write`), which takes the list again.
+    fn forget_done(pending: &mut Vec<Arc<WriteJob>>) -> Vec<Arc<WriteJob>> {
+        pending.extract_if(.., |job| job.is_done()).collect()
+    }
+
     /// Adds a write-back under way.
     pub(crate) fn push_pending(self: &Arc<Self>, job: Arc<WriteJob>) {
-        {
+        let done = {
             let mut pending = lock(&self.pending);
-            pending.retain(|job| !job.is_done());
+            let done = Self::forget_done(&mut pending);
             pending.push(job);
-        }
+            done
+        };
+        drop(done);
         let _ = WRITING.try_with(|writing| {
             let mut writing = writing.borrow_mut();
             if !writing.iter().any(|known| std::ptr::eq(known.as_ptr(), Arc::as_ptr(self))) {
@@ -104,7 +112,8 @@ impl FileStore {
         let jobs: Vec<Arc<WriteJob>> = lock(&self.pending).iter().filter(|job| !job.is_done() && job.overlaps(offset, len)).cloned().collect();
         if jobs.is_empty() {
             // Finished jobs stay listed until here or the next write (each holds its store and the store its jobs).
-            lock(&self.pending).retain(|job| !job.is_done());
+            let done = Self::forget_done(&mut lock(&self.pending));
+            drop(done);
             return Ok(());
         }
         // The readbacks first: every write is under way before the first is waited for.
@@ -119,7 +128,8 @@ impl FileStore {
                 first.get_or_insert(error);
             }
         }
-        lock(&self.pending).retain(|job| !job.is_done());
+        let done = Self::forget_done(&mut lock(&self.pending));
+        drop(done);
         first.map_or(Ok(()), Err)
     }
 
