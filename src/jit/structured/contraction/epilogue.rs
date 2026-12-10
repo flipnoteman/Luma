@@ -10,9 +10,9 @@ use super::*;
 /// call of a site then costs what the plain product and the consumers cost, and the call that finds the kernel built switches to the
 /// epilogue at the stores, for good: a first call that waited for the compile (about 4 ms on wgpu) was a first_ms 8 to 10 times that
 /// of 0.5.2 (`attention/single` T2048). Kernels that fuse an operand are built where they launch.
-pub(super) fn epilogue_ready(ctx: &Context, plan: &Plan, tri: bool, sides: &[MatmulSide; 2], applied: &Applied) -> bool {
+pub(super) fn epilogue_ready(ctx: &Context, plan: &Plan, geom: Geometry, tri: bool, sides: &[MatmulSide; 2], applied: &Applied) -> bool {
     let kernel = if plan.slices > 1 {
-        ctx.builtin(Builtin::MatmulSumEpilogue { form: applied.form }, "f32")
+        ctx.builtin(Builtin::MatmulSumEpilogue { form: applied.form, layout: crate::matmul_sum::layout(ctx, geom.m * geom.n, plan.slices) }, "f32")
     } else if matches!(sides, [MatmulSide::Ready(..), MatmulSide::Ready(..)]) {
         ctx.builtin(Builtin::matmul_epilogue(plan.tile, plan.aligned, plan.split, tri, applied.form), "f32")
     } else {

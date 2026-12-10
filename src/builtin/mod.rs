@@ -153,10 +153,10 @@ pub(crate) enum Builtin {
     /// `out[i] = Σ_z part[z * size + i]` for `p.s` slices `z`: the sum of the partial products of
     /// a split [`Builtin::Matmul`]. Arguments: out, part, uniform `{s}`; `luma.size.x` is the
     /// elements of `out`.
-    MatmulSum,
+    MatmulSum(crate::matmul_sum::Layout),
     /// [`Builtin::MatmulSum`] that applies an epilogue to every sum (W3-U4 B2): `form` is the interned form that holds it. Arguments:
     /// out, part, the epilogue's inputs, uniform `{s, m, n}` and its scalars; `luma.size.x` is the elements of `out`.
-    MatmulSumEpilogue { form: u32 },
+    MatmulSumEpilogue { form: u32, layout: crate::matmul_sum::Layout },
     /// Counts the set bits of every tile of a bit-packed mask; see [`crate::filter`]. Arguments:
     /// counts, mask, uniform `{len, nwords, tiles}`. Element type `"u32"`.
     FilterCount,
@@ -250,8 +250,8 @@ impl Builtin {
             Builtin::MatmulEpilogueTri { tile, aligned, split, form } => wgsl(crate::matmul::builtin_epilogue_source(tile, aligned, split, true, form)),
             Builtin::Bmm(kernel) => wgsl(crate::bmm::source(kernel)),
             Builtin::MatmulBatch { tile, aligned } => wgsl(crate::matmul::batch_source(tile, aligned)),
-            Builtin::MatmulSum => BuiltinKernel::Module(crate::matmul_sum::module()),
-            Builtin::MatmulSumEpilogue { form } => wgsl(crate::matmul_sum::epilogue_source(form)),
+            Builtin::MatmulSum(layout) => BuiltinKernel::Module(crate::matmul_sum::module(layout)),
+            Builtin::MatmulSumEpilogue { form, layout } => wgsl(crate::matmul_sum::epilogue_source(form, layout)),
             Builtin::FilterCount => wgsl(crate::filter::count_source()),
             Builtin::FilterScatter { words, index } => wgsl(crate::filter::scatter_source(words, index)),
             Builtin::Transpose => wgsl(crate::jit::transpose::source(ty)),

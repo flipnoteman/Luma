@@ -84,9 +84,9 @@ pub(super) fn launch_hooked(ctx: &Context, sides: &[MatmulSide; 2], plan: &Plan,
 /// The kernel that sums the `slices` partial products of a split product and applies `epilogue` to every sum
 /// ([`Builtin::MatmulSumEpilogue`]); `[m, n, slices]` are the product's.
 #[inline(never)]
-pub(super) fn launch_sum_applied(ctx: &Context, groups: [u32; 3], [m, n, slices]: [u32; 3], out: RawArg<'_>, partial: RawArg<'_>, applied: &Applied) -> Result<(), Failure> {
+pub(super) fn launch_sum_applied(ctx: &Context, [m, n, slices]: [u32; 3], out: RawArg<'_>, partial: RawArg<'_>, applied: &Applied) -> Result<(), Failure> {
     let input_pins = applied.inputs.iter().map(|input| input.pin_single_read().map(|pin| (pin, input.byte_len()))).collect::<Result<Vec<_>, _>>()?;
-    let core = ctx.builtin(Builtin::MatmulSumEpilogue { form: applied.form }, "f32")?;
+    let (core, groups) = crate::matmul_sum::epilogue_kernel(ctx, applied.form, m * n, slices)?;
     let mut words = vec![slices, m, n];
     words.extend_from_slice(&applied.scalars);
     let mut args: Vec<RawArg<'_>> = Vec::with_capacity(3 + input_pins.len());
@@ -166,11 +166,10 @@ pub(super) fn launch(emit: &mut Emit<'_>, sides: [MatmulSide; 2], plan: Plan, ge
         }
     }
     if let Some(partial) = &partial {
-        let sum_groups = crate::matmul_sum::groups(ctx, m32 * n32)?;
         match epilogue {
-            Some(applied) => launch_sum_applied(ctx, sum_groups, [m32, n32, plan.slices], RawArg::write(out_pin.buffer(), out_bytes), RawArg::read(partial, target_bytes), applied)?,
+            Some(applied) => launch_sum_applied(ctx, [m32, n32, plan.slices], RawArg::write(out_pin.buffer(), out_bytes), RawArg::read(partial, target_bytes), applied)?,
             None => {
-                let sum = ctx.builtin(Builtin::MatmulSum, "f32")?;
+                let (sum, sum_groups) = crate::matmul_sum::kernel(ctx, m32 * n32, plan.slices)?;
                 let slices = [plan.slices];
                 timed_launch(emit, ctx, &sum, sum_groups, [m32 * n32, 1, 1], &[RawArg::write(out_pin.buffer(), out_bytes), RawArg::read(partial, target_bytes), RawArg::Uniform(bytemuck::bytes_of(&slices))])?;
             }

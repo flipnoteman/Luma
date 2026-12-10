@@ -303,8 +303,7 @@ pub(super) fn lower_gemm_f16(subject: &Subject<'_>, params: &Params, emit: &mut 
     ctx.jit().note_decision(luma_core::Decision::new("matmul", view.location, luma_core::DecisionSite::Unit, crate::jit::comprehension::units::variant_label(&spec)));
     ctx.launch(&kernel, plan.groups, [n32, m32, 1], &[RawArg::write(target, target_bytes), RawArg::read(a.buffer(), a_bytes), RawArg::read(b.buffer(), b_bytes), RawArg::Uniform(bytemuck::cast_slice(&words))])?;
     if let Some(partial) = &partial {
-        let sum_groups = crate::matmul_sum::groups(ctx, m32 * n32)?;
-        let sum = ctx.builtin(Builtin::MatmulSum, "f32")?;
+        let (sum, sum_groups) = crate::matmul_sum::kernel(ctx, m32 * n32, plan.slices)?;
         let slices = [plan.slices];
         ctx.launch(&sum, sum_groups, [m32 * n32, 1, 1], &[RawArg::write(out_pin.buffer(), out_bytes), RawArg::read(partial, target_bytes), RawArg::Uniform(bytemuck::bytes_of(&slices))])?;
     }
@@ -433,7 +432,7 @@ pub(super) fn note_gemm_hints(view: &ContractionView<'_>) {
 #[cold]
 #[inline(never)]
 pub(super) fn gemm_split_epilogue(emit: &mut Emit<'_>, view: &ContractionView<'_>, params: &ContractionParams, sides: [MatmulSide; 2], layouts: [Layout; 2], plan: &Plan, tri: u32) -> Result<Result<Lowered, [MatmulSide; 2]>, Failure> {
-    if let Some(applied) = epilogue_of(view, params.geom)?.filter(|applied| epilogue_ready(emit.ctx(), plan, false, &sides, applied)) {
+    if let Some(applied) = epilogue_of(view, params.geom)?.filter(|applied| epilogue_ready(emit.ctx(), plan, params.geom, false, &sides, applied)) {
         return Ok(Ok(finish(launch(emit, sides, *plan, params.geom, Some(layouts), tri, Some(&applied))?, true)?));
     }
     Ok(Err(sides))

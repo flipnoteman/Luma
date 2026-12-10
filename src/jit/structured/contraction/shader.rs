@@ -47,7 +47,7 @@ pub(super) fn lower_skinny(subject: &Subject<'_>, params: &Params, emit: &mut Em
             sides = [side(ctx, view.lhs)?, side(view.rhs.context(), view.rhs)?];
         }
     }
-    let applied = epilogue_of(view, geom)?.filter(|applied| epilogue_ready(ctx, &plan, false, &sides, applied));
+    let applied = epilogue_of(view, geom)?.filter(|applied| epilogue_ready(ctx, &plan, geom, false, &sides, applied));
     finish(launch(emit, sides, plan, geom, None, 0, applied.as_ref())?, applied.is_some())
 }
 
@@ -76,7 +76,7 @@ pub(super) fn lower_tiled(subject: &Subject<'_>, params: &Params, emit: &mut Emi
         ctx.jit().note_decision(crate::profile::Decision::new("epilogue", view.location, crate::profile::DecisionSite::Epilogue, format!("tiled: slices {}, program applied {}", plan.slices, applied.is_some())));
     }
     let plan = if matches!(plan.tile, MatmulTile::T64) { small_or_big(ctx, &sides, plan, params.geom, tri, applied.as_ref())? } else { plan };
-    let applied = applied.filter(|applied| epilogue_ready(ctx, &plan, tri != 0, &sides, applied));
+    let applied = applied.filter(|applied| epilogue_ready(ctx, &plan, params.geom, tri != 0, &sides, applied));
     finish(launch(emit, sides, plan, params.geom, None, tri, applied.as_ref())?, applied.is_some())
 }
 

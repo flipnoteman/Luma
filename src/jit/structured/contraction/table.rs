@@ -150,7 +150,7 @@ pub(crate) fn request_epilogue_kernel(ctx: &Context, lhs: &Array<f32>, rhs: &Arr
     }
     let Some(Ok(plan)) = plan_of(&view, ctx, &params, [false; 2]) else { return };
     let form = crate::jit::comprehension::lower::contract::intern_form(crate::jit::comprehension::lower::contract::ContractForm::with_epilogue(program.key()));
-    let _ = if plan.slices > 1 { ctx.builtin(Builtin::MatmulSumEpilogue { form }, "f32") } else { ctx.builtin(Builtin::matmul_epilogue(plan.tile, plan.aligned, plan.split, false, form), "f32") };
+    let _ = if plan.slices > 1 { ctx.builtin(Builtin::MatmulSumEpilogue { form, layout: crate::matmul_sum::layout(ctx, params.geom.m * params.geom.n, plan.slices) }, "f32") } else { ctx.builtin(Builtin::matmul_epilogue(plan.tile, plan.aligned, plan.split, false, form), "f32") };
 }
 
 /// Whether the strategy that would run the product applies an absorbed epilogue through a hook of a native kernel (the tensor-core

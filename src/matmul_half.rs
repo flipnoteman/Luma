@@ -17,7 +17,6 @@ use luma_core::{CompiledKernel, Decision, DecisionSite, GemmLanes, GemmOut, Gemm
 use luma_core::{BindingInfo, BindingKind};
 
 use crate::array::{Array, Storage};
-use crate::builtin::Builtin;
 use crate::caps::Caps;
 use crate::context::{Context, RawArg, Scratch};
 use crate::gpu_type::{ElemLayout, ScalarType};
@@ -128,9 +127,8 @@ pub(crate) fn product<T: HalfKind>(lhs: &Array<T>, rhs: &Array<T>, lhs_t: bool, 
         let words = [m32, n32, k32, kc, ld[0] as u32, rd[0] as u32, 0, 0];
         ctx.launch(&kernel, plan.groups, [n32, m32, 1], &[RawArg::write(target, target_bytes), RawArg::read(a.buffer(), a_bytes), RawArg::read(b.buffer(), b_bytes), RawArg::Uniform(bytemuck::cast_slice(&words))])?;
         if let Some(partial) = &partial {
-            let sum = ctx.builtin(Builtin::MatmulSum, "f32")?;
+            let (sum, sum_groups) = crate::matmul_sum::kernel(ctx, m32 * n32, plan.slices)?;
             let slices = [plan.slices];
-            let sum_groups = crate::matmul_sum::groups(ctx, m32 * n32)?;
             ctx.launch(&sum, sum_groups, [m32 * n32, 1, 1], &[RawArg::write(pin.buffer(), out_bytes), RawArg::read(partial, target_bytes), RawArg::Uniform(bytemuck::bytes_of(&slices))])?;
         }
         drop(scratch);

@@ -136,7 +136,7 @@ mod tests {
     #[test]
     fn the_table_keeps_the_most_recently_used_sixty_four() {
         let mut table = Table::default();
-        let key = |at: u64| (Builtin::MatmulSum, luma_core::HookId(at));
+        let key = |at: u64| (Builtin::MatmulSum(crate::matmul_sum::Layout::Wide), luma_core::HookId(at));
         for at in 0..MAX_HOOKED as u64 + 6 {
             table.insert(key(at), None);
             // Key 0 is used all along.
