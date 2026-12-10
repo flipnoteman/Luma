@@ -671,13 +671,14 @@ impl Config {
     }
 }
 
-/// The first axis reduction that is not recorded yet below the node with operands `args` (the node being evaluated has taken its
-/// own).
+/// The first axis reduction below the node with operands `args` that was left pending for a kernel (see [`wants_leaf`]; the node being
+/// evaluated has taken its own). A reduction that was not is recorded with the launches of the site, so an evaluation without one has no
+/// chain to analyse.
 fn first_reduction(node: &Node, args: &Args) -> Option<Arc<Structured>> {
     for arg in args.iter().take(node.op().kind.arity()) {
         if let Src::Node(operand) = arg {
             let leaves = super::unresolved_leaves(operand)?;
-            if let Some(value) = leaves.iter().find_map(|leaf| leaf.deferred().filter(|value| value.is_axis())) {
+            if let Some(value) = leaves.iter().find_map(|leaf| leaf.deferred().filter(|value| value.is_axis() && value.rownorm_wanted.load(std::sync::atomic::Ordering::Relaxed))) {
                 return Some(Arc::clone(value));
             }
         }
@@ -929,6 +930,21 @@ fn operand_runs(value: &Structured, n: u32, rows: u32) -> bool {
     builder.node(value.operand(), None, Domain::Full, ElemTy::F32).is_some_and(|at| builder.plan.instrs[at as usize].varying)
 }
 
+/// [`operand_runs`] for the reduction of `site`; a site whose operand the kernel cannot run is not left pending again (the verdict is
+/// the site's, as [`declined`]'s is, and costs no analysis of the operand after the first).
+fn operand_runs_at(ctx: &Context, value: &Structured, site: Option<Site>, n: u32, rows: u32) -> bool {
+    if operand_runs(value, n, rows) {
+        return true;
+    }
+    if let Some(site) = site {
+        let mut sites = crate::gpu::lock(&ctx.jit().rownorm.sites);
+        if sites.len() < MAX_SITES {
+            sites.insert(site, false);
+        }
+    }
+    false
+}
+
 /// Whether a view that repeats the value of the unrecorded axis reduction `value` along the rows (`map`) leaves it pending, so that the
 /// expression reading the view can run with it as one kernel (see [`try_evaluate`]).
 pub(crate) fn wants_leaf(ctx: &Context, value: &Structured, map: &ViewMap) -> bool {
@@ -943,7 +959,7 @@ pub(crate) fn wants_leaf(ctx: &Context, value: &Structured, map: &ViewMap) -> bo
         && value.failure().is_none()
         && matches!(classify(map, geom.n, geom.lines), Some(Reads::Row))
         && site(value).is_some_and(|site| crate::gpu::lock(&ctx.jit().rownorm.sites).get(&site) != Some(&false) && (tuning.rownorm == RowNormMode::Force || proceeds(ctx, site, geom.lines)))
-        && operand_runs(value, geom.n, geom.lines);
+        && operand_runs_at(ctx, value, site(value), geom.n, geom.lines);
     if wanted {
         ctx.jit().rownorm.note_seen();
         value.rownorm_wanted.store(true, std::sync::atomic::Ordering::Relaxed);
