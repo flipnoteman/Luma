@@ -16,7 +16,6 @@ pub(super) type NativeAgain<'a> = dyn Fn(&luma_core::hal::kidx::IndexedKernel) -
 
 /// Where a kernel stands (see [`JitState::acquire`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code, reason = "the staging decision (W5 5a-8) asks `JitState::acquire`; the build path reads the marker itself"))]
 pub(crate) enum Acquire {
     /// Built by this process.
     InMemory,
