@@ -107,9 +107,9 @@ jit/ext/op_apply|n=1024|c|ld=64 fl=2 sy=2
 jit/ext/op_apply|n=1024|w|=
 jit/ext/op_apply|n=1024|s|=
 jit/fuse/bias_relu_1024||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; MatmulPlan matmul gemm 64x64 split=1 @fuse.rs
-jit/fuse/bias_relu_1024|1024x1024x1024|c|ld=2 fl=1 sy=1 al=1 kb=1 kc=1
-jit/fuse/bias_relu_1024|1024x1024x1024|w|ld=2 fl=1 sy=1
-jit/fuse/bias_relu_1024|1024x1024x1024|s|ld=1 fl=1 sy=1 kc=1
+jit/fuse/bias_relu_1024|1024x1024x1024|c|ld=1 fl=1 sy=1
+jit/fuse/bias_relu_1024|1024x1024x1024|w|=
+jit/fuse/bias_relu_1024|1024x1024x1024|s|=
 jit/fuse/bias_relu_256||dc|Coarsen elementwise coarsen 1 @launch.rs ; MatmulPlan matmul gemm 64x64 split=1 @fuse.rs
 jit/fuse/bias_relu_256||dw|MatmulPlan matmul gemm 64x64 split=1 @fuse.rs ; PlanReplay maximum replay @fuse.rs
 jit/fuse/bias_relu_256|256x256x256|c|ld=2 fl=1 sy=1 al=1 kb=1 kc=1

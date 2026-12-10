@@ -394,7 +394,7 @@ datasci/scan/diff_f32|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/scan/diff_f32|10000000|w|ld=1 fl=1 sy=1
 datasci/scan/diff_f32|10000000|s|=
 datasci/small/corr_1kx16||dc|Epilogue epilogue absorbed 1 ops @small.rs ; Epilogue epilogue chain of 1 steps became the value of its product @small.rs ; Epilogue epilogue tiled: slices 1, program applied true @small.rs ; Epilogue reduce_axis separate: merge @small.rs x2 ; Epilogue sum_axis absorbed 1 ops @small.rs ; Epilogue sum_axis separate: operand shape @small.rs ; Inline div inline @small.rs ; MatmulPlan matmul tiled 32x32 split=1 @small.rs ; ReducePlan sum_axis axis-merged @small.rs ; Staging div direct @small.rs
-datasci/small/corr_1kx16|1000x16|c|ld=2 fl=1 sy=1 al=4
+datasci/small/corr_1kx16|1000x16|c|ld=2 fl=1 sy=1 al=4 kb=1 kc=2
 datasci/small/corr_1kx16|1000x16|w|ld=2 fl=1 sy=1
 datasci/small/corr_1kx16|1000x16|s|=
 datasci/small/cumsum_10k||dc|ScanPlan scan chunk_three_pass @axis.rs ; ScanPlan scan rows @run.rs

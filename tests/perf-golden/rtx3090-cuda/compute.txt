@@ -71,7 +71,6 @@ compute/boundary/tri_small|n=16|c|ld=1 fl=1 sy=1 kc=1
 compute/boundary/tri_small|n=16|w|ld=1 fl=1 sy=1
 compute/boundary/tri_small|n=16|s|=
 compute/comprehension/ab,cd->abcd/einsum||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen elementwise coarsen 2 @launch.rs ; Comprehension comprehension generic-reduce @comprehension.rs x2 ; TransposeFusion elementwise generic @launch.rs x2
-compute/comprehension/ab,cd->abcd/einsum||dw|Coarsen elementwise coarsen 1 @launch.rs ; Comprehension comprehension generic-reduce @comprehension.rs x2 ; PlanReplay comprehension replay @comprehension.rs ; TransposeFusion elementwise generic @launch.rs
 compute/comprehension/ab,cd->abcd/einsum|32^4|c|ld=1 fl=1 sy=1
 compute/comprehension/ab,cd->abcd/einsum|32^4|w|=
 compute/comprehension/ab,cd->abcd/einsum|32^4|s|=
@@ -193,7 +192,7 @@ compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=64|c|ld=2 fl=1 sy=1
 compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=64|w|=
 compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=64|s|=
 compute/comprehension/ijk,lj->ikl/hand||dc|MatmulPlan matmul gemm 128x64 split=1 @comprehension.rs ; MatmulPlan matmul gemm 64x64 split=1 @comprehension.rs x2 ; MatmulPlan matmul gemm 64x64 split=8 @comprehension.rs
-compute/comprehension/ijk,lj->ikl/hand||dw|MatmulPlan matmul gemm 128x64 split=1 @comprehension.rs ; MatmulPlan matmul gemm 64x64 split=1 @comprehension.rs x2 ; MatmulPlan matmul gemm 64x64 split=8 @comprehension.rs ; PlanReplay permute_axes replay @comprehension.rs x3
+compute/comprehension/ijk,lj->ikl/hand||dw|MatmulPlan matmul gemm 128x64 split=1 @comprehension.rs ; MatmulPlan matmul gemm 64x64 split=1 @comprehension.rs x2 ; MatmulPlan matmul gemm 64x64 split=8 @comprehension.rs ; PlanReplay permute_axes replay @comprehension.rs x2
 compute/comprehension/ijk,lj->ikl/hand|i=k=256 j=1024|c|ld=2 fl=1 sy=1
 compute/comprehension/ijk,lj->ikl/hand|i=k=256 j=1024|w|=
 compute/comprehension/ijk,lj->ikl/hand|i=k=256 j=1024|s|=
