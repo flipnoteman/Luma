@@ -38,6 +38,8 @@ use super::staging::{self, Staging};
 use super::{Edge, Op, OpKind, ShiftKind, ViewMap};
 
 mod branches;
+mod estimates;
+pub(crate) use estimates::Estimates;
 use branches::branches;
 pub(super) use branches::INPUT_READ;
 pub(crate) use branches::input_read;
@@ -526,24 +528,6 @@ pub(crate) enum Judgement {
     Materialise { subs: Vec<u32>, reason: SplitReason },
 }
 
-/// The estimated times [`judge`] compared, in nanoseconds.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Estimates {
-    /// Whether the cost model had what it needed to challenge the staging choice, or has nothing to challenge: false only where a
-    /// program with a staged kernel was judged without the per-invocation work of one of its two kernels (see [`StageDevice`]).
-    pub(crate) modelled: bool,
-    /// One kernel running the lowered program (infinite if it exceeds the cap).
-    pub(crate) inline_ns: f64,
-    /// The best way of evaluating one sub-program first, with its two kernels' time.
-    pub(crate) best_sub: Option<(u32, f64)>,
-    /// One kernel staging the sub-programs read at several offsets in workgroup memory.
-    pub(crate) staged_ns: Option<f64>,
-    pub(crate) overrode: Option<super::verify::Said>, // where the model overrode the incumbent's staging: what it said (ratio, saving), see verify
-    /// What running staged saves over the one kernel without staging, as [`Plans::stages`] weighed them (infinite where the program
-    /// does not fit one kernel unstaged); `None` where the program does not run staged.
-    pub(crate) staging_saves_ns: Option<f64>,
-}
-
 /// Bytes per element of the distinct inputs among the operands `refs` read.
 pub(super) fn input_bytes(key: &FusedKey, refs: impl Iterator<Item = Ref>) -> f64 {
     let mut seen = vec![false; key.input_tys.len()];
@@ -807,14 +791,6 @@ impl Plans {
             Some(t) => t + repeated(self.repeated.1) < STAGE_MARGIN * (self.inline_ns + repeated(self.repeated.0)),
             None => false,
         }
-    }
-
-    /// What a staged kernel saves over the one kernel without staging in the same terms [`Plans::stages`] weighs: the time of the one,
-    /// repeated loads included, less the time of the other.
-    fn staging_saves_ns(&self, l2_gbs: Option<f64>) -> Option<f64> {
-        let repeated = |bytes: f64| l2_gbs.filter(|&gbs| gbs > 0.0).map_or(0.0, |gbs| bytes / (L1_PER_L2 * gbs));
-        let direct = if self.inlined.is_ok() { self.inline_ns + repeated(self.repeated.0) } else { f64::INFINITY };
-        self.staged_ns.map(|t| direct - (t + repeated(self.repeated.1)))
     }
 
     /// The estimated time of the program as one kernel, the way it will run. A program that

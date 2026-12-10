@@ -65,6 +65,46 @@ impl JitState {
         };
         (staged_k7_step(load_ns, saves_ns, launch, pool_started, acquire), StagedLoad { launch, load_ns, saves_ns })
     }
+
+    /// The kernel a launch of `key` takes while the one of `direct`, the same program without staging, is built and its own is not (W5
+    /// 5a-8, see [`JitState::staged_beats_direct`]): the staged kernel, loaded from the structural index now, or the direct one while the
+    /// load does not pay yet; the incumbent route otherwise ([`JitState::kernel_ahead`]: the staged kernel built on the pool meanwhile, `None` while it is).
+    pub(crate) fn staged_route(&self, ctx: &Context, key: &mut program::FusedKey, direct: &program::FusedKey, scalars: &mut Vec<u32>, len: usize, origin: (&'static str, &'static Location<'static>)) -> Result<Option<Arc<KernelCore>>> {
+        let (step, load) = self.staged_beats_direct(ctx, key, scalars, len);
+        match step {
+            K7Step::Load => {
+                log::debug!("luma: staged kernel loaded at launch {} of its site (H8 {:.0} ns, saving {:.0} ns per launch)", load.launch, load.load_ns, load.saves_ns);
+                if self.recording_decisions() {
+                    let label = format!("staged loaded at launch {} (H8 {:.0} ns, saving {:.0} ns per launch)", load.launch, load.load_ns, load.saves_ns);
+                    self.note_decision(Decision::new(origin.0, origin.1, DecisionSite::Staging, label));
+                }
+                self.kernel(ctx, key, scalars).map(Some)
+            }
+            K7Step::Defer => {
+                key.clone_from(direct);
+                self.kernel(ctx, key, scalars).map(Some)
+            }
+            K7Step::Incumbent => self.kernel_ahead(ctx, key, scalars),
+        }
+    }
+
+    /// Whether the kernel of `key` (as [`JitState::kernel`] is asked for it: planned, not yet parameterized) is built and ready to launch.
+    /// Nothing is built or started.
+    pub(crate) fn kernel_built(&self, key: &program::FusedKey) -> bool {
+        let fast_hash = fast_key_hash(key);
+        lock(&self.fast_kernels).get(&fast_hash).is_some_and(|list| list.iter().any(|entry| entry.matches(key) && entry.core.raw.is_ready()))
+    }
+
+    /// Whether a kernel that runs `key` is built and ready to launch: [`JitState::kernel_built`], or a kernel that only differs from the
+    /// one `key` asks for in what parameterizing moves to the uniform (see [`JitState::kernel_gated`]). Nothing is built or started.
+    pub(crate) fn kernel_known(&self, ctx: &Context, key: &program::FusedKey, scalars: &[u32]) -> bool {
+        if self.kernel_built(key) {
+            return true;
+        }
+        let (mut built_key, mut built_scalars) = (key.clone(), scalars.to_vec());
+        self.parameterize_any(ctx, &mut built_key, &mut built_scalars);
+        self.kernels.get(&built_key).is_some_and(|core| core.raw.is_ready() && !core.raw.failed())
+    }
 }
 
 #[cfg(test)]

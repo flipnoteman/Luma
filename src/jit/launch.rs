@@ -1774,9 +1774,7 @@ fn settle_staging(key: &mut FusedKey, len: usize) {
 /// own, and building it takes the call that first needs it 0.5 to 2 ms even from the disk cache (the source it is keyed by is
 /// generated first), where the kernel that ran the program before is built. Such a call runs that kernel and the staged one is built on
 /// the compile pool (see [`JitState::kernel_ahead`]), taken by the call that finds it built, as every call after it. Without a built
-/// kernel for the program, or with the staged one ready or building here, the call takes the kernel it asked for. Both routes are
-/// estimated with what acquiring their kernel costs (W5 5a-8, see [`JitState::staged_beats_direct`]): the staged kernel loaded from the
-/// structural index at once, where that costs less than staging saves; a kernel on neither the index nor in memory is built on the pool.
+/// kernel for the program, or with the staged one ready or building here, the call takes the kernel it asked for (K7: [`JitState::staged_route`]).
 fn staged_or_direct(ctx: &crate::context::Context, key: &mut FusedKey, scalars: &mut Vec<u32>, tiled: bool, single: bool, len: usize, origin: (&'static str, &'static Location<'static>)) -> Result<Arc<crate::kernel::KernelCore>, Failure> {
     let jit = ctx.jit();
     if key.staging.is_some() && !jit.kernel_built(key) {
@@ -1787,20 +1785,7 @@ fn staged_or_direct(ctx: &crate::context::Context, key: &mut FusedKey, scalars: 
         }
         (direct.coarsen, direct.vec) = super::coarsen::plan(ctx, &direct, single, len);
         if jit.kernel_known(ctx, &direct, scalars) {
-            let (step, load) = jit.staged_beats_direct(ctx, key, scalars, len);
-            if step == super::k7::K7Step::Load {
-                log::debug!("luma: staged kernel loaded at launch {} of its site (H8 {:.0} ns, saving {:.0} ns per launch)", load.launch, load.load_ns, load.saves_ns);
-                if jit.recording_decisions() {
-                    let label = format!("staged loaded at launch {} (H8 {:.0} ns, saving {:.0} ns per launch)", load.launch, load.load_ns, load.saves_ns);
-                    jit.note_decision(Decision::new(origin.0, origin.1, DecisionSite::Staging, label));
-                }
-                return Ok(jit.kernel(ctx, key, scalars)?);
-            }
-            if step == super::k7::K7Step::Defer {
-                *key = direct;
-                return Ok(jit.kernel(ctx, key, scalars)?);
-            }
-            if let Some(core) = jit.kernel_ahead(ctx, key, scalars)? {
+            if let Some(core) = jit.staged_route(ctx, key, &direct, scalars, len, origin)? {
                 #[cfg(feature = "w5-trace")]
                 super::w5trace::launch(ctx, key, len, &core);
                 return Ok(core);
