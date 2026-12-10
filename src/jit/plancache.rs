@@ -46,8 +46,9 @@ use gate::trace;
 use super::{current_thread, ElemTy, JitState, Node, Src};
 
 mod gate;
+#[cfg(test)]
 pub(in crate::jit) use gate::enabled_by;
-pub(in crate::jit) use gate::{usable, usable_cheap, ENV, EXPLAINING};
+pub(in crate::jit) use gate::{state, usable, usable_cheap, ENV, EXPLAINING, TRACING};
 mod table;
 pub(in crate::jit) use table::Table;
 mod rows;
@@ -1859,7 +1860,7 @@ fn evaluate_planned(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Ve
     let most: i64 = pending.iter().map(|root| 1 + root.below_len() as i64).sum();
     if jit.pending_nodes.load(Ordering::Relaxed) > most && !jit.deferred_seen.load(Ordering::Relaxed) {
         note_miss(jit);
-        if trace() {
+        if trace(jit) {
             eprintln!("luma plan cache: other arrays are pending");
         }
         taint_tape("other arrays are pending");
@@ -1870,7 +1871,7 @@ fn evaluate_planned(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Ve
     match found {
         // Not a graph the cache can handle: nothing is remembered.
         None if walk.waiting => {
-            if trace() {
+            if trace(jit) {
                 eprintln!("luma plan cache: a structure to wait for");
             }
             taint_tape("the structure is not one the plan cache has met often enough");
@@ -1879,7 +1880,7 @@ fn evaluate_planned(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Ve
         }
         None => {
             note_miss(jit);
-            if trace() {
+            if trace(jit) {
                 eprintln!("luma plan cache: not walkable");
             }
             taint_tape("the graph is not one the plan cache can walk");
@@ -1912,7 +1913,7 @@ fn evaluate_planned(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Ve
             if replayed.is_ok() {
                 jit.plan_stats.hits.fetch_add(1, Ordering::Relaxed);
                 jit.counters.bump(crate::counters::Counter::PlanHit);
-                if trace() {
+                if trace(jit) {
                     eprintln!("luma plan cache: hit");
                 }
             } else {
@@ -1939,7 +1940,7 @@ fn evaluate_planned(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Ve
             run(pending);
             if let Some(recorder) = watching.end() {
                 if recorder.retry && lock(&jit.plans).retry(key) {
-                    if trace() {
+                    if trace(jit) {
                         eprintln!("luma plan cache: a kernel was still being built");
                     }
                     walk.clear();
@@ -1948,7 +1949,7 @@ fn evaluate_planned(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Ve
                 }
                 match recorder.finish() {
                     Ok(plan) => {
-                        if trace() {
+                        if trace(jit) {
                             eprintln!("luma plan cache: recorded a plan of {} launches over {} nodes", plan.steps.len(), plan.nodes);
                         }
                         jit.plan_stats.recorded.fetch_add(1, Ordering::Relaxed);
@@ -1956,7 +1957,7 @@ fn evaluate_planned(jit: &JitState, pending: Vec<Arc<Node>>, run: impl FnOnce(Ve
                         lock(&jit.plans).insert(key, Some(Arc::new(plan)));
                     }
                     Err(why) => {
-                        if trace() {
+                        if trace(jit) {
                             eprintln!("luma plan cache: not cacheable: {why}");
                         }
                         jit.plan_stats.uncacheable.fetch_add(1, Ordering::Relaxed);

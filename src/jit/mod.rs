@@ -3343,7 +3343,7 @@ pub(crate) struct JitState {
     /// The plans of the evaluations `eval` made (see [`plancache`]).
     plans: Mutex<plancache::Table>,
     /// Whether evaluations use [`JitState::plans`] (`LUMA_PLAN_CACHE=off` switches it off): `PLAN_CACHE_ON`, plus `EXPLAINING` while
-    /// `Context::explain` runs, which makes `plancache::usable` (which tests `== PLAN_CACHE_ON`) refuse at no cost of its own.
+    /// `Context::explain` runs, which makes `plancache::usable` (which tests `== PLAN_CACHE_ON`, `TRACING` aside) refuse at no cost of its own.
     plan_cache: AtomicU8,
     /// Changes whenever a setting that decides how graphs are planned does: part of every key of
     /// [`JitState::plans`].
@@ -3490,7 +3490,7 @@ impl JitState {
             )),
             reruns: Mutex::new(rerun::Cache::default()),
             plans: Mutex::new(plancache::Table::default()),
-            plan_cache: AtomicU8::new(u8::from(policy.online() && plancache::enabled_by(std::env::var(plancache::ENV).ok().as_deref()))),
+            plan_cache: AtomicU8::new(plancache::state(policy.online(), std::env::var(plancache::ENV).ok().as_deref())),
             plan_epoch: AtomicU64::new(0),
             plan_stats: plancache::Stats::default(),
             factor_plans: crate::dense::graph::FactorPlans::default(),
@@ -3908,7 +3908,7 @@ impl JitState {
 
     /// Switches the plan cache on or off (see [`plancache`]); dropping every plan.
     pub(crate) fn set_plan_cache(&self, on: bool) {
-        let explaining = self.plan_cache.load(Ordering::Relaxed) & plancache::EXPLAINING;
+        let explaining = self.plan_cache.load(Ordering::Relaxed) & (plancache::EXPLAINING | plancache::TRACING);
         self.plan_cache.store(u8::from(on && self.policy.online()) | explaining, Ordering::Relaxed);
         self.plan_skip.store(0, Ordering::Relaxed);
         // The tapes of trace following carry the plans they replay: they are stamped with the epoch.
