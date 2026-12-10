@@ -284,7 +284,7 @@ fn launch_product(lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, s
 /// arrays (otherwise the product's kernel also saves their evaluation). Only where a launch reaches the device when it is recorded
 /// (`launches_on_record`, not the CPU) and for a site that is lazy by its own decision (no slot: numerics that want every product unforced; an `explain` takes the site's decision).
 fn lazy_costs_more_than_it_saves(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, geom: Geometry, slot: SiteSlot) -> bool {
-    super::probing::note(ctx, slot, f64::from(geom.m) * f64::from(geom.n), f64::from(geom.k));
+    if super::probing::note(ctx, lhs, rhs, slot, f64::from(geom.m) * f64::from(geom.n), f64::from(geom.k)) { return true; }
     if (slot == SiteSlot::NONE && !ctx.jit().sites.explains_as_site(ctx.numerics_ref())) || ctx.is_cpu() || !ctx.hal().launches_on_record() {
         return false;
     }
@@ -334,7 +334,7 @@ pub(crate) fn batched(lhs: &Array<f32>, rhs: &Array<f32>, g: &bmm::Geometry, sha
     if contraction::split_over_buffers(ctx, [lhs, rhs], len) {
         return fail(contraction::chunked());
     }
-    super::probing::note(ctx, slot, len as f64, g.k as f64);
+    super::probing::note_probe(ctx, slot, len as f64, g.k as f64);
     let kind = ContractionKind::Batched { geom: *g, launch };
     let (value, leaf) = Structured::contraction(ctx, lhs, rhs, kind, len, slot, location);
     Some(Array::from_product(ctx, out.into(), value, leaf))

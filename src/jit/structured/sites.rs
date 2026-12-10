@@ -33,25 +33,42 @@ pub(crate) enum Laziness {
     Lazy,
 }
 
-/// Where a call's slot is, for [`Sites::note_forced_alone`], and whether the call is the probe of its site (see [`Sites::set_economy`]).
-/// [`SiteSlot::NONE`] for a call that has none (a recording, numerics that want the product unforced, an `explain`).
+/// Where a call's slot is, for [`Sites::note_forced_alone`], and whether the call is the probe of its site or the first it makes (see
+/// [`Sites::set_economy`]). [`SiteSlot::NONE`] for a call that has none (a recording, numerics that want the product unforced, an `explain`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct SiteSlot(u16);
 
 impl SiteSlot {
     pub(crate) const NONE: SiteSlot = SiteSlot(u16::MAX);
+    /// The first call of an `explain` at a site that was not called: it has no slot (nothing is counted) and decides as the first call of
+    /// the site does outside (see [`probing::note`](super::probing::note)).
+    pub(crate) const EXPLAINED_FIRST: SiteSlot = SiteSlot(Self::FIRST | Self::UNCOUNTED);
     /// Set on the slot of a call that probes.
     const PROBE: u16 = 0x4000;
-    const INDEX: u16 = 0x3fff;
+    /// Set on the slot of the first call of a site.
+    const FIRST: u16 = 0x2000;
+    /// Set on a slot that is none of the table's.
+    const UNCOUNTED: u16 = 0x1000;
+    const INDEX: u16 = (SLOTS - 1) as u16;
 
-    /// The slot's position in the table.
+    /// The slot's position in the table (out of it for a call that has none).
     const fn index(self) -> usize {
-        (self.0 & Self::INDEX) as usize
+        if self.0 & Self::UNCOUNTED != 0 {
+            usize::MAX
+        } else {
+            (self.0 & Self::INDEX) as usize
+        }
     }
 
-    /// Whether this call probes: the first of a site and then one every period (see [`Sites::decide_site`]).
+    /// Whether this call probes: the economy's first probe and then one every period (see [`Sites::decide_site`]).
     pub(crate) const fn is_probe(self) -> bool {
         self.0 != Self::NONE.0 && self.0 & Self::PROBE != 0
+    }
+
+    /// Whether this is the first call of its site (or of an `explain` of a site that was not called): the call that tells the site what its
+    /// products are (see [`Sites::set_economy`]).
+    pub(crate) const fn is_first(self) -> bool {
+        self.0 != Self::NONE.0 && self.0 & Self::FIRST != 0
     }
 }
 
@@ -61,8 +78,13 @@ const SLOTS: usize = 1024;
 /// The constants of probing at one site, in the units the table counts in (see [`super::probing`] for what they derive from).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Economy {
-    /// The site probes at its first call and every `1 << period_log2` calls after it (a power of two so that the test is a mask).
+    /// The site probes at its call number `(1 << first_log2) - 1` (counted from 0: its first call when `first_log2` is 0) and every
+    /// `1 << period_log2` calls after it (a power of two so that the test is a mask).
     pub(crate) period_log2: u8,
+    /// The log2 of the calls (plus one) the site waits for its first probe: the one-off host work of the lazy route (the form of the product
+    /// lowered, its kernels looked up, code the eager call does not run) against what a call of the site gains (see [`super::probing`]).
+    /// The calls it waits for launch at the call.
+    pub(crate) first_log2: u8,
     /// A lazy site that was forced with nothing absorbed this many times in a row goes back to eager.
     pub(crate) alone_limit: u8,
     /// From its fourth probe on, a probe that finds nothing to attach to doubles the number of probe periods the site waits for the
@@ -74,32 +96,37 @@ pub(crate) struct Economy {
 impl Economy {
     /// Longest period the table counts: its calls are 16 bits.
     pub(crate) const MAX_PERIOD_LOG2: u8 = 15;
-    /// Most doublings the table keeps: the periods waited are 7 bits.
+    /// Most doublings the table keeps: the periods waited are 3 bits of the word.
     pub(crate) const MAX_BACKOFF: u8 = 6;
     /// A site that never measured its probe (its first probe was never forced): it probes at every call, commits to nothing and
     /// backs off from nothing.
-    const UNSET: Economy = Economy { period_log2: 0, alone_limit: 1, max_backoff: 0 };
+    const UNSET: Economy = Economy { period_log2: 0, first_log2: 0, alone_limit: 1, max_backoff: 0 };
     const SET: u32 = 1 << 31;
     /// The constants the sites had before they were derived (wave 5b-2): a probe every 256 calls, sixteen lone forces in a row, three
     /// doublings. What a site keeps where the model does not price its probe (see [`Sites::note_planned`]).
-    pub(crate) const INCUMBENT: Economy = Economy { period_log2: 8, alone_limit: 16, max_backoff: 3 };
+    pub(crate) const INCUMBENT: Economy = Economy { period_log2: 8, first_log2: 0, alone_limit: 16, max_backoff: 3 };
 
     /// The word: the mask of the period's calls (`period - 1`) in the low half, so that the call that tests it reads no more than a
     /// load and a mask; an unset economy is mask 0, a probe at every call.
     const fn pack(self) -> u32 {
-        Self::SET | ((1u32 << self.period_log2) - 1) | (self.alone_limit as u32) << 16 | (self.max_backoff as u32) << 24
+        Self::SET | ((1u32 << self.period_log2) - 1) | (self.alone_limit as u32) << 16 | (self.max_backoff as u32 & 0x7) << 24 | (self.first_log2 as u32 & 0xf) << 27
     }
 
     const fn unpack(word: u32) -> Economy {
         if word & Self::SET == 0 {
             return Self::UNSET;
         }
-        Economy { period_log2: (word & 0xffff).count_ones() as u8, alone_limit: (word >> 16) as u8, max_backoff: ((word >> 24) & 0x7f) as u8 }
+        Economy { period_log2: (word & 0xffff).count_ones() as u8, first_log2: ((word >> 27) & 0xf) as u8, alone_limit: (word >> 16) as u8, max_backoff: ((word >> 24) & 0x7) as u8 }
     }
 
     /// The most `idle` counts: three probes that found nothing, then one per doubling (see [`State::IDLE`]).
     const fn idle_cap(self) -> u8 {
         self.max_backoff + 2
+    }
+
+    /// The calls a site makes before its first probe.
+    const fn wait(self) -> u32 {
+        (1u32 << self.first_log2) - 1
     }
 }
 
@@ -301,7 +328,8 @@ impl Sites {
             if self.forced.load(Ordering::Relaxed) == 1 {
                 return (Laziness::Eager, SiteSlot::NONE);
             }
-            return (if self.peek_site(SiteKey::of(location), probe_every) { Laziness::Lazy } else { Laziness::Eager }, SiteSlot::NONE);
+            let site = SiteKey::of(location);
+            return if !self.peek_site(site, probe_every) { (Laziness::Eager, SiteSlot::NONE) } else { (Laziness::Lazy, if self.is_new(site) { SiteSlot::EXPLAINED_FIRST } else { SiteSlot::NONE }) };
         }
         #[cfg(test)]
         if self.forced.load(Ordering::Relaxed) == 1 {
@@ -354,21 +382,46 @@ impl Sites {
         self.economies.get(slot.index()).map_or(Economy::UNSET, |word| Economy::unpack(word.load(Ordering::Relaxed)))
     }
 
-    /// The call of `slot` that probes measured what a probe costs and what the site gains: from now on the site probes, stops being
-    /// lazy and backs off by `economy`. Not a probe's slot: nothing happens (a lazy call that is no probe changes nothing).
+    /// The first call of a site, or a call that probes, measured what a probe costs and what the site gains: from now on the site waits for
+    /// its first probe, probes, stops being lazy and backs off by `economy` (a probe keeps the wait the first call measured). Any other slot:
+    /// nothing happens (a lazy call that is no probe changes nothing).
     pub(crate) fn set_economy(&self, slot: SiteSlot, economy: Economy) {
-        if slot.is_probe()
+        if (slot.is_probe() || slot.is_first())
             && let Some(word) = self.economies.get(slot.index())
         {
-            word.store(economy.pack(), Ordering::Relaxed);
+            let first_log2 = if slot.is_first() { economy.first_log2 } else { Economy::unpack(word.load(Ordering::Relaxed)).first_log2 };
+            word.store(Economy { first_log2, ..economy }.pack(), Ordering::Relaxed);
         }
+    }
+
+    /// Whether the first call of a site waits as its economy says (tests that fix the probe period have none wait).
+    pub(crate) fn waits_for_first(&self) -> bool {
+        #[cfg(test)]
+        return self.probe_every.load(Ordering::Relaxed) == DERIVED;
+        #[cfg(not(test))]
+        true
+    }
+
+    /// The first call of the site of `slot` was made at the call, not as the probe it was decided to be: the economy it measured says to wait.
+    /// What the probe would have left to find out (a lazy value forced, or not) is not asked of it.
+    pub(crate) fn note_deferred(&self, slot: SiteSlot) {
+        let Some(cell) = self.slots.get(slot.index()) else { return };
+        let state = State(cell.load(Ordering::Relaxed));
+        cell.store(state.with_idle(state.idle()).0, Ordering::Relaxed);
     }
 
     /// [`Sites::decide`] for the slot `key` names; `probe_every` is a fixed period (a power of two, 0 for never) or [`DERIVED`].
     pub(crate) fn decide_site(&self, key: SiteKey, probe_every: u32) -> (Laziness, SiteSlot) {
         let (state, lazy, probe) = self.step_site(key, probe_every);
         self.slots[usize::from(key.slot)].store(state.with_calls(state.calls().wrapping_add(1)).0, Ordering::Relaxed);
-        (if lazy { Laziness::Lazy } else { Laziness::Eager }, SiteSlot(key.slot | if probe { SiteSlot::PROBE } else { 0 }))
+        let first = if state.calls() == 0 { SiteSlot::FIRST } else { 0 };
+        (if lazy { Laziness::Lazy } else { Laziness::Eager }, SiteSlot(key.slot | if probe { SiteSlot::PROBE } else { 0 } | first))
+    }
+
+    /// Whether no call of the site was counted yet.
+    fn is_new(&self, key: SiteKey) -> bool {
+        let seen = State(self.slots[usize::from(key.slot)].load(Ordering::Relaxed));
+        seen.tag() != key.tag || seen.calls() == 0
     }
 
     /// Whether the next call of the site would be lazy, as [`Sites::decide_site`] decides it, with nothing changed (what `explain` asks).
@@ -384,8 +437,9 @@ impl Sites {
         // A slot of another site is reset: collisions cost speed, not correctness.
         let state = if seen.tag() == key.tag { seen } else { State::fresh(key.tag) };
         let economy_word = self.economies[index].load(Ordering::Relaxed);
-        let (probing, mask) = if probe_every == DERIVED { (true, economy_word & 0xffff) } else { (probe_every != 0, probe_every.wrapping_sub(1)) };
-        let period = probing && u32::from(state.calls()) & mask == 0;
+        let (probing, mask, wait) = if probe_every == DERIVED { (true, economy_word & 0xffff, Economy::unpack(economy_word).wait()) } else { (probe_every != 0, probe_every.wrapping_sub(1), 0) };
+        let calls = u32::from(state.calls());
+        let period = probing && calls >= wait && (calls - wait) & mask == 0;
         // The last probe told the site nothing: it found nothing, as far as the site can know.
         let state = if period && state.pending() { state.with_idle(state.idle().saturating_add(1).min(Economy::unpack(economy_word).idle_cap())) } else { state };
         // A site whose first three probes found nothing waits for every second, fourth, eighth period (see [`Economy::max_backoff`]): an
@@ -495,6 +549,12 @@ impl Sites {
         cell.store(state.with(State::ABSORBED, absorbed).0, Ordering::Relaxed);
     }
 
+    /// Whether the slot of `key` has an economy: a call told it (tests).
+    #[cfg(test)]
+    pub(crate) fn has_economy(&self, key: SiteKey) -> bool {
+        self.economies[usize::from(key.slot)].load(Ordering::Relaxed) & Economy::SET != 0
+    }
+
     /// Gives the slot of `key` the economy `economy` (tests).
     #[cfg(test)]
     pub(crate) fn set_economy_of(&self, key: SiteKey, economy: Economy) {
@@ -530,7 +590,7 @@ mod tests {
 
     #[test]
     fn an_economy_survives_its_packing_and_an_unset_one_probes_at_every_call() {
-        for economy in [Economy { period_log2: 0, alone_limit: 1, max_backoff: 0 }, FIXED, Economy { period_log2: Economy::MAX_PERIOD_LOG2, alone_limit: 255, max_backoff: Economy::MAX_BACKOFF }] {
+        for economy in [Economy { period_log2: 0, first_log2: 0, alone_limit: 1, max_backoff: 0 }, FIXED, Economy { period_log2: Economy::MAX_PERIOD_LOG2, first_log2: 3, alone_limit: 255, max_backoff: Economy::MAX_BACKOFF }] {
             assert_eq!(Economy::unpack(economy.pack()), economy);
         }
         let sites = Sites::default();
@@ -552,6 +612,7 @@ mod tests {
         sites.set_explaining(true);
         let explained: Vec<Laziness> = (0..3).map(|_| sites.decide(site, false, &numerics).0).collect();
         assert_eq!(explained, [Laziness::Lazy; 3], "the first call of a site probes, however often it is asked inside explain");
+        assert_eq!(sites.decide(site, false, &numerics).1, SiteSlot::EXPLAINED_FIRST, "and is told so, with no slot to count in");
         sites.set_explaining(false);
         assert_eq!(sites.decide(site, false, &numerics).0, Laziness::Lazy, "the first call outside is still the site's first");
         assert_eq!(sites.decide(site, false, &numerics).0, Laziness::Eager);
@@ -595,7 +656,7 @@ mod tests {
     #[test]
     fn a_site_whose_products_rules_plan_keeps_the_incumbent_limit_whatever_its_economy() {
         let sites = keyed();
-        sites.set_economy_of(KEY, Economy { period_log2: 8, alone_limit: 255, max_backoff: 3 });
+        sites.set_economy_of(KEY, Economy { period_log2: 8, first_log2: 0, alone_limit: 255, max_backoff: 3 });
         sites.set_attached(KEY, 1);
         for round in 0..Economy::INCUMBENT.alone_limit {
             let (laziness, slot) = sites.decide_site(KEY, 0);
@@ -692,6 +753,46 @@ mod tests {
     }
 
     #[test]
+    fn a_site_waits_the_calls_its_economy_says_for_its_first_probe() {
+        let sites = Sites::default();
+        sites.set_economy_of(KEY, Economy { period_log2: 2, first_log2: 3, alone_limit: 16, max_backoff: 3 });
+        // The wait is seven calls: the first probe is the eighth call, and then one every fourth, until three of them found nothing.
+        let lazy = (1..=20).filter(|_| sites.decide_site(KEY, DERIVED).0 == Laziness::Lazy).collect::<Vec<_>>();
+        assert_eq!(lazy, [8, 12, 16]);
+    }
+
+    #[test]
+    fn the_first_call_of_a_site_tells_it_its_economy_and_a_probe_keeps_the_wait() {
+        let sites = Sites::default();
+        let (laziness, first) = sites.decide_site(KEY, DERIVED);
+        assert_eq!((laziness, first.is_first(), first.is_probe()), (Laziness::Lazy, true, true), "a site that is not measured probes at its first call");
+        sites.set_economy(first, Economy { period_log2: 0, first_log2: 2, alone_limit: 4, max_backoff: 1 });
+        assert!(sites.has_economy(KEY));
+        // The call launched at the call: what the probe would have found out is not asked of it.
+        sites.note_deferred(first);
+        assert!(!State(sites.slots[usize::from(KEY.slot)].load(Ordering::Relaxed)).pending());
+        let rest: Vec<(bool, bool)> = (0..5).map(|_| { let (laziness, slot) = sites.decide_site(KEY, DERIVED); (laziness == Laziness::Lazy, slot.is_first()) }).collect();
+        assert_eq!(rest, [(false, false), (false, false), (true, false), (true, false), (true, false)], "the second and third calls wait, the fourth probes");
+        let probe = SiteSlot(KEY.slot | SiteSlot::PROBE);
+        sites.set_economy(probe, Economy { period_log2: 3, first_log2: 0, alone_limit: 9, max_backoff: 2 });
+        let kept = sites.economy(probe);
+        assert_eq!((kept.period_log2, kept.first_log2, kept.alone_limit), (3, 2, 9), "a probe measures the rest and keeps the first call's wait");
+    }
+
+    #[test]
+    fn a_call_without_a_slot_has_no_place_in_the_table() {
+        let sites = Sites::default();
+        for slot in [SiteSlot::NONE, SiteSlot::EXPLAINED_FIRST] {
+            assert!(sites.first_epilogue_ask(slot) && sites.first_epilogue_ask(slot), "a call without a slot always asks");
+            sites.set_economy(slot, Economy { period_log2: 3, first_log2: 3, alone_limit: 3, max_backoff: 3 });
+            sites.note_forced_alone(slot);
+            sites.note_absorbed(slot);
+        }
+        let touched = (0..SLOTS).any(|slot| sites.slots[slot].load(Ordering::Relaxed) != 0 || sites.economies[slot].load(Ordering::Relaxed) != 0);
+        assert!(!touched, "no slot of the table was written");
+    }
+
+    #[test]
     fn the_call_counter_is_sixteen_bits_wide() {
         assert_eq!(lazy_calls(256, 600), [1, 257, 513]);
         let sites = Sites::default();
@@ -724,7 +825,7 @@ mod tests {
     #[test]
     fn a_site_whose_chains_cannot_run_in_the_kernel_is_not_probed_again() {
         let sites = keyed();
-        sites.set_economy_of(KEY, Economy { period_log2: 0, alone_limit: 16, max_backoff: 3 });
+        sites.set_economy_of(KEY, Economy { period_log2: 0, first_log2: 0, alone_limit: 16, max_backoff: 3 });
         let (laziness, slot) = sites.decide_site(KEY, DERIVED);
         assert_eq!(laziness, Laziness::Lazy);
         sites.note_chain(slot);

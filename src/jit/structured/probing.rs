@@ -25,6 +25,12 @@
 //! (`log2(probe_ns / route_ns)`): the perturbation and the idle device of one probe are paid for by a longer wait, and the host work
 //! alone is not.
 //!
+//! - **`first_ns`**, the one-off host work of the first lazy product of a site over the eager call: the form lowered, the kernel found,
+//!   code the eager route does not run (and, on a call that finds it cold, a page fault a line). The first call of a site is a probe
+//!   that waits until a call's gain pays `first_ns` back: it launches at the call, as do the calls after it, until the site has made as
+//!   many as the wait (`ceil(first_ns / gain_ns)` rounded up to a power of two less one, at most 7), and then it probes. A site that
+//!   gains at once (a product whose lazy kernel saves a pass that costs more than `first_ns` in one call) is lazy at its first call.
+//!
 //! **Measured** (CPU backend, one thread, callgrind over 1000 calls of a 4x4 product; `cargo test -p luma --lib route_instructions
 //! --release -- --ignored`, `K2_MODE=lazy|eager`, `K2_CHAIN=1`): a lazy product forced alone costs 3.6k instructions over the eager call
 //! (`LONE_ROUTE_KINSTR`), a chain absorbed into a lazy product 5.8k over the eager product and its separate pass (`ABSORB_KINSTR`); the
@@ -35,12 +41,21 @@
 //! it, about one submit's worth per launch. The report tests are in `probe_report`.
 
 use super::sites::{Economy, SiteSlot};
+use crate::array::Array;
 use crate::context::Context;
 use crate::jit::cost::{device_ns, Kernel};
 use luma_core::{DeviceParams, Release};
 
 /// Thousands of host instructions of a lazy product that is forced alone, over the eager call.
 const LONE_ROUTE_KINSTR: f64 = 3.6;
+/// Thousands of host-instruction equivalents of the one-off work of the first lazy product of a site over the eager call, cold: 57k
+/// instructions more than the eager first call over the five lazy sites of `ml/train/sgd_small` (callgrind, CUDA), which took 41 us of
+/// wall (RTX 3090: `LUMA_FORCE=lazy:off` first_ms 0.191 ms against 0.232 ms), 8 us a site; the sites' code is cold at the first call, so the
+/// wall of a kinstr there is several of the steady ones. 80 kinstr at H1 = 100 ns is 8 us.
+const FIRST_ROUTE_KINSTR: f64 = 80.0;
+/// The most a site waits for its first probe, as a log2 of the calls less one: seven calls. The first step of a program (the case timed as
+/// `first_ms`) makes a site a few calls; what a loop gains by being lazy from its first call is lost for every call a site waits.
+const MAX_FIRST_WAIT_LOG2: u8 = 3;
 /// Thousands of host instructions of a chain absorbed into a lazy product, over the eager product and the chain's own launch.
 const ABSORB_KINSTR: f64 = 5.8;
 /// Thousands of host instructions that a part of a lazy `concat` join costs over writing the join at once (a view, a comparison and a
@@ -63,10 +78,32 @@ fn period_log2(probe_ns: f64, gain_ns: f64) -> u8 {
 
 /// A probe of `slot` for a product of `outputs` elements over `k` (asked of every lazy call of the site): what it costs and what the site
 /// gains give the site its constants. Nothing happens for a call that is not a probe.
-pub(crate) fn note(ctx: &Context, slot: SiteSlot, outputs: f64, k: f64) {
+pub(crate) fn note_probe(ctx: &Context, slot: SiteSlot, outputs: f64, k: f64) {
     if slot.is_probe() {
-        ctx.jit().sites.set_economy(slot, product(&ctx.params(), ctx.is_cpu(), outputs, k));
+        let economy = product(&ctx.params(), ctx.is_cpu(), outputs, k);
+        ctx.jit().sites.set_economy(slot, Economy { first_log2: 0, ..economy });
     }
+}
+
+/// The first call of a site of matrix products `lhs` x `rhs` (`outputs` elements over `k`), asked as the probe it was decided to be:
+/// what a probe costs, what the site gains and how many calls the one-off work of the lazy route needs to be paid back give the site its
+/// constants, and a call that is to wait launches at the call (`true`). Other calls: a probe notes its economy as [`note_probe`] does.
+pub(crate) fn note(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, slot: SiteSlot, outputs: f64, k: f64) -> bool {
+    if !slot.is_first() {
+        note_probe(ctx, slot, outputs, k);
+        return false;
+    }
+    let params = ctx.params();
+    let mut economy = product(&params, ctx.is_cpu(), outputs, k);
+    // An operand that is an expression is read by the product's kernel instead of being evaluated first, a pass saved as the output's is.
+    let fused: usize = [lhs, rhs].iter().filter(|operand| operand.pending().is_some() || operand.structured().is_some()).map(|operand| operand.len()).sum();
+    economy.first_log2 = first_wait_log2(&params, outputs + fused as f64);
+    ctx.jit().sites.set_economy(slot, economy);
+    let waits = economy.first_log2 > 0 && ctx.jit().sites.waits_for_first();
+    if waits {
+        ctx.jit().sites.note_deferred(slot);
+    }
+    waits
 }
 
 /// The economy of a site whose products are `outputs` elements over a contraction of `k`, on a device that executes on the host's own
@@ -90,9 +127,21 @@ pub(crate) fn product(p: &DeviceParams, on_host: bool, outputs: f64, k: f64) -> 
         Release::AtRecord => (period_log2(alone_ns, gain_ns), alone_ns),
         Release::AtFlush => shifted(p, route_ns, gain_ns),
     };
+    let first_log2 = first_wait_log2(p, outputs);
     let alone_limit = if gain_ns > 0.0 { (1.0 + gain_ns / alone_ns).ceil().min(255.0) as u8 } else { 1 };
     let max_backoff = ((probe_ns / route_ns).log2().ceil().max(0.0) as u8).min(Economy::MAX_BACKOFF);
-    Economy { period_log2: period, alone_limit, max_backoff }
+    Economy { period_log2: period, first_log2, alone_limit, max_backoff }
+}
+
+/// The log2 of the calls (plus one) a site waits for its first probe, for products whose lazy kernel saves the pass over `elems` elements
+/// (the output, and an operand that is an expression it reads instead of evaluating first): the one-off work of the lazy route over what
+/// each call gains, rounded up to a power of two, and at most [`MAX_FIRST_WAIT_LOG2`]. A call's gain here is the model's own, which a lazy
+/// product's kernel can exceed in ways it does not see, so that a site the model says cannot gain is still probed once, after the calls of
+/// a loop that has gone on for a while.
+fn first_wait_log2(p: &DeviceParams, elems: f64) -> u8 {
+    let saved_ns = device_ns(p, &Kernel::flat(8.0 * elems, 3.0 * elems, f64::INFINITY));
+    let gain_ns = saved_ns - p.host_ns_per_kinstr * ABSORB_KINSTR;
+    period_log2(p.host_ns_per_kinstr * FIRST_ROUTE_KINSTR, gain_ns).min(MAX_FIRST_WAIT_LOG2)
 }
 
 /// The period and the probe cost of a site on a device that releases launches at the flush: a probe shifts the pool order for the
@@ -138,6 +187,21 @@ mod tests {
         assert_eq!(period_log2(1000.0, 250.0), 2);
         assert_eq!(period_log2(1000.0, 249.0), 3);
         assert_eq!(period_log2(1e12, 1.0), Economy::MAX_PERIOD_LOG2);
+    }
+
+    #[test]
+    fn a_site_waits_for_its_first_probe_until_the_one_off_work_of_the_lazy_route_is_paid_back() {
+        let p = DeviceParams::TEST;
+        let mut last = u8::MAX;
+        for outputs in [1e2, 1e3, 1e4, 1e5, 1e6, 1e7] {
+            let first = product(&p, false, outputs, 64.0).first_log2;
+            assert!(first <= last, "{outputs} outputs: {first} after {last}");
+            last = first;
+        }
+        assert!(last < MAX_FIRST_WAIT_LOG2, "a product of 1e7 outputs does not wait the longest");
+        assert_eq!(product(&p, false, 4.0, 8.0).first_log2, MAX_FIRST_WAIT_LOG2, "a product that cannot gain waits the longest, and is probed then");
+        // An operand that is an expression adds the pass its kernel saves by reading it.
+        assert!(first_wait_log2(&p, 4.0 + 1e7) < first_wait_log2(&p, 4.0));
     }
 
     #[test]

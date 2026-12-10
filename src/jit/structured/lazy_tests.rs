@@ -584,7 +584,7 @@ fn in_site_mode_a_site_is_lazy_once_it_has_something_to_attach_to() {
             // What W3-U4 will write when an epilogue fuses at this site.
             ctx.jit().sites.set_attached(SiteKey::of(location), 1);
             // ... a site that probed before, so that it has its economy: sixteen lone forces.
-            ctx.jit().sites.set_economy_of(SiteKey::of(location), Economy { period_log2: 8, alone_limit: 16, max_backoff: 3 });
+            ctx.jit().sites.set_economy_of(SiteKey::of(location), Economy { period_log2: 8, first_log2: 0, alone_limit: 16, max_backoff: 3 });
         }
         assert_eq!(c.to_vec().unwrap(), host(&ha, &hb, K, M, N));
     }
@@ -609,6 +609,21 @@ fn in_site_mode_the_probe_makes_the_first_call_and_every_nth_lazy() {
         c.eval().unwrap();
     }
     assert_eq!(was_lazy, [true, false, false, false, true, false, false, false, true]);
+}
+
+#[test]
+fn the_first_call_of_a_site_whose_product_gains_little_launches_at_the_call() {
+    #[track_caller]
+    fn product_here(a: &A, b: &A) -> (A, &'static Location<'static>) {
+        (a.matmul(b), Location::caller())
+    }
+    // The product is small: what a lazy call saves does not pay the one-off work of the lazy route at once, so the site waits.
+    let ctx = Context::with_tuning(options(), |_| {}).unwrap();
+    let Operands { a, b, ha, hb } = operands(&ctx);
+    let (c, location) = product_here(&a, &b);
+    assert!(!is_lazy(&c), "the site waits for its first probe");
+    assert!(ctx.jit().sites.has_economy(SiteKey::of(location)), "after the first call has measured its economy");
+    assert_eq!(c.to_vec().unwrap(), host(&ha, &hb, K, M, N));
 }
 
 #[test]
