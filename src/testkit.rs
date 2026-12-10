@@ -54,6 +54,14 @@ pub(crate) fn own_cache() -> Option<std::path::PathBuf> {
     Some(dir)
 }
 
+/// For a test that compares the bits of two runs of one program on one context (a plan replayed against the plan cache off): no
+/// row-resident kernels. A site runs its chain as launches for its first calls and as the kernel after them (see `jit::rownorm`), and the
+/// kernel sums a row in another order, so two runs that are two calls of the same site would differ in the last bits for that and not for
+/// what the test checks. The kernels have tests of their own (`jit::rownorm`).
+pub(crate) fn without_row_kernels(tuning: &mut crate::tuning::Tuning) {
+    tuning.rownorm = crate::tuning::RowNormMode::Off;
+}
+
 /// What a thread does before it opens a GPU context, for a test that opens only the contexts of the environment: a CPU context's open
 /// leaves the schedules the thread has open (see `Context::open`), so the thread lets go of them itself.
 pub(crate) fn release_before_open() {

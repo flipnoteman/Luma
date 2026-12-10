@@ -11,7 +11,7 @@ use crate::view::PadMode;
 pub(super) type A = Array<f32>;
 
 fn ctx() -> Context {
-    let ctx = Context::with_options(ContextOptions::from_env().calibrate(false)).unwrap();
+    let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false), crate::testkit::without_row_kernels).unwrap();
     ctx.set_cost_model(CostModel::TEST);
     // How many evaluations a loop makes, each a hit or a miss, must follow the program and not the GPU's state: a busy GPU postpones `eval`
     // and fuses several steps into one evaluation (see `Array::eval`).
@@ -21,7 +21,7 @@ fn ctx() -> Context {
 
 /// A context whose products are all lazy (values of their own that the walk meets).
 fn lazy_ctx() -> Context {
-    let ctx = Sites::forced(Context::with_tuning(ContextOptions::from_env().calibrate(false), |_| {}).unwrap(), Laziness::Lazy);
+    let ctx = Sites::forced(Context::with_tuning(ContextOptions::from_env().calibrate(false), crate::testkit::without_row_kernels).unwrap(), Laziness::Lazy);
     ctx.set_cost_model(CostModel::TEST);
     ctx
 }
