@@ -288,8 +288,20 @@ fn a_second_process_child() {
     assert!(message.contains("LUMA_KIDX_VERIFY") && message.contains(&stem), "the failure names the marker: {message}");
 }
 
+/// Counts what a first process finds in the kernel cache, which another test of the process that builds the same program fills (see
+/// `testkit::run_with_own_cache`): the body runs in a child with a cache of its own.
 #[test]
 fn the_per_invocation_work_of_a_kernel_is_known_when_it_is_built_and_to_the_next_process() {
+    crate::testkit::run_with_own_cache("jit::kidx_tests::the_per_invocation_work_child");
+}
+
+#[test]
+#[ignore = "run by the_per_invocation_work_of_a_kernel_is_known_when_it_is_built_and_to_the_next_process in a child process with a cache of its own"]
+fn the_per_invocation_work_child() {
+    if crate::testkit::own_cache().is_none() {
+        println!("SKIPPED: only the test that starts this one gives it a cache of its own");
+        return;
+    }
     let open = || Context::with_options(ContextOptions::from_env().calibrate(false)).unwrap();
     let first = open();
     let key = negate(0);
