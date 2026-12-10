@@ -345,16 +345,76 @@ pub(super) const TF32_SHORT_K: u32 = 64;
 /// Rounds of the largest TF32 tile (two workgroups a multiprocessor) from which a short-K product keeps it (see [`TF32_SHORT_K`]).
 pub(super) const TF32_SHORT_WAVES: u32 = 8;
 
-/// The TF32 tiles (largest first) an `m x k` by `k x n` product picks from: all of them, except over a K of at most [`TF32_SHORT_K`] where
-/// the largest fills fewer than [`TF32_SHORT_WAVES`] rounds of the device, which takes the smallest. Not a batch of products (see
-/// [`batched_tile`]): the batched kernel runs short-K batches faster on 128 x 128 (`bhqd,bhkd->bhqk` of 64 products of 512 x 64 x 512:
-/// 110 against 118 us on 64 x 64 on an RTX 3090, equal on an RTX 3080 Laptop).
-pub(super) fn tf32_tiles<'t>(m: u32, n: u32, k: u32, tuning: &Tuning, tiles: &'t [(u32, u32)]) -> &'t [(u32, u32)] {
-    let (Some(&(rows, cols)), Some(last)) = (tiles.first(), tiles.len().checked_sub(1)) else { return tiles };
+/// The TF32 tiles (largest first) an `m x k` by `k x n` product picks from, for the kernel that copies its operands with `lanes` (`None`:
+/// the 16-byte ones of the aligned kernel): all of them, except over a K of at most [`TF32_SHORT_K`] where the largest fills fewer than
+/// [`TF32_SHORT_WAVES`] rounds of the device, which takes the smallest (and keeps the whole menu to [`gemm_plan`]'s rule otherwise); over
+/// a longer K the one tile [`tf32_tile_time`] predicts the shortest, where the smallest tile has [`gemm_plan`]'s two tiles a
+/// multiprocessor (below that the plan takes the smallest tile and splits K). A forced
+/// tile (`gemm-tile`) and tiles the model does not know leave the menu whole. Not a batch of products (see [`batched_tile`]): the batched
+/// kernel runs short-K batches faster on 128 x 128 (`bhqd,bhkd->bhqk` of 64 products of 512 x 64 x 512: 110 against 118 us on 64 x 64 on
+/// an RTX 3090, equal on an RTX 3080 Laptop).
+pub(super) fn tf32_tiles<'t>(m: u32, n: u32, k: u32, tuning: &Tuning, tiles: &'t [(u32, u32)], lanes: Option<GemmLanes>) -> &'t [(u32, u32)] {
+    let (Some(&(rows, cols)), Some(&(least_rows, least_cols))) = (tiles.first(), tiles.last()) else { return tiles };
+    if gemm_force::tile(tuning, tiles).is_some() {
+        return tiles;
+    }
+    let units = tuning.compute_units.max(1);
     let count = m.div_ceil(rows).saturating_mul(n.div_ceil(cols));
-    let rounds = tuning.compute_units.max(1).saturating_mul(2).saturating_mul(TF32_SHORT_WAVES);
-    if k <= TF32_SHORT_K && count < rounds && gemm_force::tile(tuning, tiles).is_none() { &tiles[last..] } else { tiles }
+    if k <= TF32_SHORT_K {
+        return if count < units.saturating_mul(2).saturating_mul(TF32_SHORT_WAVES) { &tiles[tiles.len() - 1..] } else { tiles };
+    }
+    if m.div_ceil(least_rows).saturating_mul(n.div_ceil(least_cols)) < units.saturating_mul(2) {
+        return tiles;
+    }
+    let scalar = lanes == Some(GemmLanes::Scalar);
+    let mut best: Option<(usize, f64)> = None;
+    for (at, &tile) in tiles.iter().enumerate() {
+        let Some(time) = tf32_tile_time(tile, scalar, [m, n, k], units) else { return tiles };
+        if best.is_none_or(|(_, top)| time < top) {
+            best = Some((at, time));
+        }
+    }
+    best.map_or(tiles, |(at, _)| &tiles[at..=at])
 }
+
+/// Predicted time of the TF32 kernel of `tile` (`scalar`: the 4-byte lanes, else the 16-byte ones) over `[m, n, k]` on `units`
+/// multiprocessors, in units of one k step of a 128 x 128 workgroup. The busiest multiprocessor runs `ceil(tiles / units)` workgroups,
+/// `resident` of them at once in rounds; a round costs the workgroups' multiply-adds over `k` plus a pipeline fill of [`TF32_FILL_K`]
+/// steps and the traffic of their operand panels ([`TF32_PANEL`] of a step for the 256 rows and columns of a 128 x 128 tile), and a last
+/// round of fewer workgroups costs that share of it raised to [`TF32_PARTIAL_ROUND`]. `resident` follows the stages of the kernels
+/// (`luma-cuda`'s `tensor::Config`): the 16-byte 128 x 128 runs two workgroups of two stages (41 KB), the 4-byte one a single workgroup of
+/// three (57 KB); 128 x 64 and 64 x 128 two of three stages of 16 (44 KB), 64 x 64 two of four or, on 4-byte lanes, three of three. A
+/// kernel's `rate` is its time per multiply-add relative to the 16-byte 128 x 128: the four-warp tiles' lanes of 4 bytes (copied element by
+/// element) cost 14 % more, the big tile's 24 %.
+///
+/// Fitted over 120 products (60 on each of an RTX 3090 and an RTX 3080 Laptop: ragged and aligned sizes of 501 to 4097, short K down to
+/// 128, a few layer shapes, each with every tile): the geometric-mean regret of the pick against the best tile is 1.014 on the 3090 and
+/// 1.012 on the laptop, the largest tile that gives two tiles a multiprocessor 1.064 and 1.018; fitted on a random half of the products
+/// and checked on the other it is 1.012-1.018 and 1.016-1.024. `None` for a tile the kernels do not have.
+fn tf32_tile_time(tile: (u32, u32), scalar: bool, [m, n, k]: [u32; 3], units: u32) -> Option<f64> {
+    let (resident, rate) = match (tile, scalar) {
+        ((128, 128), false) => (2, 1.0),
+        ((128, 128), true) => (1, 1.24),
+        ((128, 64) | (64, 128) | (64, 64), false) => (2, 0.9),
+        ((128, 64) | (64, 128), true) => (2, 1.14),
+        ((64, 64), true) => (3, 1.14),
+        _ => return None,
+    };
+    let workgroups = m.div_ceil(tile.0).saturating_mul(n.div_ceil(tile.1));
+    let busiest = workgroups.div_ceil(units);
+    let (full, last) = (busiest / resident, busiest % resident);
+    let rounds = f64::from(full) + if last > 0 { (f64::from(last) / f64::from(resident)).powf(TF32_PARTIAL_ROUND) } else { 0.0 };
+    let (area, panel) = (f64::from(tile.0 * tile.1) / 16384.0, f64::from(tile.0 + tile.1) / 256.0);
+    Some(rounds * f64::from(resident) * (area * rate * (f64::from(k) + TF32_FILL_K) + TF32_PANEL * panel * f64::from(k)))
+}
+
+/// Steps of K a round of TF32 workgroups takes besides its multiply-adds: the stages filling before the first, and the stores after the last.
+const TF32_FILL_K: f64 = 150.0;
+/// Time of the operand panels a workgroup reads, per step of K, for the 256 rows and columns of a 128 x 128 tile, as a share of that tile's
+/// multiply-adds: the tiles with fewer panel rows per multiply-add win the larger products.
+const TF32_PANEL: f64 = 0.55;
+/// The exponent of the share of workgroups of a last round: a lone workgroup of two takes `0.5^0.8` = 0.57 of the round, not half.
+const TF32_PARTIAL_ROUND: f64 = 0.8;
 
 /// The factor of the predicted rate of `tile` over a K of `k` with which a plan compares it (see [`f32_tile_rate`]). The eight-warp
 /// 128 x 256 tile: its pipeline (three stages of 16 where `B` runs along `n`, else four of 8) takes the time of about 40 of K (fitted over 54

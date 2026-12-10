@@ -219,18 +219,55 @@ fn a_short_k_tf32_product_takes_the_smallest_tile_unless_the_largest_fills_many_
     const TILES: [(u32, u32); 4] = [(128, 128), (128, 64), (64, 128), (64, 64)];
     let tile = |m, n, k, units: u32| {
         let tuning = Tuning { compute_units: units, ..Tuning::for_tests() };
-        gemm_plan(m, n, k, &tuning, GEMM_HALF_TILES_PER_SM, tf32_tiles(m, n, k, &tuning, &TILES), [false; 2], GemmUnit::Tf32, 65535, u64::MAX).unwrap().tile.edges()
+        gemm_plan(m, n, k, &tuning, GEMM_HALF_TILES_PER_SM, tf32_tiles(m, n, k, &tuning, &TILES, None), [false; 2], GemmUnit::Tf32, 65535, u64::MAX).unwrap().tile.edges()
     };
     for units in [82, 48] {
         assert_eq!(tile(2048, 2048, 64, units), (64, 64));
         assert_eq!(tile(1024, 2048, 64, units), (64, 64));
         assert_eq!(tile(8192, 8192, 64, units), (128, 128));
-        assert_eq!(tile(2048, 2048, 128, units), (128, 128));
+        assert_eq!(tile(2048, 2048, 128, units), (128, 64));
         assert_eq!(tile(4096, 4096, 4096, units), (128, 128));
     }
     // 1024 tiles of 128 x 128 are 6 rounds of the 3090, 11 of the laptop.
     assert_eq!(tile(4096, 4096, 32, 82), (64, 64));
     assert_eq!(tile(4096, 4096, 32, 48), (128, 128));
+}
+
+#[test]
+fn a_tf32_product_takes_the_tile_with_the_shortest_predicted_time() {
+    const TILES: [(u32, u32); 4] = [(128, 128), (128, 64), (64, 128), (64, 64)];
+    let tile = |m, n, k, units: u32, lanes| {
+        let tuning = Tuning { compute_units: units, ..Tuning::for_tests() };
+        match tf32_tiles(m, n, k, &tuning, &TILES, lanes) {
+            [one] => *one,
+            menu => panic!("{m}x{n}x{k} on {units}: {menu:?}"),
+        }
+    };
+    let ragged = Some(GemmLanes::Scalar);
+    // Ragged products on an RTX 3090 (82 multiprocessors), us of 128 x 128 | 128 x 64 | 64 x 128 | 64 x 64 in the grid of the plan:
+    // 1001^3 is 64 tiles of 128 x 128, one round (88 | 89 | 92 | 98); 1201^3 100, two rounds of which the second is mostly empty
+    // (195 | 161 | 166 | 156); 1801^3 225 (434 | 459 | 475 | 499); 2001^3 256 (626 | 605 | 625 | 655).
+    assert_eq!(tile(1001, 1001, 1001, 82, ragged), (128, 128));
+    assert_eq!(tile(1201, 1201, 1201, 82, ragged), (64, 64));
+    assert_eq!(tile(1801, 1801, 1801, 82, ragged), (128, 128));
+    assert_eq!(tile(2001, 2001, 2001, 82, ragged), (128, 64));
+    // Aligned: 1664^3 takes 374 | 317 | 313 | 345 (169 tiles of 128 x 128 are two rounds of two workgroups, the second with 5 of 164
+    // places), 2048^3 603 | 528 | 549 | 603, and the big tile wins 4096^3 with 3.90 ms against 4.06 and 4.14.
+    assert_eq!(tile(1664, 1664, 1664, 82, None), (128, 64));
+    assert_eq!(tile(2048, 2048, 2048, 82, None), (128, 64));
+    assert_eq!(tile(4096, 4096, 4096, 82, None), (128, 128));
+    // An RTX 3080 Laptop (48): 1537^3 ragged takes 635 | 650 | 678 | 745, 2048^3 1168 | 1238 | 1185 | 1281, 4097^3 10.27 | 10.88 | 10.88 |
+    // 12.09 ms.
+    assert_eq!(tile(1537, 1537, 1537, 48, ragged), (128, 64));
+    assert_eq!(tile(2048, 2048, 2048, 48, None), (128, 128));
+    assert_eq!(tile(4097, 4097, 4097, 48, ragged), (128, 128));
+    // Below two tiles of the smallest size a multiprocessor the plan takes the smallest tile and splits K.
+    assert_eq!(tf32_tiles(512, 512, 4096, &Tuning::for_tests(), &TILES, None), &TILES);
+    // A forced tile is the plan's to take.
+    let forced = Tuning { force_gemm: crate::tuning::GemmForce { tile: Some((128, 64)), ..crate::tuning::GemmForce::NONE }, ..Tuning::for_tests() };
+    assert_eq!(tf32_tiles(2001, 2001, 2001, &forced, &TILES, ragged), &TILES);
+    // A menu with a tile the model does not know is left to the plan's own rule.
+    assert_eq!(tf32_tiles(2001, 2001, 2001, &Tuning::for_tests(), &[(128, 128), (32, 32)], ragged).len(), 2);
 }
 
 // -- the table --

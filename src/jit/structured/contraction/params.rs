@@ -96,7 +96,7 @@ pub(super) fn plan_of(view: &ContractionView<'_>, ctx: &Context, params: &Contra
         None => plan,
     });
     let tensor = |lanes: Option<GemmLanes>| {
-        let tiles = tf32_tiles(m, n, k, ctx.tuning(), ctx.hal().gemm_tiles(GemmUnit::Tf32));
+        let tiles = tf32_tiles(m, n, k, ctx.tuning(), ctx.hal().gemm_tiles(GemmUnit::Tf32), lanes);
         finish(gemm_plan(m, n, k, ctx.tuning(), GEMM_HALF_TILES_PER_SM, tiles, transposed, GemmUnit::Tf32, groups, bytes), lanes)
     };
     let f32_tiles = |lanes: Option<GemmLanes>| finish(gemm_plan(m, n, k, ctx.tuning(), GEMM_HALF_TILES_PER_SM, ctx.hal().gemm_tiles(GemmUnit::Fma), transposed, GemmUnit::Fma, groups, bytes), lanes);
