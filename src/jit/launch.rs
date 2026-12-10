@@ -1793,7 +1793,7 @@ fn staged_or_direct(ctx: &crate::context::Context, key: &mut FusedKey, scalars: 
             *key = direct;
         }
     }
-    let core = jit.kernel(ctx, key, scalars)?;
+    let core = super::coarsen::kernel(ctx, key, scalars)?;
     #[cfg(feature = "w5-trace")]
     super::w5trace::launch(ctx, key, len, &core);
     Ok(core)

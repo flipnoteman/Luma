@@ -95,6 +95,14 @@ impl JitState {
         lock(&self.fast_kernels).get(&fast_hash).is_some_and(|list| list.iter().any(|entry| entry.matches(key) && entry.core.raw.is_ready()))
     }
 
+    /// Whether the kernel of `key` (as [`JitState::kernel`] is asked for it) is in this process or loads from the structural index: a call
+    /// takes it for the cost of a load (about 50 us on cuda) where one that is neither is compiled. Nothing is built or started.
+    pub(crate) fn kernel_loadable(&self, ctx: &Context, key: &program::FusedKey, scalars: &[u32]) -> bool {
+        let (mut planned, mut planned_scalars) = (key.clone(), scalars.to_vec());
+        self.parameterize_any(ctx, &mut planned, &mut planned_scalars);
+        self.acquire(ctx, &planned) != Acquire::Unknown
+    }
+
     /// Whether a kernel that runs `key` is built and ready to launch: [`JitState::kernel_built`], or a kernel that only differs from the
     /// one `key` asks for in what parameterizing moves to the uniform (see [`JitState::kernel_gated`]). Nothing is built or started.
     pub(crate) fn kernel_known(&self, ctx: &Context, key: &program::FusedKey, scalars: &[u32]) -> bool {

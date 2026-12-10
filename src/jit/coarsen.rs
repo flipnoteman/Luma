@@ -123,6 +123,30 @@ fn plan_scalar(ctx: &Context, key: &FusedKey, len: usize, single_buffers: bool) 
     }
 }
 
+/// The kernel for `key`, planned by [`plan`] as the launch asks. The coarsened or vector kernel of a program that the process has run at
+/// another count (a launch over a length that the planner settles otherwise: an RTX 3080 Laptop's units make a 4-wave grid of 393 216
+/// elements, which its fallback of 82 units made of 3) is a kernel of its own, and building it takes the call that first needs it 0.2 to
+/// 1.3 ms (wgpu, from the source it is keyed by) where the kernel that ran the program is built. Such a call runs that kernel and the
+/// variant is built on the compile pool (see [`JitState::kernel_ahead`]), taken by the call that finds it built, as every call after it.
+/// A variant that loads from the structural index (cuda's disk cache: about 50 us) is taken by the call: a pool job's load beside the
+/// call's launch cost more than it saved (prolong3d_pc 128x96x32 on the 3080 Laptop's cuda: 108 us, 155 with the job).
+/// A count pinned by the tuning (`LUMA_COARSEN=<n>`, `LUMA_VECTOR=force`) is the launch's, whatever it costs.
+pub(super) fn kernel(ctx: &Context, key: &mut FusedKey, scalars: &mut Vec<u32>) -> crate::error::Result<std::sync::Arc<crate::kernel::KernelCore>> {
+    let jit = ctx.jit();
+    let tuning = ctx.tuning();
+    if (key.coarsen > 1 || key.vec > 1) && key.staging.is_none() && tuning.coarsen == Coarsen::Auto && tuning.vector != VectorMode::Force && !jit.kernel_built(key) {
+        let mut direct = key.clone();
+        (direct.coarsen, direct.vec) = (1, 1);
+        if jit.kernel_known(ctx, &direct, scalars) && !jit.kernel_loadable(ctx, key, scalars) {
+            if let Some(core) = jit.kernel_ahead(ctx, key, scalars)? {
+                return Ok(core);
+            }
+            *key = direct;
+        }
+    }
+    jit.kernel(ctx, key, scalars)
+}
+
 /// The elements per invocation of a launch whose incumbent rule ([`pick`]) says `incumbent`: the cost model (COST-MODEL §3.1 revision 4)
 /// overrides it only where it estimates another count at `1 - coarsen margin` times the incumbent's or less (see [`k3`]). The counts are the
 /// ones [`pick`] may take: 1, 2, 4, 8 with the copies' live values within `Tuning::max_live`. A program the model cannot describe (see
