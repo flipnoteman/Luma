@@ -54,14 +54,20 @@ impl Config {
         // and stage of each operand) need the deeper pipeline of one workgroup a multiprocessor: 128 x 128 on three stages runs 1001^3 in
         // 89.5 us against 117.6, 2001^3 631 against 681 and 3001^3 1858 against 1965 on an RTX 3090 (212 / 218, 1253 / 1326, 3812 / 4003
         // on an RTX 3080 Laptop), and 4096^3 aligned 3.95 ms against 3.85, so only the ragged lanes take it.
-        // 128 x 64 and 64 x 128 stage 32 `k` three times (one workgroup of 88 KB per multiprocessor): fewer barriers per multiply-add,
-        // 1024^3 in 0.181 ms against 0.188 with four stages of 16 on an RTX 3080 Laptop. 64 x 64 keeps four stages of 16, two
-        // workgroups per multiprocessor (1024^3 0.094 ms against 0.106 with three of 32 on an RTX 3090).
+        // 128 x 64 and 64 x 128 stage 16 `k` three times (44 KB, two workgroups per multiprocessor): over 128 x 128 / 64 x 128 /
+        // 128 x 64 products of 1001 to 2048 (RTX 3090, then the laptop) 4-byte lanes run 11-15 % (10-15 %) faster than on three stages
+        // of 32 (one workgroup of 88 KB), the 16-byte lanes 2-5 % (2-5 %); four stages of 16 (59 KB, one workgroup) and two (30 KB,
+        // three) are slower. 64 x 64 keeps four stages of 16, two workgroups per multiprocessor (1024^3 0.094 ms against 0.106 with
+        // three of 32 on an RTX 3090); on the 4-byte lanes it runs three of 16 (three workgroups), 3 % faster (geometric mean over 17
+        // sizes between 501 and 4097, none slower than 0.4 %) on an RTX 3090, 5 % over 11 sizes on an RTX 3080 Laptop (1801^3 476 us
+        // against 516, 2101^3 716 against 777 on the 3090).
         let (wm, wn) = (2, 2);
+        let scalar = Mode::of(spec.lanes) == Mode::Scalar;
         let (stages, bk) = match spec.rows * spec.cols {
-            16384.. if Mode::of(spec.lanes) == Mode::Scalar => (3, 16),
+            16384.. if scalar => (3, 16),
             16384.. => (2, 16),
-            8192.. => (3, 32),
+            8192.. => (3, 16),
+            4096.. if scalar => (3, 16),
             _ => (4, 16),
         };
         Config { bm: spec.rows, bn: spec.cols, wm, wn, stages, bk, lhs_t: spec.lhs_transposed, rhs_t: spec.rhs_transposed, group: 8, mode: Mode::of(spec.lanes), half: spec.half, batched: spec.batched, tri: spec.tri }
