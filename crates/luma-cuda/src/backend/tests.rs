@@ -241,6 +241,57 @@ fn a_lone_linked_build_leaves_its_cubin_for_the_next_process() {
     shared.kernels.remove_blob(&stem);
 }
 
+/// A product kernel whose table gives some classes to the link's build launches that build with the kernel's workgroup memory; above
+/// 48 KiB the driver refuses the launch of a function that did not opt in (`CUDA_ERROR_INVALID_VALUE`), and only the whole-program build
+/// had: `luma-bench` `compute/matmul` was skipped from the second process on, once the exit's timing had given a class to the link.
+#[test]
+fn the_linked_build_of_a_product_kernel_launches_with_the_workgroup_memory_of_the_kernel() {
+    let Ok(backend) = open_backend() else {
+        println!("SKIPPED: no CUDA device");
+        return;
+    };
+    let shared = &backend.shared;
+    if shared.disk.dir().is_none() || !crate::ptxjit::available() {
+        println!("SKIPPED: no disk cache, or no whole-program compiler");
+        return;
+    }
+    let bytes: u32 = 64 * 1024;
+    let optin = shared.ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN).unwrap_or(0);
+    if i64::from(optin) < i64::from(bytes) {
+        println!("SKIPPED: the device gives a workgroup {optin} bytes of shared memory");
+        return;
+    }
+    // An empty kernel under the stems of a product kernel that only this process builds, both cubins and a table that gives every class to the link.
+    let hex = format!("test-{:016x}", cache::fnv1a(std::process::id().to_string().as_bytes()));
+    let (stem, link_stem, table_stem) = (format!("cubin-g{hex}"), format!("cubin-l{hex}"), format!("gpick-{hex}"));
+    let ptx = ".version 7.8\n.target sm_80\n.address_size 64\n.visible .entry main()\n{\nret;\n}\n".to_owned();
+    let mut image = ptx.clone().into_bytes();
+    image.push(0);
+    for (name, whole) in [(&stem, true), (&link_stem, false)] {
+        let cubin = crate::jit::compile_cubin(&shared.ctx, &image, whole).expect("the PTX compiles");
+        assert!(shared.disk.store_blob(name, CUBIN_MAGIC, &cubin));
+    }
+    let table = crate::gemm_pick::Table { timed: u16::MAX, linked: u16::MAX };
+    assert!(shared.disk.store_blob(&table_stem, PTX_MAGIC, &table.to_bytes()));
+    let spec = GemmSpec::new(64, 64, false, false, GemmUnit::Fma);
+    let bench = crate::gemm_pick::GemmBench::of(&spec, 128, bytes).expect("a plain product");
+
+    let (_, pick) = shared.cached_gemm(&stem, Some(bench), ptx, 128, bytes).expect("the kernel loads");
+    let pick = pick.expect("the kernel has a table");
+    let linked = pick.linked.as_ref().expect("the link's build is taken");
+    assert_eq!(pick.table, table);
+    shared.ctx.bind_to_thread().unwrap();
+    let stream = shared.ctx.new_stream().unwrap();
+    // SAFETY: the kernel takes no parameters and touches no memory; the launch finishes before the stream drops.
+    let launched = unsafe { result::launch_kernel(linked.cu_function(), (1, 1, 1), (128, 1, 1), bytes, stream.cu_stream(), &mut []) };
+    let synced = stream.synchronize();
+    for name in [&stem, &link_stem, &table_stem] {
+        shared.disk.remove_blob(name);
+    }
+    launched.expect("the launch of the link's build takes the kernel's workgroup memory");
+    synced.unwrap();
+}
+
 fn wait_ready(kernel: &RawKernel) {
     let start = Instant::now();
     while !kernel.is_ready() {

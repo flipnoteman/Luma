@@ -44,6 +44,16 @@ impl LoadedFunction {
         unsafe { result::function::set_function_attribute(self.function, attribute, value) }
     }
 
+    /// Lets a launch of this function ask for `bytes` of dynamic shared memory: above 48 KiB the driver refuses (`CUDA_ERROR_INVALID_VALUE`)
+    /// a launch of a function that has not opted in, and the opt-in belongs to each function, not to the kernel: every build a launch can
+    /// take (the whole-program one, the link's) needs it.
+    pub(crate) fn allow_dynamic_shared(&self, bytes: u32) -> Result<(), DriverError> {
+        if bytes <= 48 * 1024 {
+            return Ok(());
+        }
+        self.set_attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, bytes as i32)
+    }
+
     /// Workgroups of `threads` threads and `shared_bytes` of dynamic shared memory per multiprocessor (a tuning aid).
     pub(crate) fn occupancy(&self, threads: u32, shared_bytes: usize) -> Option<u32> {
         let mut blocks = 0;

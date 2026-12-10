@@ -198,7 +198,7 @@ pub(crate) fn time_classes(ctx: &Arc<CudaContext>, bench: &GemmBench, log: &Shap
         return (table, ratios);
     }
     for function in [linked, whole] {
-        if bench.shared_bytes > 48 * 1024 && function.set_attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, bench.shared_bytes as i32).is_err() {
+        if function.allow_dynamic_shared(bench.shared_bytes).is_err() {
             return (table, ratios);
         }
     }

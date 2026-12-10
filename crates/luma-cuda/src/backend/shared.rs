@@ -210,8 +210,9 @@ impl CudaShared {
             (func, false)
         };
         let mut table = if whole { self.disk.load_blob(&table_stem, PTX_MAGIC).and_then(|bytes| crate::gemm_pick::Table::from_bytes(&bytes)).unwrap_or_default() } else { crate::gemm_pick::Table::default() };
-        // The link's build where some class takes it (stored before the table; a class whose cubin is gone runs whole-program).
-        let linked = if table.linked != 0 { cached(&link_stem) } else { None };
+        // The link's build where some class takes it (stored before the table; a class whose cubin is gone runs whole-program). It is
+        // launched with the workgroup memory of the kernel, so it opts in to it as the whole-program build does.
+        let linked = if table.linked != 0 { cached(&link_stem).filter(|linked| linked.allow_dynamic_shared(shared_bytes).is_ok()) } else { None };
         if linked.is_none() {
             table.linked = 0;
         }

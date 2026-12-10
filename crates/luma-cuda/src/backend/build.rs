@@ -112,9 +112,7 @@ pub(super) fn compile_gemm_ptx(shared: &CudaShared, spec: &GemmSpec, hook: Optio
     let stem = format!("cubin-g{:016x}", cache::fnv1a(source.as_bytes()) ^ cuda_code_revision().rotate_left(29) ^ shared.stem_salt.rotate_left(13));
     let bench = crate::gemm_pick::GemmBench::of(spec, threads, bytes);
     let (func, pick) = shared.cached_gemm(&stem, bench, source, threads, bytes)?;
-    if bytes > 48 * 1024 {
-        func.set_attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, bytes as i32).map_err(gpu)?;
-    }
+    func.allow_dynamic_shared(bytes).map_err(gpu)?;
     if shared.config.dump_dir.is_some() {
         // A tuning aid: registers, spills and resident workgroups per multiprocessor.
         let spilled = func.attribute(sys::CUfunction_attribute::CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES).unwrap_or(-1);
