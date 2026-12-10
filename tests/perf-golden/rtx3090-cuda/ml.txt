@@ -103,7 +103,7 @@ ml/classic/logreg|N262144 D32 x20|s|=
 ml/classic/logreg_iterate||dc|Coarsen elementwise coarsen 1 @launch.rs ; MatmulPlan matmul tiled 128x32 split=1 @classic.rs ; MatmulPlan matmul tiled 32x32 split=256 @classic.rs
 ml/classic/logreg_iterate|N262144 D32 x20|c|ld=8 lg=9 fl=1 sy=1
 ml/classic/logreg_iterate|N262144 D32 x20|w|=
-ml/classic/logreg_iterate|N262144 D32 x20|s|ld=8 lg=9 fl=1 sy=1 al=1
+ml/classic/logreg_iterate|N262144 D32 x20|s|=
 ml/classic/pca||dc|Coarsen elementwise coarsen 1 @launch.rs x9 ; Epilogue sum_axis absorbed 1 ops @classic.rs x3 ; Epilogue sum_axis separate: operand shape @classic.rs x3 ; Inline div inline @classic.rs x2 ; MatmulPlan matmul gemm 64x64 split=164 @classic.rs ; MatmulPlan matmul gemm 64x64 split=3 @classic.rs ; MatmulPlan matmul gemm 64x64 split=41 @classic.rs ; MatmulPlan matmul tiled 128x32 split=1 @classic.rs x62 ; MatmulPlan matmul tiled 32x32 split=1 @classic.rs x31 ; ReducePlan reduce single-pass @classic.rs x88 ; ReducePlan sum_axis axis @classic.rs x3 ; Staging div direct @classic.rs x2
 ml/classic/pca||dw|Coarsen elementwise coarsen 1 @launch.rs x7 ; Epilogue sum_axis absorbed 1 ops @classic.rs x3 ; Epilogue sum_axis separate: operand shape @classic.rs x3 ; Inline div inline @classic.rs x3 ; MatmulPlan matmul gemm 64x64 split=164 @classic.rs ; MatmulPlan matmul gemm 64x64 split=3 @classic.rs ; MatmulPlan matmul gemm 64x64 split=41 @classic.rs ; MatmulPlan matmul tiled 128x32 split=1 @classic.rs x62 ; MatmulPlan matmul tiled 32x32 split=1 @classic.rs x31 ; PlanReplay div replay @classic.rs ; ReducePlan reduce single-pass @classic.rs x87 ; ReducePlan sum_axis axis @classic.rs x3 ; Staging div direct @classic.rs x3
 ml/classic/pca|N1048576 D32|c|ld=69 fl=1 sy=1 kb=2 kc=2

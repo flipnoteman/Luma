@@ -274,11 +274,11 @@ jit/memory/step3d_eager|128^3x5 st 40M held 80M+80M pool x20|w|ld=200 fl=1 sy=1
 jit/memory/step3d_eager|128^3x5 st 40M held 80M+80M pool x20|s|=
 jit/memory/step3d_iterate_all||dc|Coarsen elementwise coarsen 1 @launch.rs x5 ; Coarsen elementwise coarsen 1 vec4 @launch.rs x5 ; Inline sub inline @memory.rs x5 ; Staging sub direct @memory.rs x5
 jit/memory/step3d_iterate_all|128^3x5 st 40M held 80M+120M pool x20|c|ld=20 lg=9 fl=1 sy=1 al=25
-jit/memory/step3d_iterate_all|128^3x5 st 40M held 80M+120M pool x20|w|ld=20 lg=9 fl=1 sy=1 al=5
+jit/memory/step3d_iterate_all|128^3x5 st 40M held 80M+120M pool x20|w|ld=20 lg=9 fl=1 sy=1
 jit/memory/step3d_iterate_all|128^3x5 st 40M held 80M+120M pool x20|s|=
 jit/memory/step3d_until||dc|Coarsen elementwise coarsen 1 @launch.rs x5 ; Coarsen elementwise coarsen 1 vec4 @launch.rs x5 ; Inline sub inline @memory.rs x5 ; ReducePlan max single-pass groups=1024 @memory.rs ; Staging sub direct @memory.rs x5
 jit/memory/step3d_until|128^3x5 st 40M held 80M+120M pool x20|c|ld=20 li=220 fl=1 sy=1 rb=3 rbb=144 al=48
-jit/memory/step3d_until|128^3x5 st 40M held 80M+120M pool x20|w|ld=20 li=220 fl=1 sy=1 rb=3 rbb=144 al=5
+jit/memory/step3d_until|128^3x5 st 40M held 80M+120M pool x20|w|ld=20 li=220 fl=1 sy=1 rb=3 rbb=144
 jit/memory/step3d_until|128^3x5 st 40M held 80M+120M pool x20|s|=
 jit/readback/item_max_big|n=4194304 x20|c|ld=20 fl=1 sy=1 rb=20 rbb=80
 jit/readback/item_max_big|n=4194304 x20|w|=
@@ -313,7 +313,7 @@ jit/reduce_force|n=256 x1000|c|ld=760 fl=2 sy=2 al=639
 jit/reduce_force|n=256 x1000|w|ld=760 fl=2 sy=2
 jit/reduce_force|n=256 x1000|s|=
 jit/threads/alone||dc|Inline add inline @threads.rs ; Staging add direct @threads.rs
-jit/threads/alone|1 thr 64x64 x64|c|li=33 lg=2 fl=1 sy=1 rb=7 rbb=16800 al=1
+jit/threads/alone|1 thr 64x64 x64|c|li=33 lg=2 fl=1 sy=1 rb=7 rbb=16800
 jit/threads/alone|1 thr 64x64 x64|w|=
 jit/threads/alone|1 thr 64x64 x64|s|=
 jit/threads/private4|4 thr 64x64 x64|c|fl=1 sy=1

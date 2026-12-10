@@ -444,7 +444,7 @@ compute/fractal/mandelbrot|4096x4096 x 256 iterations|w|=
 compute/fractal/mandelbrot|4096x4096 x 256 iterations|s|=
 compute/fractal/mandelbrot_df32||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen select coarsen 1 @physics.rs x2
 compute/fractal/mandelbrot_df32||dw|Coarsen select coarsen 1 @physics.rs x2 ; PlanReplay cast replay @physics.rs
-compute/fractal/mandelbrot_df32|1024x1024 x 48 iterations|c|ld=4 fl=1 sy=1 al=6
+compute/fractal/mandelbrot_df32|1024x1024 x 48 iterations|c|ld=4 fl=1 sy=1
 compute/fractal/mandelbrot_df32|1024x1024 x 48 iterations|w|=
 compute/fractal/mandelbrot_df32|1024x1024 x 48 iterations|s|=
 compute/fractal/mandelbrot_unrolled||dc|Coarsen elementwise coarsen 1 @launch.rs ; Cut(Shared { weight: 1961 }) le shared weight 1961 @physics.rs ; Cut(Shared { weight: 1992 }) select shared weight 1992 @physics.rs ; Cut(Shared { weight: 2000 }) mul shared weight 2000 @physics.rs ; Cut(Shared { weight: 2000 }) select shared weight 2000 @physics.rs ; Cut(Shared { weight: 2008 }) mul shared weight 2008 @physics.rs ; Cut(Shared { weight: 2049 }) le shared weight 2049 @physics.rs
@@ -533,7 +533,7 @@ compute/imageops/grad|3840x2160|w|=
 compute/imageops/grad|3840x2160|s|=
 compute/imageops/hist_equal||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; Inline take inline @imageops.rs x2 ; OpaquePlan hist_equal opaque::image_hist_equal @imageops.rs x2 ; ReducePlan min merged @imageops.rs x2 ; ScanPlan scan chunk_single @axis.rs x2 ; Staging take direct @imageops.rs x2
 compute/imageops/hist_equal||dw|Coarsen elementwise coarsen 1 @launch.rs x3 ; Inline take inline @imageops.rs x2 ; OpaquePlan hist_equal opaque::image_hist_equal @imageops.rs x2 ; PlanReplay cast replay @imageops.rs ; ReducePlan min merged @imageops.rs x2 ; ScanPlan scan chunk_single @axis.rs x2 ; Staging take direct @imageops.rs x2
-compute/imageops/hist_equal|1920x1080|c|ld=4 fl=1 sy=1 al=2 kb=4 kc=4
+compute/imageops/hist_equal|1920x1080|c|ld=4 fl=1 sy=1 kb=4 kc=4
 compute/imageops/hist_equal|1920x1080|w|ld=4 fl=1 sy=1
 compute/imageops/hist_equal|1920x1080|s|=
 compute/imageops/hist_equal|3840x2160|c|ld=4 fl=1 sy=1
@@ -597,7 +597,7 @@ compute/imageops/minfilt_3x3|3840x2160|w|=
 compute/imageops/minfilt_3x3|3840x2160|s|=
 compute/imageops/moments||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; OpaquePlan moments opaque::image_moments @imageops.rs x2 ; ReducePlan sum_axis axis @bilateral.rs x8
 compute/imageops/moments||dw|OpaquePlan moments opaque::image_moments @imageops.rs x2 ; PlanReplay select replay @bilateral.rs x2 ; ReducePlan sum_axis axis @bilateral.rs x8
-compute/imageops/moments|1920x1080|c|ld=9 fl=1 sy=1 al=3 kb=6 kc=6
+compute/imageops/moments|1920x1080|c|ld=9 fl=1 sy=1 kb=6 kc=6
 compute/imageops/moments|1920x1080|w|ld=9 fl=1 sy=1
 compute/imageops/moments|1920x1080|s|=
 compute/imageops/moments|3840x2160|c|ld=9 fl=1 sy=1

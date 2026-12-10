@@ -266,11 +266,11 @@ jit/memory/step3d_eager|64^3x5 st 5M held 10M+10M pool x10|w|ld=100 fl=1 sy=1
 jit/memory/step3d_eager|64^3x5 st 5M held 10M+10M pool x10|s|=
 jit/memory/step3d_iterate_all||dc|Coarsen elementwise coarsen 1 @launch.rs x10 ; Inline sub inline @memory.rs x5 ; Staging sub direct @memory.rs x5
 jit/memory/step3d_iterate_all|64^3x5 st 5M held 10M+15M pool x10|c|ld=100 fl=1 sy=1 al=25
-jit/memory/step3d_iterate_all|64^3x5 st 5M held 10M+15M pool x10|w|ld=100 fl=1 sy=1 al=5
+jit/memory/step3d_iterate_all|64^3x5 st 5M held 10M+15M pool x10|w|ld=100 fl=1 sy=1
 jit/memory/step3d_iterate_all|64^3x5 st 5M held 10M+15M pool x10|s|=
 jit/memory/step3d_until||dc|Coarsen elementwise coarsen 1 @launch.rs x10 ; Inline sub inline @memory.rs x5 ; ReducePlan max two-pass groups=256 @memory.rs ; Staging sub direct @memory.rs x5
 jit/memory/step3d_until|64^3x5 st 5M held 10M+15M pool x10|c|ld=10 li=120 fl=1 sy=1 rb=2 rbb=72 al=41
-jit/memory/step3d_until|64^3x5 st 5M held 10M+15M pool x10|w|ld=10 li=120 fl=1 sy=1 rb=2 rbb=72 al=4
+jit/memory/step3d_until|64^3x5 st 5M held 10M+15M pool x10|w|ld=10 li=120 fl=1 sy=1 rb=2 rbb=72
 jit/memory/step3d_until|64^3x5 st 5M held 10M+15M pool x10|s|=
 jit/readback/item_max_big|n=1048576 x20|c|ld=40 fl=1 sy=1 rb=20 rbb=80
 jit/readback/item_max_big|n=1048576 x20|w|=
