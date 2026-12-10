@@ -314,8 +314,8 @@ fn gemm_kernel(backend: &CudaBackend, spec: &GemmSpec) -> CompiledKernel {
     CompiledKernel::new("gemm".into(), raw, bindings, 4, None, [1, 1, 1])
 }
 
-/// Records one product of `m x k` by `k x n`, a single workgroup per output tile.
-fn launch_gemm(backend: &CudaBackend, kernel: &CompiledKernel, spec: &GemmSpec, m: u32, n: u32, k: u32) {
+/// The buffers of one product of `m x k` by `k x n`, a single workgroup per output tile, and the call that records its launch.
+fn gemm_launch<'a>(backend: &'a CudaBackend, kernel: &'a CompiledKernel, spec: &GemmSpec, m: u32, n: u32, k: u32) -> impl FnOnce() + 'a {
     let make = |bytes: u64| backend.create_buffer(bytes, BufferUsage::STORAGE, false).expect("a buffer");
     let (c, a, b) = (make(u64::from(m) * u64::from(n) * 4), make(u64::from(m) * u64::from(k) * 4), make(u64::from(k) * u64::from(n) * 4));
     let mut uniform = Vec::new();
@@ -323,8 +323,16 @@ fn launch_gemm(backend: &CudaBackend, kernel: &CompiledKernel, spec: &GemmSpec, 
         uniform.extend_from_slice(&value.to_le_bytes());
     }
     let grid = [n.div_ceil(spec.cols), m.div_ceil(spec.rows), 1];
-    let args = [RawArg::write(&c, c.size()), RawArg::read(&a, a.size()), RawArg::read(&b, b.size()), RawArg::Uniform(&uniform)];
-    backend.record_launch(kernel, Dispatch::Direct(grid), [grid[0] * spec.cols, grid[1] * spec.rows, 1], &args).expect("the launch is recorded");
+    let size = [grid[0] * spec.cols, grid[1] * spec.rows, 1];
+    move || {
+        let args = [RawArg::write(&c, c.size()), RawArg::read(&a, a.size()), RawArg::read(&b, b.size()), RawArg::Uniform(&uniform)];
+        backend.record_launch(kernel, Dispatch::Direct(grid), size, &args).expect("the launch is recorded");
+    }
+}
+
+/// Records one product of `m x k` by `k x n`, a single workgroup per output tile.
+fn launch_gemm(backend: &CudaBackend, kernel: &CompiledKernel, spec: &GemmSpec, m: u32, n: u32, k: u32) {
+    gemm_launch(backend, kernel, spec, m, n, k)();
 }
 
 #[test]
@@ -361,22 +369,62 @@ fn an_armed_launch_reports_a_time() {
     assert_eq!(out.len(), 1);
 }
 
+/// Holds the backend's stream until [`StreamGate::open`]: everything submitted after [`StreamGate::close`] is queued behind it, so work
+/// is unfinished for exactly as long as a test wants, not for as long as a kernel happens to run. The device synchronizing calls of the
+/// other threads (freeing a buffer, loading a module) wait for the gate too: a test closes it for as short a time as it can and makes
+/// no call that waits for the stream while it is closed.
+struct StreamGate(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+impl StreamGate {
+    fn close(backend: &CudaBackend) -> StreamGate {
+        /// The host function the stream runs: returns when the gate is open (or, so that a test that never opens it fails instead of
+        /// hanging, after 20 seconds).
+        unsafe extern "C" fn hold(gate: *mut c_void) {
+            // SAFETY: the `Arc` that `close` leaked for this one call.
+            let gate = unsafe { Arc::from_raw(gate.cast::<(Mutex<bool>, std::sync::Condvar)>()) };
+            let open = lock(&gate.0);
+            let _ = gate.1.wait_timeout_while(open, Duration::from_secs(20), |open| !*open);
+        }
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        backend.bind().expect("the context binds");
+        // SAFETY: the stream is live; the host function calls no driver function and owns its reference to the gate.
+        unsafe { sys::cuLaunchHostFunc(backend.stream.cu_stream(), Some(hold), Arc::into_raw(Arc::clone(&gate)).cast_mut().cast()) }.result().expect("the host function is queued");
+        StreamGate(gate)
+    }
+
+    fn open(&self) {
+        *lock(&self.0.0) = true;
+        self.0.1.notify_all();
+    }
+}
+
+impl Drop for StreamGate {
+    /// A test that fails with the gate closed does not hold the device for the other tests.
+    fn drop(&mut self) {
+        self.open();
+    }
+}
+
 #[test]
 fn draining_never_blocks_on_unfinished_work() {
     let Some((backend, spec)) = gemm_backend() else { return };
     let kernel = gemm_kernel(&backend, &spec);
+    // Everything the launch needs is made (and the backend's staging has served a launch) before the gate closes: a thread of this process
+    // that calls the driver while it is closed waits for it, and so would a call here that allocates.
+    launch_gemm(&backend, &kernel, &spec, 64, 64, 64);
+    backend.sync(Duration::ZERO).unwrap();
+    let launch = gemm_launch(&backend, &kernel, &spec, 1024, 1024, 1024);
     backend.time_next_launch(3);
-    // Hundreds of GFLOP: far longer than the drain below.
-    launch_gemm(&backend, &kernel, &spec, 4096, 4096, 8192);
+    // The launch is queued behind the gate: unfinished at the drain whatever the load on the host.
+    let gate = StreamGate::close(&backend);
+    launch();
     backend.flush_batch().unwrap();
     let mut out = Vec::new();
-    let start = Instant::now();
     backend.drain_launch_times(&mut out);
-    let drained = start.elapsed();
     assert!(out.is_empty(), "{out:?}");
     assert!(backend.pending.load(Ordering::Relaxed) == 0 && lock(&backend.state).timed.len() == 1);
+    gate.open();
     backend.sync(Duration::ZERO).unwrap();
-    println!("an unfinished drain took {drained:?}");
     backend.drain_launch_times(&mut out);
     assert_eq!(out.len(), 1, "{out:?}");
     assert_eq!(out[0].0, 3);
