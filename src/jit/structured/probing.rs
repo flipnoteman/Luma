@@ -11,7 +11,8 @@
 //!   where nothing else is queued behind it the device idles for as long as the host recorded in between, at most the product's own
 //!   device time;
 //! - **`shift_ns`**, where a launch waits for the batch's submit: the buffer the force takes late shifts the pool order of a loop, and
-//!   each launch after it binds other buffers than the iteration before, a bind group each (6cb4672b);
+//!   each launch after it binds other buffers than the iteration before, a bind group each (6cb4672b), which costs about a launch
+//!   ([`DeviceParams::launch_ns`]);
 //! - **`gain_ns`**, what each call of a site that absorbs saves: the pass over the product that the chain no longer makes, less the
 //!   extra host work of absorbing.
 //!
@@ -95,12 +96,17 @@ pub(crate) fn product(p: &DeviceParams, on_host: bool, outputs: f64, k: f64) -> 
 }
 
 /// The period and the probe cost of a site on a device that releases launches at the flush: a probe shifts the pool order for the
-/// `period` calls after it, `submit_ns` each, so the period solves `period * gain = route + period * submit`: the site probes only
-/// where a call's gain exceeds the bind group it costs the calls after the probe.
+/// `period` calls after it, a bind group each, so the period solves `period * gain = route + period * rebind` and the site probes only
+/// where a call's gain exceeds the bind group it costs the calls after the probe. A bind group costs about what a launch costs the
+/// stream, [`DeviceParams::launch_ns`], and not `submit_ns`, the host's cost of recording a launch whose bind group is cached (128 ns on
+/// an RTX 3080 Laptop through wgpu, where a launch is 2.2 us): with `submit_ns` every product of `ml/train/sgd_small` (16384 outputs)
+/// probed every second call, and the lone forces shifted the pool order of the step: median 0.317 ms against 0.287 with every product
+/// launched at its call (RTX 3080 Laptop, wgpu), 0.5.2 0.286.
 fn shifted(p: &DeviceParams, route_ns: f64, gain_ns: f64) -> (u8, f64) {
-    let net_ns = gain_ns - p.submit_ns;
+    let rebind_ns = p.launch_ns();
+    let net_ns = gain_ns - rebind_ns;
     let log2 = period_log2(route_ns, net_ns);
-    (log2, route_ns + p.submit_ns * f64::from(1u32 << log2))
+    (log2, route_ns + rebind_ns * f64::from(1u32 << log2))
 }
 
 /// The log2 of the calls between two probes of a `concat` call site (see `jit::stack::ConcatSites`) whose joins are `bytes` long and
@@ -163,6 +169,24 @@ mod tests {
         assert!(big.period_log2 < Economy::MAX_PERIOD_LOG2, "{big:?}");
         p.release = Release::AtRecord;
         assert!(product(&p, false, 1e7, 64.0).max_backoff >= 1);
+    }
+
+    #[test]
+    fn a_device_whose_launch_call_is_cheap_but_whose_launch_is_not_does_not_probe_small_products() {
+        // The numbers an RTX 3080 Laptop measured through wgpu: a launch call costs the host 128 ns where its bind group is cached, and a
+        // launch 2.2 us in the stream; a bind group made after the pool order shifted costs about the second.
+        let mut p = DeviceParams::TEST;
+        p.release = Release::AtFlush;
+        p.host_ns_per_kinstr = 117.9;
+        p.submit_ns = 128.6;
+        p.gap_ns = 1500.0;
+        p.kernel_floor_ns = 705.0;
+        p.dram_gbs = 337.8;
+        assert!((p.launch_ns() - 2205.0).abs() < 1.0);
+        for outputs in [640.0, 2560.0, 5120.0, 16384.0] {
+            let economy = product(&p, false, outputs, 256.0);
+            assert_eq!(economy.period_log2, Economy::MAX_PERIOD_LOG2, "{outputs} outputs gain less than the bind group a probe shifts: {economy:?}");
+        }
     }
 
     #[test]
