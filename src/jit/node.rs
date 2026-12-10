@@ -13,9 +13,12 @@ impl Node {
 
 pub(super) type NodeResult = std::result::Result<Arc<Storage>, Arc<LumaError>>;
 
+// global: node ids are unique in the process, not per context: the per-thread `COMPUTING` and `FLATTENING` stacks hold ids of the nodes of every context the thread
+// uses, and `below_contains` is asked with them. One relaxed `fetch_add` per node, as a per-context counter would be.
 pub(super) static NEXT_NODE_ID: AtomicU64 = AtomicU64::new(0);
 
 /// The ids of the [`JitState`]s.
+// global: the per-thread tables (`LIVE`, `CONS`, follow's `STATE`) are keyed by the context and outlive and span contexts, so the key must be unique in the process.
 pub(super) static NEXT_JIT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// One pending elementwise operation.
@@ -169,6 +172,9 @@ pub(super) const SPECIAL_GUARDED: u8 = 8;
 /// (its plan is in [`JitState::concats`], see [`stack::defer_concat`]).
 pub(super) const SPECIAL_CONCAT: u8 = 16;
 
+// global: the calling thread's id, asked at every node creation and evaluation. `std::thread::current()` clones and drops an `Arc` (two atomic read-modify-writes) on each
+// call, which an instruction count does not price: replacing this cell by it moved `jit/hoststep/*` and `jit/launchcost/*` luma_self by -0.2 to -0.5 % and total by -0.8 to +0.2 %
+// (callgrind, cpu), and the wall clock of 8 alternating runs of `jit/hoststep/chain10` was inconclusive (min 0.704 ms against 0.727 ms). Kept: the cell is a plain load.
 thread_local! {
     pub(super) static THREAD: std::thread::ThreadId = std::thread::current().id();
 }
@@ -690,6 +696,8 @@ impl Node {
         {
             return false;
         }
+        // global: the one error every retired reduction operand shares. Building it where it is set costs an `Arc` and a `String` per retired reader: jit/launchcost/sum64
+        // luma_self +5,057 Ir per iteration (676,098 to 681,155, +0.75 %) against a clone of this static, which costs an atomic increment.
         static RELEASED: std::sync::LazyLock<Arc<LumaError>> = std::sync::LazyLock::new(|| Arc::new(LumaError::Gpu("the operand of a recorded reduction was released".into())));
         if self.result.set(Err(Arc::clone(&RELEASED))).is_err() {
             return false;
