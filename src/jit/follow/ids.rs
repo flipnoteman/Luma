@@ -30,7 +30,7 @@ pub(in crate::jit) fn make_ids(root: &Node) {
             order.push(node);
             continue;
         }
-        if !lazy(&node) || !seen.insert(Arc::as_ptr(&node) as usize) {
+        if !lazy(&node) || !seen.insert(node.id()) {
             continue;
         }
         let below = operands(&node);
