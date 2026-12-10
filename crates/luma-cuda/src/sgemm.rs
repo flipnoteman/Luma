@@ -262,8 +262,16 @@ pub(crate) fn ptx(config: &Config) -> String {
     p!(w, "mov.u32 %r4, %tid.x;");
     p!(w, "and.b32 %r5, %r4, 31;");
     p!(w, "shr.u32 %r6, %r4, 5;");
-    p!(w, "shr.u32 %r7, %r5, 2;");
-    p!(w, "and.b32 %r8, %r5, 3;");
+    // The lane's rows (`4 r7`, groups of four, 32 apart) and columns (`4 r8`, 16 apart) of the warp's tile. A `ld.shared.v4` of a warp is
+    // 2 wavefronts, but 4 when the lanes that read different words differ in both of the lane's bits 0 and 1 (`tools/ldsmicro.py`): the
+    // rows `r7` are the lane's bits 1-3 and the columns `r8` its bits 0 and 4, so that neither fragment's load does (`r7 = lane / 4`,
+    // `r8 = lane % 4` made every `B` load 4: 12 wavefronts a `k` step of a 64 x 128 warp against 8).
+    p!(w, "shr.u32 %r7, %r5, 1;");
+    p!(w, "and.b32 %r7, %r7, 7;");
+    p!(w, "and.b32 %r8, %r5, 1;");
+    p!(w, "shr.u32 %r27, %r5, 3;");
+    p!(w, "and.b32 %r27, %r27, 2;");
+    p!(w, "or.b32 %r8, %r8, %r27;");
     p!(w, "div.u32 %r9, %r6, {wn};");
     p!(w, "rem.u32 %r10, %r6, {wn};");
     if half {
