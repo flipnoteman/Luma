@@ -50,12 +50,16 @@ impl Config {
     pub(crate) fn of(spec: &GemmSpec) -> Config {
         // Four warps of 64 x 64 (128 x 128) or 64 x 32 / 32 x 32 outputs. Two stages of the big tile fit two workgroups in a
         // multiprocessor (41 KB each), which hides more latency than deeper stages: at 4096^3 3.87 ms on an RTX 3090 and 8.5 on an RTX
-        // 3080 Laptop, against 4.45 / 10.2 with four stages (one workgroup).
+        // 3080 Laptop, against 4.45 / 10.2 with four stages (one workgroup). The copies of the 4-byte lanes (`Mode::Scalar`: 16 per thread
+        // and stage of each operand) need the deeper pipeline of one workgroup a multiprocessor: 128 x 128 on three stages runs 1001^3 in
+        // 89.5 us against 117.6, 2001^3 631 against 681 and 3001^3 1858 against 1965 on an RTX 3090 (212 / 218, 1253 / 1326, 3812 / 4003
+        // on an RTX 3080 Laptop), and 4096^3 aligned 3.95 ms against 3.85, so only the ragged lanes take it.
         // 128 x 64 and 64 x 128 stage 32 `k` three times (one workgroup of 88 KB per multiprocessor): fewer barriers per multiply-add,
         // 1024^3 in 0.181 ms against 0.188 with four stages of 16 on an RTX 3080 Laptop. 64 x 64 keeps four stages of 16, two
         // workgroups per multiprocessor (1024^3 0.094 ms against 0.106 with three of 32 on an RTX 3090).
         let (wm, wn) = (2, 2);
         let (stages, bk) = match spec.rows * spec.cols {
+            16384.. if Mode::of(spec.lanes) == Mode::Scalar => (3, 16),
             16384.. => (2, 16),
             8192.. => (3, 32),
             _ => (4, 16),
