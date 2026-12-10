@@ -315,6 +315,8 @@ impl<T: Default> Slots<T> {
     }
 }
 
+// global: per thread by design: a thread only ever shares the nodes it made itself, so neither table needs a lock (a per-context table would take one on every
+// `create`, and the `node.thread` checks would be needed everywhere). Each is keyed by the context inside (`Slots`).
 thread_local! {
     /// Every node this thread created in a context and that is not yet known to be evaluated
     /// (oldest first), so that [`Context::sync`] can evaluate the live ones. The sweeps only take
