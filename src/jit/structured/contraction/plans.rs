@@ -366,7 +366,7 @@ pub(super) fn tf32_tiles<'t>(m: u32, n: u32, k: u32, tuning: &Tuning, tiles: &'t
     }
     // A K that the steps of 16 of the 16-byte kernel do not divide runs the 128 x 64 tile 20 % behind the 64 x 64 on narrow products
     // (100000 x 64 x 100: 110 against 90 us on an RTX 3090, 21 % on an RTX 3080 Laptop), which the model does not see: the old rule stays.
-    if m.div_ceil(least_rows).saturating_mul(n.div_ceil(least_cols)) < units.saturating_mul(2) || (lanes.is_none() && k % 16 != 0) {
+    if m.div_ceil(least_rows).saturating_mul(n.div_ceil(least_cols)) < units.saturating_mul(2) || (lanes.is_none() && !k.is_multiple_of(16)) {
         return tiles;
     }
     let scalar = lanes == Some(GemmLanes::Scalar);
