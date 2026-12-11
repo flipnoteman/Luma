@@ -168,6 +168,18 @@ pub(crate) fn hooks_epilogue_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f
     CONTRACTION_STRATEGIES.iter().find(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).is_ok()).is_some_and(|strategy| takes_epilogue(strategy.id))
 }
 
+/// The estimated nanoseconds of the product of `view` on the kernel it runs on its own, which is what the cost model says the product
+/// costs (`None` where it has no estimate: the caller keeps its own).
+pub(crate) fn route_ns(view: &ContractionView<'_>, ctx: &Context) -> Option<f64> {
+    gemm::own_route_ns(view, ctx, view.check().ok()?)
+}
+
+/// [`route_ns`] of a lazy product made at `location`: `None` once it was forced, for a batched one and where the route has no estimate.
+pub(crate) fn run_route_ns(run: &crate::jit::structured::lazy::ContractionRun, ctx: &Context, location: &'static Location<'static>) -> Option<f64> {
+    let crate::jit::structured::lazy::ContractionKind::Matmul { attrs, .. } = &run.kind else { return None };
+    run.with_operands(|lhs, rhs| route_ns(&ContractionView { lhs, rhs, attrs: *attrs, location, epilogue: None }, ctx))
+}
+
 /// Both sides of a product at least this wide make it a matrix product whose scores are read by the expression (see
 /// [`narrow_product`]): attention's. A narrower one (a classifier's logits, a matrix-vector product) keeps its buffer.
 pub(super) const CHAIN_MIN_SIDE: u32 = 128;

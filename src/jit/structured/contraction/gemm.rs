@@ -201,6 +201,25 @@ pub(super) fn plan_ns(ctx: &Context, geom: Geometry, plan: &Plan, rate: f64) -> 
     ctx.launch_ns() + 2.0 * f64::from(m) * f64::from(n) * f64::from(k) / rate
 }
 
+/// Nanoseconds of the kernel the product runs on its own (TF32 where the numerics ask for it and the device has it, else `f32`): the tile and
+/// rate of its plan, or the shader kernels' where the backend has no tiles of its own. `None` where the plan does not fit.
+pub(super) fn own_route_ns(view: &ContractionView<'_>, ctx: &Context, geom: Geometry) -> Option<f64> {
+    let transposed = layout_transposed(view);
+    let (groups, bytes) = (ctx.max_workgroups_per_dimension(), ctx.segment_bytes());
+    let (base_unit, base_tiles) = if tf32_here(view, ctx) { (GemmUnit::Tf32, ctx.hal().gemm_tiles(GemmUnit::Tf32)) } else { (GemmUnit::Fma, ctx.hal().gemm_tiles(GemmUnit::Fma)) };
+    if base_tiles.is_empty() {
+        // The shader kernels (wgpu without tiles of its own): 128 x 128 tiles at the rate measured at 4096^3 on an RTX 3090.
+        let model = ctx.cost_model();
+        let tiles = f64::from(geom.m.div_ceil(128)) * f64::from(geom.n.div_ceil(128));
+        let useful = f64::from(geom.m) * f64::from(geom.n) / (tiles * 128.0 * 128.0);
+        let rate = SHADER_F32_RATE * f32_tile_rate((128, 128), tiles as u32, ctx.tuning().compute_units, useful) * model.f32_ops_per_ns / CostModel::NVIDIA.f32_ops_per_ns;
+        Some(ctx.launch_ns() + 2.0 * f64::from(geom.m) * f64::from(geom.n) * f64::from(geom.k) / rate)
+    } else {
+        let base = gemm_plan(geom.m, geom.n, geom.k, ctx.tuning(), GEMM_HALF_TILES_PER_SM, base_tiles, transposed, base_unit, groups, bytes).ok()?;
+        Some(plan_ns(ctx, geom, &base, UnitDesc::of(base_unit).rate))
+    }
+}
+
 /// Whether the rounded-operand kernel is expected to beat the kernel the product would run otherwise (TF32 where the numerics ask for
 /// it and the device has it, else `f32`): the tile and rate of each.
 pub(super) fn f16_faster(view: &ContractionView<'_>, ctx: &Context, geom: Geometry, unit: GemmUnit) -> bool {
@@ -212,19 +231,7 @@ pub(super) fn f16_faster(view: &ContractionView<'_>, ctx: &Context, geom: Geomet
     if unit == GemmUnit::CoopF16Operands && geom.m.div_ceil(rows) * geom.n.div_ceil(cols) < COOP_MIN_TILES {
         return false;
     }
-    let (groups, bytes) = (ctx.max_workgroups_per_dimension(), ctx.segment_bytes());
-    let (base_unit, base_tiles) = if tf32_here(view, ctx) { (GemmUnit::Tf32, ctx.hal().gemm_tiles(GemmUnit::Tf32)) } else { (GemmUnit::Fma, ctx.hal().gemm_tiles(GemmUnit::Fma)) };
-    let base_ns = if base_tiles.is_empty() {
-        // The shader kernels (wgpu without tiles of its own): 128 x 128 tiles at the rate measured at 4096^3 on an RTX 3090.
-        let model = ctx.cost_model();
-        let tiles = f64::from(geom.m.div_ceil(128)) * f64::from(geom.n.div_ceil(128));
-        let useful = f64::from(geom.m) * f64::from(geom.n) / (tiles * 128.0 * 128.0);
-        let rate = SHADER_F32_RATE * f32_tile_rate((128, 128), tiles as u32, ctx.tuning().compute_units, useful) * model.f32_ops_per_ns / CostModel::NVIDIA.f32_ops_per_ns;
-        ctx.launch_ns() + 2.0 * f64::from(geom.m) * f64::from(geom.n) * f64::from(geom.k) / rate
-    } else {
-        let Ok(base) = gemm_plan(geom.m, geom.n, geom.k, ctx.tuning(), GEMM_HALF_TILES_PER_SM, base_tiles, transposed, base_unit, groups, bytes) else { return false };
-        plan_ns(ctx, geom, &base, UnitDesc::of(base_unit).rate)
-    };
+    let Some(base_ns) = own_route_ns(view, ctx, geom) else { return false };
     // A margin: the prediction ignores the conversion's latency, so the unit must be clearly ahead.
     plan_ns(ctx, geom, &rounded, UnitDesc::of(unit).rate) < 0.95 * base_ns
 }

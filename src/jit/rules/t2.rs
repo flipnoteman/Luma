@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex};
 
 use smallvec::SmallVec;
 
-use super::measure::{Measure, Models, measure_with};
+use super::index::api_product;
+use super::measure::{Measure, Models, estimate, measure_with};
 use super::registry::{RuleId, RuleInfo};
 use super::scope::{CompId, MAX_SCOPE_COMPS, MAX_SCOPE_NODES, NoScope, Scope, ScopeRole, Site, SiteKind, SiteSig};
 use crate::array::Storage;
@@ -23,7 +24,7 @@ use crate::context::Context;
 use crate::error::LumaError;
 use crate::gpu::hash::FxMap;
 use crate::jit::comprehension::{Comprehension, Origin};
-use crate::jit::structured::Structured;
+use crate::jit::structured::{RunState, Structured};
 use crate::jit::structured::select;
 use crate::jit::structured::strategy::Subject;
 use crate::jit::Src;
@@ -370,7 +371,7 @@ fn shadow(ctx: &Context, root: &Structured, rules: &[T2Rule], numerics: &Numeric
         for site in scope.sites(rule.sites) {
             let Some(rewrite) = (rule.apply)(scope, site, numerics) else { continue };
             let Ok(next) = scope.checked(&rewrite) else { continue };
-            let (before, after) = (measure_with(scope, models).nanoseconds(), measure_with(&next, models).nanoseconds());
+            let (before, after) = (route_ns(ctx, scope, models), route_ns(ctx, &next, models));
             if after <= 0.0 || before <= after {
                 continue;
             }
@@ -383,6 +384,22 @@ fn shadow(ctx: &Context, root: &Structured, rules: &[T2Rule], numerics: &Numeric
             return;
         }
     }
+}
+
+/// The estimated nanoseconds of `scope` as it runs: [`measure_with`], but a lazy product is priced as the kernel it launches (a tensor-core
+/// product of the default numerics is not the n^3 comprehension the measure sees), and the rest by the comprehensions' estimates.
+fn route_ns(ctx: &Context, scope: &Scope, models: &Models) -> f64 {
+    scope
+        .comps
+        .iter()
+        .map(|comp| {
+            let route = comp.value.as_deref().filter(|_| api_product(&comp.form)).and_then(|value| match &value.comp().run {
+                RunState::Contraction(run) => crate::jit::structured::contraction::run_route_ns(run, ctx, value.location),
+                _ => None,
+            });
+            route.unwrap_or_else(|| estimate(&comp.form, models))
+        })
+        .sum()
 }
 
 /// What of the cost model an estimate depends on: a recalibration that changes it must not replay a decision.

@@ -71,7 +71,7 @@ impl EpilogueKey {
 pub(crate) struct ContractionRun {
     /// `lhs` and `rhs`; taken when the product is forced, so that a forced product no longer holds its operands.
     operands: Mutex<Option<[Array<f32>; 2]>>,
-    kind: ContractionKind,
+    pub(crate) kind: ContractionKind,
     /// Where the call site's state is (see [`super::sites::Sites::note_forced_alone`]).
     slot: SiteSlot,
     /// The error of an operand once one was seen to have failed, so that [`ContractionRun::operand_failure`] hands out a reference.
