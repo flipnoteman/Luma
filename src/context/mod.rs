@@ -216,7 +216,7 @@ impl Drop for Inner {
     fn drop(&mut self) {
         // The kinds of merged axis groups this process ran (see `Array::note_merged_group`).
         for key in self.jit.axis_take_marks() {
-            self.backend.disk_cache().store_blob(&format!("axm-{key:016x}"), crate::reduce::AXIS_GROUP_MAGIC, &[1]);
+            self.backend.disk_cache().store_blob_named(&format!("axm-{key:016x}"), crate::reduce::AXIS_GROUP_MAGIC, &[1]);
         }
         // The kernels this process built (see `JitState::acquire`): a marker each, so that a later process loads them without generating them.
         for (stem, marker, record) in self.jit.index_take(&*self.backend) {

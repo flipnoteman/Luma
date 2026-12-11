@@ -383,6 +383,8 @@ pub struct DiskCache {
     memory: OnceLock<Option<MemoryModel>>,
     /// Counts of this device's disk traffic, shared with the caches `kernels` derives.
     counts: Arc<DiskCounts>,
+    /// The names of the blobs [`DiskCache::store_blob_named`] has found stored or stored, for the contexts that open on this device.
+    named: Mutex<std::collections::HashSet<String>>,
 }
 
 /// What [`DiskCache::find_blob`] found.
@@ -450,7 +452,7 @@ impl std::fmt::Debug for DiskCache {
 impl DiskCache {
     /// Opens the cache of the device named by `key` in `dir` (`None`: caching is off).
     pub fn open(dir: Option<PathBuf>, key: String) -> Arc<DiskCache> {
-        Arc::new(DiskCache { dir, key, pipelines_hash: Mutex::new(0), memory: OnceLock::new(), counts: Arc::default() })
+        Arc::new(DiskCache { dir, key, pipelines_hash: Mutex::new(0), memory: OnceLock::new(), counts: Arc::default(), named: Mutex::default() })
     }
 
     /// The directory, `None` when caching is off.
@@ -550,6 +552,25 @@ impl DiskCache {
         }
     }
 
+    /// [`DiskCache::store_blob`] for a blob whose payload is a function of its name (a count keyed by a fingerprint of everything it
+    /// counts, a marker): it is written once per process. A name this cache has stored or found stored is not touched again, whatever
+    /// context asks, and a file that holds the payload already is not replaced (an open per context that made and dropped it
+    /// again would write it each time: 80 us a kernel on a backend that generates its kernels in every context). Whether the blob is
+    /// stored when this returns.
+    pub fn store_blob_named(&self, stem: &str, magic: [u8; 8], payload: &[u8]) -> bool {
+        if self.dir.is_none() {
+            return false;
+        }
+        if lock(&self.named).contains(stem) {
+            return true;
+        }
+        let stored = matches!(self.find_blob(stem, magic), Blob::Found(held) if held == payload) || self.store_blob(stem, magic, payload);
+        if stored {
+            lock(&self.named).insert(stem.to_owned());
+        }
+        stored
+    }
+
     /// The cache of the kernel binaries of the backend `family` (`"cuda"`, `"cpu"`) built by code of `revision`: the subdirectory
     /// `{family}-k{revision}` of this cache's directory (off where this one is off). A code revision names every kernel file anew, so the
     /// files of other revisions are dead weight: a directory per revision lets them go at once. Once per process and family a background
@@ -569,7 +590,7 @@ impl DiskCache {
                 let _ = std::thread::Builder::new().name("luma-cache-sweep".into()).spawn(move || sweep_kernels(&base, &family, &namespace, KERNEL_DIR_MAX_AGE));
             }
         }
-        Arc::new(DiskCache { dir, key: self.key.clone(), pipelines_hash: Mutex::new(0), memory: OnceLock::new(), counts: Arc::clone(&self.counts) })
+        Arc::new(DiskCache { dir, key: self.key.clone(), pipelines_hash: Mutex::new(0), memory: OnceLock::new(), counts: Arc::clone(&self.counts), named: Mutex::default() })
     }
 
     /// Deletes `{stem}.bin`.

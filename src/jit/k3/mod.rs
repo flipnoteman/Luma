@@ -455,7 +455,7 @@ impl JitState {
     /// Writes the counts this process made to the kernel cache `disk`, where a later process finds them (when the context closes).
     pub(crate) fn k3_store(&self, disk: &luma_core::DiskCache) {
         for (stem, counted) in std::mem::take(&mut *lock(&self.k3.pending)) {
-            disk.store_blob(&stem, COUNTED_MAGIC, &counted);
+            disk.store_blob_named(&stem, COUNTED_MAGIC, &counted);
         }
     }
 
