@@ -303,9 +303,6 @@ impl CudaBackend {
         self.bind()?;
         let event = self.event(st)?;
         event.record(&self.stream).map_err(gpu)?;
-        // The driver holds recorded work in its own buffer until the stream is asked something; ask now, so that the GPU starts on the batch while the host goes on to wait for it.
-        // SAFETY: a query of a live stream; NOT_READY is the usual answer and nothing depends on it.
-        let _ = unsafe { sys::cuStreamQuery(self.stream.cu_stream()) };
         let event = Arc::new(event);
         st.dirty = false;
         st.last_kernel = 0;
