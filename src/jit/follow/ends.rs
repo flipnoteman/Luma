@@ -134,9 +134,33 @@ pub(super) fn interrupt_state() {
     });
 }
 
-/// `submit_requested` postponed the evaluation: the step has no end to record or replay.
+/// `submit_requested` postponed the evaluation: the step has no end to record or replay. A step that was followed through every call of
+/// its tape is not one the tape failed: the evaluation did not come because the GPU was busy, which says nothing of the steps, so the
+/// phantoms are registered, the tape and the kind's trust stay, and the next step follows again (a loop whose GPU is busy now and then
+/// would otherwise leave two steps alone, record a third and follow from the fourth after each of them).
 pub(in crate::jit) fn postponed(jit: &JitState) {
-    interrupt(jit);
+    if !jit.follow_on() {
+        return;
+    }
+    if ACTIVE.get() {
+        postponed_state();
+    }
+}
+
+#[inline(never)]
+fn postponed_state() {
+    let _ = STATE.try_with(|state| {
+        let Ok(mut state) = state.try_borrow_mut() else { return };
+        match &state.phase {
+            Phase::Fol(fol) if fol.pos == fol.tape.entries.len() => {
+                let Phase::Fol(mut fol) = std::mem::replace(&mut state.phase, Phase::Idle) else { unreachable!("matched") };
+                fol.register_all();
+                state.set(Phase::Idle);
+            }
+            Phase::Fol(_) | Phase::Rec(_) => state.stop(),
+            Phase::Idle | Phase::Skip => {}
+        }
+    });
 }
 
 // -- step_boundary ----------------------------------------------------------------------------------
