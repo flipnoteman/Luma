@@ -500,6 +500,28 @@ fn several_roots_in_one_evaluation() {
 }
 
 #[test]
+fn a_step_whose_evaluation_is_postponed_does_not_fail_its_tape() {
+    // A busy GPU postpones `eval` now and then. The step then ends with no evaluation, which says nothing of its tape: the tape and the
+    // kind's trust stay, and the next step follows it again (nothing is left alone or recorded again after each postponement).
+    let stats = both(|ctx| {
+        let x = A::from_slice_on(ctx, &data(1), N).unwrap();
+        let mut out = Vec::new();
+        for salt in 0..40 {
+            // From the tenth step on, every fourth one is built while the GPU is busy.
+            let busy = salt >= 10 && salt % 4 == 0;
+            ctx.set_assume_busy(busy);
+            ctx.set_assume_idle(!busy);
+            let y = chain(&x, 12, salt);
+            y.eval().unwrap();
+            out.extend(bits(&y.to_vec().unwrap()));
+        }
+        out
+    });
+    assert_eq!(stats.recorded, 1, "{stats:?}");
+    assert_eq!((stats.diverged, stats.abandoned), (0, 0), "{stats:?}");
+}
+
+#[test]
 fn a_flush_ends_the_step() {
     both(|ctx| {
         let x = A::from_slice_on(ctx, &data(1), N).unwrap();
