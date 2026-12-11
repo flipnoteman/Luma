@@ -3,6 +3,13 @@
 use super::*;
 
 
+/// Whether the backend compiles the kernels luma builds in the background (CUDA and the CPU: `Backend::compile_kernel_deferred`), so that asking
+/// for one costs the caller its source and parse only. The others (wgpu, Metal) compile on the calling thread: the planner builds the kernels its
+/// W4 sites ask for on the compile pool, or the call that asks waits for the compile.
+pub(crate) fn compiles_in_background(ctx: &Context) -> bool {
+    matches!(ctx.backend(), luma_core::BackendKind::Cuda | luma_core::BackendKind::Cpu)
+}
+
 impl JitState {
     /// The kernel for `key`, generated and compiled on first use. `key` first gets the numbers
     /// of its views, gathers and scatter read from the uniform (see [`params`]), and the extents
@@ -104,11 +111,28 @@ impl JitState {
             hasher.finish()
         };
         let op = move || if form == 0 { crate::builtin::Builtin::matmul(tile, aligned, split, tri) } else { crate::builtin::Builtin::matmul_epilogue(tile, aligned, split, tri, form) };
+        self.builtin_ahead(ctx, hash, if form == 0 { SMALL_TILE_BUILD_DELAY } else { Duration::ZERO }, op)
+    }
+
+    /// [`JitState::matmul_ahead`] for the kernel that sums the slices of a split product and applies the epilogue `form` (`Builtin::MatmulSumEpilogue`).
+    pub(crate) fn matmul_sum_epilogue_ahead(&self, ctx: &Context, form: u32, layout: crate::matmul_sum::Layout) -> Result<Option<Arc<KernelCore>>> {
+        let hash = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = FxHasher::default();
+            ("sum epilogue", form, layout).hash(&mut hasher);
+            hasher.finish()
+        };
+        self.builtin_ahead(ctx, hash, Duration::ZERO, move || crate::builtin::Builtin::MatmulSumEpilogue { form, layout })
+    }
+
+    /// The builtin kernel `op()` for a call that has another route while it is not built (W4): started on the compile pool at the first ask
+    /// (`delay` later: the epilogue kernels of a site are wanted by its next call, a 64x64 tile after the first calls are over; and not at all if the process is ending by then), and `None` until it is built and ready.
+    fn builtin_ahead(&self, ctx: &Context, hash: u64, delay: Duration, op: impl Fn() -> crate::builtin::Builtin + Copy + Send + 'static) -> Result<Option<Arc<KernelCore>>> {
         let done = self.ahead_done(hash, || {
             let ctx = ctx.clone();
             luma_core::PoolJob::spawn(move || {
-                if !ctx.jit().synchronous_builds() {
-                    std::thread::sleep(SMALL_TILE_BUILD_DELAY);
+                if !ctx.jit().synchronous_builds() && !luma_core::hal::sleep_unless_exiting(delay) {
+                    return;
                 }
                 if let Ok(core) = ctx.builtin(op(), "f32")
                     && core.raw.resolve_any().is_ok()

@@ -10,25 +10,45 @@ use super::*;
 /// call of a site then costs what the plain product and the consumers cost, and the call that finds the kernel built switches to the
 /// epilogue at the stores, for good: a first call that waited for the compile (about 4 ms on wgpu) was a first_ms 8 to 10 times that
 /// of 0.5.2 (`attention/single` T2048). Kernels that fuse an operand are built where they launch.
+/// A backend that compiles on the calling thread (`compiles_in_background`) has the kernel made on the pool, source and parse
+/// included, and not asked of the kernel cache, which would build it here (wgpu: a first call of `ml/classic/logreg` built the kernel
+/// of the epilogue at its first product, 1.5 ms, and ran the rest of the call on the route that kernel opens, which builds a chain
+/// of kernels of its own).
 pub(super) fn epilogue_ready(ctx: &Context, plan: &Plan, geom: Geometry, tri: bool, sides: &[MatmulSide; 2], applied: &Applied) -> bool {
-    let kernel = if plan.slices > 1 {
-        ctx.builtin(Builtin::MatmulSumEpilogue { form: applied.form, layout: crate::matmul_sum::layout(ctx, geom.m * geom.n, plan.slices) }, "f32")
-    } else if matches!(sides, [MatmulSide::Ready(..), MatmulSide::Ready(..)]) {
-        ctx.builtin(Builtin::matmul_epilogue(plan.tile, plan.aligned, plan.split, tri, applied.form), "f32")
-    } else {
-        return true;
-    };
-    // The unit tests of the kernels' epilogues want them applied at the first call (see `WAIT_FOR_EPILOGUE_KERNELS`).
-    #[cfg(test)]
-    if WAIT_FOR_EPILOGUE_KERNELS.load(std::sync::atomic::Ordering::Relaxed) {
-        if let Ok(core) = &kernel {
-            while !core.raw.is_ready() {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-        }
+    let sum = plan.slices > 1;
+    if !sum && !matches!(sides, [MatmulSide::Ready(..), MatmulSide::Ready(..)]) {
         return true;
     }
-    let ready = kernel.as_ref().map_or(true, |core| core.raw.is_ready());
+    let ready = if crate::jit::compiles_in_background(ctx) {
+        let kernel = if sum {
+            ctx.builtin(Builtin::MatmulSumEpilogue { form: applied.form, layout: crate::matmul_sum::layout(ctx, geom.m * geom.n, plan.slices) }, "f32")
+        } else {
+            ctx.builtin(Builtin::matmul_epilogue(plan.tile, plan.aligned, plan.split, tri, applied.form), "f32")
+        };
+        // The unit tests of the kernels' epilogues want them applied at the first call (see `WAIT_FOR_EPILOGUE_KERNELS`).
+        #[cfg(test)]
+        if WAIT_FOR_EPILOGUE_KERNELS.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok(core) = &kernel {
+                while !core.raw.is_ready() {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            return true;
+        }
+        kernel.as_ref().map_or(true, |core| core.raw.is_ready())
+    } else {
+        let kernel = if sum {
+            ctx.jit().matmul_sum_epilogue_ahead(ctx, applied.form, crate::matmul_sum::layout(ctx, geom.m * geom.n, plan.slices))
+        } else {
+            ctx.jit().matmul_ahead(ctx, plan.tile, plan.aligned, plan.split, tri, applied.form)
+        };
+        #[cfg(test)]
+        if WAIT_FOR_EPILOGUE_KERNELS.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        // A kernel that failed to build is asked for at the launch, which reports it.
+        kernel.map_or(true, |core| core.is_some())
+    };
     if ctx.jit().recording_decisions() {
         ctx.jit().note_decision(crate::profile::Decision::new("epilogue", std::panic::Location::caller(), crate::profile::DecisionSite::Epilogue, format!("epilogue kernel ready {ready} (slices {}, sides ready {})", plan.slices, matches!(sides, [MatmulSide::Ready(..), MatmulSide::Ready(..)]))));
     }

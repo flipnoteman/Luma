@@ -136,7 +136,8 @@ pub(crate) fn store_waste_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>
 
 /// Asks for the shader kernel that would apply `program` at the stores of the product of `lhs` and `rhs` (or in the kernel that sums its
 /// slices, if `K` is split), so that it builds on the compile pool before the product runs; a product that finds it not built runs plain
-/// and applies the program as a pass (see [`epilogue_ready`]). Nothing is compiled by the caller. Only for the tiled shader strategy; the
+/// and applies the program as a pass (see [`epilogue_ready`]). Nothing is compiled by the caller: where the backend compiles on the calling
+/// thread (`compiles_in_background`) the pool makes the kernel whole, its source and parse too. Only for the tiled shader strategy; the
 /// kernel is asked for the plain launch of it (no triangle word), which is the one most products use.
 pub(crate) fn request_epilogue_kernel(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, location: &'static Location<'static>, program: &EpiProgram) {
     if attrs.half || ctx.strategy_override(FamilyTag::Contraction).is_some() || !epilogue_fits(program, ctx.tuning().force_chain.epilogue_cap(SHADER_EPILOGUE_INSTRS)) {
@@ -150,7 +151,14 @@ pub(crate) fn request_epilogue_kernel(ctx: &Context, lhs: &Array<f32>, rhs: &Arr
     }
     let Some(Ok(plan)) = plan_of(&view, ctx, &params, [false; 2]) else { return };
     let form = crate::jit::comprehension::lower::contract::intern_form(crate::jit::comprehension::lower::contract::ContractForm::with_epilogue(program.key()));
-    let _ = if plan.slices > 1 { ctx.builtin(Builtin::MatmulSumEpilogue { form, layout: crate::matmul_sum::layout(ctx, params.geom.m * params.geom.n, plan.slices) }, "f32") } else { ctx.builtin(Builtin::matmul_epilogue(plan.tile, plan.aligned, plan.split, false, form), "f32") };
+    let layout = || crate::matmul_sum::layout(ctx, params.geom.m * params.geom.n, plan.slices);
+    if crate::jit::compiles_in_background(ctx) {
+        let _ = if plan.slices > 1 { ctx.builtin(Builtin::MatmulSumEpilogue { form, layout: layout() }, "f32") } else { ctx.builtin(Builtin::matmul_epilogue(plan.tile, plan.aligned, plan.split, false, form), "f32") };
+    } else if plan.slices > 1 {
+        let _ = ctx.jit().matmul_sum_epilogue_ahead(ctx, form, layout());
+    } else {
+        let _ = ctx.jit().matmul_ahead(ctx, plan.tile, plan.aligned, plan.split, false, form);
+    }
 }
 
 /// Whether the strategy that would run the product applies an absorbed epilogue through a hook of a native kernel (the tensor-core

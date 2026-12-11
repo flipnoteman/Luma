@@ -47,7 +47,9 @@ pub(super) fn lower_skinny(subject: &Subject<'_>, params: &Params, emit: &mut Em
             sides = [side(ctx, view.lhs)?, side(view.rhs.context(), view.rhs)?];
         }
     }
-    let applied = epilogue_of(view, geom)?.filter(|applied| epilogue_ready(ctx, &plan, geom, false, &sides, applied));
+    let applied = epilogue_of(view, geom)?;
+    let sides = built_or_evaluated(ctx, sides, &plan, geom, 0, applied.as_ref(), view.location)?;
+    let applied = applied.filter(|applied| epilogue_ready(ctx, &plan, geom, false, &sides, applied));
     finish(launch(emit, sides, plan, geom, None, 0, applied.as_ref())?, applied.is_some())
 }
 
@@ -76,6 +78,7 @@ pub(super) fn lower_tiled(subject: &Subject<'_>, params: &Params, emit: &mut Emi
         ctx.jit().note_decision(crate::profile::Decision::new("epilogue", view.location, crate::profile::DecisionSite::Epilogue, format!("tiled: slices {}, program applied {}", plan.slices, applied.is_some())));
     }
     let plan = if matches!(plan.tile, MatmulTile::T64) { small_or_big(ctx, &sides, plan, params.geom, tri, applied.as_ref())? } else { plan };
+    let sides = built_or_evaluated(ctx, sides, &plan, params.geom, tri, applied.as_ref(), view.location)?;
     let applied = applied.filter(|applied| epilogue_ready(ctx, &plan, params.geom, tri != 0, &sides, applied));
     finish(launch(emit, sides, plan, params.geom, None, tri, applied.as_ref())?, applied.is_some())
 }
@@ -95,6 +98,63 @@ pub(super) fn small_or_big(ctx: &Context, sides: &[MatmulSide; 2], plan: Plan, g
     let plan = tiled_plan_with(ctx.tuning(), m, n, k, ctx.max_workgroups_per_dimension(), ctx.segment_bytes(), false)?;
     debug_assert_eq!(plan.tile, MatmulTile::T128);
     Ok(plan)
+}
+
+/// The sides of a product whose operands are expressions that the kernel fuses, on a backend that compiles on the calling thread
+/// (`compiles_in_background`): the fused kernel is made on the compile pool at the first ask (W4), and until a call finds it built the
+/// operands that are arithmetic (a view is read as it is: the kernel of its loads is the one most products have) may be evaluated and the
+/// kernel that reads their buffers run, which the launch compiles as it did the fused one. Evaluating makes the call two kernels where
+/// the fused route makes one: the operand's own (one per side evaluated) and the product that reads buffers (each `compile_ns`, measured
+/// by the backend: [`luma_core::DiskCache::mean_compile_ns`], unless a call before it built them), and an extra launch per operand
+/// (`submit_ns`) that writes it (its device time); it pays where the products of a site come back with a fused kernel that is not
+/// built: a loop whose products read the chain of the steps before them has a kernel for each step, each holding every step before it
+/// (`ml/classic/logreg`: 20 of them in a first call that costs 3 ms of work otherwise), while the evaluated operands and the product
+/// that reads them are the same kernels at every step. The site's own history is the evidence that it comes back (as for the staged
+/// kernel, see `k7`): the product (this site, these dimensions) asked `asks - 1` times for a fused kernel that was not built, and is taken to ask as many times again. Over
+/// those asks the fused route compiles one kernel each, and the evaluated one the kernels above once and an evaluation each; the
+/// operands are evaluated when that costs `MATERIALISE_MARGIN` times what the fused route does or less. A first ask of a site
+/// compiles the fused kernel, and so do those of a site whose operands the device takes long to write (the activations of a layer,
+/// which a train step makes once).
+#[inline(never)]
+pub(super) fn built_or_evaluated(ctx: &Context, sides: [MatmulSide; 2], plan: &Plan, geom: Geometry, tri: u32, applied: Option<&Applied>, site: &'static Location<'static>) -> Result<[MatmulSide; 2], Failure> {
+    let arithmetic = |side: &MatmulSide| matches!(side, MatmulSide::Pending(node) if !node.is_pending_view());
+    if crate::jit::compiles_in_background(ctx) || !sides.iter().any(arithmetic) {
+        return Ok(sides);
+    }
+    let form = applied.filter(|_| plan.slices == 1).map_or(0, |applied| applied.form);
+    let kernel = jit::MatmulKernel { tile: plan.tile, aligned: plan.aligned, split: plan.split, tri: tri != 0, form };
+    if jit::matmul_built(ctx, &sides, kernel, [geom.m, geom.n, geom.k], true)? {
+        return Ok(sides);
+    }
+    let Some(compile_ns) = ctx.hal().disk_cache().mean_compile_ns() else { return Ok(sides) };
+    let params = ctx.params();
+    let (mut evaluated, mut write_ns) = (0.0, 0.0);
+    for side in &sides {
+        if let MatmulSide::Pending(node) = side
+            && !node.is_pending_view()
+        {
+            let elems = node.len() as f64;
+            evaluated += 1.0;
+            write_ns += params.submit_ns + crate::jit::cost::device_ns(&params, &crate::jit::cost::Kernel::flat(8.0 * elems, 0.0, elems));
+        }
+    }
+    let asks = f64::from(ctx.jit().count_site_ask(site, [geom.m, geom.n, geom.k]));
+    let fused_ns = asks * compile_ns;
+    let evaluate_ns = (evaluated + 1.0) * compile_ns + asks * write_ns;
+    if evaluate_ns >= crate::jit::inline::MATERIALISE_MARGIN * fused_ns {
+        return Ok(sides);
+    }
+    let evaluate = |side: MatmulSide| -> Result<MatmulSide, Failure> {
+        match side {
+            MatmulSide::Pending(node) if !node.is_pending_view() => {
+                let storage = node.force().as_ref().map_err(|error| Failure::Inherited(Arc::clone(error)))?;
+                Ok(MatmulSide::Ready(storage.pin_single()?, storage.byte_len()))
+            }
+            side => Ok(side),
+        }
+    };
+    let [lhs, rhs] = sides;
+    Ok([evaluate(lhs)?, evaluate(rhs)?])
 }
 
 /// The sides of a tiled product. Where a side is a product whose epilogue its shader kernel would repeat (`store_waste_here`) and this

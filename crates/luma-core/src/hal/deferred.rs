@@ -197,6 +197,22 @@ impl Drop for InlineJobs {
     }
 }
 
+/// Sleeps `delay` on a pool worker, in short steps, and returns `true`; returns `false` as soon as the process starts to exit, which waits for
+/// the jobs still running: a job that holds back its work to start it later must not hold up the exit by the rest of its delay.
+pub fn sleep_unless_exiting(delay: Duration) -> bool {
+    let end = Instant::now() + delay;
+    loop {
+        if EXITED.load(Ordering::Acquire) {
+            return false;
+        }
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(2)));
+    }
+}
+
 /// Starts the worker `index`; it takes jobs until the process exits.
 fn spawn_worker(pool: &'static Pool, index: usize) -> std::io::Result<()> {
     std::thread::Builder::new().name(format!("luma-compile-{index}")).stack_size(WORKER_STACK).spawn(move || {

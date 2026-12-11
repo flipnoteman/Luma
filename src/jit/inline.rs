@@ -624,7 +624,7 @@ const STAGE_MARGIN: f64 = 0.9;
 /// Stricter than [`STAGE_MARGIN`]: the program is flattened again on the host, which the estimate
 /// leaves out, and the operation counts err most on long programs bound by memory latency (the
 /// MUSCL step at 2048² ran slower with a sub-program its estimate put at 11% cheaper).
-const MATERIALISE_MARGIN: f64 = 0.75;
+pub(crate) const MATERIALISE_MARGIN: f64 = 0.75;
 
 /// How [`judge`] weighs the ways of running a program: the instruction cap, the device's model,
 /// the tuning of workgroup staging and whether staging is allowed at all.

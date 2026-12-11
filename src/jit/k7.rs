@@ -36,6 +36,28 @@ fn staged_k7_step(load_ns: f64, saves_ns: f64, launch: u32, pool_started: bool, 
 }
 
 impl JitState {
+    /// Counts one more launch of the site `hash` (this process's, while its kernel was not built) and returns the count.
+    fn count_site(&self, hash: u64) -> u32 {
+        let mut sites = lock(&self.site_launches);
+        if sites.len() >= 4096 {
+            sites.clear();
+        }
+        let count = sites.entry(hash).or_insert(0);
+        *count = count.saturating_add(1);
+        *count
+    }
+
+    /// Counts one more ask of the product `dims` (`[m, n, k]`) at `site` that found its fused kernel not built (see
+    /// `contraction::built_or_evaluated`) and returns the count: this process's asks of that product, this one included. A site that
+    /// asks for one product again and again has a kernel that is never the one before it (a loop-carried chain); one that makes the
+    /// products of layers of other shapes asks once for each.
+    pub(crate) fn count_site_ask(&self, site: &'static Location<'static>, dims: [u32; 3]) -> u32 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = FxHasher::default();
+        ("product ask", site.file(), site.line(), site.column(), dims).hash(&mut hasher);
+        self.count_site(hasher.finish())
+    }
+
     /// Whether a call that has a built kernel for the program without staging (`direct`, in memory: acquiring it costs nothing) loads the
     /// staged kernel of `key` on the calling thread instead of leaving it to the pool (PLAN §5b decision 7-9; COST-MODEL §3.3, constants
     /// as functions of measured costs). Loading it through the structural index costs H8 (`DeviceParams::disk_load_ns`) once and staging
@@ -49,15 +71,7 @@ impl JitState {
         let hash = fast_key_hash(key);
         let pool_started = lock(&self.ahead).contains_key(&hash);
         let Some(saves_ns) = self.staging_saves_ns(ctx, key, len) else { return (K7Step::Incumbent, none) };
-        let launch = {
-            let mut sites = lock(&self.site_launches);
-            if sites.len() >= 4096 {
-                sites.clear();
-            }
-            let count = sites.entry(hash).or_insert(0);
-            *count = count.saturating_add(1);
-            *count
-        };
+        let launch = self.count_site(hash);
         let acquire = || {
             let (mut planned, mut planned_scalars) = (key.clone(), scalars.to_vec());
             self.parameterize_any(ctx, &mut planned, &mut planned_scalars);

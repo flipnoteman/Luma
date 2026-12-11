@@ -143,7 +143,8 @@ pub(crate) struct JitState {
     pub(super) last_staging: Mutex<Option<staging::Staging>>,
     /// What judging a program (see [`inline::judge`]) found, by the structure of the program.
     pub(super) judgements: Mutex<FxMap<u64, Vec<judgement::JudgementEntry>>>,
-    /// Launches a site made while its staged kernel was not built (see `k7`), by the hash of its key.
+    /// Launches a site made while its staged kernel was not built, and asks of a product site that found its fused kernel not built (see
+    /// `k7`), by the hash of its key or of the site.
     pub(super) site_launches: Mutex<FxMap<u64, u32>>,
     /// The estimates of the last judgement made, as text (tests).
     #[cfg(test)]
