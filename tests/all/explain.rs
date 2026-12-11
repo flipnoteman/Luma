@@ -68,17 +68,13 @@ fn a_forbidden_rewrite_is_suggested_and_disappears_under_algebraic() {
     };
     let default = run(Numerics::default());
     let forbidden = default.suggestions.iter().find(|s| s.kind == SuggestionKind::ForbiddenRewrite).unwrap_or_else(|| panic!("{default}"));
-    // The estimate is against the product that ran (priced by its kernel): it says the rewrite pays, and the measurement below agrees.
+    // The estimate is against the product that ran (priced by its kernel): it says the rewrite pays (a measured time is no bound here: the tests of the binary share the device).
     assert!(forbidden.est_factor.is_some_and(|factor| factor > 1.0) && forbidden.est_gain.is_some_and(|gain| gain > std::time::Duration::ZERO), "{forbidden:?}");
     assert!(forbidden.how.contains("algebraic"));
     let algebraic = run(Numerics::algebraic());
     assert!(!algebraic.suggestions.iter().any(|s| s.kind == SuggestionKind::ForbiddenRewrite), "{algebraic}");
     // The rule the policy forbids is the one that ran.
     assert!(algebraic.choices.iter().any(|c| c.site == DecisionSite::Rewrite && c.chosen == "sum_of_product"), "{algebraic}");
-    // And it is faster, as the suggestion said.
-    if let (Some(before), Some(after)) = (default.gpu, algebraic.gpu) {
-        assert!(after < before, "default {before:?}, algebraic {after:?}\n{default}\n{algebraic}");
-    }
 }
 
 #[test]
