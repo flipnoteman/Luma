@@ -222,11 +222,11 @@ pub(crate) struct SiteKey {
 }
 
 impl SiteKey {
-    /// The key of a call site: its `Location` (a static, so its address names the site), the slot from the high bits of the mixed address
-    /// and the tag from the address itself (distinct statics of one binary differ in it).
+    /// The key of a call site: the slot from the high bits of the mixed [`site_id`](crate::gpu::hash::site_id) (a hash of where the call is
+    /// in the source, so that the slots of the sites do not move with the layout of the binary) and the tag from its low bits.
     #[inline]
     pub(crate) fn of(location: &'static Location<'static>) -> SiteKey {
-        let at = (std::ptr::from_ref(location) as usize as u64) >> 3;
+        let at = crate::gpu::hash::site_id(location);
         SiteKey { slot: (at.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as u16, tag: (at & 0xffff) as u32 }
     }
 }

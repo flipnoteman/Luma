@@ -75,3 +75,17 @@ pub(crate) fn content_id<T: std::hash::Hash + ?Sized>(value: &T) -> u64 {
     value.hash(&mut hasher);
     hasher.finish()
 }
+
+/// The number of the call site `location`: a hash of the file, line and column the call is at. It names the site by where it is in the
+/// source, not by where the linker put its `Location`: a table that takes its slots from it (`Sites`, `ConcatSites`) puts the same sites in
+/// the same slots in every build and every process, so which sites share a slot (and what a shared slot does to their decisions) moves with
+/// the source only. The address of the static did not: any change to the binary, or a run with address randomisation, moved it, and a
+/// workload whose sites collided in one build ran differently from one whose sites did not.
+#[inline]
+pub(crate) fn site_id(location: &'static std::panic::Location<'static>) -> u64 {
+    let mut hasher = FxHasher::default();
+    hasher.write(location.file().as_bytes());
+    hasher.write_u32(location.line());
+    hasher.write_u32(location.column());
+    hasher.finish()
+}

@@ -211,7 +211,7 @@ impl ConcatSites {
     const PERIOD_AT: u32 = 24;
 
     fn key(location: &'static Location<'static>) -> (usize, u64) {
-        let at = (std::ptr::from_ref(location) as usize as u64) >> 3;
+        let at = crate::gpu::hash::site_id(location);
         (((at.wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 56) as usize % CONCAT_SITES, (at & 0xffff) | 1)
     }
 

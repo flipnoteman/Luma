@@ -325,9 +325,6 @@
    "global_unjustified": 3,
    "ptr_identity": 1
   },
-  "src/jit/stack.rs": {
-   "ptr_identity": 1
-  },
   "src/jit/state.rs": {
    "env_read": 2
   },
@@ -354,9 +351,6 @@
   },
   "src/jit/structured/select/cache.rs": {
    "global_justified": 3
-  },
-  "src/jit/structured/sites.rs": {
-   "ptr_identity": 1
   },
   "src/jit/structured/strategy.rs": {
    "allow_dead": 6

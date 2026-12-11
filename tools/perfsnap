@@ -29,9 +29,9 @@ are the cold/warm decisions of the case (payload items joined by ` ; `, `xN` for
 line when the warm decisions are the cold ones); `x` is a case left out of the null backend, with the reason as payload.
 
 Two processes per persona and suite, never one: the counters pass (`--counters`, no decision recording: recording turns off plan
-replay and exploration) and the decision pass (`LUMA_BENCH_DECISIONS`, `--iters 1`). Both run under `setarch $(uname -m) -R` (site slots
-hash the addresses of `Location` statics, which ASLR would move between runs) in a scrubbed environment: no `LUMA_*` variable of the
-caller reaches the run.
+replay and exploration) and the decision pass (`LUMA_BENCH_DECISIONS`, `--iters 1`). Both run in a scrubbed environment: no `LUMA_*` variable of the
+caller reaches the run, and address randomisation is left on, so that nothing a snapshot shows may depend on where the binary is loaded (the
+planner's per-site tables take their slots from the file, line and column of a call, not from the address of its `Location`) and `--runs N` checks it.
 
 `regret` is for a real device (run it through the GPU queue): it runs each rival of `--force` (`LUMA_FORCE`, see
 guide/src/environment.md) and the default choice on the same rows, `--rounds` rotated rounds, and prints per row each variant's median and
@@ -42,7 +42,6 @@ import argparse
 import concurrent.futures
 import json
 import os
-import platform
 import shutil
 import subprocess
 import sys
@@ -173,16 +172,9 @@ def clean_env():
     return {k: v for k, v in os.environ.items() if k in keep}
 
 
-def no_aslr():
-    setarch = shutil.which("setarch")
-    if not setarch:
-        die("setarch is not installed: the site slots of the planner hash static addresses, which only a run without ASLR keeps stable")
-    return [setarch, platform.machine(), "-R"]
-
-
 def bench(binary, cwd, persona, suite, extra, env_extra, groups=None):
     """Runs luma-bench for one persona and suite; returns (exit status, stdout)."""
-    cmd = no_aslr() + [binary, "--persona", persona, "--suite", suite] + extra
+    cmd = [binary, "--persona", persona, "--suite", suite] + extra
     if groups:
         cmd += ["--group", ",".join(groups)]
     env = clean_env()
