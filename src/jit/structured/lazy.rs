@@ -430,14 +430,14 @@ impl Structured {
         }
         // What waiting gained the site: a chain run in a product's kernel, its own (`convert`, noted there) or its operand's. A product
         // recorded plain whose operands are no such chain is a lone force, and a lazy site whose products gain nothing returns to eager
-        // (`ALONE_LIMIT`), so that they start on the device at the call while the host records the rest of the step. That holds for one
-        // a chain was made over (the chain runs as a pass or fused into its readers) only where a launch reaches the device when it is
-        // recorded (`launches_on_record`: CUDA, the CPU); where it waits for the batch's submit (wgpu), launching it at the call starts
-        // nothing earlier, and the site stays lazy, as its consumers' kernels stay the same.
+        // (`Economy::alone_limit`). That holds for one a chain was made over as well (the chain runs as a pass or fused into its readers),
+        // on every backend: where a launch waits for the batch's submit (wgpu) launching at the call starts nothing earlier, but the lazy
+        // route's host work is paid at each call all the same (`probing::product`, `route_ns`), and a site that stayed lazy for good
+        // paid it for nothing (`ml/train/sgd_small`, RTX 3080 Laptop wgpu: 0.317 ms against 0.287 with every product launched at its call).
         if run.epilogue.is_none() {
             if fed {
                 ctx.jit().sites.note_absorbed(run.slot);
-            } else if !run.chained.load(Ordering::Relaxed) || ctx.hal().launches_on_record() {
+            } else {
                 ctx.jit().sites.note_forced_alone(run.slot);
             }
         }

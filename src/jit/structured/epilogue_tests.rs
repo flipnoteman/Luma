@@ -213,14 +213,11 @@ fn an_absorbing_site_stays_lazy() {
 }
 
 /// A site whose chains stop running in the product's kernel (the product is read elsewhere too, as the hidden layer of an MLP is
-/// read by its ReLU mask) gains nothing from waiting: where a launch reaches the device when it is recorded, its products are lone
-/// forces, and the site returns to eager after `ALONE_LIMIT` of them, so that they start on the device at the call while the host
-/// records the rest of the step.
-#[test]
-fn a_site_whose_chains_run_plain_returns_to_eager() {
-    // Probes every 256 calls, as by default: the first call probes, and none of the others here does.
-    let ctx = Sites::where_lazy_pays(Context::with_options(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default())).unwrap());
-    let (a, b) = operands(&ctx);
+/// read by its ReLU mask) gains nothing from waiting: its products are lone forces, and the site returns to eager after
+/// `Economy::alone_limit` of them, on a device that launches at the call and on one that waits for the batch's submit alike (the lazy
+/// route's host work is paid at every call).
+fn chains_run_plain_then_eager(ctx: &Context) {
+    let (a, b) = operands(ctx);
     let mut eager_late = 0;
     for call in 0..48 {
         let c = a.matmul(&b);
@@ -238,15 +235,26 @@ fn a_site_whose_chains_run_plain_returns_to_eager() {
             let _ = c.to_vec().unwrap();
         }
     }
-    if !ctx.hal().launches_on_record() {
-        // A launch waits for its batch's submit here: launching at the call starts nothing earlier, and the site stays lazy.
-        assert_eq!(eager_late, 0, "a site whose launches wait for the submit stays lazy");
-        return;
-    }
     assert!(eager_late > 0, "a site whose chains ran plain for 46 calls stayed lazy for every one of them");
     // The first calls absorbed, and the site was lazy until its chains had run plain as many times in a row as its economy says.
     let limit = usize::from(super::probing::product(&ctx.params(), ctx.is_cpu(), (M * N) as f64, K as f64).alone_limit);
     assert!(eager_late <= 46 - limit, "the site returned to eager before its {limit} lone forces ({eager_late} eager calls)");
+}
+
+#[test]
+fn a_site_whose_chains_run_plain_returns_to_eager() {
+    // Probes every 256 calls, as by default: the first call probes, and none of the others here does.
+    chains_run_plain_then_eager(&Sites::where_lazy_pays(Context::with_options(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default())).unwrap()));
+}
+
+#[test]
+fn a_site_whose_chains_run_plain_returns_to_eager_where_launches_wait_for_the_submit() {
+    for persona in [luma_core::hal::Persona::Rtx3090Wgpu, luma_core::hal::Persona::Rtx3080lWgpu] {
+        crate::testkit::hold_pool_timing();
+        let ctx = Context::with_options(ContextOptions::from_env().persona(persona).synchronous_builds(true).numerics(crate::numerics::Numerics::default())).unwrap();
+        assert!(!ctx.hal().launches_on_record(), "{persona:?} waits for the submit");
+        chains_run_plain_then_eager(&Sites::where_lazy_pays(ctx));
+    }
 }
 
 #[test]
