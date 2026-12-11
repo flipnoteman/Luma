@@ -287,6 +287,8 @@ impl Harness {
             (t.elapsed().as_secs_f64() * 1e3, host)
         };
         let run = |f: &mut dyn FnMut()| run_both(f).0;
+        // What the case's own check left pending (a lazy array it still holds) is the check's work, not the first call's.
+        ctx.sync().expect("sync");
         let started = Instant::now();
         let first = run(f);
         if let Some(n) = self.iters {
