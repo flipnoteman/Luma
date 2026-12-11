@@ -64,7 +64,7 @@ const LONE_ROUTE_KINSTR: f64 = 3.6;
 const FIRST_ROUTE_KINSTR: f64 = 80.0;
 /// The most a site waits for its first probe, as a log2 of the calls less one: seven calls. The first step of a program (the case timed as
 /// `first_ms`) makes a site a few calls; what a loop gains by being lazy from its first call is lost for every call a site waits.
-const MAX_FIRST_WAIT_LOG2: u8 = 3;
+pub(super) const MAX_FIRST_WAIT_LOG2: u8 = 3;
 /// Thousands of host instructions of a chain absorbed into a lazy product, over the eager product and the chain's own launch.
 const ABSORB_KINSTR: f64 = 5.8;
 /// Thousands of host instructions that a part of a lazy `concat` join costs over writing the join at once (a view, a comparison and a

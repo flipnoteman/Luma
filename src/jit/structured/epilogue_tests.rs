@@ -2,6 +2,7 @@
 //! bit for bit what the product followed by the consumers computes, and the decision log says what was absorbed. Operands hold small
 //! integers so that every backend's product is exact.
 
+use super::probing;
 use super::sites::{Laziness, Sites};
 use crate::array::Array;
 use crate::context::{Context, ContextOptions};
@@ -419,11 +420,14 @@ enum Masking {
 }
 
 /// A chain read by a reduction of itself, through `masking` (attention's scores: `s = q k^T * scale`, then the maximum of what is made of
-/// them): it can never run in the product's kernel. Where a launch reaches the device when it is recorded, the site returns to eager at
-/// once, and the calls after the first launch the product at the call (the first calls of 0.5.2 did; the lazy ones cost host time for
-/// nothing). On CUDA the maximum is a deferred reduction and the assertion runs; elsewhere only the values are checked.
+/// them): it can never run in the product's kernel. The site launches its first calls at the call for as long as its economy says (it
+/// waits until a call's gain pays the one-off work of the lazy route back, at most [`probing::MAX_FIRST_WAIT_LOG2`]) and then probes once.
+/// Where a launch reaches the device when it is recorded, that probe finds the chain read by a reduction of itself and the site returns to
+/// eager for good: every call after it launches the product at the call (the first calls of 0.5.2 did; lazy ones cost host time for
+/// nothing). On CUDA the maximum is a deferred reduction and the assertion runs; elsewhere only the values are checked. How long the site
+/// waits is the device parameters' and the backend's measured compile's, so the test finds the probe instead of fixing its call.
 fn own_reduction_case(masking: Masking) {
-    // Site mode, probes every 256 calls (the default): the first call probes.
+    // Site mode with the derived economy: the site probes after its wait.
     let ctx = Context::with_options(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default())).unwrap();
     // Scores larger than the host path takes.
     let (k, m, n) = (16, 512, 256);
@@ -433,7 +437,9 @@ fn own_reduction_case(masking: Masking) {
     let mut lazy = Vec::new();
     let mut first = None;
     let mut deferred = true;
-    for _ in 0..4 {
+    // The longest wait, the probe, and calls after it.
+    let calls = (1 << probing::MAX_FIRST_WAIT_LOG2) + 4;
+    for _ in 0..calls {
         let c = q.matmul(&kt);
         lazy.push(is_lazy(&c));
         let s = &c * 0.25;
@@ -449,23 +455,25 @@ fn own_reduction_case(masking: Masking) {
         // The same values whatever the route.
         assert_eq!(*first.get_or_insert_with(|| values.clone()), values);
     }
-    assert!(lazy[0], "the first call probes");
+    let probe = lazy.iter().position(|&l| l);
+    assert!(probe.is_some_and(|at| at < 1 << probing::MAX_FIRST_WAIT_LOG2), "{masking:?}: the site probes within its longest wait: {lazy:?}");
     // On CUDA the maximum is left pending at these sizes, so the assertion below runs there (wgpu defers from more cells, the CPU never).
     if ctx.backend() == luma_core::BackendKind::Cuda {
         assert!(deferred, "{masking:?}: the maximum is a deferred reduction on CUDA");
     }
     if deferred && ctx.hal().launches_on_record() {
-        assert_eq!(&lazy[1..], [false, false, false], "{masking:?}: a site whose chain is read by its own reduction waits for nothing");
+        let after = &lazy[probe.unwrap() + 1..];
+        assert!(after.iter().all(|&l| !l), "{masking:?}: a site whose chain is read by its own reduction waits for nothing after its probe: {lazy:?}");
     }
 }
 
 #[test]
-fn a_site_whose_chain_is_read_by_its_own_reduction_is_eager_from_the_second_call() {
+fn a_site_whose_chain_is_read_by_its_own_reduction_is_eager_after_its_probe() {
     own_reduction_case(Masking::None);
 }
 
 #[test]
-fn a_site_whose_masked_chain_is_read_by_its_own_reduction_is_eager_from_the_second_call() {
+fn a_site_whose_masked_chain_is_read_by_its_own_reduction_is_eager_after_its_probe() {
     own_reduction_case(Masking::Causal);
     own_reduction_case(Masking::Array);
 }
