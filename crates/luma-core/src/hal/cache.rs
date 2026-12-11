@@ -414,6 +414,9 @@ pub struct DiskCounts {
     blob_misses: AtomicU64,
     kernels_loaded: AtomicU64,
     kernels_compiled: AtomicU64,
+    /// Nanoseconds the backend spent compiling the kernels it timed, and how many it timed (counted whether or not counting is on).
+    compile_ns: AtomicU64,
+    compiles_timed: AtomicU64,
 }
 
 /// A snapshot of [`DiskCounts`].
@@ -498,6 +501,25 @@ impl DiskCache {
     #[inline]
     pub fn note_kernel_compiled(&self) {
         self.counts.bump(&self.counts.kernels_compiled);
+    }
+
+    /// Runs `compile`, a backend's compile of one kernel from source (a pipeline, a module), and notes what it took. Unlike the counts, this
+    /// is kept whether or not counting is on: the planner prices the one-off work of a route that needs kernels not built yet by it (see
+    /// [`DiskCache::mean_compile_ns`]).
+    #[inline]
+    pub fn timed_compile<R>(&self, compile: impl FnOnce() -> R) -> R {
+        let started = std::time::Instant::now();
+        let result = compile();
+        self.counts.compile_ns.fetch_add(u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX), Ordering::Relaxed);
+        self.counts.compiles_timed.fetch_add(1, Ordering::Relaxed);
+        result
+    }
+
+    /// What compiling a kernel from source took on this device, nanoseconds, averaged over the kernels it compiled in this process and the
+    /// backend timed; `None` until it has timed one (a backend that times none, a process that loaded every kernel it ran).
+    pub fn mean_compile_ns(&self) -> Option<f64> {
+        let timed = self.counts.compiles_timed.load(Ordering::Relaxed);
+        (timed > 0).then(|| self.counts.compile_ns.load(Ordering::Relaxed) as f64 / timed as f64)
     }
 
     /// What was counted so far.

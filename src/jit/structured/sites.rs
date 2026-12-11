@@ -410,6 +410,23 @@ impl Sites {
         cell.store(state.with_idle(state.idle()).0, Ordering::Relaxed);
     }
 
+    /// The first probe of a site found the one-off work of the lazy route priced higher than the site assumed at its first call (the backend
+    /// has timed a compile since): the site waits for `1 << wait_log2` calls, less one, before it probes, and this call, the first probe of
+    /// its economy, launches at the call (`true`). A site that has probed has built the kernels of its lazy route, and the eager route's
+    /// are what a site that waited has built: only the call the economy's wait ends with is asked.
+    pub(crate) fn defer_probe(&self, slot: SiteSlot, wait_log2: u8) -> bool {
+        let (Some(cell), Some(word)) = (self.slots.get(slot.index()), self.economies.get(slot.index())) else { return false };
+        // This call was counted when it was decided: its number is the count before it.
+        let call = u32::from(State(cell.load(Ordering::Relaxed)).calls()).saturating_sub(1);
+        let economy = Economy::unpack(word.load(Ordering::Relaxed));
+        if call != economy.wait() || call >= (1u32 << wait_log2) - 1 {
+            return false;
+        }
+        word.store(Economy { first_log2: wait_log2, ..economy }.pack(), Ordering::Relaxed);
+        self.note_deferred(slot);
+        true
+    }
+
     /// [`Sites::decide`] for the slot `key` names; `probe_every` is a fixed period (a power of two, 0 for never) or [`DERIVED`].
     pub(crate) fn decide_site(&self, key: SiteKey, probe_every: u32) -> (Laziness, SiteSlot) {
         let (state, lazy, probe) = self.step_site(key, probe_every);
@@ -777,6 +794,30 @@ mod tests {
         sites.set_economy(probe, Economy { period_log2: 3, first_log2: 0, alone_limit: 9, max_backoff: 2 });
         let kept = sites.economy(probe);
         assert_eq!((kept.period_log2, kept.first_log2, kept.alone_limit), (3, 2, 9), "a probe measures the rest and keeps the first call's wait");
+    }
+
+    #[test]
+    fn the_first_probe_that_finds_the_one_off_work_priced_higher_goes_on_waiting_and_a_site_that_probed_is_not_asked() {
+        let sites = Sites::default();
+        let (_, first) = sites.decide_site(KEY, DERIVED);
+        sites.set_economy(first, Economy { period_log2: 1, first_log2: 1, alone_limit: 4, max_backoff: 1 });
+        sites.note_deferred(first);
+        // The second call is the first probe of the economy it has (a wait of one call): a compile measured since says to wait 15 calls.
+        let (laziness, probe) = sites.decide_site(KEY, DERIVED);
+        assert_eq!((laziness, probe.is_probe()), (Laziness::Lazy, true));
+        assert!(sites.defer_probe(probe, 4), "this call launches at the call");
+        // Calls 2 to 14 (counted from 0) wait; the sixteenth is the first probe again, and it is not deferred.
+        let after: Vec<(Laziness, SiteSlot)> = (0..20).map(|_| sites.decide_site(KEY, DERIVED)).collect();
+        let lazy: Vec<usize> = after.iter().enumerate().filter(|(_, (laziness, _))| *laziness == Laziness::Lazy).map(|(at, _)| at + 2).collect();
+        assert_eq!(lazy.first(), Some(&15), "{lazy:?}");
+        let (_, at_wait) = after[13];
+        assert!(at_wait.is_probe() && !sites.defer_probe(at_wait, 4), "the call the wait ends with is not deferred");
+        // A site that probed at its first call has built its lazy route: a later probe is not asked, whatever the compile cost.
+        let sites = Sites::default();
+        let (_, first) = sites.decide_site(KEY, DERIVED);
+        sites.set_economy(first, Economy { period_log2: 0, first_log2: 0, alone_limit: 4, max_backoff: 1 });
+        let (_, second) = sites.decide_site(KEY, DERIVED);
+        assert!(second.is_probe() && !sites.defer_probe(second, 4));
     }
 
     #[test]

@@ -1552,7 +1552,7 @@ impl WgpuBackend {
             device.create_shader_module(shader_desc)
         };
         let store = &self.gpu.0.store;
-        let pipeline = crate::exit::driver_call(|| {
+        let pipeline = self.disk.timed_compile(|| crate::exit::driver_call(|| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
@@ -1562,7 +1562,7 @@ impl WgpuBackend {
                 compilation_options: wgpu::PipelineCompilationOptions { zero_initialize_workgroup_memory: trust.zero_workgroup_memory(), ..Default::default() },
                 cache: store.cache(),
             })
-        });
+        }));
         store.built();
         self.disk.note_kernel_compiled();
         let textured = infos.iter().any(|b| matches!(b.kind, BindingKind::Texture2d | BindingKind::Sampler));

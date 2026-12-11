@@ -31,6 +31,15 @@
 //!   many as the wait (`ceil(first_ns / gain_ns)` rounded up to a power of two less one, at most 7), and then it probes. A site that
 //!   gains at once (a product whose lazy kernel saves a pass that costs more than `first_ns` in one call) is lazy at its first call.
 //!
+//! **The compile of the kernels the lazy route needs** (wave 5b-2, first calls): a chain that runs in the product's kernel changes the programs
+//! of everything that reads the product, so the first lazy call of a site finds kernels it has to compile (`ml/train/sgd_small` on wgpu:
+//! eight consumers of one product, 0.35 -> 6.7 ms on an RTX 3090, 0.49 -> 8.8 ms on a 3080 Laptop, where `LUMA_FORCE=lazy:off` has none).
+//! Which kernels is known only by making the call, so they cannot be built ahead of it; what is known is what a compile costs on this device
+//! ([`luma_core::DiskCache::mean_compile_ns`], timed by the backend where it compiles), and it is added to `first_ns`: a site that gains less per call
+//! waits for as many calls as pay the compile back before it probes (at most [`MAX_FIRST_WAIT_LOG2`]: the gain is the model's own), and the
+//! first probe of a site that finds it has waited too little (the compile was not measured at the site's first call) goes on waiting
+//! ([`note`]); a site that has probed has built its lazy route's kernels, and a compile it has paid is not asked again.
+//!
 //! **Measured** (CPU backend, one thread, callgrind over 1000 calls of a 4x4 product; `cargo test -p luma --lib route_instructions
 //! --release -- --ignored`, `K2_MODE=lazy|eager`, `K2_CHAIN=1`): a lazy product forced alone costs 3.6k instructions over the eager call
 //! (`LONE_ROUTE_KINSTR`), a chain absorbed into a lazy product 5.8k over the eager product and its separate pass (`ABSORB_KINSTR`); the
@@ -85,19 +94,32 @@ pub(crate) fn note_probe(ctx: &Context, slot: SiteSlot, outputs: f64, k: f64) {
     }
 }
 
+/// The elements of the pass a lazy product's kernel saves: its output, and the operands it reads as expressions instead of evaluating them.
+fn fused_elems(lhs: &Array<f32>, rhs: &Array<f32>, outputs: f64) -> f64 {
+    let fused: usize = [lhs, rhs].iter().filter(|operand| operand.pending().is_some() || operand.structured().is_some()).map(|operand| operand.len()).sum();
+    outputs + fused as f64
+}
+
 /// The first call of a site of matrix products `lhs` x `rhs` (`outputs` elements over `k`), asked as the probe it was decided to be:
 /// what a probe costs, what the site gains and how many calls the one-off work of the lazy route needs to be paid back give the site its
-/// constants, and a call that is to wait launches at the call (`true`). Other calls: a probe notes its economy as [`note_probe`] does.
+/// constants, and a call that is to wait launches at the call (`true`). Other calls: a probe notes its economy as [`note_probe`] does, and the
+/// first probe of the site launches at the call too where the compile of the kernels the lazy route needs, measured since the site's first
+/// call, is not paid back yet (the site goes on waiting for as many calls as pay it).
 pub(crate) fn note(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, slot: SiteSlot, outputs: f64, k: f64) -> bool {
+    let params = ctx.params();
     if !slot.is_first() {
         note_probe(ctx, slot, outputs, k);
+        if slot.is_probe()
+            && ctx.jit().sites.waits_for_first()
+            && let Some(compile_ns) = ctx.hal().disk_cache().mean_compile_ns()
+        {
+            let wait = first_wait_log2(&params, fused_elems(lhs, rhs, outputs), Some(compile_ns));
+            return ctx.jit().sites.defer_probe(slot, wait);
+        }
         return false;
     }
-    let params = ctx.params();
     let mut economy = product(&params, ctx.is_cpu(), outputs, k);
-    // An operand that is an expression is read by the product's kernel instead of being evaluated first, a pass saved as the output's is.
-    let fused: usize = [lhs, rhs].iter().filter(|operand| operand.pending().is_some() || operand.structured().is_some()).map(|operand| operand.len()).sum();
-    economy.first_log2 = first_wait_log2(&params, outputs + fused as f64);
+    economy.first_log2 = first_wait_log2(&params, fused_elems(lhs, rhs, outputs), ctx.hal().disk_cache().mean_compile_ns());
     ctx.jit().sites.set_economy(slot, economy);
     let waits = economy.first_log2 > 0 && ctx.jit().sites.waits_for_first();
     if waits {
@@ -127,7 +149,7 @@ pub(crate) fn product(p: &DeviceParams, on_host: bool, outputs: f64, k: f64) -> 
         Release::AtRecord => (period_log2(alone_ns, gain_ns), alone_ns),
         Release::AtFlush => shifted(p, route_ns, gain_ns),
     };
-    let first_log2 = first_wait_log2(p, outputs);
+    let first_log2 = first_wait_log2(p, outputs, None);
     let alone_limit = if gain_ns > 0.0 { (1.0 + gain_ns / alone_ns).ceil().min(255.0) as u8 } else { 1 };
     let max_backoff = ((probe_ns / route_ns).log2().ceil().max(0.0) as u8).min(Economy::MAX_BACKOFF);
     Economy { period_log2: period, first_log2, alone_limit, max_backoff }
@@ -135,13 +157,16 @@ pub(crate) fn product(p: &DeviceParams, on_host: bool, outputs: f64, k: f64) -> 
 
 /// The log2 of the calls (plus one) a site waits for its first probe, for products whose lazy kernel saves the pass over `elems` elements
 /// (the output, and an operand that is an expression it reads instead of evaluating first): the one-off work of the lazy route over what
-/// each call gains, rounded up to a power of two, and at most [`MAX_FIRST_WAIT_LOG2`]. A call's gain here is the model's own, which a lazy
-/// product's kernel can exceed in ways it does not see, so that a site the model says cannot gain is still probed once, after the calls of
-/// a loop that has gone on for a while.
-fn first_wait_log2(p: &DeviceParams, elems: f64) -> u8 {
+/// each call gains, rounded up to a power of two, and at most [`MAX_FIRST_WAIT_LOG2`]. The one-off is [`FIRST_ROUTE_KINSTR`] of host work
+/// and, where the backend has timed what compiling a kernel takes (`compile_ns`), a compile (the kernels the route needs that the eager one
+/// does not have). A call's gain here is the model's own, which a lazy product's kernel can exceed in ways it does not see (`ml/classic/logreg`
+/// gains 125 us a call where the model says 5), so that a site the model says cannot gain is still probed once, after the calls of a loop that
+/// has gone on for a while: what a longer wait would save is the compile, and what it would cost is every call a site that does gain waits.
+fn first_wait_log2(p: &DeviceParams, elems: f64, compile_ns: Option<f64>) -> u8 {
     let saved_ns = device_ns(p, &Kernel::flat(8.0 * elems, 3.0 * elems, f64::INFINITY));
     let gain_ns = saved_ns - p.host_ns_per_kinstr * ABSORB_KINSTR;
-    period_log2(p.host_ns_per_kinstr * FIRST_ROUTE_KINSTR, gain_ns).min(MAX_FIRST_WAIT_LOG2)
+    let one_off_ns = p.host_ns_per_kinstr * FIRST_ROUTE_KINSTR + compile_ns.unwrap_or(0.0);
+    period_log2(one_off_ns, gain_ns).min(MAX_FIRST_WAIT_LOG2)
 }
 
 /// The period and the probe cost of a site on a device that releases launches at the flush: a probe shifts the pool order for the
@@ -201,7 +226,21 @@ mod tests {
         assert!(last < MAX_FIRST_WAIT_LOG2, "a product of 1e7 outputs does not wait the longest");
         assert_eq!(product(&p, false, 4.0, 8.0).first_log2, MAX_FIRST_WAIT_LOG2, "a product that cannot gain waits the longest, and is probed then");
         // An operand that is an expression adds the pass its kernel saves by reading it.
-        assert!(first_wait_log2(&p, 4.0 + 1e7) < first_wait_log2(&p, 4.0));
+        assert!(first_wait_log2(&p, 4.0 + 1e7, None) < first_wait_log2(&p, 4.0, None));
+    }
+
+    #[test]
+    fn a_site_waits_for_the_calls_that_pay_back_the_compile_of_the_kernels_of_its_lazy_route() {
+        let p = DeviceParams::TEST;
+        // A product that gains much per call pays the host work at once; a compile (1 ms: a pipeline of wgpu) is paid by more calls.
+        let big = 1e7;
+        assert_eq!(first_wait_log2(&p, big, None), 0);
+        let priced = first_wait_log2(&p, big, Some(1e6));
+        assert!(priced > 0, "{priced}");
+        // The wait grows with the compile and shrinks with what a call gains, and is never longer than the first wait ever was.
+        let (dear, cheap_product) = (first_wait_log2(&p, big, Some(1e8)), first_wait_log2(&p, big * 100.0, Some(1e6)));
+        assert!(dear >= priced && cheap_product <= priced, "{dear} {priced} {cheap_product}");
+        assert_eq!(first_wait_log2(&p, 16.0, Some(1e9)), MAX_FIRST_WAIT_LOG2);
     }
 
     #[test]
