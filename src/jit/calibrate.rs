@@ -511,6 +511,16 @@ pub(crate) fn contended(measured: &CostModel, reference: &CostModel) -> bool {
         || matches!((measured.f64_factor, reference.f64_factor), (Some(m), Some(r)) if slower(m, r))
 }
 
+/// Whether a launch cost of `measured_ns` (`DeviceParams::launch_ns`) is worse than the profile's fixed one, `reference_ns`
+/// (`DeviceParams::default_submit_ns`), by more than [`CONTENDED`]: the probes of the launch were run beside another user of the device
+/// (or of the core), which queues behind its kernels the dependent launches they time. The repetitions of such a probe agree with one
+/// another (a device that is busy all along is slow all along: 8 contexts running products made an empty kernel 140 - 200 us in every
+/// one of 100 repetitions, against 1.8 us), so only a number from outside says so, as the cost model's calibration is judged by the
+/// profile's own. Better than the reference is never suspicious.
+pub(crate) fn launch_contended(measured_ns: f64, reference_ns: f64) -> bool {
+    measured_ns > reference_ns * CONTENDED
+}
+
 /// [`calibrate`], measured again once if the result looks contended (see [`contended`]):
 /// `None` if both measurements do, so that the caller neither uses nor keeps them.
 pub(crate) fn calibrate_clean(ctx: &Context, reference: &CostModel) -> Result<Option<(CostModel, Option<MemoryModel>)>> {
@@ -523,13 +533,33 @@ pub(crate) fn calibrate_clean(ctx: &Context, reference: &CostModel) -> Result<Op
     Ok(None)
 }
 
-/// Probes for [`measure_at_open`] (COST-MODEL §2, §3.2), after the launch-timing experiment (C1) that fixed the fits. Each is a median of
-/// repetitions, checks its deadline before every repetition and returns `None` when it cannot finish a minimum of them before
-/// it, or when the device fails: a probe that did not finish is not a measurement.
+/// Why a probe gave no number.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Stop {
+    /// The device cannot be asked (the probe's kernel did not build, a launch failed, it lacks the feature): the field is
+    /// [`TRIED`](luma_core::hal::params::field::TRIED) and no later open measures it.
+    Cannot,
+    /// The probe ran out of its time before it had the repetitions its number rests on (the device or the host was too busy, the machine
+    /// too slow): nothing is kept of it, and a later process measures it again.
+    Unsettled,
+}
+
+/// What a probe gives: a number, or why not.
+pub(super) type Reading<T = f64> = std::result::Result<T, Stop>;
+
+/// Probes for [`measure_at_open`] (COST-MODEL §2, §3.2), after the launch-timing experiment (C1) that fixed the fits. Each checks its
+/// deadline before every repetition and gives `Unsettled` when it cannot finish a minimum of them before it, `Cannot` when the device
+/// fails: a probe that did not finish is not a measurement, and is not a measurement that cannot be had either.
+///
+/// The cost of a launch, a flush or a wait is a floor: whatever else the device or the host is doing (another context's kernels ahead in
+/// the queue, a thread that took the core) only adds to it. Their probes take the least of their repetitions ([`floors`]), which a
+/// burst of load over some of them does not move (a median moves once the burst covers half), and which is what the next process, with
+/// the device to itself, measures again. The medians of the others (the host's speed, the graph and the timing fits, differences
+/// whose noise goes both ways) are kept.
 mod probe {
     use super::*;
 
-    /// The fewest repetitions a probe's median may rest on, and the most it takes (C1 used 25).
+    /// The fewest repetitions a probe's number may rest on, and the most it takes (C1 used 25).
     const MIN_REPS: usize = 9;
     const MAX_REPS: usize = 25;
     /// The graph sizes of [`graph`]: a step of a few launches and a block of a few dozen.
@@ -550,18 +580,34 @@ mod probe {
         (samples[n / 2], samples[n * 3 / 4] - samples[n / 4])
     }
 
-    /// The median of `rep` over up to `max` repetitions, stopping at `deadline`, and the interquartile range of them; `None` with fewer
-    /// than `min` of them.
-    fn sample_spread(deadline: Instant, min: usize, max: usize, mut rep: impl FnMut() -> Result<f64>) -> Option<(f64, f64)> {
-        let mut samples = Vec::with_capacity(max);
-        while samples.len() < max && Instant::now() < deadline {
-            samples.push(rep().ok()?);
+    /// The rows `rep` gave, up to `max` of them or until `deadline`: `Cannot` when one fails, `Unsettled` with fewer than `min`.
+    fn collect<const N: usize>(deadline: Instant, min: usize, max: usize, mut rep: impl FnMut() -> Result<[f64; N]>) -> Reading<Vec<[f64; N]>> {
+        let mut rows = Vec::with_capacity(max);
+        while rows.len() < max && Instant::now() < deadline {
+            rows.push(rep().map_err(|_| Stop::Cannot)?);
         }
-        (samples.len() >= min).then(|| median_spread(samples))
+        if rows.len() >= min { Ok(rows) } else { Err(Stop::Unsettled) }
+    }
+
+    /// The least of each column of `rows` (not empty).
+    pub(super) fn floors<const N: usize>(rows: &[[f64; N]]) -> [f64; N] {
+        let mut floor = rows[0];
+        for row in rows {
+            for (least, value) in floor.iter_mut().zip(row) {
+                *least = least.min(*value);
+            }
+        }
+        floor
+    }
+
+    /// The median of `rep` over up to `max` repetitions, stopping at `deadline`, and the interquartile range of them.
+    fn sample_spread(deadline: Instant, min: usize, max: usize, mut rep: impl FnMut() -> Result<f64>) -> Reading<(f64, f64)> {
+        let rows = collect(deadline, min, max, || rep().map(|value| [value]))?;
+        Ok(median_spread(rows.into_iter().map(|[value]| value).collect()))
     }
 
     /// [`sample_spread`] without the spread.
-    fn sample(deadline: Instant, min: usize, max: usize, rep: impl FnMut() -> Result<f64>) -> Option<f64> {
+    fn sample(deadline: Instant, min: usize, max: usize, rep: impl FnMut() -> Result<f64>) -> Reading {
         sample_spread(deadline, min, max, rep).map(|(median, _)| median)
     }
 
@@ -578,17 +624,10 @@ mod probe {
         Ok((recorded, start.elapsed().as_secs_f64() * 1e9))
     }
 
-    /// The slope of the wall time over 4 and 16 dependent launches: the time of one launch when the device or the host paces them.
-    fn slope(ctx: &Context, rig: &Rig) -> Result<f64> {
-        let (_, few) = run(ctx, rig, 0, 4)?;
-        let (_, many) = run(ctx, rig, 0, 16)?;
-        Ok((many - few) / 12.0)
-    }
-
     /// A probe on a one-element kernel (the calibration's launch probe): `body` gets the rig, and the rig is given back.
-    fn tiny(ctx: &Context, deadline: Instant, body: impl FnOnce(&Rig) -> Option<f64>) -> Option<f64> {
-        let rig = Rig::new(ctx, copy(), "CostLaunch", 1, 1).ok()?;
-        let value = if Instant::now() < deadline { body(&rig) } else { None };
+    fn tiny<T>(ctx: &Context, deadline: Instant, body: impl FnOnce(&Rig) -> Reading<T>) -> Reading<T> {
+        let rig = Rig::new(ctx, copy(), "CostLaunch", 1, 1).map_err(|_| Stop::Cannot)?;
+        let value = if Instant::now() < deadline { body(&rig) } else { Err(Stop::Unsettled) };
         rig.release(ctx);
         value
     }
@@ -603,8 +642,8 @@ mod probe {
     /// that uses the device: the core has idled for the wait (its clock, its caches and its predictors are not those of a hot loop:
     /// one machine measured 67 ns per thousand instructions hot and about twice that after a wait, and the lazy route of a product
     /// that `LAZY_ROUTE_EXTRA_NS` priced at 1 us at its 9.4k counted instructions is the second figure).
-    pub(super) fn host(ctx: &Context, deadline: Instant) -> Option<f64> {
-        let x = crate::Array::<f32>::from_slice_on(ctx, &[1.0; 16], 16).ok()?;
+    pub(super) fn host(ctx: &Context, deadline: Instant) -> Reading {
+        let x = crate::Array::<f32>::from_slice_on(ctx, &[1.0; 16], 16).map_err(|_| Stop::Cannot)?;
         tiny(ctx, deadline, |rig| {
             let ns = sample(deadline, HOST_PROBE_REPS.0, HOST_PROBE_REPS.1, || {
                 run(ctx, rig, 0, 1)?;
@@ -614,19 +653,22 @@ mod probe {
                 drop(chain);
                 Ok(ns)
             })?;
-            Some(ns / HOST_PROBE_KINSTR)
+            Ok(ns / HOST_PROBE_KINSTR)
         })
     }
 
     /// H2: host nanoseconds of one launch call: 64 launches of a one-element kernel recorded back to back, before the wait.
-    pub(super) fn submit(ctx: &Context, deadline: Instant) -> Option<f64> {
-        tiny(ctx, deadline, |rig| sample(deadline, MIN_REPS, MAX_REPS, || Ok(run(ctx, rig, 0, 64)?.0 / 64.0)))
+    pub(super) fn submit(ctx: &Context, deadline: Instant) -> Reading {
+        tiny(ctx, deadline, |rig| {
+            let rows = collect(deadline, MIN_REPS, MAX_REPS, || Ok([run(ctx, rig, 0, 64)?.0 / 64.0]))?;
+            Ok(floors(&rows)[0])
+        })
     }
 
     /// H4: host nanoseconds of a flush that submits one recorded launch.
-    pub(super) fn flush(ctx: &Context, deadline: Instant) -> Option<f64> {
+    pub(super) fn flush(ctx: &Context, deadline: Instant) -> Reading {
         tiny(ctx, deadline, |rig| {
-            sample(deadline, MIN_REPS, MAX_REPS, || {
+            let rows = collect(deadline, MIN_REPS, MAX_REPS, || {
                 let words = [0u32, 0u32];
                 let raw = [RawArg::read(&rig.input, rig.bytes), RawArg::write(&rig.output, rig.bytes), RawArg::Uniform(bytemuck::cast_slice(&words))];
                 launch_1d(ctx, &rig.core, rig.threads, &raw)?;
@@ -634,64 +676,81 @@ mod probe {
                 ctx.flush()?;
                 let flushed = start.elapsed().as_secs_f64() * 1e9;
                 ctx.sync()?;
-                Ok(flushed)
-            })
+                Ok([flushed])
+            })?;
+            Ok(floors(&rows)[0])
         })
     }
 
-    /// H5, as C1 read it: the wall of one launch and its wait, less the launch call (H2) and the time of a launch on the device (the
-    /// floor, the slope of dependent tiny launches). A wait cannot cost less than nothing: a result at or under the probe's resolution
-    /// is 1 ns.
-    pub(super) fn sync(ctx: &Context, deadline: Instant) -> Option<f64> {
+    /// H5 and D11 from one set of repetitions: `(sync, slope)`, from the floors of the walls of 1, 4 and 16 dependent launches and a wait (and
+    /// of the host time of recording 16). H5, as C1 read it, is the wall of one launch and its wait, less the launch call (H2) and the time of
+    /// a launch on the device (the slope); a wait cannot cost less than nothing: a result at or under the probe's resolution is 1 ns. The
+    /// slope of the wall over 4 and 16 dependent launches is the time of one launch when the device or the host paces them (what C1 calls
+    /// the floor, plus the gap `g` of D8).
+    pub(super) fn launch(ctx: &Context, deadline: Instant) -> Reading<(f64, f64)> {
         tiny(ctx, deadline, |rig| {
-            sample(deadline, MIN_REPS, MAX_REPS, || {
+            let rows = collect(deadline, MIN_REPS, MAX_REPS, || {
                 let (_, one) = run(ctx, rig, 0, 1)?;
-                let (recorded, _) = run(ctx, rig, 0, 16)?;
-                Ok(one - recorded / 16.0 - slope(ctx, rig)?)
-            })
+                let (_, few) = run(ctx, rig, 0, 4)?;
+                let (recorded, many) = run(ctx, rig, 0, 16)?;
+                Ok([one, few, many, recorded / 16.0])
+            })?;
+            let [one, few, many, recorded] = floors(&rows);
+            let slope = (many - few) / 12.0;
+            Ok(((one - recorded - slope).max(1.0), slope))
         })
-        .map(|ns| ns.max(1.0))
     }
 
     /// D8, as the C1 fit has it: the time between dependent kernels of one batch, released at record. The slope of the wall over dependent
     /// launches is `d + g` for a kernel of device time `d`, and `d` grows with the size of the kernel: two sizes (about 10 and 20 us) give
     /// the intercept `2 s1 - s2` = the kernel's fixed device time plus `g`, and the slope of dependent tiny launches (the floor) is that
-    /// fixed time plus `g` too, so `g` is what the intercept is above the floor. Nothing here needs the bandwidth. The repetitions' spread
-    /// is the probe's resolution: a `g` within it is no gap that can be told from none (1 ns), which is what C1 read on CUDA.
-    pub(super) fn gap(ctx: &Context, dram_gbs: f64, deadline: Instant) -> Option<f64> {
+    /// fixed time plus `g` too, so `g` is what the intercept is above the floor. Nothing here needs the bandwidth. The slopes are of the
+    /// floors of the walls; the repetitions' spread is the probe's resolution: a `g` within it is no gap that can be told from none (1 ns),
+    /// which is what C1 read on CUDA.
+    pub(super) fn gap(ctx: &Context, dram_gbs: f64, deadline: Instant) -> Reading {
         let cap = u32::try_from(ctx.max_buffer_bytes() / 4).unwrap_or(u32::MAX);
         let n1 = ((10_000.0 * dram_gbs / 8.0) as u32).clamp(4096, (1 << 23).min(cap));
         let n2 = n1.saturating_mul(2).min(cap);
-        let (small, large) = (Rig::new(ctx, copy(), "CostCopy", n1, n1).ok()?, Rig::new(ctx, copy(), "CostCopy", n2, n2).ok()?);
-        let tiny = Rig::new(ctx, copy(), "CostLaunch", 1, 1).ok()?;
-        let fast = |rig: &Rig| -> Result<f64> {
-            let (_, few) = run(ctx, rig, 0, 2)?;
-            let (_, many) = run(ctx, rig, 0, 8)?;
-            Ok((many - few) / 6.0)
+        let rig = |threads: u32| Rig::new(ctx, copy(), "CostCopy", threads, threads).map_err(|_| Stop::Cannot);
+        let (small, large) = (rig(n1)?, rig(n2)?);
+        let tiny = match Rig::new(ctx, copy(), "CostLaunch", 1, 1) {
+            Ok(tiny) => tiny,
+            Err(_) => {
+                small.release(ctx);
+                large.release(ctx);
+                return Err(Stop::Cannot);
+            }
         };
-        let over = if Instant::now() < deadline {
-            sample_spread(deadline, MIN_REPS, MAX_REPS, || Ok(2.0 * fast(&small)? - fast(&large)? - fast(&tiny)?))
+        // The walls of 2 and 8 dependent launches of each kernel.
+        let rows = if Instant::now() < deadline {
+            collect(deadline, MIN_REPS, MAX_REPS, || {
+                let mut walls = [0.0; 6];
+                for (pair, rig) in walls.chunks_mut(2).zip([&small, &large, &tiny]) {
+                    pair[0] = run(ctx, rig, 0, 2)?.1;
+                    pair[1] = run(ctx, rig, 0, 8)?.1;
+                }
+                Ok(walls)
+            })
         } else {
-            None
+            Err(Stop::Unsettled)
         };
         for rig in [small, large, tiny] {
             rig.release(ctx);
         }
-        over.map(|(g, spread)| if g > spread { g } else { 1.0 })
-    }
-
-    /// The time of a launch that does nothing: the slope of dependent one-element launches (what C1 calls the floor).
-    pub(super) fn floor(ctx: &Context, deadline: Instant) -> Option<f64> {
-        tiny(ctx, deadline, |rig| sample(deadline, MIN_REPS, MAX_REPS, || slope(ctx, rig)))
+        let rows = rows?;
+        let over = |walls: &[f64; 6]| 2.0 * (walls[1] - walls[0]) / 6.0 - (walls[3] - walls[2]) / 6.0 - (walls[5] - walls[4]) / 6.0;
+        let (_, spread) = median_spread(rows.iter().map(over).collect());
+        let g = over(&floors(&rows));
+        Ok(if g > spread { g } else { 1.0 })
     }
 
     /// K10: what timing a launch on the device adds to its wall, as a trial of a provisional override times its launches (armed, launched,
     /// disarmed; the timings collected by the wait): [`TIMED_LAUNCHES`] dependent one-element launches timed, less the same launches
-    /// plain, per launch. `None` where the device cannot time launches. A difference at or under the probe's resolution is 1 ns.
-    pub(super) fn timed_launch(ctx: &Context, deadline: Instant) -> Option<f64> {
+    /// plain, per launch. `Cannot` where the device cannot time launches. A difference at or under the probe's resolution is 1 ns.
+    pub(super) fn timed_launch(ctx: &Context, deadline: Instant) -> Reading {
         use crate::jit::structured::telemetry::RouteKey;
         if !ctx.caps().contains(crate::caps::Caps::TELEMETRY) {
-            return None;
+            return Err(Stop::Cannot);
         }
         let telemetry = &ctx.jit().telemetry;
         let route = RouteKey { site: telemetry.site(), route: 0 };
@@ -721,14 +780,15 @@ mod probe {
     /// the medians of the capture call, of recording the launches one by one and waiting, and of replaying the graph and waiting; the
     /// capture time is a line in the launch count (`capture_ns + capture_launch_ns * n`) and the saving of a replay another
     /// (`saved_launch_ns * n - replay_ns`), each fitted through the two sizes. A fitted number that is not positive is 1 ns: a capture
-    /// that costs nothing or a replay that saves nothing is not told from the probe's resolution. `None` where the device does not capture
-    /// (or the probe did not finish).
-    pub(super) fn graph(ctx: &Context, deadline: Instant) -> Option<[f64; 4]> {
+    /// that costs nothing or a replay that saves nothing is not told from the probe's resolution. `Cannot` where the device does not
+    /// capture.
+    pub(super) fn graph(ctx: &Context, deadline: Instant) -> Reading<[f64; 4]> {
         use crate::jit::GraphBuilder;
-        let rig = Rig::new(ctx, copy(), "CostLaunch", 1, 1).ok()?;
+        let rig = Rig::new(ctx, copy(), "CostLaunch", 1, 1).map_err(|_| Stop::Cannot)?;
         let words = [0u32, 0];
         let args = [RawArg::read(&rig.input, rig.bytes), RawArg::write(&rig.output, rig.bytes), RawArg::Uniform(bytemuck::cast_slice(&words))];
-        let measured = crate::ops::workgroups_1d(ctx, &rig.core, 1).ok().and_then(|grid| {
+        let measured = (|| -> Reading<[(f64, f64, f64); 2]> {
+            let grid = crate::ops::workgroups_1d(ctx, &rig.core, 1).map_err(|_| Stop::Cannot)?;
             let mut points = [(0.0, 0.0, 0.0); 2];
             for (point, n) in points.iter_mut().zip([GRAPH_SMALL, GRAPH_LARGE]) {
                 let mut builder = GraphBuilder::new();
@@ -742,7 +802,7 @@ mod probe {
                     let ns = start.elapsed().as_secs_f64() * 1e9;
                     graph.is_some().then_some(ns).ok_or(crate::error::LumaError::Gpu("no graph".into()))
                 })?;
-                let graph = graph?;
+                let graph = graph.ok_or(Stop::Cannot)?;
                 let replay = sample(deadline, MIN_REPS, MAX_REPS, || {
                     let start = Instant::now();
                     ctx.launch_graph(&*graph, n as u32)?;
@@ -752,15 +812,15 @@ mod probe {
                 let single = sample(deadline, MIN_REPS, MAX_REPS, || Ok(run(ctx, &rig, 0, n as u32)?.1))?;
                 *point = (capture, single - replay, n as f64);
             }
-            Some(points)
-        });
+            Ok(points)
+        })();
         rig.release(ctx);
         let [(c1, s1, n1), (c2, s2, n2)] = measured?;
         let capture_launch = (c2 - c1) / (n2 - n1);
         let capture = c1 - capture_launch * n1;
         let saved_launch = (s2 - s1) / (n2 - n1);
         let replay = saved_launch * n1 - s1;
-        Some([capture, capture_launch, saved_launch, replay].map(|ns| if ns > 1.0 { ns } else { 1.0 }))
+        Ok([capture, capture_launch, saved_launch, replay].map(|ns| if ns > 1.0 { ns } else { 1.0 }))
     }
 }
 
@@ -784,8 +844,8 @@ pub(crate) fn host_work(x: &crate::Array<f32>) -> crate::Array<f32> {
     y
 }
 
-/// How long the calibration at open may spend on the missing fields in all, and on one probe: a device that cannot finish a probe in its
-/// share is marked as tried (see [`measure_fields`]); the fields left when the total is spent wait for the next open.
+/// How long the calibration at open may spend on the missing fields in all, and on one probe: a probe that cannot finish in its share
+/// is left for a later process, and so are the fields left when the total is spent (see [`measure_fields`]).
 const OPEN_BUDGET: std::time::Duration = std::time::Duration::from_millis(1500);
 const OPEN_PROBE_BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -794,64 +854,96 @@ thread_local! {
     /// Set by a test that checks what the probes store, not how fast the machine runs them: the budgets of [`measure_fields`] cannot
     /// expire on this thread, so a loaded machine does not leave fields missing.
     static UNLIMITED_OPEN_BUDGET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a test of a probe that runs out of time: the time of one probe is over before it starts.
+    static NO_PROBE_TIME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How many times [`measure_fields`] ran in this process (tests).
+#[cfg(test)]
+static MEASUREMENTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Whether a test that checks what the probes store has asked for no judgement of how loaded the machine was (see `UNLIMITED_OPEN_BUDGET`).
+#[cfg(test)]
+fn unjudged() -> bool {
+    UNLIMITED_OPEN_BUDGET.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+fn unjudged() -> bool {
+    false
 }
 
 /// The budgets of [`measure_fields`]: in all, and for one probe.
 fn open_budgets() -> (std::time::Duration, std::time::Duration) {
     #[cfg(test)]
-    if UNLIMITED_OPEN_BUDGET.with(std::cell::Cell::get) {
+    {
         let hour = std::time::Duration::from_secs(3600);
-        return (hour, hour);
+        if UNLIMITED_OPEN_BUDGET.with(std::cell::Cell::get) {
+            return (hour, hour);
+        }
+        if NO_PROBE_TIME.with(std::cell::Cell::get) {
+            return (hour, std::time::Duration::ZERO);
+        }
     }
     (OPEN_BUDGET, OPEN_PROBE_BUDGET)
 }
 
-/// Measures, for each of `ids` (of [`luma_core::hal::params::field::MEASURED_AT_OPEN`]), the median of its probe, within [`OPEN_BUDGET`]. A
-/// probe that gave no number is [`TRIED`](luma_core::hal::params::field::TRIED), so that no later open repeats it; a field the budget
-/// left no time for is not in the result.
-fn measure_fields(ctx: &Context, params: &DeviceParams, ids: &[u16]) -> Vec<(u16, f64)> {
+/// Measures, for each of `ids` (of [`luma_core::hal::params::field::MEASURED_AT_OPEN`]), the number of its probe within [`OPEN_BUDGET`].
+/// A probe that cannot be had from the device ([`Stop::Cannot`]) is [`TRIED`](luma_core::hal::params::field::TRIED), so that no later open
+/// repeats it. A probe that did not settle ([`Stop::Unsettled`]) and a field the budget left no time for are not in the result, and the
+/// first are returned beside it: a later process measures them again, and this one does not.
+fn measure_fields(ctx: &Context, params: &DeviceParams, ids: &[u16]) -> (Vec<(u16, f64)>, Vec<u16>) {
     use luma_core::hal::params::field;
+    #[cfg(test)]
+    MEASUREMENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (budget, probe_budget) = open_budgets();
     let start = Instant::now();
-    let mut out = Vec::new();
-    // One probe fills the four graph fields.
-    let mut graph: Option<Option<[f64; 4]>> = None;
+    let (mut out, mut unsettled) = (Vec::new(), Vec::new());
+    // One probe fills the four graph fields, and one the wait and the empty kernel.
+    let mut graph: Option<Reading<[f64; 4]>> = None;
+    let mut launch: Option<Reading<(f64, f64)>> = None;
     if ctx.sync().is_err() {
-        return out;
+        return (out, unsettled);
     }
     for &id in ids {
         if start.elapsed() >= budget {
             break;
         }
         let deadline = Instant::now() + probe_budget;
-        let sample = match id {
+        let reading: Reading = match id {
             field::HOST_NS_PER_KINSTR => probe::host(ctx, deadline),
             field::SUBMIT_NS => probe::submit(ctx, deadline),
             field::FLUSH_NS => probe::flush(ctx, deadline),
-            field::SYNC_NS => probe::sync(ctx, deadline),
+            field::SYNC_NS => launch.get_or_insert_with(|| probe::launch(ctx, deadline)).as_ref().map(|launch| launch.0).map_err(|stop| *stop),
             field::GAP_NS => probe::gap(ctx, params.dram_gbs, deadline),
-            field::CAPTURE_NS | field::CAPTURE_LAUNCH_NS | field::GRAPH_SAVED_LAUNCH_NS | field::GRAPH_REPLAY_NS => {
-                let numbers = *graph.get_or_insert_with(|| probe::graph(ctx, deadline));
-                numbers.zip(field::GRAPH.iter().position(|&g| g == id)).map(|(numbers, at)| numbers[at])
-            }
-            // D11: the slope of dependent one-element launches is the empty kernel's time plus any gap between them (D8, measured before).
+            field::CAPTURE_NS | field::CAPTURE_LAUNCH_NS | field::GRAPH_SAVED_LAUNCH_NS | field::GRAPH_REPLAY_NS => graph
+                .get_or_insert_with(|| probe::graph(ctx, deadline))
+                .as_ref()
+                .map_err(|stop| *stop)
+                .and_then(|numbers| field::GRAPH.iter().position(|&g| g == id).map(|at| numbers[at]).ok_or(Stop::Cannot)),
             field::TIMED_LAUNCH_NS => probe::timed_launch(ctx, deadline),
+            // D11: the slope of dependent one-element launches is the empty kernel's time plus any gap between them (D8, measured before).
             field::KERNEL_FLOOR_NS => {
                 let gap = out.iter().find(|f| f.0 == field::GAP_NS).map(|f| f.1).filter(|v| *v > 0.0).unwrap_or(params.gap_ns);
-                probe::floor(ctx, deadline).map(|slope| (slope - gap).max(1.0))
+                launch.get_or_insert_with(|| probe::launch(ctx, deadline)).as_ref().map(|launch| (launch.1 - gap).max(1.0)).map_err(|stop| *stop)
             }
-            _ => None,
+            _ => Err(Stop::Cannot),
         };
-        out.push((id, sample.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(field::TRIED)));
+        match reading {
+            Ok(value) if value.is_finite() && value > 0.0 => out.push((id, value)),
+            Ok(_) | Err(Stop::Cannot) => out.push((id, field::TRIED)),
+            Err(Stop::Unsettled) => unsettled.push(id),
+        }
     }
-    out
+    (out, unsettled)
 }
 
 /// Takes the stored device parameters into `params` (COST-MODEL §2), measuring the ones the calibration file does not have yet when the
-/// context opens: on the first open after a calibration and after an upgrade, once per device and version. The numbers are medians of
-/// repeated probes, stored without overwriting a field that is measured already, and adopted at once: a context never changes its
-/// parameters after it opened. Nothing is measured where the parameters were injected, the cost model is not calibrated, or no valid
-/// calibration file (contended, no cache) could keep the numbers. Whether it measured.
+/// context opens: on the first open after a calibration and after an upgrade, once per device and version. The numbers are the floors
+/// of repeated probes (see [`probe`]), measured one measurement at a time on the device (see [`luma_core::hal::DiskCache::probe_lock`]),
+/// stored without overwriting a field that is measured already, and adopted at once: a context never changes its parameters after it
+/// opened. Nothing is measured where the parameters were injected, the cost model is not calibrated, or no valid calibration file
+/// (contended, no cache) could keep the numbers; a probe that did not settle leaves its field to the next process. Whether it measured.
 pub(crate) fn measure_at_open(ctx: &Context, params: &mut DeviceParams) -> bool {
     use luma_core::hal::params::field;
     let disk = ctx.disk_cache();
@@ -860,11 +952,35 @@ pub(crate) fn measure_at_open(ctx: &Context, params: &mut DeviceParams) -> bool 
     if ctx.params_frozen() || !ctx.calibrated() {
         return false;
     }
-    let missing: Vec<u16> = field::MEASURED_AT_OPEN.into_iter().filter(|id| !stored.iter().any(|f| f.0 == *id)).collect();
-    if missing.is_empty() || disk.load_calibration().is_none() {
+    let missing_of = |stored: &[(u16, f64)]| -> Vec<u16> {
+        let unsettled = disk.unsettled();
+        field::MEASURED_AT_OPEN.into_iter().filter(|id| !stored.iter().any(|f| f.0 == *id) && !unsettled.contains(id)).collect()
+    };
+    if missing_of(&stored).is_empty() || disk.load_calibration().is_none() || disk.probes_recently_contended() {
         return false;
     }
-    let fresh = measure_fields(ctx, params, &missing);
+    // The contexts opening together (the threads of a test binary, the processes of a launcher) measure in turn: a probe beside another
+    // times its queueing, and what the one who had the lock stored is read, not measured again.
+    let Some(_probing) = disk.probe_lock() else { return false };
+    let stored = disk.reload_fields();
+    params.adopt(&stored);
+    let missing = missing_of(&stored);
+    if missing.is_empty() {
+        return false;
+    }
+    let (fresh, mut unsettled) = measure_fields(ctx, params, &missing);
+    // What was measured is believed only if the launch it prices is not far above the profile's own: otherwise nothing of it is kept or
+    // used (a context never changes its parameters, and a stored field is never replaced), the device is noted as busy (as a contended
+    // calibration is, for a day: see `DiskCache::probes_recently_contended`) and a later process measures again.
+    let mut measured = *params;
+    measured.adopt(&fresh);
+    if !unjudged() && launch_contended(measured.launch_ns(), DeviceParams::default_submit_ns(ctx.tuning().profile)) {
+        disk.note_probes_contended();
+        unsettled.extend(fresh.iter().map(|f| f.0));
+        disk.note_unsettled(&unsettled);
+        return false;
+    }
+    disk.note_unsettled(&unsettled);
     if fresh.is_empty() {
         return false;
     }

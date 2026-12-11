@@ -27,6 +27,20 @@ fn only_a_measurement_much_worse_than_the_profile_counts_as_contended() {
     assert!(contended(&busy, &reference));
 }
 
+/// The launch costs the probes read with the device to themselves (1.8 - 6 us on an RTX 3090 and a 3080 Laptop, CUDA and wgpu) are the profile's, and
+/// the ones they read beside 8 or 30 other contexts (0.14 - 0.44 ms) are not.
+#[test]
+fn a_launch_cost_far_above_the_profiles_is_a_busy_device() {
+    let reference = DeviceParams::default_submit_ns(luma_core::TuningProfile::Nvidia);
+    for quiet in [1_600.0, 1_800.0, 4_300.0, 6_054.0, 11_000.0] {
+        assert!(!launch_contended(quiet, reference), "{quiet} ns");
+    }
+    for busy in [13_354.0, 140_194.0, 199_610.0, 436_352.0] {
+        assert!(launch_contended(busy, reference), "{busy} ns");
+    }
+    assert!(!launch_contended(0.0, reference), "faster than the profile is no sign of contention");
+}
+
 #[test]
 fn the_memory_calibration_on_the_cpu_gives_sane_factors() {
     let options = crate::ContextOptions::default().backend(luma_core::BackendKind::Cpu).calibrate(false);
@@ -227,11 +241,15 @@ fn a_context_takes_its_captures_for_what_they_cost() {
 #[test]
 fn the_graph_probe_measures_where_the_device_captures_graphs() {
     let ctx = probe_context();
-    if let Some([capture, per_launch, saved, replay]) = probe::graph(&ctx, Instant::now() + std::time::Duration::from_secs(60)) {
-        println!("K8 graph probe on {:?}: capture {capture:.0} ns + {per_launch:.0} ns per launch; replay saves {saved:.0} ns per launch less {replay:.0} ns", ctx.backend());
-        assert!([capture, per_launch, saved, replay].iter().all(|ns| ns.is_finite() && *ns >= 1.0));
-    } else {
-        assert_ne!(ctx.backend(), luma_core::BackendKind::Cuda, "CUDA captures graphs");
+    match probe::graph(&ctx, Instant::now() + std::time::Duration::from_secs(60)) {
+        Ok([capture, per_launch, saved, replay]) => {
+            println!("K8 graph probe on {:?}: capture {capture:.0} ns + {per_launch:.0} ns per launch; replay saves {saved:.0} ns per launch less {replay:.0} ns", ctx.backend());
+            assert!([capture, per_launch, saved, replay].iter().all(|ns| ns.is_finite() && *ns >= 1.0));
+        }
+        Err(stop) => {
+            assert_eq!(stop, Stop::Cannot, "a minute is time enough");
+            assert_ne!(ctx.backend(), luma_core::BackendKind::Cuda, "CUDA captures graphs");
+        }
     }
 }
 
@@ -291,11 +309,11 @@ fn every_probe_stops_at_its_deadline() {
     let ctx = probe_context();
     ctx.set_counting(true);
     let dram = ctx.params().dram_gbs;
-    type Probe<'a> = Box<dyn Fn(Instant) -> Option<f64> + 'a>;
+    type Probe<'a> = Box<dyn Fn(Instant) -> Reading + 'a>;
     let probes: [(&str, Probe<'_>); 5] = [
         ("submit", Box::new(|d| probe::submit(&ctx, d))),
         ("flush", Box::new(|d| probe::flush(&ctx, d))),
-        ("sync", Box::new(|d| probe::sync(&ctx, d))),
+        ("launch", Box::new(|d| probe::launch(&ctx, d).map(|launch| launch.0))),
         ("gap", Box::new(|d| probe::gap(&ctx, dram, d))),
         ("graph", Box::new(|d| probe::graph(&ctx, d).map(|g| g[0]))),
     ];
@@ -307,12 +325,99 @@ fn every_probe_stops_at_its_deadline() {
     };
     for (name, probe) in &probes {
         let before = launches(&ctx);
-        assert_eq!(probe(Instant::now()), None, "{name}: a probe with no time left measures nothing");
+        assert_eq!(probe(Instant::now()), Err(Stop::Unsettled), "{name}: a probe with no time left has measured nothing, which is not that it cannot");
         assert_eq!(launches(&ctx), before, "{name}: launched after its deadline");
         // And the deadline is the only thing that stops it early: given an hour, the probe launches.
-        probe(Instant::now() + std::time::Duration::from_secs(3600));
+        let _ = probe(Instant::now() + std::time::Duration::from_secs(3600));
         assert!(launches(&ctx) > before, "{name}: a probe with time left launches");
     }
+}
+
+/// The cost of a launch is a floor of its samples: load over most of the repetitions (a median that moves once it covers half of them)
+/// does not move it, and a column is the floor of its own samples.
+#[test]
+fn a_floor_is_the_least_sample_whatever_the_load_over_the_others() {
+    // 25 repetitions of the walls of a few launches and a wait: the device is busy during 20 of them (50 to 84 times the time of a quiet one).
+    let rows: Vec<[f64; 2]> = (0..25u32).map(|i| if i % 5 == 0 { [3000.0 + f64::from(i), 21_000.0 - f64::from(i)] } else { [3000.0 * (50.0 + f64::from(i)), 21_000.0 * (60.0 + f64::from(i))] }).collect();
+    assert_eq!(probe::floors(&rows), [3000.0, 21_000.0 - 20.0]);
+    let median = |at: usize| {
+        let mut column: Vec<f64> = rows.iter().map(|row| row[at]).collect();
+        column.sort_by(f64::total_cmp);
+        column[column.len() / 2]
+    };
+    assert!(median(0) > 50.0 * 3000.0 && median(1) > 50.0 * 21_000.0, "the median of these samples is the load, not the device");
+    assert_eq!(probe::floors(&[[7.0]]), [7.0]);
+}
+
+/// A probe that ran out of its time measured nothing: it is not stored (not as a probe that cannot be had either), the process does
+/// not try again, and a later one does.
+#[test]
+fn a_probe_that_ran_out_of_time_leaves_its_field_for_a_later_process() {
+    in_own_process("unsettled_child");
+}
+
+#[test]
+#[ignore = "run by a_probe_that_ran_out_of_time_leaves_its_field_for_a_later_process in a child process with a cache of its own"]
+fn unsettled_child() {
+    if !in_child() {
+        return;
+    }
+    use luma_core::hal::params::field;
+    UNLIMITED_OPEN_BUDGET.with(|unlimited| unlimited.set(true));
+    let ctx = scratch_context();
+    ctx.disk_cache().store_calibration(&ctx.cost_model(), ctx.memory_model().as_ref());
+    assert_eq!(ctx.disk_cache().reload_fields(), vec![]);
+    UNLIMITED_OPEN_BUDGET.with(|unlimited| unlimited.set(false));
+    NO_PROBE_TIME.with(|spent| spent.set(true));
+    let starved = scratch_context();
+    NO_PROBE_TIME.with(|spent| spent.set(false));
+    let stored = ctx.disk_cache().reload_fields();
+    // Only a field its device cannot give (a device that cannot time launches) is stored, as tried.
+    assert!(stored.iter().all(|f| f.0 == field::TIMED_LAUNCH_NS && f.1 == field::TRIED), "{stored:?}");
+    assert_eq!(starved.params().measured, 0);
+    let unsettled = ctx.disk_cache().unsettled();
+    assert!(field::MEASURED_AT_OPEN.iter().all(|id| unsettled.contains(id) || stored.iter().any(|f| f.0 == *id)), "{unsettled:?} {stored:?}");
+    // This process does not ask again, even with time to spend.
+    UNLIMITED_OPEN_BUDGET.with(|unlimited| unlimited.set(true));
+    let before = MEASUREMENTS.load(std::sync::atomic::Ordering::Relaxed);
+    let again = scratch_context();
+    assert_eq!(MEASUREMENTS.load(std::sync::atomic::Ordering::Relaxed), before);
+    assert_eq!(again.params().measured, 0);
+    assert_eq!(ctx.disk_cache().reload_fields(), stored);
+}
+
+/// Contexts that open at once on a device whose fields are missing measure them in turn, one of them in all, and the others take what it
+/// stored: probes that run beside one another time their own queueing.
+#[test]
+fn contexts_that_open_together_measure_once() {
+    in_own_process("race_child");
+}
+
+#[test]
+#[ignore = "run by contexts_that_open_together_measure_once in a child process with a cache of its own"]
+fn race_child() {
+    if !in_child() {
+        return;
+    }
+    UNLIMITED_OPEN_BUDGET.with(|unlimited| unlimited.set(true));
+    let ctx = scratch_context();
+    ctx.disk_cache().store_calibration(&ctx.cost_model(), ctx.memory_model().as_ref());
+    assert_eq!(ctx.disk_cache().reload_fields(), vec![]);
+    let before = MEASUREMENTS.load(std::sync::atomic::Ordering::Relaxed);
+    let opened: Vec<DeviceParams> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    UNLIMITED_OPEN_BUDGET.with(|unlimited| unlimited.set(true));
+                    scratch_context().params()
+                })
+            })
+            .collect();
+        threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+    });
+    assert_eq!(MEASUREMENTS.load(std::sync::atomic::Ordering::Relaxed) - before, 1, "one open measured");
+    assert!(opened.iter().all(|params| *params == opened[0]), "every open took what was stored");
+    assert!(opened[0].measured != 0);
 }
 
 /// The one-time cost of the calibration at open, printed (`--run-ignored only --no-capture` on a device): the open that measures the

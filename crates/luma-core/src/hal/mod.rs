@@ -26,7 +26,7 @@ pub mod verify;
 
 pub use null::NullBackend;
 pub use persona::{NullSpec, Persona};
-pub use cache::{DiskCache, DiskCountsSnapshot, TuneRecord};
+pub use cache::{DiskCache, DiskCountsSnapshot, ProbeLock, TuneRecord};
 pub use params::{DeviceParams, Release};
 pub use copy::{advise_huge_pages, copy_parallel, copy_parallel_host, copy_streaming, prefault};
 pub use texture::{TextureCaps, TextureDesc, TextureFilter, TextureFormat};

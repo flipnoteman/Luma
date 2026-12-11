@@ -210,6 +210,11 @@ impl Drop for Lock {
     }
 }
 
+/// The right to measure a device's parameters (see [`DiskCache::probe_lock`]), held until dropped.
+pub struct ProbeLock {
+    _held: Lock,
+}
+
 static TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
 /// Writes `payload` to `path` atomically: a temporary file in the same directory, renamed over
@@ -387,6 +392,8 @@ pub struct DiskCache {
     named: Mutex<std::collections::HashSet<String>>,
     /// The keyed fields of the calibration file as this cache last read or wrote them (see [`DiskCache::load_fields`]); `None` until read.
     fields: Mutex<Option<Vec<(u16, f64)>>>,
+    /// The fields of the calibration file whose probes did not settle in this process (see [`DiskCache::note_unsettled`]).
+    unsettled: Mutex<Vec<u16>>,
 }
 
 /// What [`DiskCache::find_blob`] found.
@@ -454,7 +461,7 @@ impl std::fmt::Debug for DiskCache {
 impl DiskCache {
     /// Opens the cache of the device named by `key` in `dir` (`None`: caching is off).
     pub fn open(dir: Option<PathBuf>, key: String) -> Arc<DiskCache> {
-        Arc::new(DiskCache { dir, key, pipelines_hash: Mutex::new(0), memory: OnceLock::new(), counts: Arc::default(), named: Mutex::default(), fields: Mutex::default() })
+        Arc::new(DiskCache { dir, key, pipelines_hash: Mutex::new(0), memory: OnceLock::new(), counts: Arc::default(), named: Mutex::default(), fields: Mutex::default(), unsettled: Mutex::default() })
     }
 
     /// The directory, `None` when caching is off.
@@ -592,7 +599,7 @@ impl DiskCache {
                 let _ = std::thread::Builder::new().name("luma-cache-sweep".into()).spawn(move || sweep_kernels(&base, &family, &namespace, KERNEL_DIR_MAX_AGE));
             }
         }
-        Arc::new(DiskCache { dir, key: self.key.clone(), pipelines_hash: Mutex::new(0), memory: OnceLock::new(), counts: Arc::clone(&self.counts), named: Mutex::default(), fields: Mutex::default() })
+        Arc::new(DiskCache { dir, key: self.key.clone(), pipelines_hash: Mutex::new(0), memory: OnceLock::new(), counts: Arc::clone(&self.counts), named: Mutex::default(), fields: Mutex::default(), unsettled: Mutex::default() })
     }
 
     /// Deletes `{stem}.bin`.
@@ -750,6 +757,40 @@ impl DiskCache {
         .clone()
     }
 
+    /// [`DiskCache::load_fields`] read again: what another thread or process stored since this cache last read the file.
+    pub fn reload_fields(&self) -> Vec<(u16, f64)> {
+        *lock(&self.fields) = None;
+        self.load_fields()
+    }
+
+    /// Takes the right to measure this device's parameters, waiting for whoever has it: one measurement at a time on a device, across the
+    /// threads of a process and across processes (an advisory lock of its own, released when the guard is dropped). Probes that run beside
+    /// each other, or beside the kernels of the contexts that opened a moment before, time one another's queueing, not the device: with
+    /// 30 threads opening at once, each measuring, the empty kernel read 0.2 - 0.4 ms (3 us alone). Whoever gets the lock reads the file
+    /// again ([`DiskCache::reload_fields`]) and measures only what the last holder did not. `None` where there is no cache directory
+    /// (nothing can be kept there) or the lock file cannot be opened.
+    pub fn probe_lock(&self) -> Option<ProbeLock> {
+        let dir = self.dir.as_ref()?;
+        std::fs::create_dir_all(dir).ok()?;
+        Lock::take(&dir.join(format!("probe-{}.lock", self.key))).map(|held| ProbeLock { _held: held })
+    }
+
+    /// Notes that the probes of `ids` did not settle in this process (they ran out of time, or the device was too busy for their samples
+    /// to say anything): nothing was stored, so a later process measures them, but a later open of this one does not try again.
+    pub fn note_unsettled(&self, ids: &[u16]) {
+        let mut held = lock(&self.unsettled);
+        for &id in ids {
+            if !held.contains(&id) {
+                held.push(id);
+            }
+        }
+    }
+
+    /// The fields [`DiskCache::note_unsettled`] was told of.
+    pub fn unsettled(&self) -> Vec<u16> {
+        lock(&self.unsettled).clone()
+    }
+
     /// [`DiskCache::store_fields`] for one field.
     pub fn store_field(&self, id: u16, value: f64) -> bool {
         self.store_fields(&[(id, value)])
@@ -806,15 +847,31 @@ impl DiskCache {
     /// Whether a calibration of this device and driver looked contended less than a day ago, so
     /// that it is not measured again yet.
     pub fn recently_contended(&self) -> bool {
-        let Some(dir) = &self.dir else { return false };
-        let path = dir.join(format!("contended-{}.bin", self.key));
-        read_blob(&path, CONTENDED).is_some()
-            && std::fs::metadata(&path).and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age < CONTENDED_RETRY)
+        self.marked_within_a_day("contended")
     }
 
     /// Notes that a calibration of this device and driver looked contended.
     pub fn note_contended(&self) {
         self.store_blob(&format!("contended-{}", self.key), CONTENDED, &[]);
+    }
+
+    /// [`DiskCache::recently_contended`] for the probes of the device parameters (see [`DiskCache::note_probes_contended`]): the cost model
+    /// can be calibrated clean on a device whose launches were timed beside another user's kernels a moment later, and the other way round.
+    pub fn probes_recently_contended(&self) -> bool {
+        self.marked_within_a_day("probes-contended")
+    }
+
+    /// Notes that the probes of the device parameters of this device and driver looked contended.
+    pub fn note_probes_contended(&self) {
+        self.store_blob(&format!("probes-contended-{}", self.key), CONTENDED, &[]);
+    }
+
+    /// Whether `stem` marks this device and driver, and less than a day ago.
+    fn marked_within_a_day(&self, stem: &str) -> bool {
+        let Some(dir) = &self.dir else { return false };
+        let path = dir.join(format!("{stem}-{}.bin", self.key));
+        read_blob(&path, CONTENDED).is_some()
+            && std::fs::metadata(&path).and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age < CONTENDED_RETRY)
     }
 
     /// Whether this device and driver were found to have a fused `fma`, if that was stored.
