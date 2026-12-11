@@ -237,8 +237,9 @@ pub(crate) struct Sites {
     /// Each slot's [`Economy`], packed: written by the probe that starts a lazy stretch, read by every call and force of the site. A
     /// slot of another site reads the economy of the one before it until its first probe writes its own.
     economies: [AtomicU32; SLOTS],
-    /// One bit per slot: the kernel that applies an epilogue was asked for at this site (see `Sites::first_epilogue_ask`).
-    asked: [AtomicU64; SLOTS / 64],
+    /// Per slot, the tag (plus one) of the site that asked for the kernel that applies an epilogue (see `Sites::first_epilogue_ask`): two
+    /// sites of one slot each ask once, as each has its own state in the table.
+    asked: [AtomicU32; SLOTS],
     /// `Context::explain` is running: every call that asks is lazy.
     explaining: AtomicBool,
     /// `LUMA_SAFE`: every call launches at the call (but while `explain` runs).
@@ -269,7 +270,7 @@ impl Sites {
             policy,
             slots: std::array::from_fn(|_| AtomicU64::new(0)),
             economies: std::array::from_fn(|_| AtomicU32::new(0)),
-            asked: std::array::from_fn(|_| AtomicU64::new(0)),
+            asked: std::array::from_fn(|_| AtomicU32::new(0)),
             explaining: AtomicBool::new(false),
             #[cfg(test)]
             forced: std::sync::atomic::AtomicU8::new(0),
@@ -469,11 +470,13 @@ impl Sites {
         (state, lazy, probe)
     }
 
-    /// Whether this is the first time the site of `slot` asks for the kernel of its epilogue (a site without a slot always asks).
+    /// Whether this is the first time the site of `slot` asks for the kernel of its epilogue (a site without a slot always asks). The site
+    /// is the one whose state the slot holds (its call was counted when it was decided): a site that shares its slot with another is not
+    /// taken to have asked because that one did, which let the kernel's build depend on where the binary placed the two call sites.
     pub(crate) fn first_epilogue_ask(&self, slot: SiteSlot) -> bool {
-        let Some(word) = self.asked.get(slot.index() / 64) else { return true };
-        let bit = 1u64 << (slot.index() % 64);
-        word.fetch_or(bit, Ordering::Relaxed) & bit == 0
+        let (Some(asked), Some(state)) = (self.asked.get(slot.index()), self.slots.get(slot.index())) else { return true };
+        let site = State(state.load(Ordering::Relaxed)).tag() + 1;
+        asked.swap(site, Ordering::Relaxed) != site
     }
 
     /// A lazy value of `slot` was forced with nothing absorbed into it: at [`Economy::alone_limit`] of them the site goes back to eager.
@@ -818,6 +821,17 @@ mod tests {
         sites.set_economy(first, Economy { period_log2: 0, first_log2: 0, alone_limit: 4, max_backoff: 1 });
         let (_, second) = sites.decide_site(KEY, DERIVED);
         assert!(second.is_probe() && !sites.defer_probe(second, 4));
+    }
+
+    #[test]
+    fn two_sites_of_one_slot_each_ask_for_the_kernel_of_their_epilogue_once() {
+        let sites = Sites::default();
+        let (a, b) = (SiteKey { slot: 5, tag: 1 }, SiteKey { slot: 5, tag: 2 });
+        let (_, slot) = sites.decide_site(a, DERIVED);
+        assert!(sites.first_epilogue_ask(slot) && !sites.first_epilogue_ask(slot), "a site asks once");
+        // The other site takes the slot over: it has not asked, whichever site did before it.
+        let (_, slot) = sites.decide_site(b, DERIVED);
+        assert!(sites.first_epilogue_ask(slot), "a site is not taken to have asked because another of its slot did");
     }
 
     #[test]
