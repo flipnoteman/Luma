@@ -18,14 +18,12 @@ use super::scan_source::source;
 
 impl<'a> Lines<'a> {
     pub(super) fn new(ctx: &'a Context, op: &'a Operator, ty: &'static str) -> Self {
-        Lines { ctx, op, scratch: Scratch::new(ctx), cores: Vec::new(), reduce_cores: Vec::new(), ty, shared: false, emit: Emit::now(ctx), epi: None, later: Vec::new(), build_only: false, deferred: false, inline: false }
+        Lines { ctx, op, scratch: Scratch::new(ctx), cores: Vec::new(), reduce_cores: Vec::new(), ty, emit: Emit::now(ctx), epi: None, later: Vec::new(), build_only: false, deferred: false, inline: false }
     }
 
-    /// The scan kernels of `op`, which must be [`add_operator`].
-    pub(crate) fn words(ctx: &'a Context, op: &'static Operator) -> Self {
-        let mut lines = Lines::new(ctx, op, "u32");
-        lines.shared = true;
-        lines
+    /// The scan kernels of `op`, which must be [`add_operator`] or another operator on `u32`.
+    pub(crate) fn words(ctx: &'a Context, op: &'a Operator) -> Self {
+        Lines::new(ctx, op, "u32")
     }
 
     fn core(&mut self, pass: Pass) -> Result<Arc<KernelCore>> {
@@ -37,7 +35,7 @@ impl<'a> Lines<'a> {
             let key = format!("{pass:?} {} {workgroup} {:?} {}", self.ty, self.op.scalar_tys, self.op.source);
             self.ctx.jit().scan_kernel(self.ctx, key, pass.label(), || source(pass, self.ty, self.op, workgroup))
         };
-        let core = if self.shared { self.ctx.jit().shared_scan_kernel(std::ptr::from_ref(self.op) as usize, pass, workgroup, build)? } else { build()? };
+        let core = self.ctx.jit().operator_scan_kernel((self.op.id, pass, workgroup), build)?;
         self.cores.push((pass, Arc::clone(&core)));
         Ok(core)
     }

@@ -21,6 +21,18 @@ pub(crate) struct Operator {
     /// The operator is `min` or `max` of its two arguments: it picks one of them, so a scan of it
     /// gives the same result however it groups its operands (a sum of floats does not).
     pub extremum: bool,
+    /// What the operator's kernels are found by: a hash of `source` and `scalar_tys` (what the kernels of a scan are a function of),
+    /// made once, when the operator is made, so that a scan call finds its kernels by hashing three words, not the source.
+    pub id: u64,
+}
+
+impl Operator {
+    pub(crate) fn new(source: String, scalar_tys: Vec<ElemTy>, scalars: Vec<u32>, extremum: bool) -> Self {
+        let mut bytes = source.as_bytes().to_vec();
+        bytes.extend(scalar_tys.iter().map(|ty| *ty as u8));
+        let id = luma_core::hal::cache::fnv1a(&bytes);
+        Operator { source, scalar_tys, scalars, extremum, id }
+    }
 }
 
 /// `node = op(a, b)` as the WGSL function `fn op(x0: T, x1: T) -> T`, its scalars being the uniform
@@ -64,5 +76,5 @@ pub(crate) fn operator_source(
     let extremum = key.instrs.len() == 1
         && matches!(key.instrs[0].op.kind, OpKind::Binary(BinOp::Min | BinOp::Max))
         && matches!(key.instrs[0].args[..2], [Ref::Input(_), Ref::Input(_)]);
-    Ok(Some(Operator { source, scalar_tys: key.scalar_tys.clone(), scalars: fused.scalars.clone(), extremum }))
+    Ok(Some(Operator::new(source, key.scalar_tys.clone(), fused.scalars.clone(), extremum)))
 }

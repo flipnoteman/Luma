@@ -416,16 +416,21 @@ impl JitState {
         self.scans.get_or_build(&key, || self.indexed(ctx, &("scan", &key), label, || self.stencil_core(ctx, source(), label, false))).map(|(core, _)| core)
     }
 
-    /// [`JitState::scan_kernel`] of an operator that is never freed (`op` is its address): the kernel of `(op, pass, workgroup)`,
-    /// built by `build` (which asks `scan_kernel` as usual) on the first use.
-    pub(crate) fn shared_scan_kernel(&self, op: usize, pass: crate::scan::Pass, workgroup: u32, build: impl FnOnce() -> Result<Arc<KernelCore>>) -> Result<Arc<KernelCore>> {
-        let key = (op, pass, workgroup);
-        if let Some(core) = lock(&self.shared_scans).get(&key) {
+    /// [`JitState::scan_kernel`] of a scan operator by its [`Operator::id`] (its source names the element type), the pass and the workgroup size: a
+    /// lookup hashes those, not the operator's source. `build` (which asks `scan_kernel` as usual) runs on the first use of the key.
+    pub(crate) fn operator_scan_kernel(&self, key: OperatorScan, build: impl FnOnce() -> Result<Arc<KernelCore>>) -> Result<Arc<KernelCore>> {
+        if let Some(core) = lock(&self.operator_scans).get(&key) {
             return Ok(Arc::clone(core));
         }
         let core = build()?;
-        lock(&self.shared_scans).insert(key, Arc::clone(&core));
+        lock(&self.operator_scans).insert(key, Arc::clone(&core));
         Ok(core)
+    }
+
+    /// The number of scan kernels found by operator (tests: a repeated scan of one operator must not add to it).
+    #[cfg(test)]
+    pub(crate) fn operator_scan_count(&self) -> usize {
+        lock(&self.operator_scans).len()
     }
 
     /// The axis-reduction kernel of `(pass, ty, workgroup)`: `source` (its WGSL, a function of the key alone) runs, and the kernel

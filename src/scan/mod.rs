@@ -291,8 +291,6 @@ pub(crate) struct Lines<'a> {
     cores: Vec<(Pass, Arc<KernelCore>)>,
     reduce_cores: Vec<(AxisPass, Arc<KernelCore>)>,
     ty: &'static str,
-    /// The operator lives as long as the process ([`add_operator`], [`Array::sum_operator`]), so its kernels are found by its address.
-    shared: bool,
     /// Where the passes launch.
     emit: Emit<'a>,
     /// What the last pass of an axis reduction applies to its values (see [`Lines::reduce`]).

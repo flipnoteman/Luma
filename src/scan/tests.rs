@@ -322,3 +322,36 @@ fn a_replayed_step_zeroes_the_status_every_time() {
         assert!(got == want, "look-back: {lookback}: element {:?} differs", first_difference(&got, &want));
     }
 }
+
+/// The kernels of a scan are found by what its operator says, not where the operator is: operators traced again from the same
+/// closure find the kernels of the first (nothing is built or stored for them), distinct closures find their own, and
+/// the scans that alternate between them, whose operators the heap places wherever it likes, each give their own result.
+#[test]
+fn scan_kernels_follow_the_operator_and_not_where_it_lives() {
+    let ctx = cpu(false);
+    let n = 3000;
+    let data = words(n, 3);
+    let x = Array::<u32>::from_slice_on(&ctx, &data, n).unwrap();
+    type Case<'a> = (&'a str, &'a ScanOp<'a, u32>, fn(u32, u32) -> u32);
+    let ops: [Case<'_>; 4] = [
+        ("max", &|a, b| a.maximum(b), u32::max),
+        ("min", &|a, b| a.minimum(b), u32::min),
+        ("sum", &|a, b| a + b, u32::wrapping_add),
+        ("product", &|a, b| a * b, u32::wrapping_mul),
+    ];
+    let wants: Vec<Vec<u32>> = ops.iter().map(|(_, _, host)| host_scan(&data, n, host)).collect();
+    let mut known = None;
+    for round in 0..6 {
+        for ((name, op, _), want) in ops.iter().zip(&wants) {
+            let got = x.scan(0, op).to_vec().unwrap();
+            assert!(got == *want, "{name}, round {round}: element {:?} differs", first_difference(&got, want));
+        }
+        let count = ctx.jit().operator_scan_count();
+        assert!(count > 0 && *known.get_or_insert(count) == count, "round {round}: {count} kernels found by operator, the first round left {known:?}");
+    }
+    let trace = |op: &ScanOp<'_, u32>| x.trace_operator(op).map_err(Failure::into_error).unwrap();
+    let (a, b) = (trace(&|a, b| a.maximum(b)), trace(&|a, b| a.maximum(b)));
+    let (c, d) = (trace(&|a, b| a.minimum(b)), trace(&|a, b| a + b));
+    assert_eq!(a.id, b.id, "one text, one id");
+    assert!(a.id != c.id && a.id != d.id && c.id != d.id, "distinct texts, distinct ids");
+}

@@ -77,7 +77,6 @@ impl<T: ScalarType> Array<T> {
         let out_pin = out_storage.pin_single()?;
         let (n, stride, lines) = self.line_geometry(axis)?;
         let mut run = Lines::new(ctx, &operator, T::wgsl_type());
-        run.shared = sum;
         // The sum of a pending operand computes it in the scan's own kernels (a mask or a cast feeding a `cumsum` is never written);
         // any other operator needs the operand in a buffer.
         let ready;
@@ -141,7 +140,7 @@ impl<T: ScalarType> Array<T> {
             }
         };
         let targets: Vec<Bound<'_>> = pins.iter().zip(&outs).map(|(pin, out)| Bound { buffer: pin.buffer(), bytes: out.byte_len() }).collect();
-        let operator = Operator { source: String::new(), scalar_tys: Vec::new(), scalars: Vec::new(), extremum: false };
+        let operator = Operator::new(String::new(), Vec::new(), Vec::new(), false);
         let mut run = Lines::new(ctx, &operator, T::wgsl_type());
         run.reduce(input, Cells { n, stride, lines }, ops, false, &targets)?;
         drop(run);
@@ -180,7 +179,7 @@ impl<T: ScalarType> Array<T> {
             }
         };
         let target = Bound { buffer: pin.buffer(), bytes: out.byte_len() };
-        let operator = Operator { source: String::new(), scalar_tys: Vec::new(), scalars: Vec::new(), extremum: false };
+        let operator = Operator::new(String::new(), Vec::new(), Vec::new(), false);
         let mut run = Lines::new(ctx, &operator, T::wgsl_type());
         run.reduce(input, cells, ReduceList::new(&[op]), false, &[target])?;
         Ok(out)

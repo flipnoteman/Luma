@@ -390,9 +390,6 @@
   "src/scan/axis.rs": {
    "global_unjustified": 1
   },
-  "src/scan/launch.rs": {
-   "ptr_identity": 1
-  },
   "src/scan/plan.rs": {
    "global_unjustified": 1
   },

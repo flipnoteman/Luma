@@ -25,6 +25,9 @@ pub(crate) enum Acquire {
     Unknown,
 }
 
+/// The key of a scan operator's kernel: [`Operator::id`] (its source names the element type), the pass and the workgroup size.
+pub(crate) type OperatorScan = (u64, crate::scan::Pass, u32);
+
 /// Per-context state of the fusion machinery.
 
 #[derive(Debug)]
@@ -57,9 +60,9 @@ pub(crate) struct JitState {
     /// The kernels of `scan` (see [`JitState::scan_kernel`]) by what their source is made of, so
     /// that a call does not generate and hash the source of a kernel it has run before.
     pub(super) scans: BuildCache<String, Arc<KernelCore>>,
-    /// The kernels of the scans whose operator lives as long as the process (the shared `+`, see [`JitState::shared_scan_kernel`]),
-    /// by the operator's address, the pass and the workgroup size: a lookup hashes three words, not the operator's source.
-    pub(super) shared_scans: Mutex<FxMap<(usize, crate::scan::Pass, u32), Arc<KernelCore>>>,
+    /// The kernels of the scans of an operator (see [`JitState::operator_scan_kernel`]),
+    /// by the operator's id, the pass and the workgroup size: a lookup hashes those, not the operator's source.
+    pub(super) operator_scans: Mutex<FxMap<OperatorScan, Arc<KernelCore>>>,
     /// The kernels of the axis reductions of `scan` by pass, element type and workgroup size (what their WGSL is a function of), so
     /// that a repeated call neither generates the source nor hashes it (see [`JitState::reduce_kernel`]).
     pub(super) reduce_kernels: Mutex<FxMap<ReduceKey, Arc<KernelCore>>>,
@@ -266,7 +269,7 @@ impl JitState {
             fused: transpose::FusedCache::default(),
             stencils: BuildCache::default(),
             scans: BuildCache::default(),
-            shared_scans: Mutex::new(FxMap::default()),
+            operator_scans: Mutex::new(FxMap::default()),
             reduce_kernels: Mutex::new(FxMap::default()),
             modules: BuildCache::default(),
             loops: Mutex::new(FxMap::default()),

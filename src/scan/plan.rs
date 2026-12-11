@@ -107,7 +107,7 @@ pub(crate) const AXIS_MULTI: usize = 8;
 
 /// The operator of the reductions, which have none of their own.
 fn no_operator() -> Operator {
-    Operator { source: String::new(), scalar_tys: Vec::new(), scalars: Vec::new(), extremum: false }
+    Operator::new(String::new(), Vec::new(), Vec::new(), false)
 }
 
 /// Reduces the lines `geom` of the `f32` expression `node` with `op` into `out`: the passes of [`Array::reduce_axis`] of one op,
