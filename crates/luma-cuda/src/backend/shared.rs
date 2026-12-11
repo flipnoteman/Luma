@@ -72,6 +72,8 @@ pub(super) struct CudaShared {
     pub(super) builds: Arc<BuildGate>,
     /// The stems of the plain GEMM kernels that already have their worker job and exit job.
     pub(super) picked: Mutex<std::collections::HashSet<String>>,
+    /// The stems of the kernels this process built cold (see `CudaShared::cached_function`).
+    pub(super) cold: Mutex<std::collections::HashSet<String>>,
 }
 
 /// The device every backend of the process runs on, opened by the first.
@@ -138,7 +140,12 @@ impl CudaShared {
         // Kernels being built at once: `cuModuleLoadData` serialises across threads in the driver and the compile of a cubin does not, so
         // concurrent builds make the cubin here. A lone one loads the PTX directly (a compile and a cubin load cost more: 2x the load
         // for the first kernels of a cold process) and `jit::run_later`'s worker makes the cubin the next process loads, without the JIT.
-        let func = if self.builds.active() <= 1 {
+        // A kernel this process builds cold a second time (a context that opens again and asks for it) recurs: its cubin is made here too,
+        // once, instead of a module load of its PTX in every context (3 ms each: `jit/compile/newctx_empty`, against 0.16 in v0.5.2, which
+        // made the cubin in the first call), and instead of a job for the worker, which a process that keeps building cold kernels never
+        // lets run (its queue is full of their jobs, and the exit that drains it does not reach the one of a kernel that was dropped).
+        let recurs = !lock(&self.cold).insert(stem.to_owned());
+        let func = if self.builds.active() <= 1 && !recurs {
             let func = crate::jit::load_ptx(&self.ctx, &image, entry).map_err(gpu)?;
             if self.kernels.dir().is_some() {
                 let (ctx, disk, builds, stem, entry) = (Arc::clone(&self.ctx), Arc::clone(&self.kernels), Arc::clone(&self.builds), stem.to_owned(), entry.to_owned());
@@ -399,6 +406,6 @@ impl CudaShared {
         };
         let pool = if attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED)? != 0 { DevicePool::create(&ctx) } else { None };
         let textures = texture::caps(&attribute);
-        Ok(CudaShared { ctx, info, disk, kernels, markers: Arc::default(), config: crate::config::CudaConfig::from_env(), builds: Arc::default(), picked: Mutex::default(), cost: Arc::new(OnceLock::new()), l2_cache_bytes: u64::try_from(l2_bytes).ok().filter(|&n| n > 0), cc: (major, minor), stem_salt: cache::fnv1a(format!("sm_{major}{minor}\n{driver}").as_bytes()), nvvm, pool, textures })
+        Ok(CudaShared { ctx, info, disk, kernels, markers: Arc::default(), config: crate::config::CudaConfig::from_env(), builds: Arc::default(), picked: Mutex::default(), cold: Mutex::default(), cost: Arc::new(OnceLock::new()), l2_cache_bytes: u64::try_from(l2_bytes).ok().filter(|&n| n > 0), cc: (major, minor), stem_salt: cache::fnv1a(format!("sm_{major}{minor}\n{driver}").as_bytes()), nvvm, pool, textures })
     }
 }

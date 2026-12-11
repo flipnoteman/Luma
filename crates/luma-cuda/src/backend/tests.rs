@@ -118,6 +118,27 @@ fn a_cubin_is_stored_and_loaded_without_the_jit() {
 }
 
 #[test]
+fn a_kernel_built_cold_again_has_its_cubin_when_the_second_build_returns() {
+    let Ok(backend) = open_backend() else {
+        println!("SKIPPED: no CUDA device");
+        return;
+    };
+    let shared = &backend.shared;
+    if shared.kernels.dir().is_none() {
+        println!("SKIPPED: the disk cache is off");
+        return;
+    }
+    let stem = format!("cubin-test-again-{:016x}", cache::fnv1a(std::process::id().to_string().as_bytes()));
+    let ptx = || ".version 7.8\n.target sm_80\n.address_size 64\n.visible .entry kernel_b()\n{\nret;\n}\n".to_owned();
+    shared.kernels.remove_blob(&stem);
+    shared.cached_function(&stem, "kernel_b", || Ok((ptx(), Duration::ZERO))).expect("the PTX compiles");
+    // (A context that opens again and asks for a kernel no cubin of the disk cache serves yet: it recurs.)
+    shared.cached_function(&stem, "kernel_b", || Ok((ptx(), Duration::ZERO))).expect("the PTX compiles again");
+    assert!(shared.kernels.has_blob(&stem), "the second cold build made the cubin itself: the worker waits for a second of quiet");
+    shared.kernels.remove_blob(&stem);
+}
+
+#[test]
 fn an_index_record_round_trips_and_a_damaged_one_is_refused() {
     let record = IndexRecord {
         stem: "cubin-00ab".into(),
