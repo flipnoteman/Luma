@@ -56,6 +56,30 @@ fn blob_loads_and_kernel_builds_are_counted_only_while_counting() {
 }
 
 #[test]
+fn a_named_blob_is_written_once_per_process_and_not_over_its_own_payload() {
+    let dir = scratch("named");
+    let disk = DiskCache::open(Some(dir.clone()), "k".into());
+    let file = dir.join("n.bin");
+    assert!(disk.store_blob_named("n", PTX_MAGIC, b"one"));
+    assert_eq!(disk.load_blob("n", PTX_MAGIC).as_deref(), Some(&b"one"[..]));
+    std::fs::remove_file(&file).unwrap();
+    assert!(disk.store_blob_named("n", PTX_MAGIC, b"one"), "stored: this process wrote it");
+    assert!(!file.exists(), "and does not write it again, whichever context asks");
+    // Another process (a cache of its own) finds the payload held and leaves the file be; another payload replaces it.
+    assert!(disk.store_blob("n", PTX_MAGIC, b"one"));
+    let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let other = DiskCache::open(Some(dir.clone()), "k".into());
+    assert!(other.store_blob_named("n", PTX_MAGIC, b"one"));
+    assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), before, "a file that holds the payload is not replaced");
+    let other = DiskCache::open(Some(dir.clone()), "k".into());
+    assert!(other.store_blob_named("n", PTX_MAGIC, b"two"));
+    assert_eq!(other.load_blob("n", PTX_MAGIC).as_deref(), Some(&b"two"[..]));
+    assert!(!DiskCache::open(None, "k".into()).store_blob_named("n", PTX_MAGIC, b"one"), "no directory, nothing stored");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn kernel_files_live_in_a_directory_per_revision_and_old_ones_go() {
     let base = scratch("kernels");
     std::fs::create_dir_all(&base).unwrap();
@@ -265,6 +289,7 @@ fn the_cost_model_is_stored_per_device() {
     assert!(disk.store_field(7, -1.0));
     assert!(disk.store_field(7, 55.0), "a field that was only tried is replaced");
     assert_eq!(disk.load_fields(), vec![(2, 27_000.0), (5, 4096.0), (7, 55.0)]);
+    assert_eq!(disk.load_fields(), vec![(2, 27_000.0), (5, 4096.0), (7, 55.0)], "read again from what it holds");
     assert_eq!(disk.load_calibration(), Some((with_f64, Some(lanes))), "the legacy numbers are untouched by fields");
     disk.store_calibration(&with_f64, Some(&lanes));
     assert!(disk.store_field(2, 27_000.0) && disk.store_field(5, 4096.0));
@@ -272,7 +297,7 @@ fn the_cost_model_is_stored_per_device() {
     future.extend_from_slice(&900u16.to_le_bytes());
     future.extend_from_slice(&1.5f64.to_le_bytes());
     write_blob(&file, COST, &future).unwrap();
-    assert_eq!(disk.load_fields().last(), Some(&(900, 1.5)), "unknown ids are kept in the file for their reader");
+    assert_eq!(DiskCache::open(Some(dir.clone()), "test-key".into()).load_fields().last(), Some(&(900, 1.5)), "unknown ids are kept in the file for their reader");
     assert_eq!(disk.load_cost(), Some(with_f64));
     write_blob(&file, COST, &[&legacy_bytes[..], &[7u8; 3]].concat()).unwrap();
     assert_eq!(disk.load_cost(), None, "a torn field is not a cost file");

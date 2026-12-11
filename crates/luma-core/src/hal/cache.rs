@@ -385,6 +385,8 @@ pub struct DiskCache {
     counts: Arc<DiskCounts>,
     /// The names of the blobs [`DiskCache::store_blob_named`] has found stored or stored, for the contexts that open on this device.
     named: Mutex<std::collections::HashSet<String>>,
+    /// The keyed fields of the calibration file as this cache last read or wrote them (see [`DiskCache::load_fields`]); `None` until read.
+    fields: Mutex<Option<Vec<(u16, f64)>>>,
 }
 
 /// What [`DiskCache::find_blob`] found.
@@ -452,7 +454,7 @@ impl std::fmt::Debug for DiskCache {
 impl DiskCache {
     /// Opens the cache of the device named by `key` in `dir` (`None`: caching is off).
     pub fn open(dir: Option<PathBuf>, key: String) -> Arc<DiskCache> {
-        Arc::new(DiskCache { dir, key, pipelines_hash: Mutex::new(0), memory: OnceLock::new(), counts: Arc::default(), named: Mutex::default() })
+        Arc::new(DiskCache { dir, key, pipelines_hash: Mutex::new(0), memory: OnceLock::new(), counts: Arc::default(), named: Mutex::default(), fields: Mutex::default() })
     }
 
     /// The directory, `None` when caching is off.
@@ -590,7 +592,7 @@ impl DiskCache {
                 let _ = std::thread::Builder::new().name("luma-cache-sweep".into()).spawn(move || sweep_kernels(&base, &family, &namespace, KERNEL_DIR_MAX_AGE));
             }
         }
-        Arc::new(DiskCache { dir, key: self.key.clone(), pipelines_hash: Mutex::new(0), memory: OnceLock::new(), counts: Arc::clone(&self.counts), named: Mutex::default() })
+        Arc::new(DiskCache { dir, key: self.key.clone(), pipelines_hash: Mutex::new(0), memory: OnceLock::new(), counts: Arc::clone(&self.counts), named: Mutex::default(), fields: Mutex::default() })
     }
 
     /// Deletes `{stem}.bin`.
@@ -731,14 +733,21 @@ impl DiskCache {
         }
         let bytes: Vec<u8> = numbers.iter().flat_map(|x| x.to_le_bytes()).collect();
         self.store_blob(&format!("cost-{}", self.key), COST, &bytes);
+        *lock(&self.fields) = None;
     }
 
     /// The keyed fields (FORMAT 3) stored after the cost and memory numbers of this device's calibration file: `(id, value)` pairs, in
     /// file order. Empty for a FORMAT 2 file, for a file that is not valid and where there is no cache. The ids and what they mean are
-    /// in [`params::field`](super::params::field); a reader ignores ids it does not know.
+    /// in [`params::field`](super::params::field); a reader ignores ids it does not know. The file is read once and again after this cache
+    /// stores a calibration or fields (every context that opens on the device reads them; a read is 5 us): what another process stores
+    /// meanwhile is seen by the next process.
     pub fn load_fields(&self) -> Vec<(u16, f64)> {
-        let Some(bytes) = self.load_blob(&format!("cost-{}", self.key), COST) else { return Vec::new() };
-        split_fields(&bytes).map_or_else(Vec::new, |(_, fields)| fields)
+        let mut held = lock(&self.fields);
+        held.get_or_insert_with(|| {
+            let Some(bytes) = self.load_blob(&format!("cost-{}", self.key), COST) else { return Vec::new() };
+            split_fields(&bytes).map_or_else(Vec::new, |(_, fields)| fields)
+        })
+        .clone()
     }
 
     /// [`DiskCache::store_fields`] for one field.
@@ -778,7 +787,9 @@ impl DiskCache {
             bytes.extend_from_slice(&id.to_le_bytes());
             bytes.extend_from_slice(&value.to_le_bytes());
         }
-        self.store_blob(&stem, COST, &bytes)
+        let stored = self.store_blob(&stem, COST, &bytes);
+        *lock(&self.fields) = None;
+        stored
     }
 
     /// The memory model of this device as measured or loaded by the context that opened it first
