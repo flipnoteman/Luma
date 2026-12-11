@@ -63,9 +63,17 @@ impl BufferPool {
         self.clock += 1;
         self.pooled_bytes += class;
         let list = self.free.entry((class, buffer.usage())).or_default();
-        // A loop returns the low ids it took: the insertion point is near the end (an insertion moves the shorter side).
-        let at = if list.back().is_none_or(|(_, idle)| idle.id() > id) { list.len() } else { list.partition_point(|(_, idle)| idle.id() > id) };
-        list.insert(at, (self.clock, buffer));
+        // A loop returns the ids it took in the order it took them (the lowest first, so the newest is the highest of the list) or in the
+        // reverse (the lowest): both ends are known without a search.
+        let entry = (self.clock, buffer);
+        if list.back().is_none_or(|(_, idle)| idle.id() > id) {
+            list.push_back(entry);
+        } else if list.front().is_some_and(|(_, idle)| idle.id() < id) {
+            list.push_front(entry);
+        } else {
+            let at = list.partition_point(|(_, idle)| idle.id() > id);
+            list.insert(at, entry);
+        }
         let mut released = Vec::new();
         while self.pooled_bytes > self.cap {
             // The least recently returned buffer (only past the cap, so the scan does not cost the loops that stay below it).
