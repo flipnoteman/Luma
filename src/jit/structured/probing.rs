@@ -102,10 +102,18 @@ fn route_ns(p: &DeviceParams) -> f64 {
 /// What a lone force of a lazy product counts as, in lone forces of the model, where it spent `alloc_ns` creating buffers the pool had none
 /// idle for: the model prices a lone force at [`route_ns`] (a buffer the pool has idle costs the eager call the same), but the buffer a
 /// lazy product takes late, when the pool's idle ones are in use, is one the eager call may not have needed, and a new one costs far
-/// more (0.34 ms for 1 MiB on wgpu, an RTX 3080 Laptop). Each lone force is charged `route_ns + alloc_ns`, and the site stops being lazy
+/// more (0.34 ms for 1 MiB on wgpu, an RTX 3080 Laptop). Each lone force is charged `route_ns + alloc_ns` (whole lone forces: an allocation shorter than the host work of one is noise the model does not price), and the site stops being lazy
 /// after the forces at which that loss equals the gain it waits for (`Economy::alone_limit`).
-pub(crate) fn lone_force_ticks(p: &DeviceParams, alloc_ns: u64) -> u8 {
-    (1.0 + alloc_ns as f64 / route_ns(p)).ceil().min(255.0) as u8
+pub(crate) fn lone_force_ticks(ctx: &Context, alloc_before: u64) -> u8 {
+    // A context whose state is pinned (a persona, which runs nothing) measures nothing: what it plans does not depend on timing.
+    if ctx.gpu_state_pinned() {
+        return 1;
+    }
+    lone_ticks(&ctx.params(), ctx.jit().sites.alloc_ns().saturating_sub(alloc_before))
+}
+
+fn lone_ticks(p: &DeviceParams, alloc_ns: u64) -> u8 {
+    (1.0 + (alloc_ns as f64 / route_ns(p)).floor()).min(255.0) as u8
 }
 
 /// The elements of the pass a lazy product's kernel saves: its output, and the operands it reads as expressions instead of evaluating them.
@@ -214,11 +222,11 @@ mod tests {
     #[test]
     fn a_lone_force_that_grew_the_pool_counts_as_the_lone_forces_its_buffers_cost() {
         let p = DeviceParams::TEST;
-        assert_eq!(lone_force_ticks(&p, 0), 1, "a force that took buffers the pool had idle is one lone force");
-        let small = lone_force_ticks(&p, (3.0 * route_ns(&p)) as u64);
+        assert_eq!(lone_ticks(&p, 0), 1, "a force that took buffers the pool had idle is one lone force");
+        let small = lone_ticks(&p, (3.0 * route_ns(&p)) as u64);
         assert!((2..=5).contains(&small), "{small}");
-        assert_eq!(lone_force_ticks(&p, 340_000), 255, "a buffer of 0.34 ms outweighs any gain the model gives a lone force");
-        assert!(lone_force_ticks(&p, 1_000) <= lone_force_ticks(&p, 10_000));
+        assert_eq!(lone_ticks(&p, 340_000), 255, "a buffer of 0.34 ms outweighs any gain the model gives a lone force");
+        assert!(lone_ticks(&p, 1_000) <= lone_ticks(&p, 10_000));
     }
 
     #[test]

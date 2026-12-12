@@ -440,7 +440,7 @@ impl Structured {
                 ctx.jit().sites.note_absorbed(run.slot);
             } else {
                 // A lone force that grew the pool pays what the new buffers took (the product took its buffer late: `attention/heads` H8 T512, wgpu: 0.34 ms for 1 MiB).
-                let lone = super::probing::lone_force_ticks(&ctx.params(), ctx.jit().sites.alloc_ns() - alloc_before);
+                let lone = super::probing::lone_force_ticks(ctx, alloc_before);
                 ctx.jit().sites.note_forced_alone(run.slot, lone);
             }
         }

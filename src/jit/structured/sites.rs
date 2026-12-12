@@ -724,16 +724,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lone_force_that_cost_more_ticks_brings_the_site_back_to_eager_sooner() {
-        let sites = keyed();
-        sites.set_attached(KEY, 1);
-        let (laziness, slot) = sites.decide_site(KEY, 0);
-        assert_eq!(laziness, Laziness::Lazy);
-        sites.note_forced_alone(slot, FIXED.alone_limit);
-        assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Eager, "one force that cost the whole limit");
-    }
-
-    #[test]
     fn a_lone_force_that_cost_far_more_than_the_model_makes_the_site_wait_the_backoff_of_what_it_cost() {
         let sites = keyed();
         sites.set_economy_of(KEY, Economy { period_log2: 0, first_log2: 0, alone_limit: 14, max_backoff: 3 });

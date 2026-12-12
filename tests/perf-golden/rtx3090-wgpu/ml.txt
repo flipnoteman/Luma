@@ -19,7 +19,7 @@ ml/attention/heads|H16 T128 d64|s|=
 ml/attention/heads|H8 T512 d64|c|ld=32 fl=1 sy=1 al=8
 ml/attention/heads|H8 T512 d64|w|ld=32 fl=1 sy=1
 ml/attention/heads|H8 T512 d64|s|=
-ml/attention/single||dc|Epilogue epilogue absorbed 1 ops @attention.rs x3 ; Epilogue epilogue separate: operand reduces the chain @attention.rs ; Epilogue max_axis separate: operand shape @attention.rs x3 ; Epilogue sum_axis separate: operand shape @attention.rs x3 ; MatmulPlan matmul tiled 128x128 split=1 aligned @attention.rs x3 ; MatmulPlan matmul tiled 128x32 split=1 aligned @attention.rs x3 ; MatmulPlan matmul tiled 128x32 split=4 aligned @attention.rs ; MatmulPlan matmul tiled 64x64 split=1 aligned @attention.rs x3 ; ReducePlan max_axis axis @attention.rs x3 ; ReducePlan sum_axis axis @attention.rs x3
+ml/attention/single||dc|Epilogue epilogue absorbed 1 ops @attention.rs x2 ; Epilogue max_axis separate: operand shape @attention.rs x3 ; Epilogue sum_axis separate: operand shape @attention.rs x3 ; MatmulPlan matmul tiled 128x128 split=1 aligned @attention.rs x3 ; MatmulPlan matmul tiled 128x32 split=1 aligned @attention.rs x3 ; MatmulPlan matmul tiled 128x32 split=4 aligned @attention.rs ; MatmulPlan matmul tiled 64x64 split=1 aligned @attention.rs x3 ; ReducePlan max_axis axis @attention.rs x3 ; ReducePlan sum_axis axis @attention.rs x3
 ml/attention/single|T1024 d128|c|ld=4 fl=1 sy=1
 ml/attention/single|T1024 d128|w|=
 ml/attention/single|T1024 d128|s|=
@@ -146,7 +146,6 @@ ml/conv/conv1d_fft|L1048576 k63|c|ld=2 fl=1 sy=1
 ml/conv/conv1d_fft|L1048576 k63|w|=
 ml/conv/conv1d_fft|L1048576 k63|s|=
 ml/conv/conv2d_im2col||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Epilogue epilogue absorbed 1 ops @conv.rs x3 ; Epilogue epilogue absorbed 2 ops @conv.rs x3 ; Epilogue epilogue chain of 2 steps became the value of its product @conv.rs x3 ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @epilogue.rs x3 ; Epilogue epilogue tiled: slices 1, program applied true @conv.rs x3 ; Inline select inline @conv.rs x3 ; MatmulPlan matmul tiled 128x128 split=1 aligned @conv.rs ; MatmulPlan matmul tiled 128x32 split=1 @conv.rs ; MatmulPlan matmul tiled 128x32 split=1 aligned @conv.rs ; Staging select direct @conv.rs x3
-ml/conv/conv2d_im2col||dw|Coarsen elementwise coarsen 1 @launch.rs x2 ; Epilogue epilogue absorbed 1 ops @conv.rs x3 ; Epilogue epilogue absorbed 2 ops @conv.rs x3 ; Epilogue epilogue chain of 2 steps became the value of its product @conv.rs x3 ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @epilogue.rs x3 ; Epilogue epilogue tiled: slices 1, program applied true @conv.rs x3 ; Inline select inline @conv.rs x2 ; MatmulPlan matmul tiled 128x128 split=1 aligned @conv.rs ; MatmulPlan matmul tiled 128x32 split=1 @conv.rs ; MatmulPlan matmul tiled 128x32 split=1 aligned @conv.rs ; PlanReplay select replay @conv.rs ; Staging select direct @conv.rs x2
 ml/conv/conv2d_im2col|N32 128->128 14x14|c|ld=2 fl=1 sy=1
 ml/conv/conv2d_im2col|N32 128->128 14x14|w|=
 ml/conv/conv2d_im2col|N32 128->128 14x14|s|=
