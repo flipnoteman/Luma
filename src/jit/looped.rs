@@ -286,18 +286,56 @@ impl Tracker {
     }
 }
 
+/// The nodes a walk of the graph under some roots has visited: a bit per id in the window of ids just below the highest root (a
+/// step's nodes are made one after the other, so the nodes of a step are inside it), the others by address.
+struct Visited {
+    base: u64,
+    window: [u64; Visited::WORDS],
+    outside: super::program::Seen,
+}
+
+impl Visited {
+    const WORDS: usize = 64;
+
+    fn below(roots: &[Arc<Node>]) -> Visited {
+        let top = roots.iter().map(|root| root.id).max().unwrap_or(0);
+        let base = (top + 1).saturating_sub(64 * Self::WORDS as u64) & !63;
+        Visited { base, window: [0; Self::WORDS], outside: super::program::Seen::default() }
+    }
+
+    /// Notes `node` as visited; whether it was not before.
+    fn first(&mut self, node: &Arc<Node>) -> bool {
+        match node.id.checked_sub(self.base).map(|offset| (offset >> 6, offset & 63)) {
+            Some((word, bit)) if (word as usize) < Self::WORDS => {
+                let seen = self.window[word as usize] >> bit & 1 == 1;
+                self.window[word as usize] |= 1 << bit;
+                !seen
+            }
+            _ => {
+                let ptr = Arc::as_ptr(node);
+                !self.outside.contains(ptr) && {
+                    self.outside.push(ptr);
+                    true
+                }
+            }
+        }
+    }
+}
+
 /// The buffer computed by node `id` that the expressions of `roots` read, if any. A step whose
 /// shifts cannot recompute the previous state evaluates it and drops its node, so the state is
 /// only found through its buffer.
 fn produced_by(roots: &[Arc<Node>], id: u64) -> Option<Arc<Storage>> {
     let mut stack: Vec<Arc<Node>> = roots.to_vec();
-    let mut seen = super::program::Seen::default();
+    let mut visited = Visited::below(roots);
     while let Some(node) = stack.pop() {
-        if seen.contains(Arc::as_ptr(&node)) {
+        if !visited.first(&node) {
             continue;
         }
-        seen.push(Arc::as_ptr(&node));
-        let Some(args) = node.operands() else { continue };
+        // Looked at in place: a copy of the operands would count a reference for every buffer and node of every
+        // node of the step, to find that the step reads no buffer of the node.
+        let guard = lock(&node.args);
+        let Some(args) = guard.as_ref() else { continue };
         for arg in args.iter().take(node.op().kind.arity()) {
             match arg {
                 Src::Buffer(storage) if storage.producer() == id => return Some(Arc::clone(storage)),
