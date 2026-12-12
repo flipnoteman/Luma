@@ -601,6 +601,9 @@ fn in_site_mode_the_probe_makes_the_first_call_and_every_nth_lazy() {
         ctx
     };
     let Operands { a, b, .. } = operands(&ctx);
+    // The pool holds an idle buffer for the product, as in a program that has run before: a lone force that grew it would be priced at
+    // the buffer it took (`probing::lone_force_ticks`) and back the site off further than the period says.
+    drop(a.matmul(&b).to_vec().unwrap());
     let mut was_lazy = Vec::new();
     for _ in 0..9 {
         // One call site, nine calls.

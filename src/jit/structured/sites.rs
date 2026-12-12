@@ -499,13 +499,29 @@ impl Sites {
 
     fn note_lone(&self, slot: SiteSlot, limit: u8, ticks: u8) {
         let Some(cell) = self.slots.get(slot.index()) else { return };
-        let economy = self.economy(slot);
+        let mut economy = self.economy(slot);
         let state = State(cell.load(Ordering::Relaxed));
         let alone = state.alone().saturating_add(ticks);
         let limit_reached = alone >= limit;
+        // A force that cost more than the model's lone force (`ticks` of them) is a probe that cost more than the economy priced: the site
+        // backs off by the doublings of what it cost over the host work it is made of (`Economy::max_backoff`, with the measured cost where
+        // the model had its own), and a site that gave up waits all of them at once: its probes were not cheap, so that waiting them out
+        // in three cheap ones, as the model's would be, is not paid for.
+        let priced = ticks > 1 && self.economies.get(slot.index()).is_some_and(|word| word.load(Ordering::Relaxed) & Economy::SET != 0);
+        if priced {
+            let measured = (1u32 << economy.max_backoff) + u32::from(ticks) - 1;
+            economy.max_backoff = (measured.next_power_of_two().ilog2() as u8).clamp(economy.max_backoff, Economy::MAX_BACKOFF);
+            self.economies[slot.index()].store(economy.pack(), Ordering::Relaxed);
+        }
         // A probe that found nothing to attach to makes the next one wait longer (`Economy::max_backoff`), and so does a lazy stretch
         // that ends this way (it found nothing either): the probes that start the next one back off as well.
-        let idle = if state.attached() && !limit_reached { state.idle() } else { state.idle().saturating_add(1).min(economy.idle_cap()) };
+        let idle = if priced && limit_reached {
+            economy.idle_cap()
+        } else if state.attached() && !limit_reached {
+            state.idle()
+        } else {
+            state.idle().saturating_add(1).min(economy.idle_cap())
+        };
         let state = state.with_idle(idle);
         let next = if limit_reached { state.with(State::ALONE, 0).with(State::ABSORBED, 0) } else { state.with(State::ALONE, alone) };
         cell.store(next.0, Ordering::Relaxed);
@@ -698,6 +714,21 @@ mod tests {
         assert_eq!(laziness, Laziness::Lazy);
         sites.note_forced_alone(slot, FIXED.alone_limit);
         assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Eager, "one force that cost the whole limit");
+    }
+
+    #[test]
+    fn a_lone_force_that_cost_far_more_than_the_model_makes_the_site_wait_the_backoff_of_what_it_cost() {
+        let sites = keyed();
+        sites.set_economy_of(KEY, Economy { period_log2: 0, first_log2: 0, alone_limit: 14, max_backoff: 3 });
+        sites.set_attached(KEY, 1);
+        let (laziness, slot) = sites.decide_site(KEY, DERIVED);
+        assert_eq!(laziness, Laziness::Lazy);
+        // 800 times the host work of a lone force (0.34 ms against 0.4 us): ten doublings, at most the table's.
+        sites.note_forced_alone(slot, 255);
+        assert_eq!(sites.economy(SiteSlot(KEY.slot)).max_backoff, Economy::MAX_BACKOFF);
+        // The site waits `1 << max_backoff` calls for its next probe, where a site that backs off by the model's economy probes at its next.
+        let lazy_calls = (0..63).filter(|_| sites.decide_site(KEY, DERIVED).0 == Laziness::Lazy).count();
+        assert_eq!(lazy_calls, 0, "a site whose probes cost the pool a buffer is eager until its backoff has waited");
     }
 
     #[test]
