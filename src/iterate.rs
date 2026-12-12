@@ -210,13 +210,17 @@ static NOT_UNROLLED: std::sync::LazyLock<std::sync::Mutex<std::collections::Hash
 /// **Measured** (CPU backend, one thread, callgrind over the warm calls of `trace_unrolled`, the difference of 150 and 50 calls over 100;
 /// `cargo test -p luma --lib iterate::tests::trace_instructions --release -- --ignored`, `TRACE_CASE`, `TRACE_DEPTH`, `TRACE_CALLS`,
 /// `--toggle-collect=*trace_calls*`): the slope of the instructions of a call over the steps of the body (2 to 16) and the operations of the
-/// step, in thousands per operation of a step: 5.4 for a 5-point Jacobi step (9 operations), 6.4 for a 1-D three-point stencil (6), 3.3
-/// for 24 chained elementwise operations; the fixed part of a call (20 - 30k) is not in it. The spread is 3.3 - 6.4, and 5.4 is the median.
-/// Where bodies stack shifted expressions deeper (a two-state wave step: 3.7 at 2 steps, 4.8 at 4, 7.9 at 8, 12.7 at 16) the body does not
-/// pay (`trace_unrolled` finds no gain), and a padded-and-sliced step (heat, 12 operations) stops at the first stacked step, 4.1 a step at
-/// 2 steps traced. The Jacobi body of 2048 x 2048 and 100 steps prices at 2.7 - 4.8 us a step (RTX 3090 and 3080 Laptop, CUDA and wgpu, H1 56 -
-/// 99 ns) against a budget of 1.2 ms a step: the cap ([`UNROLL_STEPS`]) on each, whatever the price in the spread.
-const UNROLL_TRACE_KINSTR_PER_NODE: f64 = 5.4;
+/// step, in thousands per operation of a step: 3.3 for 24 chained elementwise operations, 5.4 for a 5-point Jacobi step (9 operations), 5.9 for
+/// two masked Jacobi sweeps (red-black, 20), 6.4 for a 1-D three-point stencil (6). The fixed part of a call (20 - 30k) is not in it. The spread
+/// is 3.3 - 6.4 and the median 5.7. Where bodies stack shifted expressions deeper (a two-state wave step: 3.7 at 2 steps, 4.8 at 4, 7.9 at 8,
+/// 12.7 at 16) the body does not pay (`trace_unrolled` finds no gain), and a padded-and-sliced step (heat, 12 operations) stops at the first
+/// stacked step, 4.1 a step at 2 steps traced.
+///
+/// On the GPUs (RTX 3090, kernels in memory) the attempt to trace the body of the 3-D Euler steps takes what the price says to within a factor
+/// of three: 205 - 284 us at 2 steps for 588 operations (the price of one step 196 us at H1 60), 455 - 1115 us for 1179 (price 394 us). The
+/// Jacobi step of 2048 x 2048 and 100 steps prices at 2.7 - 4.8 us (RTX 3090 and 3080 Laptop, CUDA and wgpu, H1 56 - 99 ns), which the loop's
+/// share of its modeled time affords 1100 - 1600 times: the cap ([`UNROLL_STEPS`]) on each, whatever the price within the spread.
+const UNROLL_TRACE_KINSTR_PER_NODE: f64 = 5.7;
 
 /// Most steps of a pure expression traced as one body of a replayed loop (see [`trace_unrolled`]).
 const UNROLL_STEPS: usize = 16;
@@ -519,6 +523,19 @@ mod tests {
         }
     }
 
+    /// Two masked half sweeps of Jacobi: a step of two stacked levels of shifts.
+    fn redblack<'a>(rhs: &'a Array<f32>, red: &'a Array<bool>, black: &'a Array<bool>) -> impl Fn(&[Array<f32>; 1]) -> [Array<f32>; 1] + 'a {
+        let sweep = move |u: &Array<f32>| {
+            let ns = &u.shift([1isize, 0]) + &u.shift([-1isize, 0]);
+            let ew = &u.shift([0isize, 1]) + &u.shift([0isize, -1]);
+            &(&(&ns + &ew) + rhs) * 0.25f32
+        };
+        move |[u]| {
+            let a = crate::ops::select(red, sweep(u), u);
+            [crate::ops::select(black, sweep(&a), &a)]
+        }
+    }
+
     fn heat2d([u]: &[Array<f32>; 1]) -> [Array<f32>; 1] {
         let (rows, cols) = (u.shape().dims()[0], u.shape().dims()[1]);
         let p = u.pad([(1, 1); 2], PadMode::Edge);
@@ -583,7 +600,7 @@ mod tests {
 
     /// The host instructions of tracing `depth` steps of a step as one body (`trace_unrolled`), under callgrind with
     /// `--toggle-collect=*trace_calls*`: the difference of two runs of `TRACE_CALLS` calls, over `depth` and the `nodes` the run prints, is
-    /// the count `UNROLL_TRACE_KINSTR_PER_NODE` stands for. `TRACE_CASE` = jacobi | heat2d | stencil1d | chain24 | wave2.
+    /// the count `UNROLL_TRACE_KINSTR_PER_NODE` stands for. `TRACE_CASE` = jacobi | heat2d | redblack | stencil1d | chain24 | wave2.
     #[test]
     #[ignore = "a callgrind report, not a check"]
     fn trace_instructions() {
@@ -596,6 +613,12 @@ mod tests {
         match std::env::var("TRACE_CASE").as_deref().unwrap_or("jacobi") {
             "jacobi" => report([&u], jacobi(&v)),
             "heat2d" => report([&u], heat2d),
+            "redblack" => {
+                let mask = |c: usize| (0..rows * cols).map(|q| (q / cols + q % cols) % 2 == c).collect::<Vec<bool>>();
+                let red = Array::<bool>::from_slice_on(&ctx, &mask(0), [rows, cols]).unwrap();
+                let black = Array::<bool>::from_slice_on(&ctx, &mask(1), [rows, cols]).unwrap();
+                report([&u], redblack(&v, &red, &black));
+            }
             "stencil1d" => report([&line], stencil1d),
             "chain24" => report([&line], chain24),
             "wave2" => report([&u, &v], wave2),
