@@ -480,8 +480,10 @@ impl Sites {
     }
 
     /// A lazy value of `slot` was forced with nothing absorbed into it: at [`Economy::alone_limit`] of them the site goes back to eager.
-    pub(crate) fn note_forced_alone(&self, slot: SiteSlot) {
-        self.note_lone(slot, self.economy(slot).alone_limit);
+    /// `ticks` is what the force cost, in lone forces of the model (`super::probing::lone_force_ticks`: one where it cost no more than
+    /// the model's, more where it grew the pool).
+    pub(crate) fn note_forced_alone(&self, slot: SiteSlot, ticks: u8) {
+        self.note_lone(slot, self.economy(slot).alone_limit, ticks);
     }
 
     /// A lazy value of `slot` was planned by a rule of tier 2 (a diagonal of a product, a chain in another order) instead of being run:
@@ -492,14 +494,14 @@ impl Sites {
         if let Some(word) = self.economies.get(slot.index()) {
             word.store(Economy::INCUMBENT.pack(), Ordering::Relaxed);
         }
-        self.note_lone(slot, Economy::INCUMBENT.alone_limit);
+        self.note_lone(slot, Economy::INCUMBENT.alone_limit, 1);
     }
 
-    fn note_lone(&self, slot: SiteSlot, limit: u8) {
+    fn note_lone(&self, slot: SiteSlot, limit: u8, ticks: u8) {
         let Some(cell) = self.slots.get(slot.index()) else { return };
         let economy = self.economy(slot);
         let state = State(cell.load(Ordering::Relaxed));
-        let alone = state.alone().saturating_add(1);
+        let alone = state.alone().saturating_add(ticks);
         let limit_reached = alone >= limit;
         // A probe that found nothing to attach to makes the next one wait longer (`Economy::max_backoff`), and so does a lazy stretch
         // that ends this way (it found nothing either): the probes that start the next one back off as well.
@@ -667,7 +669,7 @@ mod tests {
         for round in 0..FIXED.alone_limit {
             let (laziness, slot) = sites.decide_site(KEY, 0);
             assert_eq!(laziness, Laziness::Lazy, "call {round}");
-            sites.note_forced_alone(slot);
+            sites.note_forced_alone(slot, 1);
         }
         assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Eager);
         // Reset for good: nothing is left to absorb again until a writer says so.
@@ -689,12 +691,22 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_force_that_cost_more_ticks_brings_the_site_back_to_eager_sooner() {
+        let sites = keyed();
+        sites.set_attached(KEY, 1);
+        let (laziness, slot) = sites.decide_site(KEY, 0);
+        assert_eq!(laziness, Laziness::Lazy);
+        sites.note_forced_alone(slot, FIXED.alone_limit);
+        assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Eager, "one force that cost the whole limit");
+    }
+
+    #[test]
     fn a_site_forced_alone_fewer_times_stays_lazy() {
         let sites = keyed();
         sites.set_attached(KEY, 1);
         for _ in 0..FIXED.alone_limit - 1 {
             let (_, slot) = sites.decide_site(KEY, 0);
-            sites.note_forced_alone(slot);
+            sites.note_forced_alone(slot, 1);
         }
         assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Lazy);
     }
@@ -841,7 +853,7 @@ mod tests {
         for slot in [SiteSlot::NONE, SiteSlot::EXPLAINED_FIRST] {
             assert!(sites.first_epilogue_ask(slot) && sites.first_epilogue_ask(slot), "a call without a slot always asks");
             sites.set_economy(slot, Economy { period_log2: 3, first_log2: 3, alone_limit: 3, max_backoff: 3 });
-            sites.note_forced_alone(slot);
+            sites.note_forced_alone(slot, 1);
             sites.note_absorbed(slot);
         }
         let touched = (0..SLOTS).any(|slot| sites.slots[slot].load(Ordering::Relaxed) != 0 || sites.economies[slot].load(Ordering::Relaxed) != 0);
@@ -864,7 +876,7 @@ mod tests {
             let (laziness, slot) = sites.decide_site(KEY, 4);
             if laziness == Laziness::Lazy {
                 lazy.push(call);
-                sites.note_forced_alone(slot);
+                sites.note_forced_alone(slot, 1);
             }
         }
         assert_eq!(lazy, [1, 5, 9, 17, 33, 65, 97, 129]);
@@ -914,7 +926,7 @@ mod tests {
         for call in 0..FIXED.alone_limit {
             assert_eq!(sites.decide_site(KEY, 256).0, Laziness::Lazy, "call {call}");
             sites.note_chain_ran_plain(slot);
-            sites.note_forced_alone(slot);
+            sites.note_forced_alone(slot, 1);
         }
         assert_eq!(sites.decide_site(KEY, 256).0, Laziness::Eager);
     }
@@ -924,7 +936,7 @@ mod tests {
         let sites = keyed();
         for _ in 0..3 {
             let (_, slot) = sites.decide_site(KEY, 4);
-            sites.note_forced_alone(slot);
+            sites.note_forced_alone(slot, 1);
         }
         sites.note_absorbed(SiteSlot(KEY.slot));
         sites.set_attached(KEY, 0);
