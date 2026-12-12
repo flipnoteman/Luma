@@ -363,10 +363,6 @@ fn a_shifted_step_runs_in_fewer_launches_than_steps_where_the_planner_fuses_them
         return;
     }
     let steps = 64;
-    // The depth of the unrolled body follows the host time the trace took, which a loaded machine
-    // stretches (seen as 32 launches for 64 steps while other tests ran): a context that pins the
-    // GPU's state assumes a fixed trace time, so the count is the planner's.
-    ctx.set_assume_idle(true);
     let xs = values(1 << 22, 25, 0.0, 1.0);
     let x = f32s_on(&ctx, &xs);
     iterate_all([&x], 2, |[u]| [stencil_step(u)])[0].eval().unwrap();
@@ -379,4 +375,30 @@ fn a_shifted_step_runs_in_fewer_launches_than_steps_where_the_planner_fuses_them
         .unwrap();
     assert!(profile.launches() < steps as u32 / 2, "{} launches for {steps} steps", profile.launches());
     assert_close(&got.to_vec().unwrap(), &stencil_host(&xs, steps), 2e-4, 2e-4);
+}
+
+#[test]
+fn a_shifted_loop_unrolls_the_same_in_its_first_call_as_in_every_later_one() {
+    // The body's depth is part of the key of its kernel: a first call that unrolled to another depth than the calls after it (the
+    // time its trace took holds the loading of the single step's kernel) builds a kernel that a disk-warm process of the same
+    // program does not find, because the process that stored the others unrolled to another depth.
+    let ctx = Context::with_options(ContextOptions::from_env().calibrate(false)).unwrap();
+    if ctx.backend() == BackendKind::Cpu {
+        return;
+    }
+    let steps = 100;
+    let x = f32s_on(&ctx, &values(1 << 22, 26, 0.0, 1.0));
+    let launches = || {
+        ctx.profile(|| {
+            let [u] = iterate_all([&x], steps, |[u]| [stencil_step(u)]);
+            u.eval().unwrap();
+        })
+        .unwrap()
+        .1
+        .launches()
+    };
+    let first = launches();
+    let later: Vec<u32> = (0..3).map(|_| launches()).collect();
+    assert!(first < steps as u32 / 2, "{first} launches for {steps} steps");
+    assert!(later.iter().all(|&l| l == first), "the first call made {first} launches, later calls {later:?}");
 }
