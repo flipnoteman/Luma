@@ -21,11 +21,12 @@ use crate::file::{FileStore, Filled, PendingRead};
 use crate::context::{Context, STORAGE_USAGE};
 use crate::error::{LumaError, Result};
 use crate::gpu::hash::{FxMap, FxSet};
-use crate::jit::lineage::{Lineage, Recompute};
+use crate::jit::lineage::Lineage;
 use crate::jit::split::Schedule;
 use luma_core::hal::size_class;
 use crate::gpu::lock;
 
+mod lineage;
 mod writeback;
 
 pub(crate) use writeback::{Goal, WriteJob};
@@ -105,12 +106,13 @@ pub(crate) struct Segment {
     lineage: Mutex<Option<Box<Lineage>>>,
     /// Whether `lineage` may be `Some` (a cheap check for the write pins).
     has_lineage: AtomicBool,
-    /// The segments whose lineage reads this one. A write pin of this segment settles them
-    /// first (see [`Segment::pin`]); lock order: never held while another segment's `state` is
+    /// The segments whose lineage reads this one and that may be evicted by it: registered when the eviction considers them
+    /// (see [`Segment::lineage_candidate`]), not when the lineage is made, so that a store pays nothing for them. A write pin
+    /// of this segment settles them first (see [`Segment::pin`]); lock order: never held while another segment's `state` is
     /// taken.
     dependents: Mutex<Dependents>,
-    /// Whether `dependents` may hold a segment (a cheap check for the write pins).
-    has_dependents: AtomicBool,
+    /// Whether a lineage was made over this segment since its last write announcement (a cheap check for the write pins).
+    read_by_lineage: AtomicBool,
     /// Number of live [`Pin`]s; a pinned segment must keep its buffer.
     pins: AtomicU32,
     /// How many of them were taken by a may-write pin while a lineage read this segment. A pin that is held (a stepper's, a
@@ -729,7 +731,7 @@ impl Segment {
             lineage: Mutex::new(None),
             has_lineage: AtomicBool::new(false),
             dependents: Mutex::new(Dependents::default()),
-            has_dependents: AtomicBool::new(false),
+            read_by_lineage: AtomicBool::new(false),
             pins: AtomicU32::new(0),
             write_pins: AtomicU32::new(0),
             epoch: AtomicU64::new(0),
@@ -756,7 +758,7 @@ impl Segment {
             lineage: Mutex::new(None),
             has_lineage: AtomicBool::new(false),
             dependents: Mutex::new(Dependents::default()),
-            has_dependents: AtomicBool::new(false),
+            read_by_lineage: AtomicBool::new(false),
             pins: AtomicU32::new(0),
             write_pins: AtomicU32::new(0),
             epoch: AtomicU64::new(0),
@@ -955,13 +957,13 @@ impl Segment {
 
     /// The one announcement of a write to this segment's data, made before every may-write pin
     /// and host write (`Segment::pin`, `pin_quiet`, `with_host_bytes_mut`; every writer of a
-    /// buffer gets it through one of them): counts the write, and settles the dependents (see
-    /// [`Segment::release_dependents`]) while the data still is the old.
+    /// buffer gets it through one of them): counts the write, which puts every lineage made over
+    /// the data out of date, and settles the dependents (see [`Segment::release_dependents`]) while
+    /// the data still is the old.
     fn note_write(self: &Arc<Self>) -> Result<()> {
-        // Nothing reads this segment through a lineage: nothing to count or settle.
-        if self.has_dependents.load(Ordering::Acquire) {
-            self.epoch.fetch_add(1, Ordering::Release);
-            self.release_dependents()?;
+        // No lineage reads this segment: nothing to count or settle.
+        if self.read_by_lineage.load(Ordering::Acquire) {
+            return self.announce_write_to_lineages();
         }
         Ok(())
     }
@@ -982,126 +984,9 @@ impl Segment {
         self.write_pins.load(Ordering::Acquire) != 0
     }
 
-    /// Before a write to this segment: recomputes the dependents that are evicted by lineage,
-    /// then drops the lineage of **every** dependent, resident ones included (their weak inputs
-    /// would still upgrade and describe the old values), and forgets them.
-    fn release_dependents(self: &Arc<Self>) -> Result<()> {
-        let dependents = std::mem::take(&mut lock(&self.dependents).list);
-        for (k, weak) in dependents.iter().enumerate() {
-            let Some(dependent) = weak.upgrade() else { continue };
-            if let Err(error) = dependent.give_up_lineage() {
-                // The write does not happen: the dependents not dealt with stay registered.
-                lock(&self.dependents).list.extend(dependents[k..].iter().cloned());
-                return Err(error);
-            }
-        }
-        let dependents = lock(&self.dependents);
-        if dependents.list.is_empty() {
-            self.has_dependents.store(false, Ordering::Release);
-        }
-        Ok(())
-    }
-
-    /// Recomputes the segment if it is evicted by lineage, then drops its lineage.
-    fn give_up_lineage(self: &Arc<Self>) -> Result<()> {
-        loop {
-            // Pinned, the recomputed segment cannot be evicted by lineage again before its lineage is gone.
-            let _pin = if matches!(&*lock(&self.state), State::Lineage) { Some(self.pin_device(false, false)?) } else { None };
-            if self.drop_lineage() {
-                return Ok(());
-            }
-        }
-    }
-
-    /// Drops the lineage, unless the segment is evicted by lineage (its data exists as that
-    /// only); whether it was dropped.
-    fn drop_lineage(&self) -> bool {
-        let state = lock(&self.state);
-        if matches!(&*state, State::Lineage) {
-            return false;
-        }
-        self.clear_lineage();
-        true
-    }
-
-    /// Drops the lineage. The segment must not be evicted by lineage: the caller holds its
-    /// `state` or a pin on it.
-    fn clear_lineage(&self) {
-        if self.has_lineage.load(Ordering::Acquire) {
-            let old = {
-                let mut lineage = lock(&self.lineage);
-                self.has_lineage.store(false, Ordering::Release);
-                lineage.take()
-            };
-            drop(old);
-        }
-    }
-
-    /// Records that the data of this segment is what `lineage` computes from `inputs`: the
-    /// segment is a dependent of each of their segments.
-    pub(crate) fn set_lineage(self: &Arc<Self>, lineage: Lineage, inputs: &[Arc<Storage>]) {
-        for input in inputs {
-            input.only_segment().add_dependent(self);
-        }
-        *lock(&self.lineage) = Some(Box::new(lineage));
-        self.has_lineage.store(true, Ordering::Release);
-    }
-
-    fn add_dependent(&self, dependent: &Arc<Segment>) {
-        let mut dependents = lock(&self.dependents);
-        dependents.list.push(Arc::downgrade(dependent));
-        if dependents.list.len() > dependents.prune_at.max(PRUNE_MIN) {
-            dependents.list.retain(|weak| weak.strong_count() > 0);
-            dependents.prune_at = dependents.list.len().saturating_mul(2);
-        }
-        self.has_dependents.store(true, Ordering::Release);
-    }
-
     /// Whether the segment holds a device buffer.
     pub(crate) fn on_device(&self) -> bool {
         matches!(&*lock(&self.state), State::Device(_))
-    }
-
-    /// The inputs, strongly, if evicting this segment by lineage is allowed and cheaper than
-    /// a readback and an upload (see [`crate::jit::lineage::Snapshot::evictable_inputs`]). Besides that, no
-    /// segment that reads this one may be evicted by lineage itself, and (checked there) neither
-    /// may an input: with both, a recomputation never reaches through more than one level.
-    ///
-    /// Takes the state locks of other segments, one at a time: the caller holds none.
-    fn lineage_candidate(&self) -> Option<Box<[Arc<Storage>]>> {
-        if !self.has_lineage.load(Ordering::Acquire) {
-            return None;
-        }
-        let snapshot = lock(&self.lineage).as_ref()?.snapshot();
-        let dependents: Vec<Arc<Segment>> = lock(&self.dependents).list.iter().filter_map(Weak::upgrade).collect();
-        if dependents.iter().any(|dependent| matches!(&*lock(&dependent.state), State::Lineage)) {
-            return None;
-        }
-        snapshot.evictable_inputs(&self.ctx, self.bytes)
-    }
-
-    /// Makes `inputs` the strong inputs of the lineage (the caller evicts the segment by
-    /// lineage, holding its `state`); the bytes they keep alive. `None` if the lineage is gone.
-    fn hold_lineage_inputs(&self, inputs: Box<[Arc<Storage>]>) -> Option<u64> {
-        Some(lock(&self.lineage).as_mut()?.hold(inputs))
-    }
-
-    /// Lets go of the strong inputs of the lineage: the segment is resident again.
-    fn release_lineage_inputs(&self) {
-        let freed = lock(&self.lineage).as_mut().map(|lineage| lineage.release());
-        if let Some((bytes, inputs)) = freed {
-            self.ctx.pager().lineage_pinned_bytes.fetch_sub(bytes, Ordering::Relaxed);
-            drop(inputs);
-        }
-    }
-
-    /// What recomputes the segment; `None` if it is no longer evicted by lineage.
-    fn recompute_plan(&self) -> Result<Option<Recompute>> {
-        let plan = lock(&self.lineage).as_ref().and_then(|lineage| lineage.recompute());
-        if plan.is_none() && matches!(&*lock(&self.state), State::Lineage) {
-            return Err(LumaError::Gpu("a segment evicted by recompute lost its lineage".into()));
-        }
-        Ok(plan)
     }
 
     /// The device buffer of the segment, in place for a resident one; the segment is allocated,
@@ -1122,7 +1007,7 @@ impl Segment {
                 }
                 self.pins.fetch_add(1, Ordering::Acquire);
                 // Counted only while lineage reads this segment (one load otherwise); a pin held from before that is refused at record time (see `Segment::is_pinned`).
-                let counted = write && self.has_dependents.load(Ordering::Acquire);
+                let counted = write && self.read_by_lineage.load(Ordering::Acquire);
                 if counted {
                     self.write_pins.fetch_add(1, Ordering::Acquire);
                 }

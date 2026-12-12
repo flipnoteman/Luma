@@ -283,6 +283,25 @@ fn writing_an_input_materialises_dependents_first() {
     assert_eq!(a.to_vec().unwrap(), megabyte(7));
 }
 
+/// `c` evicted by lineage, then recomputed by a read (resident again, and listed by its inputs), then an input written: the next
+/// pressure must not recompute `c` from the new input.
+#[test]
+fn writing_an_input_of_a_recomputed_dependent_keeps_it_old() {
+    let ctx = lineage_context();
+    let (mut a, b, c, fillers) = evicted_by_lineage(&ctx);
+    let old = expected_c(&megabyte(1), &megabyte(2));
+    assert_eq!(c.to_vec().unwrap(), old);
+    a.write(&megabyte(7)).unwrap();
+    drop(fillers);
+    (&a * 2.0).to_vec().unwrap();
+    (&b * 2.0).to_vec().unwrap();
+    let before = ctx.paging_stats();
+    let _fresh = pressure(&ctx, |stats| stats.readback_evictions + stats.recompute_evictions > before.readback_evictions + before.recompute_evictions);
+    let after = ctx.paging_stats();
+    assert_eq!(after.recompute_evictions, before.recompute_evictions, "{before:?} {after:?}");
+    assert_eq!(c.to_vec().unwrap(), old, "the second round used the new input");
+}
+
 #[test]
 fn a_two_cycle_write_does_not_resurrect_stale_lineage() {
     let ctx = lineage_context();

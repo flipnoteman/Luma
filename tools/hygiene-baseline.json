@@ -210,7 +210,7 @@
   "src/gpu/pager.rs": {
    "env_read": 1,
    "global_unjustified": 1,
-   "lines": 2204
+   "lines": 2089
   },
   "src/iterate.rs": {
    "global_unjustified": 1
@@ -268,7 +268,7 @@
   },
   "src/jit/launch.rs": {
    "global_unjustified": 1,
-   "lines": 3249
+   "lines": 3248
   },
   "src/jit/looped.rs": {
    "global_unjustified": 1

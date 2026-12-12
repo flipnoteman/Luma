@@ -8,15 +8,27 @@
 //! new buffer (see `Segment::pin`). The recomputation is bit-identical: it is the same kernel on
 //! the same input values.
 //!
+//! A store makes a lineage and nothing else: one box, with the key the launch is done with, and a note
+//! of what each input was (a weak reference, the count of writes announced to its segment, its write
+//! generation). The segment does not tell its inputs and no list is touched; the eviction does that
+//! when it first considers the segment (see `Segment::lineage_candidate`), which most segments never
+//! reach.
+//!
 //! What keeps the input values the lineage describes (the rules of `gpu::pager`):
-//! - the input segments list the segments whose lineage reads them (their *dependents*);
-//! - a may-write pin of an input first recomputes the dependents that are evicted by lineage,
-//!   then drops the lineage of **every** dependent (resident ones too: their weak inputs would
-//!   still upgrade and describe the old values);
+//! - every write announcement of a segment ([`Segment::epoch`]) that has a lineage over it counts, and a
+//!   lineage whose input counts more than it noted is out of date for good: it is not used to evict,
+//!   and dropped when the eviction looks at it;
+//! - once the eviction considers a segment, the input segments list it (their *dependents*) and the
+//!   notes are checked again: a write to an input then either comes after the listing and finds the
+//!   dependent, or comes before it and is seen by the check;
+//! - a may-write pin of an input first recomputes the dependents that are evicted by lineage, then
+//!   drops the lineage of **every** dependent listed (an evicted one is always listed: it holds its
+//!   inputs, and was listed first);
 //! - the lineage stores the write generation of each input ([`Readers::generation`]) and is not
 //!   used to evict once it changed: a second guard, for a write that did not go through a pin.
 //!
 //! [`Readers::generation`]: super::readers::Readers::generation
+//! [`Segment::epoch`]: crate::gpu::pager::Segment::epoch
 
 use std::sync::{Arc, Weak};
 
@@ -30,7 +42,8 @@ use crate::ops::{fold_workgroups, len_u32};
 
 use super::cost::{kernel_ns, op_weight};
 use super::launch::{params, pin_inputs, InPin};
-use super::program::{FusedKey, Tail};
+use super::program::{FusedKey, Instr, Span, Tail};
+use super::{ElemTy, params::Parameterized, codegen::Tile, staging::Staging};
 
 /// Bytes per nanosecond (12 GB/s) at which a readback or an upload is assumed to move data where the device's transfer lanes were
 /// not measured (every backend but CUDA, or a calibration that was off or failed): a conservative constant (PCIe 3.0 x16 reaches
@@ -90,17 +103,118 @@ struct Read {
 /// loop of small launches would pay an allocation per field.
 type Reads = smallvec::SmallVec<[Read; 3]>;
 
+/// The key of a plain store, as much of it as is not constant for the kind of store a lineage is made of (one output, no in-place
+/// operand, `Tail::Store`), kept without the allocations a [`FusedKey`] holds: a store makes one of these for every output of a context under
+/// a budget, and lets it go a long time after the launch, so that what it points to is allocated and freed in bursts. Unfolded into a
+/// [`FusedKey`] when the segment is first evicted by lineage.
+struct PlainKey {
+    shape: u64,
+    instrs: Arc<Vec<Instr>>,
+    subs: Arc<Vec<Vec<Instr>>>,
+    input_tys: smallvec::SmallVec<[ElemTy; 12]>,
+    scalar_tys: smallvec::SmallVec<[ElemTy; 12]>,
+    output: u32,
+    runs: bool,
+    spans: Vec<Span>,
+    tile: Option<Box<Tile>>,
+    staging: Option<Box<Staging>>,
+    guard: Option<u32>,
+    params: Option<Arc<Parameterized>>,
+    coarsen: u8,
+    vec: u8,
+}
+
+impl PlainKey {
+    /// Takes the parts of `key`; every field of the key is named, so that one added to it is a compile error here until it is carried.
+    fn new(key: FusedKey) -> PlainKey {
+        let FusedKey { shape, instrs, input_tys, scalar_tys, outputs, subs, tail, in_place, runs, spans, tile, staging, guard, params, coarsen, vec } = key;
+        debug_assert!(matches!(tail, Tail::Store) && in_place.is_empty() && outputs.len() == 1);
+        PlainKey {
+            shape,
+            instrs,
+            subs,
+            input_tys: smallvec::SmallVec::from_slice(&input_tys),
+            scalar_tys: smallvec::SmallVec::from_slice(&scalar_tys),
+            output: outputs[0],
+            runs,
+            spans,
+            tile: tile.map(Box::new),
+            staging: staging.map(Box::new),
+            guard,
+            params,
+            coarsen,
+            vec,
+        }
+    }
+
+    fn into_key(self) -> FusedKey {
+        FusedKey {
+            shape: self.shape,
+            instrs: self.instrs,
+            input_tys: self.input_tys.to_vec(),
+            scalar_tys: self.scalar_tys.to_vec(),
+            outputs: vec![self.output],
+            subs: self.subs,
+            tail: Tail::Store,
+            in_place: Vec::new(),
+            runs: self.runs,
+            spans: self.spans,
+            tile: self.tile.map(|tile| *tile),
+            staging: self.staging.map(|staging| *staging),
+            guard: self.guard,
+            params: self.params,
+            coarsen: self.coarsen,
+            vec: self.vec,
+        }
+    }
+}
+
+/// The key of the launch: the store's own until the segment is first evicted by lineage, shared from then on (a recomputation, and
+/// every one after it, takes a reference to it).
+enum Key {
+    Own(PlainKey),
+    Shared(Arc<FusedKey>),
+    /// While [`Key::share`] moves the key.
+    Moved,
+}
+
+impl Key {
+    /// The instructions and sub-programs the program is made of.
+    fn programs(&self) -> (&Arc<Vec<Instr>>, &Arc<Vec<Vec<Instr>>>) {
+        match self {
+            Key::Own(key) => (&key.instrs, &key.subs),
+            Key::Shared(key) => (&key.instrs, &key.subs),
+            Key::Moved => unreachable!("the key of a lineage is being shared"),
+        }
+    }
+
+    fn share(&mut self) -> Arc<FusedKey> {
+        let shared = match std::mem::replace(self, Key::Moved) {
+            Key::Own(key) => Arc::new(key.into_key()),
+            Key::Shared(key) => key,
+            Key::Moved => unreachable!("the key of a lineage is being shared"),
+        };
+        *self = Key::Shared(Arc::clone(&shared));
+        shared
+    }
+}
+
+/// The scalars of a store kernel: a few words, kept inline.
+type Scalars = smallvec::SmallVec<[u32; 4]>;
+
 /// How to recompute one segment: the store kernel that made it and what it read.
 pub(crate) struct Lineage {
     core: Arc<KernelCore>,
-    key: Arc<FusedKey>,
-    scalars: Vec<u32>,
+    key: Key,
+    scalars: Scalars,
     /// Elements of the output.
     len: usize,
     /// The inputs while the segment is evicted by lineage; empty while it is resident.
     inputs: Box<[Arc<Storage>]>,
     /// The inputs as they were at record time.
     reads: Reads,
+    /// Whether the segment is listed as a dependent of every input (done when the eviction first considers it).
+    listed: bool,
 }
 
 impl std::fmt::Debug for Lineage {
@@ -112,9 +226,21 @@ impl std::fmt::Debug for Lineage {
 /// What the eviction choice needs to know about a lineage, copied out so that no lock is held
 /// while the inputs are looked at.
 pub(crate) struct Snapshot {
-    key: Arc<FusedKey>,
+    instrs: Arc<Vec<Instr>>,
+    subs: Arc<Vec<Vec<Instr>>>,
     len: usize,
     reads: Reads,
+    listed: bool,
+}
+
+/// What the eviction may do with a segment of a lineage.
+pub(crate) enum Verdict {
+    /// Recompute it from these inputs, now held.
+    Evict(Box<[Arc<Storage>]>),
+    /// Not now: an input is not on the device, a write may be going on, or the readback is cheaper.
+    Later,
+    /// Never: an input was written or is gone, so the lineage no longer describes the data.
+    Stale,
 }
 
 /// Everything one recomputation needs, copied out of a [`Lineage`] so that it runs without its lock.
@@ -167,30 +293,36 @@ pub(super) fn refusal(ctx: &Context, key: &FusedKey, output: &Storage, inputs: &
 
 impl Lineage {
     /// The lineage of a launch of `core` (built from `key`) with `scalars` over `inputs`.
-    pub(super) fn new(core: Arc<KernelCore>, key: FusedKey, scalars: Vec<u32>, len: usize, inputs: &[Arc<Storage>]) -> Lineage {
-        Lineage {
+    #[inline(never)]
+    pub(super) fn new(core: Arc<KernelCore>, key: FusedKey, scalars: Vec<u32>, len: usize, inputs: &[Arc<Storage>]) -> Box<Lineage> {
+        Box::new(Lineage {
             core,
-            key: Arc::new(key),
-            scalars,
+            key: Key::Own(PlainKey::new(key)),
+            scalars: Scalars::from_slice(&scalars),
             len,
             inputs: Box::new([]),
-            reads: inputs.iter().map(|input| Read { input: Arc::downgrade(input), generation: input.readers.generation(), epoch: input.only_segment().epoch() }).collect(),
-        }
+            reads: inputs.iter().map(|input| Read { input: Arc::downgrade(input), generation: input.readers.generation(), epoch: input.only_segment().lineage_read_epoch() }).collect(),
+            listed: false,
+        })
     }
 
     /// What the eviction choice looks at.
     pub(crate) fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            key: Arc::clone(&self.key),
-            len: self.len,
-            reads: self.reads.clone(),
-        }
+        let (instrs, subs) = self.key.programs();
+        Snapshot { instrs: Arc::clone(instrs), subs: Arc::clone(subs), len: self.len, reads: self.reads.clone(), listed: self.listed }
+    }
+
+    /// Notes that the segment is listed as a dependent of every input.
+    pub(crate) fn register(&mut self) {
+        self.listed = true;
     }
 
     /// Holds `inputs` strongly (the segment is evicted by lineage); returns their bytes.
     pub(crate) fn hold(&mut self, inputs: Box<[Arc<Storage>]>) -> u64 {
         let bytes = inputs.iter().map(|input| input.byte_len()).sum();
         self.inputs = inputs;
+        // A recomputation takes the key again and again.
+        self.key.share();
         bytes
     }
 
@@ -211,10 +343,11 @@ impl Lineage {
         if self.inputs.len() != self.reads.len() {
             return None;
         }
+        let Key::Shared(key) = &self.key else { return None };
         Some(Recompute {
             core: Arc::clone(&self.core),
-            key: Arc::clone(&self.key),
-            scalars: self.scalars.clone(),
+            key: Arc::clone(key),
+            scalars: self.scalars.to_vec(),
             len: self.len,
             inputs: self.inputs.clone(),
         })
@@ -222,6 +355,16 @@ impl Lineage {
 }
 
 impl Snapshot {
+    /// Whether the segment is listed as a dependent of its inputs.
+    pub(crate) fn registered(&self) -> bool {
+        self.listed
+    }
+
+    /// Whether `inputs` (the ones the lineage read) are as the lineage noted them: not written since, and no may-write pin held.
+    pub(crate) fn unchanged(&self, inputs: &[Arc<Storage>]) -> bool {
+        inputs.iter().zip(&self.reads).all(|(input, read)| input.readers.generation() == read.generation && input.only_segment().epoch() == read.epoch && !input.only_segment().write_held())
+    }
+
     /// The inputs, strongly, if evicting a segment of `bytes` bytes by lineage is allowed and
     /// pays: every input is alive, was not written since the lineage was made, and is resident
     /// on the device (so that none is itself recomputed or read back, which also keeps the
@@ -229,29 +372,26 @@ impl Snapshot {
     /// back and uploading it again.
     ///
     /// Takes the input segments' state locks one at a time; the caller holds none.
-    pub(crate) fn evictable_inputs(&self, ctx: &Context, bytes: u64) -> Option<Box<[Arc<Storage>]>> {
-        let inputs = self.reads.iter().map(|read| read.input.upgrade()).collect::<Option<Box<[_]>>>()?;
-        if inputs.iter().zip(&self.reads).any(|(input, read)| input.readers.generation() != read.generation) {
-            return None;
+    pub(crate) fn evictable_inputs(&self, ctx: &Context, bytes: u64) -> Verdict {
+        let Some(inputs) = self.reads.iter().map(|read| read.input.upgrade()).collect::<Option<Box<[_]>>>() else { return Verdict::Stale };
+        if inputs.iter().zip(&self.reads).any(|(input, read)| input.readers.generation() != read.generation || input.only_segment().epoch() != read.epoch) {
+            return Verdict::Stale;
         }
-        // Written since (a write announced to the segment), or open to writes nobody announces (a held may-write pin).
-        if inputs.iter().zip(&self.reads).any(|(input, read)| input.only_segment().epoch() != read.epoch || input.only_segment().write_held()) {
-            return None;
-        }
-        if !inputs.iter().all(|input| input.only_segment().on_device()) {
-            return None;
+        // Open to writes nobody announces (a held may-write pin).
+        if inputs.iter().any(|input| input.only_segment().write_held()) || !inputs.iter().all(|input| input.only_segment().on_device()) {
+            return Verdict::Later;
         }
         if ctx.pager().lineage_forced() {
-            return Some(inputs);
+            return Verdict::Evict(inputs);
         }
         if let Some(recompute) = crate::tuning::forced!(ctx.tuning(), lineage_recompute, bool) {
-            return recompute.then_some(inputs);
+            return if recompute { Verdict::Evict(inputs) } else { Verdict::Later };
         }
         let cost = ctx.cost_model();
-        let weight: f64 = self.key.instrs.iter().chain(self.key.subs.iter().flatten()).map(|instr| op_weight(&instr.op, &cost)).sum();
+        let weight: f64 = self.instrs.iter().chain(self.subs.iter().flatten()).map(|instr| op_weight(&instr.op, &cost)).sum();
         let traffic = bytes as f64 + inputs.iter().map(|input| input.byte_len() as f64).sum::<f64>();
         let recompute_ns = kernel_ns(&cost, ctx.launch_ns(), traffic, weight * self.len as f64);
-        (recompute_ns < transfer_ns(ctx, bytes)).then_some(inputs)
+        if recompute_ns < transfer_ns(ctx, bytes) { Verdict::Evict(inputs) } else { Verdict::Later }
     }
 }
 

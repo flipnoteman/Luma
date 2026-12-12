@@ -1895,8 +1895,7 @@ fn run_store_planned(ctx: &crate::context::Context, len: usize, fused: Fused) ->
         }
     }
     if !taken_over && count == 1 && shifted.is_none() && super::lineage::wanted(ctx, &key, &outputs[0], &inputs) {
-        let lineage = super::lineage::Lineage::new(core, key, scalars, len, &inputs);
-        outputs[0].only_segment().set_lineage(lineage, &inputs);
+        outputs[0].only_segment().set_lineage(super::lineage::Lineage::new(core, key, scalars, len, &inputs));
     }
     Ok(outputs)
 }
