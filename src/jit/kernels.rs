@@ -55,6 +55,21 @@ impl JitState {
         self.synchronous_builds()
     }
 
+    /// Notes that the call asked for the kernel of `key` (planned, not yet parameterized) and ran another: the build of `key`'s kernel
+    /// on the compile pool starts when the call ends ([`JitState::start_wanted_variants`]), not beside the kernels the call still builds
+    /// itself (the compile pool and the device's compile lock are shared).
+    pub(crate) fn want_variant(&self, key: &program::FusedKey, scalars: &[u32]) {
+        lock(&self.variants_wanted).push((key.clone(), scalars.to_vec()));
+    }
+
+    /// Starts the builds noted by [`JitState::want_variant`]: called where a call ends and its batch is submitted.
+    pub(crate) fn start_wanted_variants(&self, ctx: &Context) {
+        let wanted = std::mem::take(&mut *lock(&self.variants_wanted));
+        for (key, scalars) in wanted {
+            self.ahead_ready(ctx, fast_key_hash(&key), &key, &scalars, Duration::ZERO);
+        }
+    }
+
     /// Whether the job of `hash` is done: starts it with `spawn` on the first ask.
     fn ahead_done(&self, hash: u64, spawn: impl FnOnce() -> luma_core::PoolJob) -> bool {
         let mut ahead = lock(&self.ahead);

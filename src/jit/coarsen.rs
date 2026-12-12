@@ -128,7 +128,7 @@ fn plan_scalar(ctx: &Context, key: &FusedKey, len: usize, single_buffers: bool) 
 /// elements, which its fallback of 82 units made of 3) is a kernel of its own, and building it takes the call that first needs it 0.2 to
 /// 1.3 ms (wgpu, from the source it is keyed by) where the kernel that ran the program is built. Such a call runs that kernel and the
 /// variant is built on the compile pool (see [`JitState::kernel_ahead`]), taken by the call that finds it built, as every call after it.
-/// A program with no kernel built yet runs its plain kernel at its first ask, and the variant's build starts at the second.
+/// A program with no kernel built yet runs its plain kernel at its first ask, and the variant's build starts when that call ends.
 /// A variant that loads from the structural index (cuda's disk cache: about 50 us) is taken by the call: a pool job's load beside the
 /// call's launch cost more than it saved (prolong3d_pc 128x96x32 on the 3080 Laptop's cuda: 108 us, 155 with the job).
 /// A count pinned by the tuning (`LUMA_COARSEN=<n>`, `LUMA_VECTOR=force`) is the launch's, whatever it costs.
@@ -147,7 +147,9 @@ pub(super) fn kernel(ctx: &Context, key: &mut FusedKey, scalars: &mut Vec<u32>) 
                 // Nothing of the program is built: the call compiles a kernel either way, and the variant's is the bigger one (more source to
                 // generate and parse, more code for the driver to take: the first call of `ml/train/adam_large` on wgpu, 0.5 ms with the
                 // vector and coarsened updates, base level without them). The call builds the kernel that runs the program as it is, and
-                // the next ask starts the variant's build on the pool (above); a plan made of this call is not kept.
+                // the variant's build starts on the pool when the call ends (and at the next ask, above, if that comes first); a plan made of
+                // this call is not kept.
+                jit.want_variant(key, scalars);
                 super::plancache::note_building();
             }
             *key = direct;

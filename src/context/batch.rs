@@ -168,6 +168,7 @@ impl Context {
         self.jit().telemetry.drain_pending(self);
         self.jit().k3_call_ended();
         self.jit().rownorm.call_ended();
+        self.jit().start_wanted_variants(self);
         // Everything recorded that uses these buffers is in the batch submitted above.
         drop(released);
         Ok(flushed?)
