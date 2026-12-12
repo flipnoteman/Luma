@@ -66,6 +66,7 @@ impl Plain {
     fn with_capacity(n: usize) -> Self {
         let mut flat = Flattener::default();
         flat.instrs.reserve(n);
+        flat.scalar_hint = n;
         Plain {
             flat,
             seen: Seen::with_capacity(n),

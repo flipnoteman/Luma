@@ -35,10 +35,13 @@ pub(super) struct Flattener {
     /// The first slot of every distinct scalar emitted so far, by type and value: equal scalars
     /// are one uniform field, so that the code computes what is derived from them once. The key
     /// is the type and the [`Scalar::words`] (the unused ones are zero).
-    /// The first [`SCALAR_SCAN`] of them are found by looking at them all (a program has a few: no hash or table to make), the
-    /// others in `scalar_slots`.
+    /// The first [`SCALAR_SCAN`] of them are found by looking at them all (a program has a few: no hash or table to make); the
+    /// ninth scalar moves them to `scalar_slots`, which finds every one from then on (a program with many pays for no scan).
     pub(super) scalar_known: smallvec::SmallVec<[(ScalarKey, u32); SCALAR_SCAN]>,
     pub(super) scalar_slots: FxMap<(ElemTy, [u32; 3]), u32>,
+    /// How many nodes the program has at most (0: not known): what `scalar_slots` is made room for when the scan is given up, so
+    /// that the table does not grow, and rehash, a dozen times over one flattening.
+    pub(super) scalar_hint: usize,
     /// Where the value of every item emitted so far in the program being built lives, by item
     /// (`Ref::Unused`: nowhere yet).
     pub(super) emitted: Vec<Ref>,
@@ -229,13 +232,22 @@ impl Flattener {
         let words = scalar.words();
         let at = u32::try_from(self.scalars.len()).unwrap_or(u32::MAX);
         let key = (scalar.ty, words);
-        let first = match self.scalar_known.iter().find(|(known, _)| *known == key) {
-            Some(&(_, first)) => first,
-            None if self.scalar_known.len() < SCALAR_SCAN => {
-                self.scalar_known.push((key, at));
-                at
+        let first = if self.scalar_slots.is_empty() {
+            match self.scalar_known.iter().find(|(known, _)| *known == key) {
+                Some(&(_, first)) => first,
+                None if self.scalar_known.len() < SCALAR_SCAN => {
+                    self.scalar_known.push((key, at));
+                    at
+                }
+                None => {
+                    self.scalar_slots.reserve(self.scalar_hint);
+                    self.scalar_slots.extend(self.scalar_known.drain(..));
+                    self.scalar_slots.insert(key, at);
+                    at
+                }
             }
-            None => *self.scalar_slots.entry(key).or_insert(at),
+        } else {
+            *self.scalar_slots.entry(key).or_insert(at)
         };
         if first != at {
             if let Some(record) = &mut self.record {

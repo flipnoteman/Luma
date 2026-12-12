@@ -75,26 +75,37 @@ fn pays_below_floor(ctx: &Context) -> bool {
     ctx.sync_ns() - ctx.launch_ns() > BELOW_FLOOR_M_NS
 }
 
+/// What the lineage noted of one input when it was made.
+#[derive(Clone)]
+struct Read {
+    /// The input, held weakly while the segment is resident.
+    input: Weak<Storage>,
+    /// [`Readers::generation`](super::readers::Readers::generation) of the input at record time.
+    generation: u64,
+    /// [`Segment::epoch`](crate::gpu::pager::Segment::epoch) of the input's segment at record time.
+    epoch: u64,
+}
+
+/// The inputs of a store kernel: a few, kept inline, since a lineage is made for every store of a context under a budget and a
+/// loop of small launches would pay an allocation per field.
+type Reads = smallvec::SmallVec<[Read; 3]>;
+
 /// How to recompute one segment: the store kernel that made it and what it read.
 pub(crate) struct Lineage {
     core: Arc<KernelCore>,
     key: Arc<FusedKey>,
-    scalars: Box<[u32]>,
+    scalars: Vec<u32>,
     /// Elements of the output.
     len: usize,
     /// The inputs while the segment is evicted by lineage; empty while it is resident.
     inputs: Box<[Arc<Storage>]>,
-    /// The inputs, held while the segment is resident.
-    weak_inputs: Box<[Weak<Storage>]>,
-    /// [`Readers::generation`](super::readers::Readers::generation) of each input at record time.
-    input_generations: Box<[u64]>,
-    /// [`Segment::epoch`](crate::gpu::pager::Segment::epoch) of each input's segment at record time.
-    input_epochs: Box<[u64]>,
+    /// The inputs as they were at record time.
+    reads: Reads,
 }
 
 impl std::fmt::Debug for Lineage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Lineage").field("len", &self.len).field("inputs", &self.weak_inputs.len()).field("held", &!self.inputs.is_empty()).finish_non_exhaustive()
+        f.debug_struct("Lineage").field("len", &self.len).field("inputs", &self.reads.len()).field("held", &!self.inputs.is_empty()).finish_non_exhaustive()
     }
 }
 
@@ -103,16 +114,14 @@ impl std::fmt::Debug for Lineage {
 pub(crate) struct Snapshot {
     key: Arc<FusedKey>,
     len: usize,
-    weak_inputs: Box<[Weak<Storage>]>,
-    input_generations: Box<[u64]>,
-    input_epochs: Box<[u64]>,
+    reads: Reads,
 }
 
 /// Everything one recomputation needs, copied out of a [`Lineage`] so that it runs without its lock.
 pub(crate) struct Recompute {
     core: Arc<KernelCore>,
     key: Arc<FusedKey>,
-    scalars: Box<[u32]>,
+    scalars: Vec<u32>,
     len: usize,
     inputs: Box<[Arc<Storage>]>,
 }
@@ -162,12 +171,10 @@ impl Lineage {
         Lineage {
             core,
             key: Arc::new(key),
-            scalars: scalars.into_boxed_slice(),
+            scalars,
             len,
             inputs: Box::new([]),
-            weak_inputs: inputs.iter().map(Arc::downgrade).collect(),
-            input_generations: inputs.iter().map(|input| input.readers.generation()).collect(),
-            input_epochs: inputs.iter().map(|input| input.only_segment().epoch()).collect(),
+            reads: inputs.iter().map(|input| Read { input: Arc::downgrade(input), generation: input.readers.generation(), epoch: input.only_segment().epoch() }).collect(),
         }
     }
 
@@ -176,9 +183,7 @@ impl Lineage {
         Snapshot {
             key: Arc::clone(&self.key),
             len: self.len,
-            weak_inputs: self.weak_inputs.clone(),
-            input_generations: self.input_generations.clone(),
-            input_epochs: self.input_epochs.clone(),
+            reads: self.reads.clone(),
         }
     }
 
@@ -203,7 +208,7 @@ impl Lineage {
 
     /// The recomputation, if the inputs are held (the segment is evicted by lineage).
     pub(crate) fn recompute(&self) -> Option<Recompute> {
-        if self.inputs.len() != self.weak_inputs.len() {
+        if self.inputs.len() != self.reads.len() {
             return None;
         }
         Some(Recompute {
@@ -225,12 +230,12 @@ impl Snapshot {
     ///
     /// Takes the input segments' state locks one at a time; the caller holds none.
     pub(crate) fn evictable_inputs(&self, ctx: &Context, bytes: u64) -> Option<Box<[Arc<Storage>]>> {
-        let inputs = self.weak_inputs.iter().map(Weak::upgrade).collect::<Option<Box<[_]>>>()?;
-        if inputs.iter().zip(&self.input_generations).any(|(input, &generation)| input.readers.generation() != generation) {
+        let inputs = self.reads.iter().map(|read| read.input.upgrade()).collect::<Option<Box<[_]>>>()?;
+        if inputs.iter().zip(&self.reads).any(|(input, read)| input.readers.generation() != read.generation) {
             return None;
         }
         // Written since (a write announced to the segment), or open to writes nobody announces (a held may-write pin).
-        if inputs.iter().zip(&self.input_epochs).any(|(input, &epoch)| input.only_segment().epoch() != epoch || input.only_segment().write_held()) {
+        if inputs.iter().zip(&self.reads).any(|(input, read)| input.only_segment().epoch() != read.epoch || input.only_segment().write_held()) {
             return None;
         }
         if !inputs.iter().all(|input| input.only_segment().on_device()) {
