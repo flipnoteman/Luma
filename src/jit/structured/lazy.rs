@@ -411,7 +411,7 @@ impl Structured {
         // others, and one that reads the product would wait for it forever.
         let held = ctx.jit().hold_requested_reading(leaf_id);
         let computing = Computing::enter(leaf_id);
-        let alloc_before = ctx.alloc_ns();
+        let alloc_before = ctx.jit().sites.alloc_ns();
         let outcome = match &run.kind {
             ContractionKind::Matmul { attrs, .. } => self.run_product(ctx, [&lhs, &rhs], *attrs, run),
             ContractionKind::Batched { geom, launch } => bmm::execute(ctx, &lhs, &rhs, geom, *launch),
@@ -439,9 +439,8 @@ impl Structured {
             if fed {
                 ctx.jit().sites.note_absorbed(run.slot);
             } else {
-                // A lone force that grew the pool pays what the new buffers took, over the lazy route's host work: the product took its
-                // buffer late, where the eager call would have found one the pool had idle (`attention/heads` H8 T512, wgpu: 0.34 ms for a buffer of 1 MiB).
-                let lone = super::probing::lone_force_ticks(&ctx.params(), ctx.alloc_ns() - alloc_before);
+                // A lone force that grew the pool pays what the new buffers took (the product took its buffer late: `attention/heads` H8 T512, wgpu: 0.34 ms for 1 MiB).
+                let lone = super::probing::lone_force_ticks(&ctx.params(), ctx.jit().sites.alloc_ns() - alloc_before);
                 ctx.jit().sites.note_forced_alone(run.slot, lone);
             }
         }
