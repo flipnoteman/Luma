@@ -94,6 +94,20 @@ pub(crate) fn note_probe(ctx: &Context, slot: SiteSlot, outputs: f64, k: f64) {
     }
 }
 
+/// The host work of a lazy product forced alone over the eager call, in ns (the model's: [`LONE_ROUTE_KINSTR`]).
+fn route_ns(p: &DeviceParams) -> f64 {
+    p.host_ns_per_kinstr * LONE_ROUTE_KINSTR
+}
+
+/// What a lone force of a lazy product counts as, in lone forces of the model, where it spent `alloc_ns` creating buffers the pool had none
+/// idle for: the model prices a lone force at [`route_ns`] (a buffer the pool has idle costs the eager call the same), but the buffer a
+/// lazy product takes late, when the pool's idle ones are in use, is one the eager call may not have needed, and a new one costs far
+/// more (0.34 ms for 1 MiB on wgpu, an RTX 3080 Laptop). Each lone force is charged `route_ns + alloc_ns`, and the site stops being lazy
+/// after the forces at which that loss equals the gain it waits for (`Economy::alone_limit`).
+pub(crate) fn lone_force_ticks(p: &DeviceParams, alloc_ns: u64) -> u8 {
+    (1.0 + alloc_ns as f64 / route_ns(p)).ceil().min(255.0) as u8
+}
+
 /// The elements of the pass a lazy product's kernel saves: its output, and the operands it reads as expressions instead of evaluating them.
 fn fused_elems(lhs: &Array<f32>, rhs: &Array<f32>, outputs: f64) -> f64 {
     let fused: usize = [lhs, rhs].iter().filter(|operand| operand.pending().is_some() || operand.structured().is_some()).map(|operand| operand.len()).sum();
@@ -132,7 +146,7 @@ pub(crate) fn note(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, slot: Site
 /// threads (`on_host`: a software device, whose launch runs the kernel before it returns, so that a late launch overlaps nothing and
 /// has no tail) or beside it.
 pub(crate) fn product(p: &DeviceParams, on_host: bool, outputs: f64, k: f64) -> Economy {
-    let route_ns = p.host_ns_per_kinstr * LONE_ROUTE_KINSTR;
+    let route_ns = route_ns(p);
     // The product's own device time, with a square product's sides: `4 (mn + k (m + n))` bytes and `2 k mn` operations.
     let side = outputs.sqrt();
     let tail_ns = match p.release {
@@ -196,6 +210,16 @@ pub(crate) fn concat(p: &DeviceParams, parts: usize, bytes: f64, lazy_ns: f64, l
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lone_force_that_grew_the_pool_counts_as_the_lone_forces_its_buffers_cost() {
+        let p = DeviceParams::TEST;
+        assert_eq!(lone_force_ticks(&p, 0), 1, "a force that took buffers the pool had idle is one lone force");
+        let small = lone_force_ticks(&p, (3.0 * route_ns(&p)) as u64);
+        assert!((2..=5).contains(&small), "{small}");
+        assert_eq!(lone_force_ticks(&p, 340_000), 255, "a buffer of 0.34 ms outweighs any gain the model gives a lone force");
+        assert!(lone_force_ticks(&p, 1_000) <= lone_force_ticks(&p, 10_000));
+    }
 
     #[test]
     fn a_site_that_cannot_gain_never_probes_again() {
