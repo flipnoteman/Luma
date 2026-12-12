@@ -46,6 +46,8 @@ pub(crate) struct JitState {
     /// The variant kernels (coarsened or vector) of programs whose plain kernel the call that asked for them built instead: their build
     /// starts when that call ends (see [`JitState::want_variant`]).
     pub(super) variants_wanted: Mutex<Vec<(program::FusedKey, Vec<u32>)>>,
+    /// Whether [`JitState::variants_wanted`] holds anything: read at every flush, which must not take the lock for nothing.
+    pub(super) variants_pending: std::sync::atomic::AtomicBool,
     /// `ContextOptions::synchronous_builds`: a kernel asked for ahead is built (and waited for) at the first ask.
     pub(super) synchronous_builds: std::sync::atomic::AtomicBool,
     /// A persona's context measures no host time: loop tuning and speculation use fixed numbers (see `ContextOptions::persona`).
@@ -266,6 +268,7 @@ impl JitState {
             k3: Box::default(),
             ahead: Mutex::new(FxMap::default()),
             variants_wanted: Mutex::new(Vec::new()),
+            variants_pending: std::sync::atomic::AtomicBool::new(false),
             synchronous_builds: std::sync::atomic::AtomicBool::new(false),
             timers_pinned: std::sync::atomic::AtomicBool::new(false),
             concats: Mutex::new(Vec::new()),

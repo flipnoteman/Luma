@@ -60,11 +60,19 @@ impl JitState {
     /// itself (the compile pool and the device's compile lock are shared).
     pub(crate) fn want_variant(&self, key: &program::FusedKey, scalars: &[u32]) {
         lock(&self.variants_wanted).push((key.clone(), scalars.to_vec()));
+        self.variants_pending.store(true, Ordering::Release);
     }
 
     /// Starts the builds noted by [`JitState::want_variant`]: called where a call ends and its batch is submitted.
     pub(crate) fn start_wanted_variants(&self, ctx: &Context) {
-        let wanted = std::mem::take(&mut *lock(&self.variants_wanted));
+        if !self.variants_pending.load(Ordering::Acquire) {
+            return;
+        }
+        let wanted = {
+            let mut wanted = lock(&self.variants_wanted);
+            self.variants_pending.store(false, Ordering::Release);
+            std::mem::take(&mut *wanted)
+        };
         for (key, scalars) in wanted {
             self.ahead_ready(ctx, fast_key_hash(&key), &key, &scalars, Duration::ZERO);
         }
