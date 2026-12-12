@@ -46,6 +46,15 @@ impl JitState {
         self.kernel_gated(ctx, key, scalars, Some(delay))
     }
 
+    /// Whether kernels asked for ahead are built at the first ask (a unit test, or a context opened with `ContextOptions::synchronous_builds`).
+    pub(crate) fn builds_ahead_synchronously(&self) -> bool {
+        #[cfg(test)]
+        if WAIT_FOR_AHEAD_BUILDS.with(std::cell::Cell::get) {
+            return true;
+        }
+        self.synchronous_builds()
+    }
+
     /// Whether the job of `hash` is done: starts it with `spawn` on the first ask.
     fn ahead_done(&self, hash: u64, spawn: impl FnOnce() -> luma_core::PoolJob) -> bool {
         let mut ahead = lock(&self.ahead);
