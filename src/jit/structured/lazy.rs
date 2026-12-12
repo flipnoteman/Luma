@@ -1176,9 +1176,6 @@ pub(crate) fn note_reduction_of_own_chain(value: &Arc<Node>, reduced: &Structure
         return;
     }
     let ctx = value.context();
-    if !ctx.hal().launches_on_record() {
-        return;
-    }
     let below = chain_ends_below(reduced.operand());
     if below.is_empty() {
         return;

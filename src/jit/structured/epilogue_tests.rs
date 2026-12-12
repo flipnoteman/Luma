@@ -422,7 +422,7 @@ enum Masking {
 /// A chain read by a reduction of itself, through `masking` (attention's scores: `s = q k^T * scale`, then the maximum of what is made of
 /// them): it can never run in the product's kernel. The site launches its first calls at the call for as long as its economy says (it
 /// waits until a call's gain pays the one-off work of the lazy route back, at most [`probing::MAX_FIRST_WAIT_LOG2`]) and then probes once.
-/// Where a launch reaches the device when it is recorded, that probe finds the chain read by a reduction of itself and the site returns to
+/// That probe finds the chain read by a reduction of itself and the site returns to
 /// eager for good: every call after it launches the product at the call (the first calls of 0.5.2 did; lazy ones cost host time for
 /// nothing). On CUDA the maximum is a deferred reduction and the assertion runs; elsewhere only the values are checked. How long the site
 /// waits is the device parameters' and the backend's measured compile's, so the test finds the probe instead of fixing its call.
@@ -461,7 +461,7 @@ fn own_reduction_case(masking: Masking) {
     if ctx.backend() == luma_core::BackendKind::Cuda {
         assert!(deferred, "{masking:?}: the maximum is a deferred reduction on CUDA");
     }
-    if deferred && ctx.hal().launches_on_record() {
+    if deferred {
         let after = &lazy[probe.unwrap() + 1..];
         assert!(after.iter().all(|&l| !l), "{masking:?}: a site whose chain is read by its own reduction waits for nothing after its probe: {lazy:?}");
     }

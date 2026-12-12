@@ -518,11 +518,12 @@ impl Sites {
     }
 
     /// A chain over a lazy product of `slot` was found to run plain for good: a later step reads a reduction of the chain itself
-    /// (`s - s.max_axis(0)`), so the chain is read before it could run in the product's kernel. Where a launch reaches the device when it
-    /// is recorded (`launches_on_record`), a site none of whose chains has run in a kernel yet returns to eager at once: its laziness was
-    /// only the chance [`Sites::note_chain`] gave the first chain. Waiting for the lone forces cost the first calls of such
-    /// a program host time for nothing (cuda `attention/single` T128 first_ms 0.072 ms against 0.5.2's 0.046, RTX 3090). A site that has
-    /// run a chain in a kernel is left as it is: its product's lone force is counted where it is recorded.
+    /// (`s - s.max_axis(0)`), so the chain is read before it could run in the product's kernel. A site none of whose chains has run in a
+    /// kernel yet returns to eager at once: its laziness was only the chance [`Sites::note_chain`] gave the first chain, and waiting for
+    /// the lone forces cost the first calls of such a program for nothing, on any device: the host work of the lazy route and the buffers
+    /// each lone force takes late (cuda `attention/single` T128 first_ms 0.072 ms against 0.5.2's 0.046, RTX 3090; wgpu `attention/heads`
+    /// H8 T512 1.04 against 1.65 ms, RTX 3080 Laptop: two new 1 MiB buffers at 0.34 ms each). A site that has run a chain in a kernel is
+    /// left as it is: its product's lone force is counted where it is recorded.
     pub(crate) fn note_chain_ran_plain(&self, slot: SiteSlot) {
         let Some(cell) = self.slots.get(slot.index()) else { return };
         let state = State(cell.load(Ordering::Relaxed));
