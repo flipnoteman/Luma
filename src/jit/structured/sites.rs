@@ -503,7 +503,10 @@ impl Sites {
         if let (Some(economy), Some(word)) = (priced, self.economies.get(slot.index()))
             && word.load(Ordering::Relaxed) & Economy::SET != 0
         {
-            word.store(Economy { first_log2: self.economy(slot).first_log2, ..economy }.pack(), Ordering::Relaxed);
+            // What was measured only adds to what the site knew (a site whose chains can never run in a kernel probes no more until its
+            // counter wraps): the period and the doublings are the longer, the lone forces the fewer.
+            let known = self.economy(slot);
+            word.store(Economy { period_log2: known.period_log2.max(economy.period_log2), first_log2: known.first_log2, alone_limit: known.alone_limit.min(economy.alone_limit), max_backoff: known.max_backoff.max(economy.max_backoff) }.pack(), Ordering::Relaxed);
             return self.note_lone(slot, 1);
         }
         self.note_lone(slot, self.economy(slot).alone_limit);
