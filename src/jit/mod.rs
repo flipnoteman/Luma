@@ -214,6 +214,8 @@ mod plancache_tests;
 mod kidx_tests;
 #[cfg(test)]
 mod follow_tests;
+#[cfg(test)]
+mod cons_tests;
 mod elem;
 mod node;
 mod idset;

@@ -52,8 +52,10 @@ pub(super) struct ConsTable {
     filled: Vec<u32>,
     /// Entries stored since the dead ones were last dropped.
     stored: usize,
-    /// Entries stored at which the dead ones are dropped next (see [`ConsTable::sweep`]).
-    sweep_at: usize,
+    /// Entries that were alive when the dead ones were last dropped.
+    live: usize,
+    /// Entries stored at which [`ConsTable::due`] looks at whether to drop the dead ones.
+    check_at: usize,
     /// The masks of region assignments (see [`MaskKey`]).
     masks: FxMap<MaskKey, Weak<Node>>,
 }
@@ -72,6 +74,16 @@ pub(super) const CONS_FULL: u32 = (1 << CONS_WAYS) - 1;
 
 /// Fewest entries stored between two drops of the dead ones (see [`ConsTable::sweep`]).
 pub(super) const CONS_SWEEP_MIN: usize = 16384;
+
+/// Fewest entries stored between two drops of the dead ones when most of what was stored is not pending any more: the graphs that made
+/// them were evaluated and are gone (see [`ConsTable::due`]).
+pub(super) const CONS_RELEASE_MIN: usize = 2048;
+
+/// Entries stored per pending node of the context from which most of what was stored counts as not pending any more.
+pub(super) const CONS_RELEASE_RATIO: usize = 4;
+
+/// Inserts between two looks at the pending nodes of the context: the count is one atomic that every `create` writes.
+const CONS_RELEASE_EVERY: usize = 64;
 
 /// Sets a [`ConsTable`] starts with (a power of two).
 pub(super) const CONS_SETS_MIN: usize = 128;
@@ -102,8 +114,12 @@ impl ConsSet {
 
     /// Drops the entries of dead nodes; returns the entries that are still in use.
     fn drop_dead(&mut self) -> u32 {
-        for way in 0..CONS_WAYS {
-            if self.used >> way & 1 != 0 && self.nodes[way].as_ref().is_none_or(|weak| weak.strong_count() == 0) {
+        // The entries in use only: most sets hold one or two.
+        let mut entries = self.used;
+        while entries != 0 {
+            let way = entries.trailing_zeros() as usize;
+            entries &= entries - 1;
+            if self.nodes[way].as_ref().is_none_or(|weak| weak.strong_count() == 0) {
                 self.nodes[way] = None;
                 self.used &= !(1 << way);
             }
@@ -131,7 +147,47 @@ impl ConsTable {
         }
         self.masks.clear();
         self.stored = 0;
+        self.live = 0;
+        self.check_at = CONS_RELEASE_MIN;
         self.epoch = epoch;
+    }
+
+    /// Drops the dead entries (see [`ConsTable::sweep`]) if it is time, `pending` being the nodes of the context that are not
+    /// evaluated yet: after as many inserts as entries survived the last time (at least [`CONS_SWEEP_MIN`]), or sooner (at least
+    /// [`CONS_RELEASE_MIN`], looked at every [`CONS_RELEASE_EVERY`] inserts) when `pending` is a fraction of what was stored, which
+    /// is the case after the graph that made the entries was evaluated and let go of: what was stored is mostly dead, and the graph
+    /// made next would not reuse its memory (a first call of a 10 000 node graph that follows another took a page fault for every
+    /// 4 KiB of its nodes, 0.7 ms on the RTX 3080 Laptop, on a heap that had no other free memory). Either way a sweep looks at no
+    /// more entries than were stored since the last. Called when `stored` reaches `check_at`, which a sweep and a look that finds
+    /// it not yet time set.
+    #[cold]
+    #[inline(never)]
+    fn due(&mut self, pending: &std::sync::atomic::AtomicI64) {
+        let release = self.live.max(CONS_RELEASE_MIN);
+        let periodic = self.live.max(CONS_SWEEP_MIN);
+        if self.stored >= periodic || (self.stored >= release && self.mostly_unpending(pending)) {
+            self.sweep();
+        } else {
+            self.check_at = if self.stored < release { release } else { (self.stored + CONS_RELEASE_EVERY).min(periodic) };
+        }
+    }
+
+    /// The graph that made the entries was evaluated, and its nodes are let go of: drops the dead entries if what was stored
+    /// since the last sweep is worth a look (see [`ConsTable::due`]). Whether there is nothing more to wait for: false if the
+    /// graph is still pending.
+    fn release(&mut self, pending: &std::sync::atomic::AtomicI64) -> bool {
+        if self.stored < self.live.max(CONS_RELEASE_MIN) {
+            return true;
+        }
+        let unpending = self.mostly_unpending(pending);
+        if unpending {
+            self.sweep();
+        }
+        unpending
+    }
+
+    fn mostly_unpending(&self, pending: &std::sync::atomic::AtomicI64) -> bool {
+        usize::try_from(pending.load(Ordering::Relaxed)).unwrap_or(0).saturating_mul(CONS_RELEASE_RATIO) < self.stored
     }
 
     /// Drops the entries of dead nodes. A `Weak` keeps the memory of its node (a few hundred
@@ -139,8 +195,7 @@ impl ConsTable {
     /// expression's nodes out of the allocator: the operations made next get fresh memory, cold
     /// in every cache (a recorded SHA-3 of 4096 messages made 83 % more page faults and took
     /// 1.8x the host time), where memory freed at once is reused while it is still cached.
-    /// Runs after as many inserts as entries survived the last time (at least
-    /// [`CONS_SWEEP_MIN`]), which keeps what it costs per insert constant.
+    /// Runs when [`ConsTable::due`] says so, which keeps what it costs per insert constant.
     fn sweep(&mut self) {
         let Self { sets, filled, .. } = self;
         let mut live = 0;
@@ -157,7 +212,8 @@ impl ConsTable {
             filled.retain(|&at| sets.get_mut(at as usize).is_some_and(&mut drop_dead));
         }
         self.stored = 0;
-        self.sweep_at = live.max(CONS_SWEEP_MIN);
+        self.live = live;
+        self.check_at = live.max(CONS_RELEASE_MIN);
     }
 
     /// The set `hash` belongs to, of `sets` sets.
@@ -186,13 +242,13 @@ impl ConsTable {
     /// node is dead; if every entry of the set is alive the table grows (or, at its limit, the
     /// hash picks the entry that gives way).
     #[inline(always)]
-    fn store(&mut self, hash: u64, node: Weak<Node>) {
+    fn store(&mut self, hash: u64, node: Weak<Node>, pending: &std::sync::atomic::AtomicI64) {
         if self.sets.is_empty() {
             self.sets.resize_with(CONS_SETS_MIN, ConsSet::default);
         }
         self.stored += 1;
-        if self.stored >= self.sweep_at.max(CONS_SWEEP_MIN) {
-            self.sweep();
+        if self.stored >= self.check_at {
+            self.due(pending);
         }
         loop {
             let count = self.sets.len();
@@ -397,8 +453,21 @@ impl JitState {
             if table.epoch != epoch {
                 table.clear_for(epoch);
             }
-            table.store(hash, weak);
+            table.store(hash, weak, &self.pending_nodes);
         });
+    }
+
+    /// An evaluation ended: the nodes of the graph it computed are dead now, and their entries keep their memory (see [`ConsTable::due`]).
+    /// The table is looked at once as many nodes were made since as it takes to be worth a sweep: an evaluation of a few operations (a step
+    /// of a loop) reads two atomics.
+    pub(super) fn cons_release(&self) {
+        let now = NEXT_NODE_ID.load(Ordering::Relaxed);
+        if now.wrapping_sub(self.release_id.load(Ordering::Relaxed)) < CONS_RELEASE_MIN as u64 {
+            return;
+        }
+        if self.with_cons(|table| table.release(&self.pending_nodes)) {
+            self.release_id.store(now, Ordering::Relaxed);
+        }
     }
 
     /// Runs `f` on the calling thread's [`ConsTable`] of this context.
@@ -414,3 +483,15 @@ impl JitState {
     }
 
 }
+
+#[cfg(test)]
+impl JitState {
+    /// The entries of the calling thread's table, and how many of those are of dead nodes.
+    pub(super) fn cons_entries(&self) -> (usize, usize) {
+        self.with_cons(|table| {
+            let used = table.sets.iter().flat_map(|set| (0..CONS_WAYS).filter(|way| set.used >> way & 1 != 0).map(|way| &set.nodes[way]));
+            used.fold((0, 0), |(all, dead), node| (all + 1, dead + usize::from(node.as_ref().is_none_or(|weak| weak.strong_count() == 0))))
+        })
+    }
+}
+

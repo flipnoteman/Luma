@@ -165,6 +165,8 @@ pub(crate) struct JitState {
     pub(super) recipe_hits: AtomicU64,
     /// Counts the writes into buffers, so that [`ConsTable`] never outlives a change of contents.
     pub(super) write_epoch: AtomicU64,
+    /// The id the next node had when an evaluation last looked at whether to drop the dead entries of the cons table (see [`JitState::cons_release`]).
+    pub(super) release_id: AtomicU64,
     /// The planner's decisions made while profiling or after `record_decisions`, if on.
     pub(super) decisions: Mutex<Option<Vec<Decision>>>,
     /// Instructions of the program of the last kernel looked up (tests).
@@ -329,6 +331,7 @@ impl JitState {
             #[cfg(test)]
             recipe_hits: AtomicU64::new(0),
             write_epoch: AtomicU64::new(0),
+            release_id: AtomicU64::new(0),
             decisions: Mutex::new(env_records_decisions().then(Vec::new)),
             #[cfg(test)]
             last_program_len: AtomicUsize::new(0),

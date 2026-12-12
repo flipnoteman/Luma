@@ -89,6 +89,7 @@ impl JitState {
             }
         }
         plancache::evaluate(self, pending, |pending| self.evaluate_pending(pending));
+        self.cons_release();
     }
 
     /// Computes `pending` (pending nodes of this thread), those of one length together.
@@ -171,6 +172,7 @@ impl JitState {
             launch::evaluate_group(&group);
             pending = rest;
         }
+        self.cons_release();
     }
 
     /// The ids of the buffers the expression of `node` reads, sorted: those it was made with
