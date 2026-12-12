@@ -284,7 +284,7 @@ impl std::fmt::Debug for Node {
 
 impl Node {
     /// Operations in the expression behind this node, itself included.
-    pub(super) fn size(&self) -> usize {
+    pub(crate) fn size(&self) -> usize {
         self.below_len() + 1
     }
 

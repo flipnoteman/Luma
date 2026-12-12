@@ -3,7 +3,6 @@
 use std::any::TypeId;
 use std::panic::Location;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use crate::array::{Array, Failure, Storage};
 use crate::error::LumaError;
@@ -115,7 +114,6 @@ fn replayed_all<T: ScalarType, const N: usize>(
     let mut attempt = jit::Attempt::begin(ctx, site, &trace.init, &trace.probe_storages, steps);
     trace.begin()?;
     let Ok(probes): std::result::Result<[Array<T>; N], _> = probes.try_into() else { unreachable!() };
-    let started = Instant::now();
     let first = step(&probes);
     if let Some(attempt) = &mut attempt {
         attempt.stepped();
@@ -123,6 +121,7 @@ fn replayed_all<T: ScalarType, const N: usize>(
     let shapes_match = first.iter().zip(&init).all(|(next, array)| next.shape() == array.shape());
 
     let lazy = trace.untouched();
+    let nodes = lazy.then(|| step_nodes(&first));
     if lazy {
         // Only lazy expressions: they may be a loop that runs in one kernel.
         trace.pause();
@@ -155,32 +154,34 @@ fn replayed_all<T: ScalarType, const N: usize>(
         }
         return Ok(states);
     };
-    let unrolled = if lazy && shapes_match { Some(started.elapsed()) } else { None };
-    let mut finals = run_stepper(init, steps, step, stepper, unrolled)?.into_iter();
+    let mut finals = run_stepper(init, steps, step, stepper, nodes.filter(|_| shapes_match))?.into_iter();
     Ok(init.map(|array| match finals.next() {
         Some(storage) => Array::from_storage(ctx, array.shape(), storage),
         None => unreachable!(),
     }))
 }
 
+/// The operations of the lazy expressions `states` a step of a loop returns (see [`UNROLL_TRACE_KINSTR_PER_NODE`]).
+fn step_nodes<T: ScalarType>(states: &[Array<T>]) -> usize {
+    states.iter().filter_map(|state| state.pending()).map(|node| node.size()).sum()
+}
+
 /// The storages of the state after `steps` steps of `stepper`, the traced single step of a loop
-/// from `init`. With `traced`, the time tracing it took, given where `step` is lazy expressions
+/// from `init`. With `nodes`, the operations of the lazy expressions of the step, given where `step` is lazy expressions
 /// only, the loop runs as replays of an unrolled body where that pays (see [`trace_unrolled`]).
 fn run_stepper<T: ScalarType, const N: usize>(
     init: [&Array<T>; N],
     steps: usize,
     step: &impl Fn(&[Array<T>; N]) -> [Array<T>; N],
     mut stepper: Stepper,
-    traced: Option<Duration>,
+    nodes: Option<usize>,
 ) -> Outcome<Vec<Arc<Storage>>> {
     // The CPU backend has no workgroup memory to stage the shifted values of fused steps in: it
     // recomputes them, which is slower than the steps one by one for a large state.
     let site = (std::any::type_name_of_val(step), init[0].len(), N);
-    // A context that pins the GPU's state (the decision log of luma-bench) must give the same unrolling
-    // in every run, which the measured host time would not.
-    let traced = if init[0].context().gpu_state_pinned() { traced.map(|_| ASSUMED_TRACE_TIME) } else { traced };
-    if let Some(traced) = traced.filter(|_| init[0].context().backend() != BackendKind::Cpu && !lock(&NOT_UNROLLED).contains(&site)) {
-        let depth = unroll_depth(steps, stepper.plan(), traced);
+    if let Some(nodes) = nodes.filter(|_| init[0].context().backend() != BackendKind::Cpu && !lock(&NOT_UNROLLED).contains(&site)) {
+        let traced_ns = nodes as f64 * UNROLL_TRACE_KINSTR_PER_NODE * init[0].context().params().host_ns_per_kinstr;
+        let depth = unroll_depth(steps, stepper.plan(), traced_ns);
         if let Some(unrolled) = trace_unrolled(init, depth, step, stepper.plan())? {
             return run_unrolled(&mut stepper, &unrolled, depth, steps);
         }
@@ -199,9 +200,23 @@ type UnrollSite = (&'static str, usize, usize);
 
 static NOT_UNROLLED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<UnrollSite>>> = std::sync::LazyLock::new(Default::default);
 
-/// The trace time [`unroll_depth`] assumes where the context pins the GPU's state: about what tracing one
-/// step of a few operations takes.
-const ASSUMED_TRACE_TIME: Duration = Duration::from_micros(50);
+/// Thousands of host instructions that tracing one operation of one step of an unrolled body costs, which [`unroll_depth`] prices at the
+/// device's H1 (`DeviceParams::host_ns_per_kinstr`) and the operations the first trace of the step recorded (`Node::size` of its results,
+/// the same in every call and process). The depth of the body is part of the key of its kernel, so it must not follow the time the first trace
+/// took: that holds the loading or the compiling of the kernels of the single step (0.3 ms on CUDA and 1.7 - 2.0 ms on wgpu against 7 - 25 us
+/// for every trace after it), and varied by a factor of two between runs: the body of a Jacobi loop came out at 7, 15, 12, 16, 15 steps in five
+/// processes, five kernels, of which a disk-warm process built one that the processes before it had not stored.
+///
+/// **Measured** (CPU backend, one thread, callgrind over the warm calls of `trace_unrolled`, the difference of 150 and 50 calls over 100;
+/// `cargo test -p luma --lib iterate::tests::trace_instructions --release -- --ignored`, `TRACE_CASE`, `TRACE_DEPTH`, `TRACE_CALLS`,
+/// `--toggle-collect=*trace_calls*`): the slope of the instructions of a call over the steps of the body (2 to 16) and the operations of the
+/// step, in thousands per operation of a step: 5.4 for a 5-point Jacobi step (9 operations), 6.4 for a 1-D three-point stencil (6), 3.3
+/// for 24 chained elementwise operations; the fixed part of a call (20 - 30k) is not in it. The spread is 3.3 - 6.4, and 5.4 is the median.
+/// Where bodies stack shifted expressions deeper (a two-state wave step: 3.7 at 2 steps, 4.8 at 4, 7.9 at 8, 12.7 at 16) the body does not
+/// pay (`trace_unrolled` finds no gain), and a padded-and-sliced step (heat, 12 operations) stops at the first stacked step, 4.1 a step at
+/// 2 steps traced. The Jacobi body of 2048 x 2048 and 100 steps prices at 2.7 - 4.8 us a step (RTX 3090 and 3080 Laptop, CUDA and wgpu, H1 56 -
+/// 99 ns) against a budget of 1.2 ms a step: the cap ([`UNROLL_STEPS`]) on each, whatever the price in the spread.
+const UNROLL_TRACE_KINSTR_PER_NODE: f64 = 5.4;
 
 /// Most steps of a pure expression traced as one body of a replayed loop (see [`trace_unrolled`]).
 const UNROLL_STEPS: usize = 16;
@@ -215,15 +230,15 @@ const UNROLL_TRACE_SHARE: f64 = 0.5;
 const UNROLL_BANDWIDTH_BOUND: f64 = 2.0;
 
 /// The steps in the unrolled body of a loop of `steps` steps (below 2: none) whose single step
-/// is `single` and took `traced` to trace: none for a step that is bound by its launches, else as
+/// is `single` and takes `traced_ns` to trace (priced by [`UNROLL_TRACE_KINSTR_PER_NODE`]): none for a step that is bound by its launches, else as
 /// many as the tracing (one trace per step) costs less than [`UNROLL_TRACE_SHARE`] of what the
 /// loop would take step by step by the cost model, which is all that fusing the steps can save.
-fn unroll_depth(steps: usize, single: &Plan, traced: Duration) -> usize {
+fn unroll_depth(steps: usize, single: &Plan, traced_ns: f64) -> usize {
     let (launching, moving) = single.modeled_ns();
     if moving < UNROLL_BANDWIDTH_BOUND * launching {
         return 0;
     }
-    let affordable = (steps as f64 * (launching + moving) * UNROLL_TRACE_SHARE / (traced.as_nanos() as f64).max(1.0)).min(UNROLL_STEPS as f64) as usize;
+    let affordable = (steps as f64 * (launching + moving) * UNROLL_TRACE_SHARE / traced_ns.max(1.0)).min(UNROLL_STEPS as f64) as usize;
     steps.min(affordable)
 }
 
@@ -407,9 +422,9 @@ impl Array<f32> {
         trace.time_replays();
         trace.begin()?;
         let Some(probe) = probes.pop() else { unreachable!() };
-        let started = Instant::now();
         let first = step(&probe);
         let lazy = trace.untouched();
+        let nodes = lazy.then(|| step_nodes(std::slice::from_ref(&first)));
         if lazy {
             trace.pause();
             if let Some(stencil) = jit::stencil_plan(&probe, &first) {
@@ -427,8 +442,7 @@ impl Array<f32> {
         };
         let shapes_match = first.shape() == self.shape();
         drop((probe, first));
-        let traced = if lazy && shapes_match { Some(started.elapsed()) } else { None };
-        let mut finals = run_stepper([self], steps, &|[u]: &[Array<f32>; 1]| [step(u)], stepper, traced)?.into_iter();
+        let mut finals = run_stepper([self], steps, &|[u]: &[Array<f32>; 1]| [step(u)], stepper, nodes.filter(|_| shapes_match))?.into_iter();
         match finals.next() {
             Some(storage) => Ok(Array::from_storage(self.context(), self.shape(), storage)),
             None => unreachable!(),
@@ -489,4 +503,103 @@ impl Array<f32> {
 /// `diff` with every NaN replaced by infinity, so that a NaN step never counts as converged.
 fn nan_to_inf(diff: Array<f32>) -> Array<f32> {
     crate::ops::select(&diff.is_nan(), f32::INFINITY, &diff)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Context, ContextOptions, PadMode};
+
+    /// The steps the report measures: `TRACE_CASE` picks one.
+    fn jacobi(rhs: &Array<f32>) -> impl Fn(&[Array<f32>; 1]) -> [Array<f32>; 1] + '_ {
+        move |[u]| {
+            let ns = &u.shift([1isize, 0]) + &u.shift([-1isize, 0]);
+            let ew = &u.shift([0isize, 1]) + &u.shift([0isize, -1]);
+            [&(&(&ns + &ew) + rhs) * 0.25f32]
+        }
+    }
+
+    fn heat2d([u]: &[Array<f32>; 1]) -> [Array<f32>; 1] {
+        let (rows, cols) = (u.shape().dims()[0], u.shape().dims()[1]);
+        let p = u.pad([(1, 1); 2], PadMode::Edge);
+        let at = |r: usize, c: usize| p.slice(0, r..r + rows).slice(1, c..c + cols);
+        let sum = &(&at(0, 1) + &at(2, 1)) + &(&at(1, 0) + &at(1, 2));
+        [u + 0.2f32 * (sum - 4.0f32 * u)]
+    }
+
+    fn stencil1d([u]: &[Array<f32>; 1]) -> [Array<f32>; 1] {
+        [(u.shift([1]) + u.shift([-1])) * 0.25 + u * 0.5]
+    }
+
+    fn chain24([u]: &[Array<f32>; 1]) -> [Array<f32>; 1] {
+        let mut y = u * 1.0001f32;
+        for _ in 1..24 {
+            y = &y + 0.5f32;
+        }
+        [y]
+    }
+
+    fn wave2([u, v]: &[Array<f32>; 2]) -> [Array<f32>; 2] {
+        let lap = &(&u.shift([1isize, 0]) + &u.shift([-1isize, 0])) + &(&u.shift([0isize, 1]) + &u.shift([0isize, -1]));
+        let v2 = v + 0.1f32 * (lap - 4.0f32 * u);
+        [u + &v2, v2]
+    }
+
+    /// The first trace of `step`, as `replayed_all` makes it: the traced single step and the operations of its expressions.
+    fn single_step<const N: usize>(init: [&Array<f32>; N], step: &impl Fn(&[Array<f32>; N]) -> [Array<f32>; N]) -> (Stepper, usize) {
+        let Ok((mut trace, probes)) = Trace::prepare(&init) else { panic!("prepare") };
+        let Ok(()) = trace.begin() else { panic!("begin") };
+        let Ok(probes): std::result::Result<[Array<f32>; N], _> = probes.try_into() else { unreachable!() };
+        let first = step(&probes);
+        let nodes = step_nodes(&first);
+        let Ok(Some(stepper)) = trace.finish(&first.each_ref(), true) else { panic!("finish") };
+        (stepper, nodes)
+    }
+
+    #[inline(never)]
+    fn trace_calls<const N: usize>(init: [&Array<f32>; N], depth: usize, calls: usize, single: &Plan, step: &impl Fn(&[Array<f32>; N]) -> [Array<f32>; N]) -> [usize; 3] {
+        // How many calls made a body that pays, made none, or failed.
+        let mut outcomes = [0; 3];
+        for _ in 0..calls {
+            match std::hint::black_box(trace_unrolled(init, depth, step, single)) {
+                Ok(Some(_)) => outcomes[0] += 1,
+                Ok(None) => outcomes[1] += 1,
+                Err(_) => outcomes[2] += 1,
+            }
+        }
+        outcomes
+    }
+
+    fn report<const N: usize>(init: [&Array<f32>; N], step: impl Fn(&[Array<f32>; N]) -> [Array<f32>; N]) {
+        let depth: usize = std::env::var("TRACE_DEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+        let calls: usize = std::env::var("TRACE_CALLS").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
+        let (stepper, nodes) = single_step(init, &step);
+        println!("REPORT nodes={nodes} depth={depth} launches={}", stepper.plan().launches());
+        // The kernels of the body and the node tables are warm for the calls that are counted.
+        trace_calls(init, depth, 5, stepper.plan(), &step);
+        let outcomes = trace_calls(init, depth, calls, stepper.plan(), &step);
+        println!("REPORT calls={calls} bodies/none/failed={outcomes:?}");
+    }
+
+    /// The host instructions of tracing `depth` steps of a step as one body (`trace_unrolled`), under callgrind with
+    /// `--toggle-collect=*trace_calls*`: the difference of two runs of `TRACE_CALLS` calls, over `depth` and the `nodes` the run prints, is
+    /// the count `UNROLL_TRACE_KINSTR_PER_NODE` stands for. `TRACE_CASE` = jacobi | heat2d | stencil1d | chain24 | wave2.
+    #[test]
+    #[ignore = "a callgrind report, not a check"]
+    fn trace_instructions() {
+        let ctx = Context::with_options(ContextOptions::from_env().calibrate(false)).unwrap();
+        let data = |n: usize| (0..n).map(|i| (i % 17) as f32 * 0.1).collect::<Vec<f32>>();
+        let (rows, cols) = (64usize, 64usize);
+        let u = Array::<f32>::from_slice_on(&ctx, &data(rows * cols), [rows, cols]).unwrap();
+        let v = Array::<f32>::from_slice_on(&ctx, &data(rows * cols), [rows, cols]).unwrap();
+        let line = Array::<f32>::from_slice_on(&ctx, &data(4096), [4096]).unwrap();
+        match std::env::var("TRACE_CASE").as_deref().unwrap_or("jacobi") {
+            "jacobi" => report([&u], jacobi(&v)),
+            "heat2d" => report([&u], heat2d),
+            "stencil1d" => report([&line], stencil1d),
+            "chain24" => report([&line], chain24),
+            "wave2" => report([&u, &v], wave2),
+            other => panic!("unknown TRACE_CASE {other}"),
+        }
+    }
 }
