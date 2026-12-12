@@ -271,6 +271,14 @@ pub(super) struct Tracker {
     prev_shape: Option<Shape>,
     /// The step that led to `prev`, if it could be traced.
     last: Option<Last>,
+    scratch: Scratch,
+}
+
+/// Space the walks of [`JitState::step_boundary`] reuse, so that an `eval` does not allocate for them.
+#[derive(Debug, Default)]
+struct Scratch {
+    ids: Vec<u64>,
+    stack: Vec<Arc<Node>>,
 }
 
 impl Tracker {
@@ -281,7 +289,8 @@ impl Tracker {
     }
 
     fn remember(&mut self, nodes: &[Arc<Node>], shape: Option<Shape>) {
-        self.prev = nodes.iter().map(|node| (Arc::downgrade(node), node.id)).collect();
+        self.prev.clear();
+        self.prev.extend(nodes.iter().map(|node| (Arc::downgrade(node), node.id)));
         self.prev_shape = shape;
     }
 }
@@ -299,7 +308,8 @@ impl Visited {
 
     fn below(roots: &[Arc<Node>]) -> Visited {
         let top = roots.iter().map(|root| root.id).max().unwrap_or(0);
-        let base = (top + 1).saturating_sub(64 * Self::WORDS as u64) & !63;
+        // The last word of the window is the one of the highest root, so that the roots and what was made just before them are inside.
+        let base = (top & !63).saturating_sub(64 * (Self::WORDS as u64 - 1));
         Visited { base, window: [0; Self::WORDS], outside: super::program::Seen::default() }
     }
 
@@ -322,29 +332,96 @@ impl Visited {
     }
 }
 
+/// What a walk of the pending expressions under some roots meets.
+enum Met<'a> {
+    /// An operand of a pending node.
+    Operand(&'a Src),
+    /// A pending node whose operands are not there: it is being evaluated, or it is a loop leaf.
+    Opaque,
+}
+
+/// Walks the pending expressions under `roots`, each node once, calling `visit` on what it meets; the first `Some` it returns ends the
+/// walk. `stack` is scratch space and is empty again afterwards.
+#[inline(always)]
+fn find_below<T>(roots: &[Arc<Node>], stack: &mut Vec<Arc<Node>>, mut visit: impl FnMut(Met<'_>) -> Option<T>) -> Option<T> {
+    // Looked at in place: a copy of the operands would count a reference for every buffer and node of every node of the step.
+    #[inline(always)]
+    fn scan<T>(node: &Node, stack: &mut Vec<Arc<Node>>, visit: &mut impl FnMut(Met<'_>) -> Option<T>) -> Option<T> {
+        let guard = lock(&node.args);
+        let Some(args) = guard.as_ref() else { return visit(Met::Opaque) };
+        for arg in args.iter().take(node.op().kind.arity()) {
+            if let Some(found) = visit(Met::Operand(arg)) {
+                return Some(found);
+            }
+            if let Src::Node(operand) = arg
+                && operand.is_pending()
+            {
+                stack.push(Arc::clone(operand));
+            }
+        }
+        None
+    }
+    let mut visited = Visited::below(roots);
+    for root in roots {
+        if visited.first(root)
+            && let Some(found) = scan(root, stack, &mut visit)
+        {
+            stack.clear();
+            return Some(found);
+        }
+    }
+    while let Some(node) = stack.pop() {
+        if visited.first(&node)
+            && let Some(found) = scan(&node, stack, &mut visit)
+        {
+            stack.clear();
+            return Some(found);
+        }
+    }
+    None
+}
+
 /// The buffer computed by node `id` that the expressions of `roots` read, if any. A step whose
 /// shifts cannot recompute the previous state evaluates it and drops its node, so the state is
 /// only found through its buffer.
 fn produced_by(roots: &[Arc<Node>], id: u64) -> Option<Arc<Storage>> {
-    let mut stack: Vec<Arc<Node>> = roots.to_vec();
-    let mut visited = Visited::below(roots);
-    while let Some(node) = stack.pop() {
-        if !visited.first(&node) {
-            continue;
-        }
-        // Looked at in place: a copy of the operands would count a reference for every buffer and node of every
-        // node of the step, to find that the step reads no buffer of the node.
-        let guard = lock(&node.args);
-        let Some(args) = guard.as_ref() else { continue };
-        for arg in args.iter().take(node.op().kind.arity()) {
-            match arg {
-                Src::Buffer(storage) if storage.producer() == id => return Some(Arc::clone(storage)),
-                Src::Node(operand) if operand.is_pending() => stack.push(Arc::clone(operand)),
-                _ => {}
+    find_below(roots, &mut Vec::new(), |met| match met {
+        Met::Operand(Src::Buffer(storage)) if storage.producer() == id => Some(Arc::clone(storage)),
+        _ => None,
+    })
+}
+
+/// Whether the pending expressions of `nodes` might read one of the `states`: the buffer of one or the node of one. A step that reads
+/// none leaves a state unread, which `flatten_step` answers with `None` after it has built the graph and traced the whole step; this
+/// asks first, with a walk that only looks at the operands. `true` when it cannot tell.
+fn may_read_state(nodes: &[Arc<Node>], states: &[StateRef], scratch: &mut Scratch) -> bool {
+    // Node ids and storage ids count apart: a node's id is even, a storage's odd.
+    let (ids, stack) = (&mut scratch.ids, &mut scratch.stack);
+    ids.clear();
+    for state in states {
+        match state {
+            StateRef::Buffer(storage) => ids.push((storage.id() << 1) | 1),
+            StateRef::Node(node) => {
+                ids.push(node.id << 1);
+                if let Some(storage) = node.evaluated() {
+                    ids.push((storage.id() << 1) | 1);
+                }
             }
         }
     }
-    None
+    // A step has a few states, mostly: the long lists are searched sorted.
+    let sorted = ids.len() > 16;
+    if sorted {
+        ids.sort_unstable();
+    }
+    let is_state = |tagged: u64| if sorted { ids.binary_search(&tagged).is_ok() } else { ids.contains(&tagged) };
+    find_below(nodes, stack, |met| match met {
+        Met::Opaque => Some(()),
+        Met::Operand(Src::Buffer(storage)) => is_state((storage.id() << 1) | 1).then_some(()),
+        Met::Operand(Src::Node(node)) => (is_state(node.id << 1) || node.evaluated().is_some_and(|storage| is_state((storage.id() << 1) | 1))).then_some(()),
+        Met::Operand(Src::Scalar(_)) => None,
+    })
+    .is_some()
 }
 
 thread_local! {
@@ -432,7 +509,10 @@ impl JitState {
             };
             states.push(state);
         }
-        let Some(mut traced) = flatten_step(nodes, &states, Tail::Store) else {
+        // The step before was traced: this one probably is too, and asking first would be a walk more. Otherwise ask: a step that does
+        // not read what the one before it made (independent evaluations, the common case) ends here.
+        let traced = if tracker.last.is_some() || may_read_state(nodes, &states, &mut tracker.scratch) { flatten_step(nodes, &states, Tail::Store) } else { None };
+        let Some(mut traced) = traced else {
             if self.follow_on() {
                 super::follow::note_boundary(self, &prev, super::follow::Exit::Reset);
             }
@@ -459,5 +539,53 @@ impl JitState {
             launch::evaluate_group(nodes);
             let _ = nodes[0].context().submit_now();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::array::Array;
+    use crate::context::{Context, ContextOptions};
+
+    fn pending(array: &Array<f32>) -> Vec<Arc<Node>> {
+        vec![Arc::clone(array.pending().expect("a lazy array"))]
+    }
+
+    /// `may_read_state` is only allowed to say no when `flatten_step` would find no state read: it finds the reads through a state's
+    /// node, through its buffer and through a node that was evaluated since, and an unrelated state is not one.
+    #[test]
+    fn a_step_is_found_to_read_the_state_it_reads_and_only_that() {
+        let ctx = Context::with_options(ContextOptions::from_env().calibrate(false)).unwrap();
+        let x = Array::from_slice_on(&ctx, &[1.0f32, 2.0, 3.0, 4.0], 4).unwrap();
+        let other = Array::from_slice_on(&ctx, &[5.0f32; 4], 4).unwrap();
+        let y = &x * 2.0 + 1.0;
+        let z = &y + 3.0;
+        let unrelated = &other * 3.0;
+        let mut scratch = Scratch::default();
+
+        let node_of = |array: &Array<f32>| StateRef::Node(Arc::clone(array.pending().expect("a lazy array")));
+        assert!(may_read_state(&pending(&z), &[node_of(&y)], &mut scratch), "z reads y through its node, one level down");
+        assert!(!may_read_state(&pending(&z), &[node_of(&unrelated)], &mut scratch), "z does not read an unrelated array");
+
+        let buffer_of = |array: &Array<f32>| StateRef::Buffer(Arc::clone(array.storage_if_valid().expect("a valid array")));
+        assert!(may_read_state(&pending(&y), &[buffer_of(&x)], &mut scratch), "y reads the buffer of x");
+        assert!(!may_read_state(&pending(&y), &[buffer_of(&other)], &mut scratch), "y does not read the buffer of another array");
+        assert!(may_read_state(&pending(&z), &[buffer_of(&other), buffer_of(&x)], &mut scratch), "one of several states is read, below a node");
+    }
+
+    /// A state that was evaluated before the step was made is a buffer to the step, and the walk finds it there.
+    #[test]
+    fn a_state_evaluated_before_its_step_was_made_is_read_as_a_buffer() {
+        let ctx = Context::with_options(ContextOptions::from_env().calibrate(false)).unwrap();
+        let x = Array::from_slice_on(&ctx, &[1.0f32, 2.0, 3.0, 4.0], 4).unwrap();
+        let state = &x * 5.0;
+        state.eval().unwrap();
+        let next = &state + 1.0;
+        let node = Arc::clone(state.lazy_node().expect("a lazy array"));
+        let storage = Arc::clone(node.evaluated().expect("evaluated"));
+        let mut scratch = Scratch::default();
+        assert!(may_read_state(&pending(&next), &[StateRef::Buffer(storage)], &mut scratch));
+        assert!(may_read_state(&pending(&next), &[StateRef::Node(node)], &mut scratch));
     }
 }
