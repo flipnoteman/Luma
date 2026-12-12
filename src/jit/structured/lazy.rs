@@ -423,7 +423,7 @@ impl Structured {
         drop(lock(&self.comp().form).take());
         // An operand that is the end of a chain that became the value of its product (`convert`): this product waited, so the arrays
         // that held the chain's steps were gone when its operand was evaluated, and the chain ran in the other product's kernel.
-        let fed = [&lhs, &rhs].iter().any(|array| array.lazy_node().is_some_and(|node| node.epilogue().is_some() && node.deferred_value().is_some()));
+        let (operand_lens, fed) = ([lhs.len() as f64, rhs.len() as f64], [&lhs, &rhs].iter().any(|array| array.lazy_node().is_some_and(|node| node.epilogue().is_some() && node.deferred_value().is_some())));
         // The operands (lazy expressions whose intermediates die here) are released as a call that never forced them would release them.
         {
             let _batch = ctx.release_batch();
@@ -439,9 +439,9 @@ impl Structured {
             if fed {
                 ctx.jit().sites.note_absorbed(run.slot);
             } else {
-                // A lone force that grew the pool pays what the new buffers took (the product took its buffer late: `attention/heads` H8 T512, wgpu: 0.34 ms for 1 MiB).
-                let lone = super::probing::lone_force_ticks(ctx, alloc_before);
-                ctx.jit().sites.note_forced_alone(run.slot, lone);
+                // A lone force that grew the pool is priced at the buffers it took (`attention/heads` H8 T512, wgpu: 0.34 ms for 1 MiB).
+                let outputs = self.comp().meta.len.max(1) as f64;
+                ctx.jit().sites.note_forced_alone(run.slot, super::probing::lone_force_economy(ctx, alloc_before, outputs, (operand_lens[0] * operand_lens[1] / outputs).sqrt()));
             }
         }
         outcome.map_err(|failure| match failure {

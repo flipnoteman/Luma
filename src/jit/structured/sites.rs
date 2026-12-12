@@ -497,10 +497,16 @@ impl Sites {
     }
 
     /// A lazy value of `slot` was forced with nothing absorbed into it: at [`Economy::alone_limit`] of them the site goes back to eager.
-    /// `ticks` is what the force cost, in lone forces of the model (`super::probing::lone_force_ticks`: one where it cost no more than
-    /// the model's, more where it grew the pool).
-    pub(crate) fn note_forced_alone(&self, slot: SiteSlot, ticks: u8) {
-        self.note_lone(slot, self.economy(slot).alone_limit, ticks);
+    /// `priced` is the economy of the site where the force took more than the model priced it at (`super::probing::lone_force_economy`):
+    /// the site keeps it, and stops being lazy at once.
+    pub(crate) fn note_forced_alone(&self, slot: SiteSlot, priced: Option<Economy>) {
+        if let (Some(economy), Some(word)) = (priced, self.economies.get(slot.index()))
+            && word.load(Ordering::Relaxed) & Economy::SET != 0
+        {
+            word.store(Economy { first_log2: self.economy(slot).first_log2, ..economy }.pack(), Ordering::Relaxed);
+            return self.note_lone(slot, 1);
+        }
+        self.note_lone(slot, self.economy(slot).alone_limit);
     }
 
     /// A lazy value of `slot` was planned by a rule of tier 2 (a diagonal of a product, a chain in another order) instead of being run:
@@ -511,34 +517,18 @@ impl Sites {
         if let Some(word) = self.economies.get(slot.index()) {
             word.store(Economy::INCUMBENT.pack(), Ordering::Relaxed);
         }
-        self.note_lone(slot, Economy::INCUMBENT.alone_limit, 1);
+        self.note_lone(slot, Economy::INCUMBENT.alone_limit);
     }
 
-    fn note_lone(&self, slot: SiteSlot, limit: u8, ticks: u8) {
+    fn note_lone(&self, slot: SiteSlot, limit: u8) {
         let Some(cell) = self.slots.get(slot.index()) else { return };
-        let mut economy = self.economy(slot);
+        let economy = self.economy(slot);
         let state = State(cell.load(Ordering::Relaxed));
-        let alone = state.alone().saturating_add(ticks);
+        let alone = state.alone().saturating_add(1);
         let limit_reached = alone >= limit;
-        // A force that cost more than the model's lone force (`ticks` of them) is a probe that cost more than the economy priced: the site
-        // backs off by the doublings of what it cost over the host work it is made of (`Economy::max_backoff`, with the measured cost where
-        // the model had its own), and a site that gave up waits all of them at once: its probes were not cheap, so that waiting them out
-        // in three cheap ones, as the model's would be, is not paid for.
-        let priced = ticks > 1 && self.economies.get(slot.index()).is_some_and(|word| word.load(Ordering::Relaxed) & Economy::SET != 0);
-        if priced {
-            let measured = (1u32 << economy.max_backoff) + u32::from(ticks) - 1;
-            economy.max_backoff = (measured.next_power_of_two().ilog2() as u8).clamp(economy.max_backoff, Economy::MAX_BACKOFF);
-            self.economies[slot.index()].store(economy.pack(), Ordering::Relaxed);
-        }
         // A probe that found nothing to attach to makes the next one wait longer (`Economy::max_backoff`), and so does a lazy stretch
         // that ends this way (it found nothing either): the probes that start the next one back off as well.
-        let idle = if priced && limit_reached {
-            economy.idle_cap()
-        } else if state.attached() && !limit_reached {
-            state.idle()
-        } else {
-            state.idle().saturating_add(1).min(economy.idle_cap())
-        };
+        let idle = if state.attached() && !limit_reached { state.idle() } else { state.idle().saturating_add(1).min(economy.idle_cap()) };
         let state = state.with_idle(idle);
         let next = if limit_reached { state.with(State::ALONE, 0).with(State::ABSORBED, 0) } else { state.with(State::ALONE, alone) };
         cell.store(next.0, Ordering::Relaxed);
@@ -702,7 +692,7 @@ mod tests {
         for round in 0..FIXED.alone_limit {
             let (laziness, slot) = sites.decide_site(KEY, 0);
             assert_eq!(laziness, Laziness::Lazy, "call {round}");
-            sites.note_forced_alone(slot, 1);
+            sites.note_forced_alone(slot, None);
         }
         assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Eager);
         // Reset for good: nothing is left to absorb again until a writer says so.
@@ -724,18 +714,18 @@ mod tests {
     }
 
     #[test]
-    fn a_lone_force_that_cost_far_more_than_the_model_makes_the_site_wait_the_backoff_of_what_it_cost() {
+    fn a_lone_force_priced_above_the_model_gives_the_site_the_economy_it_measured() {
         let sites = keyed();
         sites.set_economy_of(KEY, Economy { period_log2: 0, first_log2: 0, alone_limit: 14, max_backoff: 3 });
         sites.set_attached(KEY, 1);
         let (laziness, slot) = sites.decide_site(KEY, DERIVED);
         assert_eq!(laziness, Laziness::Lazy);
-        // 800 times the host work of a lone force (0.34 ms against 0.4 us): ten doublings, at most the table's.
-        sites.note_forced_alone(slot, 255);
-        assert_eq!(sites.economy(SiteSlot(KEY.slot)).max_backoff, Economy::MAX_BACKOFF);
-        // The site waits `1 << max_backoff` calls for its next probe, where a site that backs off by the model's economy probes at its next.
-        let lazy_calls = (0..63).filter(|_| sites.decide_site(KEY, DERIVED).0 == Laziness::Lazy).count();
-        assert_eq!(lazy_calls, 0, "a site whose probes cost the pool a buffer is eager until its backoff has waited");
+        let measured = Economy { period_log2: 6, first_log2: 0, alone_limit: 2, max_backoff: 4 };
+        sites.note_forced_alone(slot, Some(measured));
+        assert_eq!(sites.economy(SiteSlot(KEY.slot)), measured);
+        // The site is eager at once, and probes again after the period it measured.
+        let lazy_calls = (0..62).filter(|_| sites.decide_site(KEY, DERIVED).0 == Laziness::Lazy).count();
+        assert_eq!(lazy_calls, 0, "eager until the period has passed");
     }
 
     #[test]
@@ -744,7 +734,7 @@ mod tests {
         sites.set_attached(KEY, 1);
         for _ in 0..FIXED.alone_limit - 1 {
             let (_, slot) = sites.decide_site(KEY, 0);
-            sites.note_forced_alone(slot, 1);
+            sites.note_forced_alone(slot, None);
         }
         assert_eq!(sites.decide_site(KEY, 0).0, Laziness::Lazy);
     }
@@ -891,7 +881,7 @@ mod tests {
         for slot in [SiteSlot::NONE, SiteSlot::EXPLAINED_FIRST] {
             assert!(sites.first_epilogue_ask(slot) && sites.first_epilogue_ask(slot), "a call without a slot always asks");
             sites.set_economy(slot, Economy { period_log2: 3, first_log2: 3, alone_limit: 3, max_backoff: 3 });
-            sites.note_forced_alone(slot, 1);
+            sites.note_forced_alone(slot, None);
             sites.note_absorbed(slot);
         }
         let touched = (0..SLOTS).any(|slot| sites.slots[slot].load(Ordering::Relaxed) != 0 || sites.economies[slot].load(Ordering::Relaxed) != 0);
@@ -914,7 +904,7 @@ mod tests {
             let (laziness, slot) = sites.decide_site(KEY, 4);
             if laziness == Laziness::Lazy {
                 lazy.push(call);
-                sites.note_forced_alone(slot, 1);
+                sites.note_forced_alone(slot, None);
             }
         }
         assert_eq!(lazy, [1, 5, 9, 17, 33, 65, 97, 129]);
@@ -964,7 +954,7 @@ mod tests {
         for call in 0..FIXED.alone_limit {
             assert_eq!(sites.decide_site(KEY, 256).0, Laziness::Lazy, "call {call}");
             sites.note_chain_ran_plain(slot);
-            sites.note_forced_alone(slot, 1);
+            sites.note_forced_alone(slot, None);
         }
         assert_eq!(sites.decide_site(KEY, 256).0, Laziness::Eager);
     }
@@ -974,7 +964,7 @@ mod tests {
         let sites = keyed();
         for _ in 0..3 {
             let (_, slot) = sites.decide_site(KEY, 4);
-            sites.note_forced_alone(slot, 1);
+            sites.note_forced_alone(slot, None);
         }
         sites.note_absorbed(SiteSlot(KEY.slot));
         sites.set_attached(KEY, 0);

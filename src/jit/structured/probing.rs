@@ -99,21 +99,21 @@ fn route_ns(p: &DeviceParams) -> f64 {
     p.host_ns_per_kinstr * LONE_ROUTE_KINSTR
 }
 
-/// What a lone force of a lazy product counts as, in lone forces of the model, where it spent `alloc_ns` creating buffers the pool had none
-/// idle for: the model prices a lone force at [`route_ns`] (a buffer the pool has idle costs the eager call the same), but the buffer a
-/// lazy product takes late, when the pool's idle ones are in use, is one the eager call may not have needed, and a new one costs far
-/// more (0.34 ms for 1 MiB on wgpu, an RTX 3080 Laptop). Each lone force is charged `route_ns + alloc_ns` (whole lone forces: an allocation shorter than the host work of one is noise the model does not price), and the site stops being lazy
-/// after the forces at which that loss equals the gain it waits for (`Economy::alone_limit`).
-pub(crate) fn lone_force_ticks(ctx: &Context, alloc_before: u64) -> u8 {
+/// The economy of a site whose lone force of a product (`outputs` elements over `k`) spent time creating buffers the pool had none idle
+/// for since `alloc_before` (a reading of [`super::sites::Sites::alloc_ns`]), when that is more than the model's own lone force: the
+/// model prices a lone force at [`route_ns`] (a buffer the pool has idle costs the eager call the same), but the buffer a lazy product
+/// takes late, when the pool's idle ones are in use, is one the eager call may not have needed, and a new one costs far more (0.34 ms
+/// for 1 MiB on wgpu, an RTX 3080 Laptop, against the 0.4 us of the model). The break-evens of [`product`] over the cost measured: the
+/// period at which probing it costs what a call gains, the lone forces a site keeps for the gain, the doublings after a probe that found nothing.
+pub(crate) fn lone_force_economy(ctx: &Context, alloc_before: u64, outputs: f64, k: f64) -> Option<Economy> {
     // A context whose state is pinned (a persona, which runs nothing) measures nothing: what it plans does not depend on timing.
     if ctx.gpu_state_pinned() {
-        return 1;
+        return None;
     }
-    lone_ticks(&ctx.params(), ctx.jit().sites.alloc_ns().saturating_sub(alloc_before))
-}
-
-fn lone_ticks(p: &DeviceParams, alloc_ns: u64) -> u8 {
-    (1.0 + (alloc_ns as f64 / route_ns(p)).floor()).min(255.0) as u8
+    let p = ctx.params();
+    let alloc_ns = ctx.jit().sites.alloc_ns().saturating_sub(alloc_before) as f64;
+    // An allocation shorter than the host work of a lone force is noise the model does not price.
+    (alloc_ns >= route_ns(&p)).then(|| priced(&p, ctx.is_cpu(), outputs, k, alloc_ns))
 }
 
 /// The elements of the pass a lazy product's kernel saves: its output, and the operands it reads as expressions instead of evaluating them.
@@ -154,7 +154,13 @@ pub(crate) fn note(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f32>, slot: Site
 /// threads (`on_host`: a software device, whose launch runs the kernel before it returns, so that a late launch overlaps nothing and
 /// has no tail) or beside it.
 pub(crate) fn product(p: &DeviceParams, on_host: bool, outputs: f64, k: f64) -> Economy {
-    let route_ns = route_ns(p);
+    priced(p, on_host, outputs, k, 0.0)
+}
+
+/// [`product`] for a lone force that took `extra_ns` more than the model's `route_ns` (see [`lone_force_economy`]).
+fn priced(p: &DeviceParams, on_host: bool, outputs: f64, k: f64, extra_ns: f64) -> Economy {
+    let model_ns = route_ns(p);
+    let route_ns = model_ns + extra_ns;
     // The product's own device time, with a square product's sides: `4 (mn + k (m + n))` bytes and `2 k mn` operations.
     let side = outputs.sqrt();
     let tail_ns = match p.release {
@@ -173,7 +179,7 @@ pub(crate) fn product(p: &DeviceParams, on_host: bool, outputs: f64, k: f64) -> 
     };
     let first_log2 = first_wait_log2(p, outputs, None);
     let alone_limit = if gain_ns > 0.0 { (1.0 + gain_ns / alone_ns).ceil().min(255.0) as u8 } else { 1 };
-    let max_backoff = ((probe_ns / route_ns).log2().ceil().max(0.0) as u8).min(Economy::MAX_BACKOFF);
+    let max_backoff = ((probe_ns / model_ns).log2().ceil().max(0.0) as u8).min(Economy::MAX_BACKOFF);
     Economy { period_log2: period, first_log2, alone_limit, max_backoff }
 }
 
@@ -220,13 +226,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_lone_force_that_grew_the_pool_counts_as_the_lone_forces_its_buffers_cost() {
+    fn a_lone_force_that_took_a_buffer_far_dearer_than_the_model_prices_probes_less_and_keeps_fewer_lone_forces() {
         let p = DeviceParams::TEST;
-        assert_eq!(lone_ticks(&p, 0), 1, "a force that took buffers the pool had idle is one lone force");
-        let small = lone_ticks(&p, (3.0 * route_ns(&p)) as u64);
-        assert!((2..=5).contains(&small), "{small}");
-        assert_eq!(lone_ticks(&p, 340_000), 255, "a buffer of 0.34 ms outweighs any gain the model gives a lone force");
-        assert!(lone_ticks(&p, 1_000) <= lone_ticks(&p, 10_000));
+        let outputs = 1e6;
+        let model = product(&p, false, outputs, 64.0);
+        // The model's own lone force, and a buffer of 0.34 ms against the product's gain a call.
+        assert_eq!(priced(&p, false, outputs, 64.0, 0.0), model);
+        let dear = priced(&p, false, outputs, 64.0, 340_000.0);
+        assert!(dear.period_log2 > model.period_log2 && dear.alone_limit < model.alone_limit && dear.max_backoff >= model.max_backoff, "{dear:?} {model:?}");
+        assert!(dear.alone_limit <= 2, "{dear:?}");
+        assert!(priced(&p, false, outputs, 64.0, 3_400.0).period_log2 <= dear.period_log2);
     }
 
     #[test]
