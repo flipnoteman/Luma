@@ -182,7 +182,7 @@ impl State {
             pending_start: pending,
             write_epoch: jit.write_epoch.load(Ordering::Relaxed),
             poisoned: None,
-            entries: Vec::with_capacity(calls),
+            entries: self.entries(calls),
             leaves: Vec::new(),
             leaf_sigs: Vec::new(),
             classes: Vec::new(),
@@ -211,7 +211,9 @@ impl State {
                 if let Some(stats) = &self.stats {
                     stats.diverged.fetch_add(1, Ordering::Relaxed);
                 }
-                self.failed(fol.kind, false);
+                let kind = fol.kind;
+                drop(fol);
+                self.failed(kind, false);
             }
             Phase::Rec(rec) => {
                 if let Some(stats) = &self.stats {

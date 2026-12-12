@@ -114,13 +114,15 @@ pub(super) struct State {
     /// them (a program whose steps are never the same, a new kind each time, would otherwise never back off: each kind has
     /// its own backoff).
     streak: u32,
+    /// The entries of the largest tape let go of, kept for the next recording (see [`State::retire`]).
+    spare: Vec<Entry>,
     pub(super) phase: Phase,
 }
 
 // global: the follow state is one thread's record of the steps it made (tapes, kinds, backoff): a thread follows per context, and a thread's steps are not the context's.
 // `GATE` is read by every `create`: a thread-local `Cell` is a load, and a field shared by the threads of a context would be shared state.
 thread_local! {
-    pub(super) static STATE: RefCell<State> = const { RefCell::new(State { jit: 0, stats: None, kinds: Vec::new(), clock: 0, streak: 0, phase: Phase::Idle }) };
+    pub(super) static STATE: RefCell<State> = const { RefCell::new(State { jit: 0, stats: None, kinds: Vec::new(), clock: 0, streak: 0, spare: Vec::new(), phase: Phase::Idle }) };
     /// Whether the calls of this thread need to be looked at: false while the step is neither
     /// recorded nor followed, which is all a call costs then.
     pub(super) static GATE: Cell<bool> = const { Cell::new(true) };
@@ -175,7 +177,8 @@ impl State {
             None => {
                 if self.kinds.len() >= MAX_KINDS {
                     let oldest = (0..self.kinds.len()).min_by_key(|&at| self.kinds[at].used).unwrap_or(0);
-                    self.kinds.swap_remove(oldest);
+                    let gone = self.kinds.swap_remove(oldest);
+                    self.retire(gone.tape);
                 }
                 self.kinds.push(StepKind { key, tape: None, fails: 0, cooldown: 0, used: 0, calls: 0, lost: false, seen: 0 });
                 self.kinds.len() - 1
@@ -191,8 +194,9 @@ impl State {
         if self.kinds.iter().filter(|kind| kind.tape.is_some() && kind.key != key).count() >= MAX_TAPES
             && let Some(oldest) = self.kinds.iter_mut().filter(|kind| kind.tape.is_some() && kind.key != key).min_by_key(|kind| kind.used)
         {
-            oldest.tape = None;
             oldest.lost = true;
+            let gone = oldest.tape.take();
+            self.retire(gone);
         }
         let kind = self.kind(key);
         kind.calls = tape.entries.len();
@@ -207,15 +211,36 @@ impl State {
             stats.counters.bump(Counter::FollowBackoff);
         }
         let kind = self.kind(key);
-        if !keep_tape {
-            kind.tape = None;
-        }
+        let gone = if keep_tape { None } else { kind.tape.take() };
         kind.fails = (kind.fails + 1).min(7);
         kind.cooldown = (1u32 << kind.fails.saturating_sub(1)).min(64);
+        self.retire(gone);
         self.streak = (self.streak + 1).min(9);
         if self.streak >= 4 {
             QUIET.set(1 << (self.streak - 3));
         }
+    }
+
+    /// Lets go of a tape. The buffer of its entries is the one big thing it holds (264 bytes an entry: 4 MB for a step of ten thousand calls),
+    /// and freeing it on the call that finds the tape does not fit (the first of the next case) lets the allocator hand the heap back to the
+    /// kernel, which took 0.4 ms for the 14 MB it had coalesced (`compute/keccak/sha3_loop` after `sha3_unrolled`, glibc), and the next
+    /// recording grows the heap again, a page fault at a time. The thread keeps the buffer for the next recording (see [`State::entries`]),
+    /// which empties it. A tape that something still holds is let go of by its last holder.
+    pub(super) fn retire(&mut self, tape: Option<Rc<Tape>>) {
+        let Some(tape) = tape.and_then(|tape| Rc::try_unwrap(tape).ok()) else { return };
+        if tape.entries.capacity() > self.spare.capacity() {
+            self.spare = tape.entries;
+        }
+    }
+
+    /// The buffer of a recording of about `calls` calls: the one [`State::retire`] kept if it is that large.
+    pub(super) fn entries(&mut self, calls: usize) -> Vec<Entry> {
+        if self.spare.capacity() < calls {
+            return Vec::with_capacity(calls);
+        }
+        let mut entries = std::mem::take(&mut self.spare);
+        entries.clear();
+        entries
     }
 
     /// A step of kind `key` was replayed: only that earns the kind its trust back (a tape that is

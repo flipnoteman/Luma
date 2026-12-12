@@ -91,6 +91,9 @@ pub(super) fn eval_begin_slow(jit: &JitState, pending: &[Arc<Node>]) -> Eval {
     if !(fits && usable) {
         fol.register_all();
         jit.follow.stats.diverged.fetch_add(1, Ordering::Relaxed);
+        // The kind's record must hold the last reference for its tape to be retired (see `State::retire`).
+        drop(fol);
+        drop(tape);
         STATE.with_borrow_mut(|state| {
             // A step that fits its tape but ends while the plan cache sits this evaluation out (a profiled call, a recording of the
             // context, a run of misses) says nothing about the tape: it is kept, and the kind keeps its trust.
