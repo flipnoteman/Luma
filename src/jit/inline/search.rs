@@ -34,8 +34,9 @@ pub(crate) type Memo = FxMap<(u64, usize, usize), (u32, f64)>;
 /// Thousands of host instructions that the search spends per instruction of the programs it lowers (every [`Plans::of`] it makes costs
 /// the length of the lowered program it finds): callgrind over `cfd/bc/ghost2d` on the RTX 3090 wgpu persona (`luma-bench --persona
 /// rtx3090-wgpu --suite cfd --only cfd/bc/ghost2d$ --iters 1`), 80.9 M instructions in [`Search::evaluate_first`] for 16.8 k lowered
-/// instructions. The wall time agrees (0.38 us per lowered instruction at H1 = 80 ns, over the 259 searches of the suites: the median
-/// of the ratios is 1.2 against a fit of one cost per instruction).
+/// instructions. In wall time, over the 193 searches of the suites' programs that fit one kernel (the personas of the RTX 3090 wgpu and
+/// the RTX 3080 Laptop cuda), a lowered instruction costs 0.38 us on the desktop that measured it (4.8 kinstr: an H1 of 80 ns), and that one cost predicts a search's time with a median
+/// error of 20 %.
 pub(crate) const LOWERED_KINSTR: f64 = 4.8;
 
 /// What the search of [`judge`] may spend (see [`Searching::Within`]).
