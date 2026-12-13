@@ -652,7 +652,8 @@ pub(super) struct Env<'a> {
 }
 
 /// The ways of running a key as one kernel and what they cost over `elements` elements.
-pub(super) struct Plans {
+#[derive(Debug)]
+pub(crate) struct Plans {
     /// The program written out at every index its sub-programs are read at; past the
     /// cap, the sub-program that saves the most instructions when evaluated first.
     pub(super) inlined: Result<Inlined, (u32, usize)>,

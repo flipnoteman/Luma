@@ -55,6 +55,10 @@ pub(crate) struct Meter {
     /// Set by [`judge`] where it cut the search: the fewest calls whose saving pays for one lowering of the program, below which a try can do
     /// nothing (`u64::MAX`: the calls save nothing).
     pub(crate) affordable_at: u64,
+    /// The ways of running the program as one kernel that the try before this one lowered, kept while the search is cut: they are a function of
+    /// the program, the length and the device, like [`Meter::memo`], and lowering the whole program again is most of what a try costs a program
+    /// whose search finds nothing that pays.
+    pub(crate) plans: Option<Plans>,
 }
 
 impl Meter {

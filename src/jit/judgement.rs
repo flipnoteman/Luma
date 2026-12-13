@@ -35,6 +35,8 @@ struct Deferred {
     wait: Arc<SearchWait>,
     memo: inline::Memo,
     provisional: Option<(Vec<u32>, f64)>,
+    /// What the last try lowered of the program (see [`inline::Meter::plans`]).
+    plans: Option<inline::Plans>,
 }
 
 /// A program structure with the judgement of it (see [`JitState::judgement`]).
@@ -168,18 +170,18 @@ impl JitState {
         let incumbent = || inline::judge(key, class, cap, &ctx.cost_model(), ctx.launch_ns(), inline::StageDevice { params: None, ..device() }, ctx.tuning(), staging_on, inline::Searching::Never).0;
         // The judgement of the program with as much of the search as its calls so far pay for (a program judged for the first time has made one).
         let judged = |deferred: &mut Option<Deferred>| {
-            let (wait, memo, provisional) = match deferred.take() {
-                Some(Deferred { wait, memo, provisional }) => (Some(wait), memo, provisional),
-                None => (None, inline::Memo::default(), None),
+            let (wait, memo, provisional, plans) = match deferred.take() {
+                Some(Deferred { wait, memo, provisional, plans }) => (Some(wait), memo, provisional, plans),
+                None => (None, inline::Memo::default(), None, None),
             };
             let calls = wait.as_ref().map_or(1, |wait| wait.calls.load(Ordering::Relaxed));
-            let mut meter = inline::Meter { calls, unit_ns: ctx.params().host_ns_per_kinstr * inline::LOWERED_KINSTR, memo, cut: false, provisional, affordable_at: 0 };
+            let mut meter = inline::Meter { calls, unit_ns: ctx.params().host_ns_per_kinstr * inline::LOWERED_KINSTR, memo, cut: false, provisional, affordable_at: 0, plans };
             let judged = inline::judge(key, class, cap, &ctx.cost_model(), ctx.launch_ns(), device(), ctx.tuning(), staging_on, inline::Searching::Within(&mut meter));
             if meter.cut {
                 // What the calls paid for is spent: the next try has twice as many to spend.
                 let wait = wait.unwrap_or_else(|| Arc::new(SearchWait::new()));
                 wait.retry_at(meter.next_try(calls));
-                *deferred = Some(Deferred { wait, memo: meter.memo, provisional: meter.provisional });
+                *deferred = Some(Deferred { wait, memo: meter.memo, provisional: meter.provisional, plans: meter.plans });
             }
             judged
         };

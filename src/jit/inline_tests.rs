@@ -231,7 +231,7 @@ fn a_search_is_cut_where_the_calls_have_not_paid_for_it_and_finishes_with_what_t
     assert!(matches!(whole, Judgement::Materialise { .. }), "{whole:?}");
     // A lowered instruction costs as much as a call can save: the calls pay for as many instructions as they are.
     let unit_ns = Search::gain_ns(estimates.inline_ns, LAUNCH_NS);
-    let mut meter = Meter { calls: 1, unit_ns, memo: Memo::default(), cut: false, provisional: None, affordable_at: 0 };
+    let mut meter = Meter { calls: 1, unit_ns, memo: Memo::default(), cut: false, provisional: None, affordable_at: 0, plans: None };
     let mut cut = 0;
     let found = loop {
         let (judged, _) = super::judge(&key, len, 1000, &slow, LAUNCH_NS, StageDevice::default(), &tuning, false, Searching::Within(&mut meter));
@@ -239,6 +239,8 @@ fn a_search_is_cut_where_the_calls_have_not_paid_for_it_and_finishes_with_what_t
             break judged;
         }
         assert!(matches!(judged, Judgement::Run { staging: None }), "a search that was cut judges the program as one kernel: {judged:?}");
+        // The next try starts from the plans of this one: the program is not lowered whole again.
+        assert!(meter.plans.is_some());
         cut += 1;
         assert!(meter.calls < 1 << 20, "the search is never done");
         meter.calls *= 2;
@@ -247,9 +249,11 @@ fn a_search_is_cut_where_the_calls_have_not_paid_for_it_and_finishes_with_what_t
     assert_eq!(format!("{found:?}"), format!("{whole:?}"));
     // What the cut searches found is kept: the program is not lowered again.
     assert!(!meter.memo.is_empty());
+    // A search that is done keeps nothing of the program.
+    assert!(meter.plans.is_none());
     // A program that does not fit one kernel is cut where the search says, whatever it costs: by the group of one level at its first call,
     // and by the whole search once the calls have paid for it.
-    let mut none = Meter { calls: 1, unit_ns: 1e18, memo: Memo::default(), cut: false, provisional: None, affordable_at: 0 };
+    let mut none = Meter { calls: 1, unit_ns: 1e18, memo: Memo::default(), cut: false, provisional: None, affordable_at: 0, plans: None };
     let (first, _) = super::judge(&key, len, 4, &slow, SLOW_LAUNCH_NS, StageDevice::default(), &tuning, false, Searching::Within(&mut none));
     assert!(none.cut && matches!(first, Judgement::Materialise { reason: SplitReason::Inlined { .. }, .. }), "{first:?}");
     // The second call has not paid for the whole search at that price: the cut of the first call stays.
@@ -706,7 +710,7 @@ fn a_first_call_that_must_compile_the_one_kernel_may_spend_what_its_pieces_save_
     // A lowered instruction costs as much as a call can save: one call pays for one instruction, and the search costs more.
     let unit_ns = Search::gain_ns(estimates.inline_ns, LAUNCH_NS);
     let judged = |params: Option<DeviceParams>, built: &BuiltKernels<'_>| {
-        let mut meter = Meter { calls: 1, unit_ns, memo: Memo::default(), cut: false, provisional: None, affordable_at: 0 };
+        let mut meter = Meter { calls: 1, unit_ns, memo: Memo::default(), cut: false, provisional: None, affordable_at: 0, plans: None };
         let device = StageDevice { params, built: Some(built), ..StageDevice::default() };
         let (judged, _) = super::judge(&key, len, 1000, &slow, LAUNCH_NS, device, &tuning, false, Searching::Within(&mut meter));
         (judged, meter.cut)
@@ -736,7 +740,7 @@ fn a_program_evaluated_in_pieces_by_the_first_call_is_not_run_as_one_kernel_by_t
     let slow = CostModel::TEST.with(|m| { m.f32_ops_per_ns = 1e-6; });
     let (whole, estimates) = judge(&key, len, 1000, (&slow, LAUNCH_NS), &tuning, false);
     let unit_ns = Search::gain_ns(estimates.inline_ns, LAUNCH_NS);
-    let mut meter = Meter { calls: 1, unit_ns, memo: Memo::default(), cut: false, provisional: None, affordable_at: 0 };
+    let mut meter = Meter { calls: 1, unit_ns, memo: Memo::default(), cut: false, provisional: None, affordable_at: 0, plans: None };
     let none: &BuiltKernels<'_> = &|_, _| false;
     let first = StageDevice { params: Some(compiling(0.0, 100.0 * estimates.inline_ns)), built: Some(none), ..StageDevice::default() };
     let (found, _) = super::judge(&key, len, 1000, &slow, LAUNCH_NS, first, &tuning, false, Searching::Within(&mut meter));
@@ -760,7 +764,7 @@ fn a_program_evaluated_in_pieces_by_the_first_call_is_not_run_as_one_kernel_by_t
 
 #[test]
 fn a_search_is_tried_again_when_the_calls_double_and_can_pay_for_one_lowering() {
-    let meter = |affordable_at| Meter { calls: 1, unit_ns: 1.0, memo: Memo::default(), cut: true, provisional: None, affordable_at };
+    let meter = |affordable_at| Meter { calls: 1, unit_ns: 1.0, memo: Memo::default(), cut: true, provisional: None, affordable_at, plans: None };
     assert_eq!(meter(0).next_try(1), 2);
     assert_eq!(meter(0).next_try(2), 4);
     assert_eq!(meter(100).next_try(1), 128);

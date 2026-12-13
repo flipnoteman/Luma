@@ -30,11 +30,15 @@ use super::*;
 /// `l2_gbs` is the device's L2 bandwidth (GB/s, from its memory model, `None` without one): the staging choice also weighs the
 /// repeated input loads a staged kernel saves (see [`Plans::stages`]).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, launch_ns: f64, device: StageDevice<'_>, tuning: &Tuning, staging_on: bool, searching: Searching<'_>) -> (Judgement, Estimates) {
+pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, launch_ns: f64, device: StageDevice<'_>, tuning: &Tuning, staging_on: bool, mut searching: Searching<'_>) -> (Judgement, Estimates) {
     let env = Env { cap, cost, launch_ns, tuning, staging_on, l2_gbs: device.l2_gbs, compute_units: device.compute_units };
-    let plans = Plans::of(key, len, env);
+    let kept = match &mut searching {
+        Searching::Within(meter) => meter.plans.take(),
+        _ => None,
+    };
+    let plans = kept.unwrap_or_else(|| Plans::of(key, len, env));
     let run = plans.run_ns();
-    let first = match searching {
+    let first = match &mut searching {
         Searching::Never if plans.fits() => None,
         Searching::Within(meter) => {
             let fits = plans.fits();
@@ -72,7 +76,7 @@ pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, la
     let mut estimates = Estimates { modelled: true, inline_ns: plans.inline_ns, best_sub: first.as_ref().map(|(group, t)| (group[0], *t)), staged_ns: plans.staged_ns, overrode: None, staging_saves_ns: None };
     let instructions = plans.inlined.as_ref().err().map_or(cap.saturating_add(1), |&(_, instructions)| instructions);
     let over_cap = SplitReason::Inlined { instructions, limit: cap };
-    match first {
+    let judged = match first {
         Some((subs, t)) if pays(t, run) => {
             let reason = if plans.fits() {
                 let (times, _) = recomputation(key, cost);
@@ -87,9 +91,16 @@ pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, la
             (estimates.modelled, estimates.overrode) = (decided.modelled, decided.said);
             // What a launch saves by running staged: the model's saving where it overrode the incumbent, else the incumbent's own estimate.
             estimates.staging_saves_ns = if !decided.stages { None } else { decided.said.map(|said| said.saving_ns).or_else(|| plans.staging_saves_ns(env.l2_gbs)) };
-            let staging = if decided.stages { plans.staged.map(|(staging, _)| staging) } else { None };
+            let staging = if decided.stages { plans.staged.as_ref().map(|(staging, _)| staging.clone()) } else { None };
             (Judgement::Run { staging }, estimates)
         }
-        _ => (Judgement::Materialise { subs: vec![plans.inlined.err().map_or(0, |(sub, _)| sub)], reason: over_cap }, estimates),
+        _ => (Judgement::Materialise { subs: vec![plans.inlined.as_ref().err().map_or(0, |&(sub, _)| sub)], reason: over_cap }, estimates),
+    };
+    // A search that was cut is tried again: the next try starts from these plans.
+    if let Searching::Within(meter) = &mut searching
+        && meter.cut
+    {
+        meter.plans = Some(plans);
     }
+    judged
 }
