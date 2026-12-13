@@ -257,9 +257,6 @@
    "allow_dead": 4,
    "env_read": 1
   },
-  "src/jit/inline.rs": {
-   "lines": 1066
-  },
   "src/jit/kidx.rs": {
    "env_read": 1
   },

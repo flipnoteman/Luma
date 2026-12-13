@@ -439,7 +439,7 @@ impl JitState {
             codegen::Built::Module(module) => {
                 // A program whose count an earlier process kept is not walked again: reading the count costs far less than the walk of the module
                 // (0.6 ms in the call that generated the kernel of `cfd/bc/ghost2d`, where wgpu generates every kernel it compiles).
-                if !planned.is_some_and(|planned| self.invocation_ops(ctx, planned).is_some()) {
+                if !planned.is_some_and(|planned| key.coarsen == 1 && self.invocation_ops(ctx, planned).is_some()) {
                     self.count_built(key, &module, lowered.as_ref(), &cost);
                 }
                 let statements = format!("{} statements of Kernel IR", module.entry_body.len());
