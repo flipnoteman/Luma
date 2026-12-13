@@ -41,6 +41,7 @@ mod branches;
 mod estimates;
 pub(crate) use estimates::Estimates;
 mod search;
+pub(crate) use search::{Memo, Meter, Searching, LOWERED_KINSTR};
 use search::{Search, SEARCH_DEPTH};
 use branches::branches;
 pub(super) use branches::INPUT_READ;
@@ -970,15 +971,29 @@ fn recomputation(key: &FusedKey, cost: &CostModel) -> (Vec<f64>, Vec<f64>) {
 /// [`MATERIALISE_MARGIN`] times the time of the choice before it. Lowered programs over `cap`
 /// instructions are always cut, unless staging makes them fit.
 ///
+/// `searching` is how much of that search is done (see [`Searching`]): the search of a program that fits one kernel costs host time in
+/// proportion to the instructions it lowers (see [`LOWERED_KINSTR`]) and saves a run no more than the two launches' difference to the
+/// run, so a program run a few times is judged as one kernel and the search is made once the calls paid for it.
+///
 /// `l2_gbs` is the device's L2 bandwidth (GB/s, from its memory model, `None` without one): the staging choice also weighs the
 /// repeated input loads a staged kernel saves (see [`Plans::stages`]).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, launch_ns: f64, device: StageDevice<'_>, tuning: &Tuning, staging_on: bool) -> (Judgement, Estimates) {
+pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, launch_ns: f64, device: StageDevice<'_>, tuning: &Tuning, staging_on: bool, searching: Searching<'_>) -> (Judgement, Estimates) {
     let env = Env { cap, cost, launch_ns, tuning, staging_on, l2_gbs: device.l2_gbs, compute_units: device.compute_units };
     let plans = Plans::of(key, len, env);
     let run = plans.run_ns();
-    let mut search = Search { env, memo: FxMap::default() };
-    let first = search.evaluate_first(key, len, &plans, SEARCH_DEPTH);
+    let first = match searching {
+        Searching::Never if plans.fits() => None,
+        Searching::Within(meter) if plans.fits() => {
+            // The search is paid for by what it can save the calls so far: a run saves no more than `gain_ns`, and a lowered instruction costs `unit_ns`.
+            let budget = if meter.unit_ns > 0.0 { (meter.calls as f64 * Search::gain_ns(run, launch_ns) / meter.unit_ns) as u64 } else { u64::MAX };
+            let mut search = Search::new(env, std::mem::take(&mut meter.memo), Some(budget));
+            let first = search.evaluate_first(key, len, &plans, SEARCH_DEPTH);
+            (meter.cut, meter.memo) = search.into_parts();
+            first
+        }
+        _ => Search::new(env, Memo::default(), None).evaluate_first(key, len, &plans, SEARCH_DEPTH),
+    };
     let mut estimates = Estimates { modelled: true, inline_ns: plans.inline_ns, best_sub: first.as_ref().map(|(group, t)| (group[0], *t)), staged_ns: plans.staged_ns, overrode: None, staging_saves_ns: None };
     let instructions = plans.inlined.as_ref().err().map_or(cap.saturating_add(1), |&(_, instructions)| instructions);
     let over_cap = SplitReason::Inlined { instructions, limit: cap };

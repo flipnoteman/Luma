@@ -39,11 +39,25 @@ struct Entry {
     used: u64,
 }
 
+impl Plan {
+    /// Whether the plan is replayed now (or followed as a tape): it counts the replay for each program whose search was put off, and says
+    /// whether the search of one is due (see [`Plan::waits`]).
+    pub(in crate::jit) fn search_due(&self) -> bool {
+        self.waits.iter().fold(false, |due, wait| wait.tick() | due)
+    }
+}
+
 impl Table {
+    /// The entry of `key`: a plan, or `Some(None)` for a structure that cannot be replayed. A plan that holds a program whose search is due is
+    /// dropped (and `None` found), so that the evaluation plans it again with the search.
     pub(super) fn find(&mut self, key: [u64; 2]) -> Option<Option<Arc<Plan>>> {
         self.clock += 1;
         let clock = self.clock;
         let entry = self.map.get_mut(&key)?;
+        if entry.plan.as_ref().is_some_and(|plan| plan.search_due()) {
+            self.map.remove(&key);
+            return None;
+        }
         entry.used = clock;
         Some(entry.plan.clone())
     }
@@ -107,5 +121,44 @@ impl Table {
     #[cfg(test)]
     pub(in crate::jit) fn longest(&self) -> usize {
         self.map.values().filter_map(|entry| entry.plan.as_ref()).map(|plan| plan.steps.len()).max().unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jit::judgement::SearchWait;
+
+    fn plan(waits: Vec<Arc<SearchWait>>) -> Arc<Plan> {
+        Arc::new(Plan { nodes: 0, leaves: 0, classes: 0, steps: Vec::new(), structured: false, waits })
+    }
+
+    #[test]
+    fn a_plan_that_holds_a_program_whose_search_is_due_is_dropped_at_the_call_that_finds_it_due() {
+        let (key, other) = ([1, 2], [3, 4]);
+        let wait = Arc::new(SearchWait::new());
+        wait.retry_at(4);
+        let mut table = Table::default();
+        table.insert(key, Some(plan(vec![Arc::clone(&wait)])));
+        table.insert(other, Some(plan(Vec::new())));
+        // The program was judged at its call 1: the replays are calls 2 and 3, and call 4 finds the search due.
+        assert!(table.find(key).is_some_and(|found| found.is_some()));
+        assert!(table.find(key).is_some_and(|found| found.is_some()));
+        assert!(table.find(key).is_none(), "the plan is made again by the evaluation");
+        assert!(table.find(key).is_none());
+        assert!(table.find(other).is_some_and(|found| found.is_some()), "a plan without a search to wait for stays");
+    }
+
+    #[test]
+    fn a_plan_counts_the_calls_of_every_program_it_holds_when_one_is_due() {
+        let (soon, late) = (Arc::new(SearchWait::new()), Arc::new(SearchWait::new()));
+        soon.retry_at(3);
+        late.retry_at(100);
+        let held = plan(vec![Arc::clone(&soon), Arc::clone(&late)]);
+        assert!(!held.search_due());
+        assert!(held.search_due());
+        // The second program was counted at the two calls too (it has had three), and the call after them is its fourth.
+        late.retry_at(4);
+        assert!(late.tick(), "{late:?}");
     }
 }

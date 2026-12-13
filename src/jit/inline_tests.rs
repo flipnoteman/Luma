@@ -2,7 +2,7 @@ use super::*;
 
 /// [`super::judge`] without a measured L2 bandwidth.
 fn judge(key: &FusedKey, len: usize, cap: usize, (cost, launch_ns): (&CostModel, f64), tuning: &Tuning, staging_on: bool) -> (Judgement, Estimates) {
-    super::judge(key, len, cap, cost, launch_ns, StageDevice::default(), tuning, staging_on)
+    super::judge(key, len, cap, cost, launch_ns, StageDevice::default(), tuning, staging_on, Searching::Whole)
 }
 
 const LAUNCH_NS: f64 = 2900.0;
@@ -221,6 +221,38 @@ fn costly_launches_keep_the_recomputation_and_costly_arithmetic_stores_the_expre
 }
 
 #[test]
+fn a_search_is_cut_where_the_calls_have_not_paid_for_it_and_finishes_with_what_the_cut_ones_found() {
+    let key = long_difference_key();
+    let len = 1 << 20;
+    let tuning = Tuning::for_tests();
+    let slow = CostModel::TEST.with(|m| { m.f32_ops_per_ns = 1e-6; });
+    let (whole, estimates) = judge(&key, len, 1000, (&slow, LAUNCH_NS), &tuning, false);
+    assert!(matches!(whole, Judgement::Materialise { .. }), "{whole:?}");
+    // A lowered instruction costs as much as a call can save: the calls pay for as many instructions as they are.
+    let unit_ns = Search::gain_ns(estimates.inline_ns, LAUNCH_NS);
+    let mut meter = Meter { calls: 1, unit_ns, memo: Memo::default(), cut: false };
+    let mut cut = 0;
+    let found = loop {
+        let (judged, _) = super::judge(&key, len, 1000, &slow, LAUNCH_NS, StageDevice::default(), &tuning, false, Searching::Within(&mut meter));
+        if !meter.cut {
+            break judged;
+        }
+        assert!(matches!(judged, Judgement::Run { staging: None }), "a search that was cut judges the program as one kernel: {judged:?}");
+        cut += 1;
+        assert!(meter.calls < 1 << 20, "the search is never done");
+        meter.calls *= 2;
+    };
+    assert!(cut > 0, "one call does not pay for the search");
+    assert_eq!(format!("{found:?}"), format!("{whole:?}"));
+    // What the cut searches found is kept: the program is not lowered again.
+    assert!(!meter.memo.is_empty());
+    // A program that does not fit one kernel is cut where the search says, whatever it costs.
+    let mut none = Meter { calls: 1, unit_ns: 1e12, memo: Memo::default(), cut: false };
+    let (judged, _) = super::judge(&key, len, 4, &slow, SLOW_LAUNCH_NS, StageDevice::default(), &tuning, false, Searching::Within(&mut none));
+    assert!(!none.cut && matches!(judged, Judgement::Materialise { reason: SplitReason::Inlined { .. }, .. }), "{judged:?}");
+}
+
+#[test]
 fn a_program_over_the_cap_is_cut_whatever_the_model_says() {
     let slow = (&CostModel::TEST, SLOW_LAUNCH_NS);
     let (judgement, estimates) = judge(&difference_key(), 1 << 20, 4, slow, &Tuning::for_tests(), false);
@@ -243,13 +275,13 @@ fn the_neighbour_reads_a_staged_kernel_saves_count_where_the_l2_bandwidth_is_kno
     // Memory-bound in the bandwidth term (arithmetic is free): the staged kernel and the direct one look alike.
     let fast = CostModel::TEST.with(|m| { m.f32_ops_per_ns = 1e6; });
     let tuning = Tuning::for_tests();
-    let (without, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, LAUNCH_NS, StageDevice::default(), &tuning, true);
+    let (without, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, LAUNCH_NS, StageDevice::default(), &tuning, true, Searching::Whole);
     assert!(matches!(without, Judgement::Run { staging: None }), "{without:?} {estimates:?}");
     // The direct kernel reads the input at both neighbours; the staged one once per cell.
-    let (with, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, LAUNCH_NS, StageDevice { l2_gbs: Some(1.0), compute_units: None, ..StageDevice::default() }, &tuning, true);
+    let (with, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, LAUNCH_NS, StageDevice { l2_gbs: Some(1.0), compute_units: None, ..StageDevice::default() }, &tuning, true, Searching::Whole);
     assert!(matches!(with, Judgement::Run { staging: Some(_) }), "{with:?} {estimates:?}");
     // A fast L2 makes the repeated loads negligible again.
-    let (fast_l2, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, LAUNCH_NS, StageDevice { l2_gbs: Some(1e12), compute_units: None, ..StageDevice::default() }, &tuning, true);
+    let (fast_l2, estimates) = super::judge(&difference_key(), 1 << 20, 1000, &fast, LAUNCH_NS, StageDevice { l2_gbs: Some(1e12), compute_units: None, ..StageDevice::default() }, &tuning, true, Searching::Whole);
     assert!(matches!(fast_l2, Judgement::Run { staging: None }), "{fast_l2:?} {estimates:?}");
 }
 

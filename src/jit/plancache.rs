@@ -35,6 +35,7 @@ use crate::gpu::lock;
 use crate::profile::{Decision, DecisionSite};
 
 use super::follow;
+use super::judgement::SearchWait;
 use super::launch;
 use super::outcome;
 use super::program::{Fused, FusedKey};
@@ -238,6 +239,8 @@ pub(super) struct Plan {
     /// Whether a step runs a structured value or a row-resident kernel: such a plan is not replayed while decisions are recorded (the
     /// strategy or route it holds would not be chosen again, and the log shows the choices).
     structured: bool,
+    /// The programs it runs whose search for sub-programs to evaluate first was put off: the plan is dropped when one is due (see [`Table::find`]).
+    waits: Vec<Arc<SearchWait>>,
 }
 
 /// A scalar the walk met: its type and bits.
@@ -1295,6 +1298,21 @@ pub(crate) fn note_building() {
     }
 }
 
+/// Called where a judgement put its search off (see `JitState::judgement`): a plan or tape made of this evaluation holds the program without
+/// its search, so it counts the calls it replays (the program is not judged again) and is made anew when the search is due.
+pub(in crate::jit) fn note_search_wait(wait: &Arc<SearchWait>) {
+    let recording = RECORDING.with(Cell::get);
+    for (slot, flag) in [(&RECORDER, WALKING), (&TAPE, TAPING)] {
+        if recording & flag != 0 {
+            slot.with_borrow_mut(|recorder| {
+                if let Some(recorder) = recorder.as_mut().filter(|recorder| !recorder.waits.iter().any(|held| Arc::ptr_eq(held, wait))) {
+                    recorder.waits.push(Arc::clone(wait));
+                }
+            });
+        }
+    }
+}
+
 /// What `run_store` hands back to [`end_store`]: the step each recorder made of the launch.
 #[derive(Clone, Copy)]
 pub(super) struct StoreToken {
@@ -1378,6 +1396,8 @@ pub(super) struct Recorder {
     /// A kernel the evaluation wanted was still being built (a route it took instead is not the steady one): the structure is recorded again
     /// by the next evaluation, whatever this one made of it.
     retry: bool,
+    /// The programs the evaluation ran whose search was put off (see [`Plan::waits`]).
+    waits: Vec<Arc<SearchWait>>,
 }
 
 /// The passes `apply_separately` launches after a product, as they are recorded.
@@ -1440,6 +1460,7 @@ impl Recorder {
             frames: Vec::new(),
             tail: None,
             retry: false,
+            waits: Vec::new(),
             survivors: Vec::new(),
             swept: 0,
             sweep_at: NODE_SWEEP_MIN,
@@ -1569,6 +1590,7 @@ impl Recorder {
             frames: Vec::new(),
             tail: None,
             retry: false,
+            waits: Vec::new(),
             survivors: Vec::new(),
             swept: 0,
             sweep_at: NODE_SWEEP_MIN,
@@ -1664,7 +1686,7 @@ impl Recorder {
             return Err("an output that no node took");
         }
         let structured = self.steps.iter().any(|step| matches!(step, Step::Structured(_) | Step::Row(_)));
-        Ok(Plan { nodes: self.nodes.len(), leaves: self.leaves, classes: self.classes.len(), steps: self.steps, structured })
+        Ok(Plan { nodes: self.nodes.len(), leaves: self.leaves, classes: self.classes.len(), steps: self.steps, structured, waits: self.waits })
     }
 }
 

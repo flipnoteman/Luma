@@ -28,14 +28,95 @@ const GROUP: usize = 8;
 /// that is judged the same way.
 pub(super) const SEARCH_DEPTH: u32 = 4;
 
-/// The search of [`judge`]: what to evaluate first, and what the program costs once it is.
-pub(super) struct Search<'a> {
-    pub(super) env: Env<'a>,
-    /// The best time found (and the levels it was searched with) per program structure and length.
-    pub(super) memo: FxMap<(u64, usize, usize), (u32, f64)>,
+/// The best time found (and the levels it was searched with) per program structure and length.
+pub(crate) type Memo = FxMap<(u64, usize, usize), (u32, f64)>;
+
+/// Thousands of host instructions that the search spends per instruction of the programs it lowers (every [`Plans::of`] it makes costs
+/// the length of the lowered program it finds): callgrind over `cfd/bc/ghost2d` on the RTX 3090 wgpu persona (`luma-bench --persona
+/// rtx3090-wgpu --suite cfd --only cfd/bc/ghost2d$ --iters 1`), 80.9 M instructions in [`Search::evaluate_first`] for 16.8 k lowered
+/// instructions. The wall time agrees (0.38 us per lowered instruction at H1 = 80 ns, over the 259 searches of the suites: the median
+/// of the ratios is 1.2 against a fit of one cost per instruction).
+pub(crate) const LOWERED_KINSTR: f64 = 4.8;
+
+/// What the search of [`judge`] may spend (see [`Searching::Within`]).
+pub(crate) struct Meter {
+    /// How many times the program has been run since it was judged first. The search can save at most [`Search::gain_ns`] of each, and
+    /// takes no more host time than that.
+    pub(crate) calls: u64,
+    /// Host nanoseconds of lowering one instruction (`LOWERED_KINSTR` times H1).
+    pub(crate) unit_ns: f64,
+    /// What the searches before this one finished (they stay valid: the search is a function of the program, the length and the device).
+    pub(crate) memo: Memo,
+    /// Set by [`judge`]: the search ran out of what the calls pay for, and the program is not searched yet.
+    pub(crate) cut: bool,
 }
 
-impl Search<'_> {
+/// How much of the search [`judge`] does.
+pub(crate) enum Searching<'a> {
+    /// All of it (what the unit tests of the estimates judge with; a program that does not fit one kernel is always searched whole).
+    #[cfg(test)]
+    Whole,
+    /// What the calls of the program so far pay for, if the program fits one kernel (another is cut where the search says, whatever that
+    /// costs).
+    Within(&'a mut Meter),
+    /// None of it, where the program fits one kernel: the judgement of a program whose search found nothing that pays (or is put off) is
+    /// that of a program that is not searched.
+    Never,
+}
+
+/// The search of [`judge`]: what to evaluate first, and what the program costs once it is.
+pub(super) struct Search<'a> {
+    env: Env<'a>,
+    memo: Memo,
+    /// Instructions the search may still lower; `None`: as many as it takes.
+    budget: Option<u64>,
+    /// The search stopped because of `budget`: what it found is not the best of the whole search.
+    cut: bool,
+}
+
+impl Plans {
+    /// The instructions of the lowered program (where it did not fit, those the lowering found before it stopped): the work of lowering it.
+    pub(super) fn lowered(&self) -> u64 {
+        match &self.inlined {
+            Ok(inlined) => inlined.instrs.len() as u64,
+            Err((_, instructions)) => *instructions as u64,
+        }
+    }
+}
+
+impl<'a> Search<'a> {
+    /// A search of `env`'s device that may lower `budget` instructions (`None`: any number), knowing what `memo` holds.
+    pub(super) fn new(env: Env<'a>, memo: Memo, budget: Option<u64>) -> Self {
+        Search { env, memo, budget, cut: false }
+    }
+
+    /// The most that evaluating sub-programs first can save a run of a program that runs in `run` ns: all but the launches of the two
+    /// kernels (each costs [`Env::launch_ns`] besides its device time). What the search costs is paid back by no more than this a call.
+    pub(super) fn gain_ns(run: f64, launch_ns: f64) -> f64 {
+        (run - 2.0 * launch_ns).max(0.0)
+    }
+
+    /// Whether the search was cut short, and what it found (see [`Meter::memo`]).
+    pub(super) fn into_parts(self) -> (bool, Memo) {
+        (self.cut, self.memo)
+    }
+
+    /// [`Plans::of`], charged to the budget.
+    fn lower(&mut self, key: &FusedKey, len: usize) -> Plans {
+        let plans = Plans::of(key, len, self.env);
+        if let Some(left) = &mut self.budget {
+            *left = left.saturating_sub(plans.lowered());
+        }
+        plans
+    }
+
+    /// Whether lowering `step` more instructions is within the budget; if not, the search is cut.
+    fn affords(&mut self, step: u64) -> bool {
+        let within = self.budget.is_none_or(|left| left >= step);
+        self.cut |= !within;
+        within
+    }
+
     /// The sub-programs to evaluate together with `seed` (over `len` elements): the ones of
     /// the same length that cost about as much to write out and most waste recomputation,
     /// until what is left of the program fits one kernel. Sub-programs that read the same
@@ -66,6 +147,8 @@ impl Search<'_> {
         if left == 0 || 2.0 * self.env.launch_ns >= MATERIALISE_MARGIN * run {
             return None;
         }
+        // Lowering what is left of the program once a group is evaluated costs at most what lowering the program did.
+        let step = plans.lowered();
         let mut best: Option<(Vec<u32>, f64)> = None;
         let mut tried: Vec<Vec<u32>> = Vec::new();
         // The one that wastes the most of each length: the padded state, the fluxes of each
@@ -87,11 +170,18 @@ impl Search<'_> {
                 continue;
             }
             let (Some(own), Some((rest, _))) = (group_key(key, &group), rest_key(key, &group)) else { continue };
+            if !self.affords(step) {
+                return None;
+            }
             let len_s = sub_len(key, group[0], len) as usize;
             // What is left may evaluate one more group first (the fluxes of the other direction),
             // which is as far as that is searched.
-            let t_rest = if left == SEARCH_DEPTH { self.best(&rest, len, 1) } else { Plans::of(&rest, len, self.env).run_ns() };
+            let t_rest = if left == SEARCH_DEPTH { self.best(&rest, len, 1) } else { self.lower(&rest, len).run_ns() };
             let t = self.best(&own, len_s, left - 1) + t_rest;
+            // A part of the search that was cut is the time of the program as one kernel: not what the search finds.
+            if self.cut {
+                return None;
+            }
             if t.is_finite() && best.as_ref().is_none_or(|&(_, t_best)| t < t_best) {
                 best = Some((group.clone(), t));
             }
@@ -108,13 +198,15 @@ impl Search<'_> {
         {
             return t;
         }
-        let plans = Plans::of(key, len, self.env);
+        let plans = self.lower(key, len);
         let run = plans.run_ns();
         let t = match self.evaluate_first(key, len, &plans, left) {
             Some((_, t)) if pays(t, run) => t,
             _ => run,
         };
-        self.memo.insert(slot, (left, t));
+        if !self.cut {
+            self.memo.insert(slot, (left, t));
+        }
         t
     }
 }

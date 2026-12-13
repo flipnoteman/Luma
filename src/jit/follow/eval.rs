@@ -87,7 +87,8 @@ pub(super) fn eval_begin_slow(jit: &JitState, pending: &[Arc<Node>]) -> Eval {
         && fol.leaves.len() == tape.leaves.len()
         && fol.classes.len() == tape.classes.len()
         && fol.nodes.iter().enumerate().all(|(at, weak)| tape.roots.contains(&(at as u32)) || weak.strong_count() == tape.strong[at] as usize)
-        && !takes_over(&fol);
+        && !takes_over(&fol)
+        && !tape.plan.search_due();
     if !(fits && usable) {
         fol.register_all();
         jit.follow.stats.diverged.fetch_add(1, Ordering::Relaxed);

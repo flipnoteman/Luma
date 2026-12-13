@@ -1,6 +1,40 @@
 //! The judgement of a program: how to run a key that inlines, found once per program structure and length class (see [`inline::judge`]).
 
 use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The calls of a program whose search for sub-programs to evaluate first was put off (see [`JudgementEntry::deferred`]): the program's
+/// calls are counted here, whether the call is judged or a plan replays it, and the search is tried again at `due`.
+#[derive(Debug)]
+pub(in crate::jit) struct SearchWait {
+    calls: AtomicU64,
+    due: AtomicU64,
+}
+
+impl SearchWait {
+    /// The wait of a program judged at its first call, which tries the search again at its second.
+    pub(in crate::jit) fn new() -> SearchWait {
+        SearchWait { calls: AtomicU64::new(1), due: AtomicU64::new(2) }
+    }
+
+    /// The search is tried again at call number `calls`.
+    pub(in crate::jit) fn retry_at(&self, calls: u64) {
+        self.due.store(calls, Ordering::Relaxed);
+    }
+
+    /// A call of the program is made: whether the search is due.
+    pub(in crate::jit) fn tick(&self) -> bool {
+        self.calls.fetch_add(1, Ordering::Relaxed) + 1 >= self.due.load(Ordering::Relaxed)
+    }
+}
+
+/// The search a judgement put off: what the program's calls pay back is spent on it one doubling of the calls at a time (see
+/// [`inline::Meter`]), keeping what each try found.
+#[derive(Debug)]
+struct Deferred {
+    wait: Arc<SearchWait>,
+    memo: inline::Memo,
+}
 
 /// A program structure with the judgement of it (see [`JitState::judgement`]).
 #[derive(Debug)]
@@ -23,6 +57,10 @@ pub(super) struct JudgementEntry {
     awaiting: Vec<program::FusedKey>,
     /// Where the model overrode the incumbent's choice of staging: the check of the override (see [`verify`]).
     site: Option<Site>,
+    /// The search for sub-programs to evaluate first, where the judgement ran out of what the program's calls pay for before it was done:
+    /// the judgement is the program as one kernel (or staged) until a call finds the search due (a plan or a tape that holds it counts the
+    /// calls it replays, see [`SearchWait`], and is made again then).
+    deferred: Option<Deferred>,
 }
 
 /// An override of the staging choice that is being checked: the judgement of the incumbent, and which of the two routes (staged: 1) the
@@ -35,6 +73,12 @@ struct Site {
 }
 
 impl JudgementEntry {
+    /// A call of the program is judged: whether the search it put off is due (and the entry's site, if it has one, is settled: a judgement
+    /// that changes what the site checks waits for the check).
+    fn search_due(&self) -> bool {
+        self.deferred.as_ref().is_some_and(|deferred| deferred.wait.tick()) && self.site.is_none()
+    }
+
     /// Whether this entry is the judgement of `key` over a length of `class`.
     fn is(&self, cap: usize, class: usize, key: &program::FusedKey) -> bool {
         self.cap == cap
@@ -116,17 +160,37 @@ impl JitState {
         let margin = verify::margin(ctx, verify::Class::Stage, k3::stage_margin(ctx.tuning()));
         let device = || inline::StageDevice { l2_gbs: ctx.memory_model().map(|memory| memory.l2_gbs), compute_units: ctx.units(), params: Some(ctx.params()), invocation_ops: Some(&invocation_ops), margin };
         let staging_on = ctx.tuning().staging && self.staging_enabled();
-        // The incumbent's judgement of the program, for an override that is checked: the rules alone decide.
-        let incumbent = || inline::judge(key, class, cap, &ctx.cost_model(), ctx.launch_ns(), inline::StageDevice { params: None, ..device() }, ctx.tuning(), staging_on).0;
-        let at = match entries.iter().position(|entry| entry.is(cap, class, key)) {
-            Some(at) if entries[at].modelled || entries[at].counted == counted => at,
+        // The incumbent's judgement of the program, for an override that is checked: the rules alone decide. They do not search: the model
+        // overrides the staging of a program only where the search found nothing that pays (or put it off), which is the judgement of one that is not searched.
+        let incumbent = || inline::judge(key, class, cap, &ctx.cost_model(), ctx.launch_ns(), inline::StageDevice { params: None, ..device() }, ctx.tuning(), staging_on, inline::Searching::Never).0;
+        // The judgement of the program with as much of the search as its calls so far pay for (a program judged for the first time has made one).
+        let judged = |deferred: &mut Option<Deferred>| {
+            let (wait, memo) = match deferred.take() {
+                Some(Deferred { wait, memo }) => (Some(wait), memo),
+                None => (None, inline::Memo::default()),
+            };
+            let calls = wait.as_ref().map_or(1, |wait| wait.calls.load(Ordering::Relaxed));
+            let mut meter = inline::Meter { calls, unit_ns: ctx.params().host_ns_per_kinstr * inline::LOWERED_KINSTR, memo, cut: false };
+            let judged = inline::judge(key, class, cap, &ctx.cost_model(), ctx.launch_ns(), device(), ctx.tuning(), staging_on, inline::Searching::Within(&mut meter));
+            if meter.cut {
+                // What the calls paid for is spent: the next try has twice as many to spend.
+                let wait = wait.unwrap_or_else(|| Arc::new(SearchWait::new()));
+                wait.retry_at(calls.saturating_mul(2));
+                *deferred = Some(Deferred { wait, memo: meter.memo });
+            }
+            judged
+        };
+        let found = entries.iter().position(|entry| entry.is(cap, class, key));
+        let search_due = found.is_some_and(|at| entries[at].search_due());
+        let at = match found {
+            Some(at) if !search_due && (entries[at].modelled || entries[at].counted == counted) => at,
             // Kernels have been counted since the model lacked the per-invocation work of some: it looks again once all it lacked is known.
-            Some(at) if !entries[at].awaiting.iter().all(|kernel| self.look(ctx, kernel).is_some()) => {
+            Some(at) if !search_due && !entries[at].awaiting.iter().all(|kernel| self.look(ctx, kernel).is_some()) => {
                 entries[at].counted = counted;
                 at
             }
             Some(at) => {
-                let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), ctx.launch_ns(), device(), ctx.tuning(), staging_on);
+                let (judgement, estimates) = judged(&mut entries[at].deferred);
                 let entry = &mut entries[at];
                 (entry.judgement, entry.estimates, entry.modelled, entry.counted, entry.awaiting) = (Arc::new(judgement), estimates, estimates.modelled, counted, missed.take());
                 entry.overridden(ctx, incumbent);
@@ -134,7 +198,8 @@ impl JitState {
             }
             None => {
                 cached = false;
-                let (judgement, estimates) = inline::judge(key, class, cap, &ctx.cost_model(), ctx.launch_ns(), device(), ctx.tuning(), staging_on);
+                let mut deferred = None;
+                let (judgement, estimates) = judged(&mut deferred);
                 entries.push(JudgementEntry {
                     cap,
                     class,
@@ -149,15 +214,21 @@ impl JitState {
                     counted,
                     awaiting: missed.take(),
                     site: None,
+                    deferred,
                 });
                 let at = entries.len() - 1;
                 entries[at].overridden(ctx, incumbent);
                 at
             }
         };
+        let waiting = entries[at].deferred.as_ref().map(|deferred| Arc::clone(&deferred.wait));
         let estimates = entries[at].estimates;
         let judgement = entries[at].current(ctx);
         drop(judgements);
+        // A plan or tape recorded now holds the program without its search: it counts the calls it replays and is made again when it is due.
+        if let Some(wait) = waiting {
+            plancache::note_search_wait(&wait);
+        }
         if self.recording_decisions() {
             self.note_judgement(&judgement, estimates, cached, op, location);
         }
@@ -240,7 +311,7 @@ mod tests {
         let work = |narrow: f64| Some(InvOps { narrow, ..InvOps::default() });
         let invocation_ops = |key: &program::FusedKey| if key.staging.is_some() { work(3.0) } else { work(3.0e6) };
         let device = inline::StageDevice { l2_gbs: Some(4000.0), compute_units: Some(80), params: Some(params), invocation_ops: Some(&invocation_ops), margin: k3::stage_margin(&crate::tuning::Tuning::for_tests()) };
-        inline::judge(&difference_key(), 1 << 20, 1000, &CostModel::TEST, params.launch_ns(), device, &crate::tuning::Tuning::for_tests(), true)
+        inline::judge(&difference_key(), 1 << 20, 1000, &CostModel::TEST, params.launch_ns(), device, &crate::tuning::Tuning::for_tests(), true, inline::Searching::Whole)
     }
 
     #[test]
@@ -265,6 +336,7 @@ mod tests {
             counted: 0,
             awaiting: Vec::new(),
             site: None,
+            deferred: None,
         };
         entry.overridden(&ctx, || Judgement::Run { staging: None });
         let site_id = entry.site.as_ref().map(|site| site.check.site_id()).expect("the override is checked");
@@ -304,5 +376,52 @@ mod tests {
         assert_eq!(ctx.counts().get(Counter::OverrideVerified), 1);
         assert!(lock(&ctx.jit().judgements).values().next().unwrap()[0].site.is_none(), "the entry holds the winner from now on");
         assert!(ctx.jit().stage_commit(&ctx, &key, 1 << 20).is_none());
+    }
+
+    /// The launches of each of `calls` calls of an expression of 40 operations read at three offsets, on a device whose host work costs
+    /// `host_ns_per_kinstr` and whose arithmetic is so slow that storing the expression pays (with trace following on or off), and how many
+    /// steps a tape replayed.
+    fn launches_per_call(host_ns_per_kinstr: f64, calls: usize, follow: bool) -> (Vec<u64>, u64) {
+        let cost = CostModel::TEST.with(|m| m.f32_ops_per_ns = 1e-6);
+        let mut params = DeviceParams::from_cost(&cost, 2900.0);
+        params.host_ns_per_kinstr = host_ns_per_kinstr;
+        let ctx = Context::with_tuning(ContextOptions::from_env().calibrate(false).device_params(params), |tuning| tuning.reduce_multi_after = 0).unwrap();
+        ctx.jit().set_staging(false);
+        ctx.jit().set_follow(follow);
+        ctx.set_assume_idle(true);
+        let n = 1 << 12;
+        let xs: Vec<f32> = (0..n).map(|i| 0.5 + (i % 97) as f32 * 0.01).collect();
+        let x = crate::array::Array::<f32>::from_slice_on(&ctx, &xs, n).unwrap();
+        let launches = (0..calls)
+            .map(|_| {
+                let mut e = x.clone();
+                for _ in 0..20 {
+                    e = &e * 0.9 + 0.2;
+                }
+                let before = ctx.jit().stats();
+                let got = (e.slice(0, 0..n - 2) + e.slice(0, 1..n - 1) + e.slice(0, 2..n)).to_vec().unwrap();
+                assert_eq!(got.len(), n - 2);
+                ctx.jit().stats().elementwise_launches - before.elementwise_launches
+            })
+            .collect();
+        (launches, ctx.jit().follow_stats().replayed)
+    }
+
+    #[test]
+    fn the_search_for_a_sub_program_to_store_waits_until_the_calls_have_paid_for_it() {
+        // Host work that is free: the search is made at the first call, which stores the expression (two launches).
+        let (free, _) = launches_per_call(1e-9, 4, false);
+        assert_eq!(free, [2, 2, 2, 2]);
+        // Host work that costs more than what a call saves: the expression is recomputed (one launch) until the calls have paid for the search,
+        // and stored from then on, by the plans the evaluation replays as much as by the evaluation that plans (the plan that holds the
+        // recomputation is dropped when the search is due).
+        let (costly, _) = launches_per_call(1e10, 70, false);
+        let at = costly.iter().position(|&launches| launches == 2).expect("the search is made once the calls pay for it");
+        assert!(at > 1, "{costly:?}");
+        assert!(costly[..at].iter().all(|&launches| launches == 1) && costly[at..].iter().all(|&launches| launches == 2), "{costly:?}");
+        // The same loop followed by a tape: the tape holds the recomputation and is not followed once the search is due.
+        let (followed, replayed) = launches_per_call(1e10, 70, true);
+        assert!(replayed > 0, "the steps were not followed");
+        assert!(followed.contains(&1) && followed.last() == Some(&2) && followed.windows(2).all(|pair| pair[0] <= pair[1]), "{followed:?} {replayed}");
     }
 }
