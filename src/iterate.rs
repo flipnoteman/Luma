@@ -220,7 +220,7 @@ static NOT_UNROLLED: std::sync::LazyLock<std::sync::Mutex<std::collections::Hash
 /// of three: 205 - 284 us at 2 steps for 588 operations (the price of one step 196 us at H1 60), 455 - 1115 us for 1179 (price 394 us). The
 /// Jacobi step of 2048 x 2048 and 100 steps prices at 2.7 - 4.8 us (RTX 3090 and 3080 Laptop, CUDA and wgpu, H1 56 - 99 ns), which the loop's
 /// share of its modeled time affords 1100 - 1600 times: the cap ([`UNROLL_STEPS`]) on each, whatever the price within the spread.
-const UNROLL_TRACE_KINSTR_PER_NODE: f64 = 5.7;
+pub(crate) const UNROLL_TRACE_KINSTR_PER_NODE: f64 = 5.7;
 
 /// Most steps of a pure expression traced as one body of a replayed loop (see [`trace_unrolled`]).
 const UNROLL_STEPS: usize = 16;

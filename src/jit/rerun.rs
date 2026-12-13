@@ -516,6 +516,13 @@ impl Drop for Attempt {
     }
 }
 
+/// Nanoseconds the device takes to run `steps` steps of a register loop over `len` elements of `states` states (`ops` a step and element,
+/// [`launch::loop_ops`]) that read `fixed_bytes` bytes of inputs that stay fixed: every state is read once and written once.
+fn loop_ns(ctx: &Context, len: usize, states: usize, fixed_bytes: u64, ops: f64, steps: u32) -> f64 {
+    let bytes = (2 * states * len * 4) as f64 + fixed_bytes as f64;
+    super::cost::kernel_ns(&ctx.cost_model(), 0.0, bytes, ops * len as f64 * f64::from(steps))
+}
+
 /// Starts the loop of the rerun `site` ran twice in a row over `inits`, if it has one and its
 /// buffers are alive.
 fn speculate(ctx: &Context, site: &Site, inits: &[Arc<Storage>], steps: u32) -> Option<Speculation> {
@@ -533,7 +540,16 @@ fn speculate(ctx: &Context, site: &Site, inits: &[Arc<Storage>], steps: u32) -> 
     }
     let generations = fixed.iter().map(|storage| storage.readers.generation()).collect();
     let outputs = launch::run_loop_program(ctx, &rerun.key, &rerun.scalars, &rerun.states, &fixed, inits, steps, rerun.ops).ok()?;
-    // The GPU starts now, while the host builds the graph that tells whether this was the loop.
-    let _ = ctx.submit();
+    // The GPU starts now, while the host builds the graph that tells whether this was the loop. `submit` holds the loop back while the GPU is
+    // still busy with the batch before it, which saves the host a flush and the device a gap (`flush_ns + gap_ns`, the K11 hold) and starts the
+    // loop only at the next submission, the sync that ends the call at worst. What the hold costs is the overlap it gives up: the loop runs
+    // beside the host's graph (`trace_ns`, priced as `iterate` prices the trace of a step) only if it starts now. It is submitted at once when
+    // that overlap is longer than what the hold saves (a 24-round Keccak over 65 536 messages, 3080 Laptop wgpu: the batch before it was still
+    // running whenever the host recorded the loop a few us sooner, and 0.12 ms of the loop ran after the host had finished); a loop of a few
+    // kernels of a step that the GPU runs back to back (a CG iteration) is held with the rest of its batch, as the GPU is busy anyway.
+    let params = ctx.params();
+    let loop_ns = loop_ns(ctx, len, inits.len(), fixed.iter().map(|input| input.byte_len()).sum(), rerun.ops, steps);
+    let trace_ns = rerun.key.instrs.len() as f64 * crate::iterate::UNROLL_TRACE_KINSTR_PER_NODE * params.host_ns_per_kinstr;
+    let _ = if loop_ns.min(trace_ns) <= params.flush_ns + params.gap_ns { ctx.submit() } else { ctx.submit_now() };
     Some(Speculation { rerun, fixed, generations, outputs })
 }
