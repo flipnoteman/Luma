@@ -252,7 +252,7 @@ fn a_search_is_cut_where_the_calls_have_not_paid_for_it_and_finishes_with_what_t
     let mut none = Meter { calls: 1, unit_ns: 1e12, memo: Memo::default(), cut: false, provisional: None };
     let (first, _) = super::judge(&key, len, 4, &slow, SLOW_LAUNCH_NS, StageDevice::default(), &tuning, false, Searching::Within(&mut none));
     assert!(none.cut && matches!(first, Judgement::Materialise { reason: SplitReason::Inlined { .. }, .. }), "{first:?}");
-    none.calls = 2;
+    (none.calls, none.cut) = (2, false);
     let (second, _) = super::judge(&key, len, 4, &slow, SLOW_LAUNCH_NS, StageDevice::default(), &tuning, false, Searching::Within(&mut none));
     let (whole_cut, _) = judge(&key, len, 4, (&slow, SLOW_LAUNCH_NS), &tuning, false);
     assert!(!none.cut && matches!(second, Judgement::Materialise { reason: SplitReason::Inlined { .. }, .. }), "{second:?}");
