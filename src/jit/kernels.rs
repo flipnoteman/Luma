@@ -222,6 +222,7 @@ impl JitState {
                 return Ok(None);
             }
         }
+        let orig_shape = key.shape;
         let orig_instrs = Arc::clone(&key.instrs);
         let orig_subs = Arc::clone(&key.subs);
         let orig_input_tys = key.input_tys.clone();
@@ -251,7 +252,9 @@ impl JitState {
                 self.kernels.get_or_build(key_ref, || self.build_kernel(ctx, key_ref, planned.as_ref()))?
             }
         };
-        if !built {
+        if built {
+            lock(&self.compiled).insert(Self::compiled_flavour(orig_shape, orig_staging.as_ref()));
+        } else {
             self.stats.hits.fetch_add(1, Ordering::Relaxed);
             self.counters.bump(Counter::KernelMemoryHit);
         }
@@ -352,6 +355,25 @@ impl JitState {
         params::apply(key, inlined.as_ref(), scalars);
     }
 
+    /// The name [`JitState::kernel_compiled`] knows a kernel by: the program (`shape`) and the staging layout the judgement chose for it.
+    fn compiled_flavour(shape: u64, staging: Option<&staging::Staging>) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = FxHasher::default();
+        (shape, staging).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Whether this process compiled a kernel of the program `shape` with the staging layout `staging` (as a judgement chooses it): what
+    /// acquiring that kernel costs a call is not paid again (a kernel of another layout of the same program is a kernel of its own).
+    pub(crate) fn kernel_compiled(&self, shape: u64, staging: Option<&staging::Staging>) -> bool {
+        lock(&self.compiled).contains(&Self::compiled_flavour(shape, staging))
+    }
+
+    /// The instructions of the lowered programs of the kernels this process generated so far (H9, the unit acquisition is priced in).
+    pub(crate) fn instructions_generated(&self) -> u64 {
+        self.generated_instrs.load(Ordering::Relaxed)
+    }
+
     /// Generates and compiles the kernel of `key` (`planned`: the key the model knows it by, see [`JitState::counted_key`]), or loads it from the
     /// kernel cache where an earlier process left it (see [`JitState::acquire`]).
     fn build_kernel(&self, ctx: &Context, key: &program::FusedKey, planned: Option<&program::FusedKey>) -> Result<Arc<KernelCore>> {
@@ -411,6 +433,7 @@ impl JitState {
         self.counters.bump(Counter::CodegenRun);
         let built = codegen::build(key, ctx.tuning(), segment_len, lowered.as_ref())?;
         let label = key.label();
+        self.generated_instrs.fetch_add(lowered.as_ref().map_or(key.instrs.len() as u64, Lowered::instructions), Ordering::Relaxed);
         let started = log::log_enabled!(log::Level::Debug).then(std::time::Instant::now);
         let (core, size) = match built {
             codegen::Built::Module(module) => {

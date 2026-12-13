@@ -50,6 +50,8 @@ pub(crate) struct Meter {
     pub(crate) memo: Memo,
     /// Set by [`judge`]: the search ran out of what the calls pay for, and the program is not searched yet.
     pub(crate) cut: bool,
+    /// The group a search of one level found at the first call, which the judgement keeps for as long as the whole search is cut (see [`judge`]).
+    pub(crate) provisional: Option<(Vec<u32>, f64)>,
 }
 
 /// How much of the search [`judge`] does.

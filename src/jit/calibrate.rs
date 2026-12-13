@@ -634,9 +634,10 @@ fn measure_fields(ctx: &Context, params: &DeviceParams, ids: &[u16]) -> (Vec<(u1
     let (budget, probe_budget) = open_budgets();
     let start = Instant::now();
     let (mut out, mut unsettled) = (Vec::new(), Vec::new());
-    // One probe fills the four graph fields, and one the wait and the empty kernel.
+    // One probe fills the four graph fields, one the wait and the empty kernel, and one the two numbers of acquiring a kernel.
     let mut graph: Option<Reading<[f64; 4]>> = None;
     let mut launch: Option<Reading<(f64, f64)>> = None;
+    let mut compile: Option<Reading<[f64; 2]>> = None;
     if ctx.sync().is_err() {
         return (out, unsettled);
     }
@@ -657,6 +658,11 @@ fn measure_fields(ctx: &Context, params: &DeviceParams, ids: &[u16]) -> (Vec<(u1
                 .map_err(|stop| *stop)
                 .and_then(|numbers| field::GRAPH.iter().position(|&g| g == id).map(|at| numbers[at]).ok_or(Stop::Cannot)),
             field::TIMED_LAUNCH_NS => probe::timed_launch(ctx, deadline),
+            field::COMPILE_NS | field::COMPILE_INSTR_NS => compile
+                .get_or_insert_with(|| probe::compile(ctx, deadline))
+                .as_ref()
+                .map_err(|stop| *stop)
+                .and_then(|numbers| field::COMPILE.iter().position(|&c| c == id).map(|at| numbers[at]).ok_or(Stop::Cannot)),
             // D11: the slope of dependent one-element launches is the empty kernel's time plus any gap between them (D8, measured before).
             field::KERNEL_FLOOR_NS => {
                 let gap = out.iter().find(|f| f.0 == field::GAP_NS).map(|f| f.1).filter(|v| *v > 0.0).unwrap_or(params.gap_ns);

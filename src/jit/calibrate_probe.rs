@@ -265,3 +265,59 @@ pub(super) fn graph(ctx: &Context, deadline: Instant) -> Reading<[f64; 4]> {
     let replay = saved_launch * n1 - s1;
     Ok([capture, capture_launch, saved_launch, replay].map(|ns| if ns > 1.0 { ns } else { 1.0 }))
 }
+
+/// The steps of the two chains [`compile`] times, and the fewest and most repetitions of the pair: the programs the first calls of a process
+/// acquire are tens to hundreds of instructions, and a repetition compiles two kernels (milliseconds each).
+const COMPILE_STEPS: [usize; 2] = [128, 1536];
+const COMPILE_REPS: (usize, usize) = (3, 5);
+
+/// A chain of `steps` elementwise nodes over `x` that is a program of its own for each `salt` (the pattern of its first 16 steps) and length:
+/// the first call that evaluates one acquires a kernel nothing in the process has compiled.
+fn compile_work(x: &crate::Array<f32>, steps: usize, salt: u32) -> crate::Array<f32> {
+    let mut y = x * 1.0001;
+    for i in 1..steps {
+        y = if (salt >> (i % 16)) & 1 == 0 { &y + 0.5 } else { &y * 1.0001 };
+    }
+    y
+}
+
+/// The line through the floors `[small, large, small_instrs, large_instrs]` of the time of the first call of a program of two sizes (ns, and
+/// the instructions of the kernels generated): `[per kernel, per instruction]`. A number that is not positive is not told from the probe's
+/// resolution: 1 ns.
+pub(super) fn compile_line(floors: [f64; 4]) -> [f64; 2] {
+    let [small, large, small_instrs, large_instrs] = floors;
+    let per_instruction = (large - small) / (large_instrs - small_instrs);
+    [small - per_instruction * small_instrs, per_instruction].map(|ns| if ns > 1.0 { ns } else { 1.0 })
+}
+
+/// H9: what the first call of a program pays to acquire its kernel, where the backend compiles on the calling thread (`Cannot` where it
+/// compiles in the background: the call does not wait for it). The first call of a chain of [`COMPILE_STEPS`] steps (a program no kernel is
+/// built for) is timed with a wait on the device: the generation, the parse and the compile of the kernel, over the instructions of the programs
+/// the process generated meanwhile (`JitState::instructions_generated`, the unit the judgement prices a program in); the floors of the
+/// repetitions of both sizes give a line, `[per kernel, per instruction]`. The kernels are new to the device's pipeline cache as well, so that
+/// the number is that of a compile that the cache did not spare.
+pub(super) fn compile(ctx: &Context, deadline: Instant) -> Reading<[f64; 2]> {
+    if crate::jit::compiles_in_background(ctx) {
+        return Err(Stop::Cannot);
+    }
+    let x = crate::Array::<f32>::from_slice_on(ctx, &[1.0; 16], 16).map_err(|_| Stop::Cannot)?;
+    let mut salt = 0u32;
+    let rows = collect(deadline, COMPILE_REPS.0, COMPILE_REPS.1, || {
+        salt += 1;
+        let mut row = [0.0; 4];
+        for (at, steps) in COMPILE_STEPS.into_iter().enumerate() {
+            let chain = compile_work(&x, steps, salt);
+            let generated = ctx.jit().instructions_generated();
+            let start = Instant::now();
+            chain.eval()?;
+            ctx.sync()?;
+            row[at] = start.elapsed().as_secs_f64() * 1e9;
+            row[2 + at] = (ctx.jit().instructions_generated() - generated) as f64;
+        }
+        if row[3] <= row[2] || row[2] == 0.0 {
+            return Err(crate::error::LumaError::Gpu("no kernel was generated".into()));
+        }
+        Ok(row)
+    })?;
+    Ok(compile_line(floors(&rows)))
+}

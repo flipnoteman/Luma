@@ -1,5 +1,6 @@
 //! The judgement of a program: how to run it, and whether to evaluate sub-programs first (see [`judge`]).
 
+use super::acquire::Acquiring;
 use super::*;
 
 /// Decides how to run `key` (which [`inlines`](FusedKey::inlines)) over `len` elements: as one
@@ -17,6 +18,13 @@ use super::*;
 /// proportion to the instructions it lowers (see [`LOWERED_KINSTR`]) and saves a run no more than the two launches' difference to the
 /// run, so a program run a few times is judged as one kernel and the search is made once the calls paid for it.
 ///
+/// Where the device compiles on the calling thread and the process has not compiled the kernel the program runs as, the first call also waits
+/// for that compile (see [`Acquiring`]): the search may spend what it can save of it, once, besides what the calls so far can save of the
+/// runs (the kernels of the pieces are smaller than the program written out at every index it is read at). The first call makes the search
+/// one level deep (the best group of sub-programs to evaluate first, as the whole search would find it where the pieces do not split again),
+/// which is a fraction of its work, and the judgement is made again as the calls double, with the whole search (what the level found is kept,
+/// see [`Meter::memo`]). What a search finds is judged by the device's time alone, as it is where the compile is not priced.
+///
 /// `l2_gbs` is the device's L2 bandwidth (GB/s, from its memory model, `None` without one): the staging choice also weighs the
 /// repeated input loads a staged kernel saves (see [`Plans::stages`]).
 #[allow(clippy::too_many_arguments)]
@@ -27,11 +35,25 @@ pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, la
     let first = match searching {
         Searching::Never if plans.fits() => None,
         Searching::Within(meter) if plans.fits() => {
-            // The search is paid for by what it can save the calls so far: a run saves no more than `gain_ns`, and a lowered instruction costs `unit_ns`.
-            let budget = if meter.unit_ns > 0.0 { (meter.calls as f64 * Search::gain_ns(run, launch_ns) / meter.unit_ns) as u64 } else { u64::MAX };
+            // The search is paid for by what it can save the calls so far: a run saves no more than `gain_ns`, the first call no more than the
+            // compile of the one kernel over the least the pieces cost, and a lowered instruction costs `unit_ns`.
+            let acquisition = Acquiring::saving_ns(&device, key, &plans, len, cost);
+            let saved = meter.calls as f64 * Search::gain_ns(run, launch_ns) + acquisition;
+            let budget = if meter.unit_ns > 0.0 { (saved / meter.unit_ns) as u64 } else { u64::MAX };
+            let levels = if acquisition > 0.0 && meter.calls == 1 { 1 } else { SEARCH_DEPTH };
             let mut search = Search::new(env, std::mem::take(&mut meter.memo), Some(budget));
-            let first = search.evaluate_first(key, len, &plans, SEARCH_DEPTH);
+            let mut first = search.evaluate_first(key, len, &plans, levels);
             (meter.cut, meter.memo) = search.into_parts();
+            if levels < SEARCH_DEPTH {
+                // What the level found holds until the whole search is made: the calls that follow do not run a program the first one
+                // evaluated in pieces as the one kernel that was not compiled for it.
+                meter.cut = true;
+                meter.provisional = first.clone();
+            } else if meter.cut {
+                first = first.or_else(|| meter.provisional.clone());
+            } else {
+                meter.provisional = None;
+            }
             first
         }
         _ => Search::new(env, Memo::default(), None).evaluate_first(key, len, &plans, SEARCH_DEPTH),

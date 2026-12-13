@@ -101,6 +101,10 @@ pub(crate) struct JitState {
     pub(super) kidx_env: OnceLock<u64>,
     /// The timed loads from the index, for H8 (see [`cost::DiskLoads`]).
     pub(super) disk_loads: cost::DiskLoads,
+    /// The programs (with the staging layout of their kernel) this process compiled a kernel for (see [`JitState::kernel_compiled`]).
+    pub(super) compiled: Mutex<crate::gpu::hash::FxSet<u64>>,
+    /// The instructions of the lowered programs of the kernels this process generated (H9, see [`JitState::instructions_generated`]).
+    pub(super) generated_instrs: AtomicU64,
     /// What the graphs this context captured cost over what the calibration said (see [`replay::CaptureSeen`]).
     pub(crate) capture_seen: replay::CaptureSeen,
     /// Whether a kernel loaded from the structural index is checked against a fresh build (see [`JitState::verify_indexed`]).
@@ -295,6 +299,8 @@ impl JitState {
             kidx_pending: Mutex::new(Vec::new()),
             kidx_env: OnceLock::new(),
             disk_loads: cost::DiskLoads::default(),
+            compiled: Mutex::new(crate::gpu::hash::FxSet::default()),
+            generated_instrs: AtomicU64::new(0),
             capture_seen: replay::CaptureSeen::new(),
             kidx_verify: AtomicBool::new(policy.verify_index()),
             axis_first_read: Mutex::new(multireduce::FirstRead::default()),

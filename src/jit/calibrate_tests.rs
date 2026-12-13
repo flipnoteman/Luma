@@ -372,8 +372,8 @@ fn unsettled_child() {
     let starved = scratch_context();
     NO_PROBE_TIME.with(|spent| spent.set(false));
     let stored = ctx.disk_cache().reload_fields();
-    // Only a field its device cannot give (a device that cannot time launches) is stored, as tried.
-    assert!(stored.iter().all(|f| f.0 == field::TIMED_LAUNCH_NS && f.1 == field::TRIED), "{stored:?}");
+    // Only a field its device cannot give (a device that cannot time launches, or that compiles in the background) is stored, as tried.
+    assert!(stored.iter().all(|f| (f.0 == field::TIMED_LAUNCH_NS || field::COMPILE.contains(&f.0)) && f.1 == field::TRIED), "{stored:?}");
     assert_eq!(starved.params().measured, 0);
     let unsettled = ctx.disk_cache().unsettled();
     assert!(field::MEASURED_AT_OPEN.iter().all(|id| unsettled.contains(id) || stored.iter().any(|f| f.0 == *id)), "{unsettled:?} {stored:?}");
@@ -460,4 +460,22 @@ fn the_host_probe_gives_nanoseconds_per_thousand_instructions() {
     let ns = probe::host(&ctx, Instant::now() + std::time::Duration::from_secs(10)).expect("the probe finishes");
     println!("H1 on {:?}: {ns:.1} ns per thousand instructions (default {})", ctx.backend(), DeviceParams::HOST_NS_PER_KINSTR);
     assert!(ns.is_finite() && ns > 1.0 && ns < 10_000.0);
+}
+
+/// What acquiring a kernel costs is the line through the floors of the first call of a small and a large program: the slope over the
+/// instructions the process generated, and what is left of the small one for the kernel itself.
+#[test]
+fn the_cost_of_acquiring_a_kernel_is_the_line_through_two_sizes_of_program() {
+    // 40 us the one kernel, 20 us each instruction: 36 instructions took 760 us, 260 took 5240.
+    assert_eq!(probe::compile_line([760_000.0, 5_240_000.0, 36.0, 260.0]), [40_000.0, 20_000.0]);
+    // A program that was not slower at the larger size is not told from the probe's resolution.
+    assert_eq!(probe::compile_line([5_000.0, 4_000.0, 36.0, 260.0])[1], 1.0);
+    let params = DeviceParams::TEST;
+    assert_eq!(params.acquire_ns(100), None, "nothing measured");
+    let mut measured = params;
+    measured.adopt(&[(luma_core::hal::params::field::COMPILE_NS, 40_000.0), (luma_core::hal::params::field::COMPILE_INSTR_NS, 20_000.0)]);
+    assert_eq!(measured.acquire_ns(100), Some(2_040_000.0));
+    let mut half = params;
+    half.adopt(&[(luma_core::hal::params::field::COMPILE_NS, 40_000.0), (luma_core::hal::params::field::COMPILE_INSTR_NS, luma_core::hal::params::field::TRIED)]);
+    assert_eq!(half.acquire_ns(100), None, "a number is priced only with both");
 }

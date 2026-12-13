@@ -160,7 +160,7 @@ mod tests {
         let key = difference_key();
         let len = 1 << 22;
         let judged = |invocation_ops: &dyn Fn(&FusedKey) -> Option<InvOps>| {
-            let device = StageDevice { l2_gbs: Some(4000.0), compute_units: Some(80), params: Some(params), invocation_ops: Some(invocation_ops), margin: crate::jit::k3::stage_margin(&crate::tuning::Tuning::for_tests()) };
+            let device = StageDevice { l2_gbs: Some(4000.0), compute_units: Some(80), params: Some(params), invocation_ops: Some(invocation_ops), margin: crate::jit::k3::stage_margin(&crate::tuning::Tuning::for_tests()), built: None };
             let (judgement, estimates) = inline::judge(&key, len, 1000, &cost, params.launch_ns(), device, &tuning, true, inline::Searching::Whole);
             (matches!(judgement, Judgement::Run { staging: Some(_) }), estimates.modelled)
         };

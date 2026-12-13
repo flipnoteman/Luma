@@ -34,12 +34,20 @@ pub mod field {
     /// K10: what one launch timed on the device (as a trial of an override times its launches) adds to the wall of a launch, nanoseconds: the
     /// median over dependent one-element launches of the difference to the same launches untimed.
     pub const TIMED_LAUNCH_NS: u16 = 20;
+    /// H9: what acquiring a kernel costs the call that asks for it, where the backend compiles on the calling thread (wgpu, Metal): the
+    /// cost of a kernel whatever its size, nanoseconds (the intercept of the acquisition time over the instructions of the lowered program).
+    pub const COMPILE_NS: u16 = 21;
+    /// H9: the same, nanoseconds per instruction of the lowered program (the slope).
+    pub const COMPILE_INSTR_NS: u16 = 22;
+    /// The fields one probe of acquiring kernels fills at once; a device that compiles in the background leaves them [`TRIED`].
+    pub const COMPILE: [u16; 2] = [COMPILE_NS, COMPILE_INSTR_NS];
     /// Retired ids, never reused: 5 and 6 were D7b and D7c, the invocation counts that saturate DRAM and the ALUs (swept by a probe; COST-MODEL
     /// revision 4 has no such knee: memory time is derated by Little's law from D1 and D9), 8 and 9 were diagnostics of the exit measurement,
     /// `0x100 | id` counted its samples.
     pub const RETIRED: [u16; 4] = [5, 6, 8, 9];
     /// The fields the calibration at open measures, in the order it takes them (COST-MODEL §2). [`DISK_LOAD_NS`] is measured by real loads.
-    pub const MEASURED_AT_OPEN: [u16; 11] = [HOST_NS_PER_KINSTR, SUBMIT_NS, FLUSH_NS, SYNC_NS, GAP_NS, KERNEL_FLOOR_NS, CAPTURE_NS, CAPTURE_LAUNCH_NS, GRAPH_SAVED_LAUNCH_NS, GRAPH_REPLAY_NS, TIMED_LAUNCH_NS];
+    pub const MEASURED_AT_OPEN: [u16; 13] =
+        [HOST_NS_PER_KINSTR, SUBMIT_NS, FLUSH_NS, SYNC_NS, GAP_NS, KERNEL_FLOOR_NS, CAPTURE_NS, CAPTURE_LAUNCH_NS, GRAPH_SAVED_LAUNCH_NS, GRAPH_REPLAY_NS, TIMED_LAUNCH_NS, COMPILE_NS, COMPILE_INSTR_NS];
     /// What a probe that was tried and gave no number leaves as the field's value: the field is not measured again (until a number replaces
     /// it), and is not adopted.
     pub const TRIED: f64 = -1.0;
@@ -120,6 +128,11 @@ pub struct DeviceParams {
     /// K10: what one launch timed on the device adds to the wall of a launch, nanoseconds. Default 0 (nothing measured: a trial is not
     /// charged for its timings).
     pub timed_launch_ns: f64,
+    /// H9: what acquiring a kernel costs the call that asks for it, whatever its size, nanoseconds; `None` where the backend compiles in the
+    /// background (the call does not wait for it) or nothing measured it: the rules that price acquisition stay off.
+    pub compile_ns: Option<f64>,
+    /// H9: what acquiring a kernel costs per instruction of its lowered program, nanoseconds (see `compile_ns`).
+    pub compile_instr_ns: Option<f64>,
     /// Which of the [`field`]s were measured (a bit per id) rather than defaulted.
     pub measured: u32,
 }
@@ -175,6 +188,8 @@ impl DeviceParams {
             graph_saved_launch_ns: Self::DEFAULT_GRAPH_SAVED_LAUNCH_NS,
             graph_replay_ns: 0.0,
             timed_launch_ns: 0.0,
+            compile_ns: None,
+            compile_instr_ns: None,
             measured: 0,
         }
     }
@@ -208,6 +223,12 @@ impl DeviceParams {
     /// The cost model these parameters carry.
     pub fn cost_model(&self) -> CostModel {
         CostModel::new(self.dram_gbs, self.f32_ops_per_ns, self.df32_factor, self.f64_factor)
+    }
+
+    /// What acquiring a kernel of `instructions` lowered instructions costs the call that asks for it (H9), nanoseconds; `None` where
+    /// nothing measured it.
+    pub fn acquire_ns(&self, instructions: u64) -> Option<f64> {
+        Some(self.compile_ns? + self.compile_instr_ns? * instructions as f64)
     }
 
     /// What one launch costs in a stream of launches of kernels that do nothing, nanoseconds: the recurrence's steady state
@@ -270,6 +291,7 @@ impl DeviceParams {
         for id in [field::HOST_NS_PER_KINSTR, field::SUBMIT_NS, field::FLUSH_NS, field::SYNC_NS, field::GAP_NS, field::KERNEL_FLOOR_NS, field::DISK_LOAD_NS, field::TIMED_LAUNCH_NS]
             .into_iter()
             .chain(field::GRAPH)
+            .chain(field::COMPILE)
         {
             let Some(value) = value_of(id) else { continue };
             match id {
@@ -284,6 +306,8 @@ impl DeviceParams {
                 field::GRAPH_REPLAY_NS => self.graph_replay_ns = value,
                 field::KERNEL_FLOOR_NS => self.kernel_floor_ns = value,
                 field::TIMED_LAUNCH_NS => self.timed_launch_ns = value,
+                field::COMPILE_NS => self.compile_ns = Some(value),
+                field::COMPILE_INSTR_NS => self.compile_instr_ns = Some(value),
                 _ => self.disk_load_ns = Some(value),
             }
             self.measured |= 1 << id;

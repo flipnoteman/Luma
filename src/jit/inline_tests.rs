@@ -1,4 +1,5 @@
 use super::*;
+use super::acquire::BuiltKernels;
 
 /// [`super::judge`] without a measured L2 bandwidth.
 fn judge(key: &FusedKey, len: usize, cap: usize, (cost, launch_ns): (&CostModel, f64), tuning: &Tuning, staging_on: bool) -> (Judgement, Estimates) {
@@ -230,7 +231,7 @@ fn a_search_is_cut_where_the_calls_have_not_paid_for_it_and_finishes_with_what_t
     assert!(matches!(whole, Judgement::Materialise { .. }), "{whole:?}");
     // A lowered instruction costs as much as a call can save: the calls pay for as many instructions as they are.
     let unit_ns = Search::gain_ns(estimates.inline_ns, LAUNCH_NS);
-    let mut meter = Meter { calls: 1, unit_ns, memo: Memo::default(), cut: false };
+    let mut meter = Meter { calls: 1, unit_ns, memo: Memo::default(), cut: false, provisional: None };
     let mut cut = 0;
     let found = loop {
         let (judged, _) = super::judge(&key, len, 1000, &slow, LAUNCH_NS, StageDevice::default(), &tuning, false, Searching::Within(&mut meter));
@@ -247,7 +248,7 @@ fn a_search_is_cut_where_the_calls_have_not_paid_for_it_and_finishes_with_what_t
     // What the cut searches found is kept: the program is not lowered again.
     assert!(!meter.memo.is_empty());
     // A program that does not fit one kernel is cut where the search says, whatever it costs.
-    let mut none = Meter { calls: 1, unit_ns: 1e12, memo: Memo::default(), cut: false };
+    let mut none = Meter { calls: 1, unit_ns: 1e12, memo: Memo::default(), cut: false, provisional: None };
     let (judged, _) = super::judge(&key, len, 4, &slow, SLOW_LAUNCH_NS, StageDevice::default(), &tuning, false, Searching::Within(&mut none));
     assert!(!none.cut && matches!(judged, Judgement::Materialise { reason: SplitReason::Inlined { .. }, .. }), "{judged:?}");
 }
@@ -672,4 +673,75 @@ fn siblings_that_leave_too_much_alone_are_evaluated_together() {
     // With room for the whole program nothing is cut.
     let (judgement, estimates) = judge(&key, 1 << 20, 100, (&CostModel::TEST, LAUNCH_NS), &Tuning::for_tests(), false);
     assert!(matches!(judgement, Judgement::Run { staging: None }), "{judgement:?} {estimates:?}");
+}
+
+/// The parameters of a device that compiles `per_kernel` ns a kernel and `per_instruction` ns an instruction on the calling thread.
+fn compiling(per_kernel: f64, per_instruction: f64) -> DeviceParams {
+    DeviceParams::TEST.with(|p| {
+        p.compile_ns = Some(per_kernel);
+        p.compile_instr_ns = Some(per_instruction);
+    })
+}
+
+#[test]
+fn a_first_call_that_must_compile_the_one_kernel_may_spend_what_its_pieces_save_of_it_on_the_search() {
+    let key = long_difference_key();
+    let len = 1 << 20;
+    let tuning = Tuning::for_tests();
+    let slow = CostModel::TEST.with(|m| { m.f32_ops_per_ns = 1e-6; });
+    let (whole, estimates) = judge(&key, len, 1000, (&slow, LAUNCH_NS), &tuning, false);
+    assert!(matches!(whole, Judgement::Materialise { .. }), "{whole:?}");
+    // A lowered instruction costs as much as a call can save: one call pays for one instruction, and the search costs more.
+    let unit_ns = Search::gain_ns(estimates.inline_ns, LAUNCH_NS);
+    let judged = |params: Option<DeviceParams>, built: &BuiltKernels<'_>| {
+        let mut meter = Meter { calls: 1, unit_ns, memo: Memo::default(), cut: false, provisional: None };
+        let device = StageDevice { params, built: Some(built), ..StageDevice::default() };
+        let (judged, _) = super::judge(&key, len, 1000, &slow, LAUNCH_NS, device, &tuning, false, Searching::Within(&mut meter));
+        (judged, meter.cut)
+    };
+    let none: &BuiltKernels<'_> = &|_, _| false;
+    let (run, cut) = judged(None, none);
+    assert!(matches!(run, Judgement::Run { staging: None }) && cut, "one call does not pay for the search: {run:?}");
+    // The program written out has twice the instructions of its pieces' once: at a compile of each instruction that costs a hundred runs, the
+    // first call pays for the search of what the pieces save.
+    let params = compiling(0.0, 100.0 * estimates.inline_ns);
+    let (found, cut) = judged(Some(params), none);
+    assert_eq!(format!("{found:?}"), format!("{whole:?}"));
+    assert!(cut, "the search made one level deep: it is made whole when the calls have doubled");
+    // Not where this process compiled that kernel, or where nothing prices compiling.
+    let built: &BuiltKernels<'_> = &|shape, staging| shape == key.shape && staging.is_none();
+    let (run, cut) = judged(Some(params), built);
+    assert!(matches!(run, Judgement::Run { staging: None }) && cut, "{run:?}");
+    let (run, cut) = judged(Some(DeviceParams::TEST), none);
+    assert!(matches!(run, Judgement::Run { staging: None }) && cut, "{run:?}");
+}
+
+#[test]
+fn a_program_evaluated_in_pieces_by_the_first_call_is_not_run_as_one_kernel_by_the_calls_before_the_whole_search_is_made() {
+    let key = long_difference_key();
+    let len = 1 << 20;
+    let tuning = Tuning::for_tests();
+    let slow = CostModel::TEST.with(|m| { m.f32_ops_per_ns = 1e-6; });
+    let (whole, estimates) = judge(&key, len, 1000, (&slow, LAUNCH_NS), &tuning, false);
+    let unit_ns = Search::gain_ns(estimates.inline_ns, LAUNCH_NS);
+    let mut meter = Meter { calls: 1, unit_ns, memo: Memo::default(), cut: false, provisional: None };
+    let none: &BuiltKernels<'_> = &|_, _| false;
+    let first = StageDevice { params: Some(compiling(0.0, 100.0 * estimates.inline_ns)), built: Some(none), ..StageDevice::default() };
+    let (found, _) = super::judge(&key, len, 1000, &slow, LAUNCH_NS, first, &tuning, false, Searching::Within(&mut meter));
+    assert_eq!(format!("{found:?}"), format!("{whole:?}"));
+    assert!(meter.cut && meter.provisional.is_some());
+    // The calls that follow pay for two instructions of the search only (nothing is saved of a compile): the whole search is cut again.
+    meter.calls = 2;
+    meter.cut = false;
+    let built: &BuiltKernels<'_> = &|_, _| true;
+    let later = StageDevice { built: Some(built), ..first };
+    let (kept, _) = super::judge(&key, len, 1000, &slow, LAUNCH_NS, later, &tuning, false, Searching::Within(&mut meter));
+    assert!(meter.cut, "the whole search is not paid for yet");
+    assert_eq!(format!("{kept:?}"), format!("{whole:?}"), "the pieces of the first call stay");
+    // Made whole, the search replaces it.
+    meter.calls = 1 << 20;
+    meter.cut = false;
+    let (done, _) = super::judge(&key, len, 1000, &slow, LAUNCH_NS, later, &tuning, false, Searching::Within(&mut meter));
+    assert!(!meter.cut && meter.provisional.is_none());
+    assert_eq!(format!("{done:?}"), format!("{whole:?}"));
 }
