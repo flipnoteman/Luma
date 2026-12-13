@@ -247,10 +247,16 @@ fn a_search_is_cut_where_the_calls_have_not_paid_for_it_and_finishes_with_what_t
     assert_eq!(format!("{found:?}"), format!("{whole:?}"));
     // What the cut searches found is kept: the program is not lowered again.
     assert!(!meter.memo.is_empty());
-    // A program that does not fit one kernel is cut where the search says, whatever it costs.
+    // A program that does not fit one kernel is cut where the search says, whatever it costs: by the group of one level at its first call,
+    // by the whole search from its second.
     let mut none = Meter { calls: 1, unit_ns: 1e12, memo: Memo::default(), cut: false, provisional: None };
-    let (judged, _) = super::judge(&key, len, 4, &slow, SLOW_LAUNCH_NS, StageDevice::default(), &tuning, false, Searching::Within(&mut none));
-    assert!(!none.cut && matches!(judged, Judgement::Materialise { reason: SplitReason::Inlined { .. }, .. }), "{judged:?}");
+    let (first, _) = super::judge(&key, len, 4, &slow, SLOW_LAUNCH_NS, StageDevice::default(), &tuning, false, Searching::Within(&mut none));
+    assert!(none.cut && matches!(first, Judgement::Materialise { reason: SplitReason::Inlined { .. }, .. }), "{first:?}");
+    none.calls = 2;
+    let (second, _) = super::judge(&key, len, 4, &slow, SLOW_LAUNCH_NS, StageDevice::default(), &tuning, false, Searching::Within(&mut none));
+    let (whole_cut, _) = judge(&key, len, 4, (&slow, SLOW_LAUNCH_NS), &tuning, false);
+    assert!(!none.cut && matches!(second, Judgement::Materialise { reason: SplitReason::Inlined { .. }, .. }), "{second:?}");
+    assert_eq!(format!("{second:?}"), format!("{whole_cut:?}"));
 }
 
 #[test]

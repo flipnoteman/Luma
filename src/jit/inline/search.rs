@@ -48,7 +48,8 @@ pub(crate) struct Meter {
     pub(crate) unit_ns: f64,
     /// What the searches before this one finished (they stay valid: the search is a function of the program, the length and the device).
     pub(crate) memo: Memo,
-    /// Set by [`judge`]: the search ran out of what the calls pay for, and the program is not searched yet.
+    /// Set by [`judge`]: the search ran out of what the calls pay for (or was one level at the first call of a program that does not fit),
+    /// and the program is not searched yet.
     pub(crate) cut: bool,
     /// The group a search of one level found at the first call, which the judgement keeps for as long as the whole search is cut (see [`judge`]).
     pub(crate) provisional: Option<(Vec<u32>, f64)>,
@@ -56,11 +57,11 @@ pub(crate) struct Meter {
 
 /// How much of the search [`judge`] does.
 pub(crate) enum Searching<'a> {
-    /// All of it (what the unit tests of the estimates judge with; a program that does not fit one kernel is always searched whole).
+    /// All of it (what the unit tests of the estimates judge with).
     #[cfg(test)]
     Whole,
-    /// What the calls of the program so far pay for, if the program fits one kernel (another is cut where the search says, whatever that
-    /// costs).
+    /// What the calls of the program so far pay for, if the program fits one kernel. Another is cut where the search says, whatever that
+    /// costs: by one level at its first call and by the whole search from its second (see `first_cut` of the judgement).
     Within(&'a mut Meter),
     /// None of it, where the program fits one kernel: the judgement of a program whose search found nothing that pays (or is put off) is
     /// that of a program that is not searched.

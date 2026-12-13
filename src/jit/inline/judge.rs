@@ -16,7 +16,9 @@ use super::*;
 ///
 /// `searching` is how much of that search is done (see [`Searching`]): the search of a program that fits one kernel costs host time in
 /// proportion to the instructions it lowers (see [`LOWERED_KINSTR`]) and saves a run no more than the two launches' difference to the
-/// run, so a program run a few times is judged as one kernel and the search is made once the calls paid for it.
+/// run, so a program run a few times is judged as one kernel and the search is made once the calls paid for it. A program that does not
+/// fit is cut whatever the search costs, and the whole search is the most of its first call: that call finds the cut one level deep (see
+/// [`first_cut`]).
 ///
 /// Where the device compiles on the calling thread and the process has not compiled the kernel the program runs as, the first call also waits
 /// for that compile (see [`Acquiring`]): the search may spend what it can save of it, once, besides what the calls so far can save of the
@@ -56,6 +58,7 @@ pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, la
             }
             first
         }
+        Searching::Within(meter) => first_cut(env, key, len, &plans, meter),
         _ => Search::new(env, Memo::default(), None).evaluate_first(key, len, &plans, SEARCH_DEPTH),
     };
     let mut estimates = Estimates { modelled: true, inline_ns: plans.inline_ns, best_sub: first.as_ref().map(|(group, t)| (group[0], *t)), staged_ns: plans.staged_ns, overrode: None, staging_saves_ns: None };
@@ -81,4 +84,22 @@ pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, la
         }
         _ => (Judgement::Materialise { subs: vec![plans.inlined.err().map_or(0, |(sub, _)| sub)], reason: over_cap }, estimates),
     }
+}
+
+/// The group of sub-programs to evaluate first of a program that does not fit one kernel (`plans`).
+///
+/// Such a program is cut whatever the search costs, so the search is not priced by the calls it can save (see [`Search::gain_ns`]), and
+/// the first call makes the cut. Where the whole search is the most of that call (the first call of `cfd/muscl/3d_iterate` spent 16 of
+/// its 25 ms on it), the first call finds the cut one level deep: the group that makes the pieces cost least, with the pieces and what
+/// is left run as the kernels they are (a lowering of the program and of the two pieces of each group tried, where the whole search
+/// judges the pieces again and theirs). The second call, if there is one, makes the whole search, and every call after it runs what that
+/// found: the judgement is made again at once (see [`Meter::calls`]).
+fn first_cut(env: Env<'_>, key: &FusedKey, len: usize, plans: &Plans, meter: &mut Meter) -> Option<(Vec<u32>, f64)> {
+    if meter.calls > 1 {
+        return Search::new(env, Memo::default(), None).evaluate_first(key, len, plans, SEARCH_DEPTH);
+    }
+    let level = Search::new(env, Memo::default(), None).evaluate_first(key, len, plans, 1);
+    // Where the level found no group, no level does: the deeper levels judge the pieces of a group.
+    meter.cut = level.is_some();
+    level
 }
