@@ -44,7 +44,6 @@ jit/compile/warm_chain12|6x12op n=4096|c|ld=6 fl=7 sy=7 kb=6 kc=6
 jit/compile/warm_chain12|6x12op n=4096|w|ld=6 fl=7 sy=7
 jit/compile/warm_chain12|6x12op n=4096|s|=
 jit/compile/warm_stencil||dc|Inline add inline @compile.rs x6 ; Staging add staged tile=32x16 subs=1 @compile.rs x6
-jit/compile/warm_stencil||dw|Inline add inline @compile.rs ; PlanReplay add replay @compile.rs x5 ; Staging add staged tile=32x16 subs=1 @compile.rs
 jit/compile/warm_stencil|6x8op+pad 64x64|c|ld=6 fl=7 sy=7 kb=6 kc=6
 jit/compile/warm_stencil|6x8op+pad 64x64|w|ld=6 fl=7 sy=7
 jit/compile/warm_stencil|6x8op+pad 64x64|s|=
@@ -303,8 +302,8 @@ jit/reduce_force||dc|ReducePlan sum merged @reduce_force.rs x16 ; ReducePlan sum
 jit/reduce_force|n=256 x1000|c|ld=760 fl=2 sy=2 al=639
 jit/reduce_force|n=256 x1000|w|ld=760 fl=2 sy=2
 jit/reduce_force|n=256 x1000|s|=
-jit/threads/alone||dc|Coarsen elementwise coarsen 1 @launch.rs ; Cut(Materialised { instances: 5 }) add materialised x5 @threads.rs ; Inline add materialise subs=1 @threads.rs ; Inline pad inline @common.rs ; Staging pad direct @common.rs
-jit/threads/alone|1 thr 64x64 x32|c|li=99 fl=1 sy=1 rb=4 rbb=224
+jit/threads/alone||dc|Inline add inline @threads.rs ; Staging add direct @threads.rs
+jit/threads/alone|1 thr 64x64 x32|c|li=66 fl=1 sy=1 rb=4 rbb=224
 jit/threads/alone|1 thr 64x64 x32|w|=
 jit/threads/alone|1 thr 64x64 x32|s|=
 jit/threads/private4|4 thr 64x64 x32|c|fl=1 sy=1
