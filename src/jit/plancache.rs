@@ -25,7 +25,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::hash::Hash;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use crate::array::Storage;
@@ -81,31 +81,9 @@ const SCRATCH_KEPT: usize = 1 << 14;
 
 const NONE: u32 = u32::MAX;
 
-/// What the cache did, read by tests.
-#[derive(Debug, Default)]
-pub(super) struct Stats {
-    pub(super) hits: AtomicU64,
-    pub(super) recorded: AtomicU64,
-    pub(super) uncacheable: AtomicU64,
-}
-
-/// A snapshot of [`Stats`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct StatsSnapshot {
-    pub(crate) hits: u64,
-    pub(crate) recorded: u64,
-    pub(crate) uncacheable: u64,
-}
-
-impl Stats {
-    pub(super) fn snapshot(&self) -> StatsSnapshot {
-        StatsSnapshot {
-            hits: self.hits.load(Ordering::Relaxed),
-            recorded: self.recorded.load(Ordering::Relaxed),
-            uncacheable: self.uncacheable.load(Ordering::Relaxed),
-        }
-    }
-}
+mod stats;
+pub(in crate::jit) use stats::Stats;
+pub(crate) use stats::StatsSnapshot;
 
 /// Where an input of a recorded launch comes from.
 #[derive(Clone, Copy, Debug)]
