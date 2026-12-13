@@ -248,7 +248,7 @@ impl JitState {
             None => {
                 self.parameterize_any(ctx, key, scalars);
                 let key_ref = &*key;
-                self.kernels.get_or_build(key_ref, || self.build_kernel(ctx, key_ref))?
+                self.kernels.get_or_build(key_ref, || self.build_kernel(ctx, key_ref, planned.as_ref()))?
             }
         };
         if !built {
@@ -352,16 +352,17 @@ impl JitState {
         params::apply(key, inlined.as_ref(), scalars);
     }
 
-    /// Generates and compiles the kernel of `key`, or loads it from the kernel cache where an earlier process left it (see [`JitState::acquire`]).
-    fn build_kernel(&self, ctx: &Context, key: &program::FusedKey) -> Result<Arc<KernelCore>> {
-        let core = self.indexed(ctx, &("fused", key), &key.label(), || self.generate_kernel(ctx, key))?;
+    /// Generates and compiles the kernel of `key` (`planned`: the key the model knows it by, see [`JitState::counted_key`]), or loads it from the
+    /// kernel cache where an earlier process left it (see [`JitState::acquire`]).
+    fn build_kernel(&self, ctx: &Context, key: &program::FusedKey, planned: Option<&program::FusedKey>) -> Result<Arc<KernelCore>> {
+        let core = self.indexed(ctx, &("fused", key), &key.label(), || self.generate_kernel(ctx, key, planned))?;
         self.stats.built.fetch_add(1, Ordering::Relaxed);
         self.counters.bump(Counter::KernelBuilt);
         Ok(core)
     }
 
     /// Generates and compiles the kernel of `key`.
-    fn generate_kernel(&self, ctx: &Context, key: &program::FusedKey) -> Result<Arc<KernelCore>> {
+    fn generate_kernel(&self, ctx: &Context, key: &program::FusedKey, planned: Option<&program::FusedKey>) -> Result<Arc<KernelCore>> {
         let segment_len = u32::try_from(ctx.segment_bytes() / 4).unwrap_or(u32::MAX);
         // Whatever the judgement was, the kernel runs the program as it is: `flatten_inner` cut
         // the ones the model wants cut, any other that got here is lowered in full.
@@ -413,7 +414,11 @@ impl JitState {
         let started = log::log_enabled!(log::Level::Debug).then(std::time::Instant::now);
         let (core, size) = match built {
             codegen::Built::Module(module) => {
-                self.count_built(key, &module, lowered.as_ref(), &cost);
+                // A program whose count an earlier process kept is not walked again: reading the count costs far less than the walk of the module
+                // (0.6 ms in the call that generated the kernel of `cfd/bc/ghost2d`, where wgpu generates every kernel it compiles).
+                if !planned.is_some_and(|planned| self.invocation_ops(ctx, planned).is_some()) {
+                    self.count_built(key, &module, lowered.as_ref(), &cost);
+                }
                 let statements = format!("{} statements of Kernel IR", module.entry_body.len());
                 (kernel::build_module(ctx, module, Some(&label), luma_core::KernelTrust::Trusted)?, statements)
             }
