@@ -278,6 +278,8 @@ impl Context {
         self.notify_released();
         let waited = self.hal().read_into(buffer, dst, false, self.inner.waits.budget())?;
         self.inner.waits.record(waited);
+        // The call that asked for the data ends here (the read submitted its batch): the variants it wanted are built meanwhile.
+        self.jit().start_wanted_variants(self);
         Ok(())
     }
 
@@ -295,6 +297,7 @@ impl Context {
             self.hal().read_into(buffer, dst, true, self.inner.waits.budget())?;
             Ok(())
         })
+        .inspect(|_| self.jit().start_wanted_variants(self))
     }
 }
 
