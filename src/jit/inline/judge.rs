@@ -17,8 +17,8 @@ use super::*;
 /// `searching` is how much of that search is done (see [`Searching`]): the search of a program that fits one kernel costs host time in
 /// proportion to the instructions it lowers (see [`LOWERED_KINSTR`]) and saves a run no more than the two launches' difference to the
 /// run, so a program run a few times is judged as one kernel and the search is made once the calls paid for it. A program that does not
-/// fit is cut whatever the search costs, and the whole search is the most of its first call: that call finds the cut one level deep (see
-/// [`first_cut`]).
+/// fit is cut whatever the search costs, and the whole search is the most of its first call: that call finds the cut one level deep, and the
+/// whole search is made as the calls double, like the search of a program that fits (what it can save is what the level's cut leaves).
 ///
 /// Where the device compiles on the calling thread and the process has not compiled the kernel the program runs as, the first call also waits
 /// for that compile (see [`Acquiring`]): the search may spend what it can save of it, once, besides what the calls so far can save of the
@@ -36,20 +36,29 @@ pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, la
     let run = plans.run_ns();
     let first = match searching {
         Searching::Never if plans.fits() => None,
-        Searching::Within(meter) if plans.fits() => {
+        Searching::Within(meter) => {
+            let fits = plans.fits();
             // The search is paid for by what it can save the calls so far: a run saves no more than `gain_ns`, the first call no more than the
-            // compile of the one kernel over the least the pieces cost, and a lowered instruction costs `unit_ns`.
-            let acquisition = Acquiring::saving_ns(&device, key, &plans, len, cost);
-            let saved = meter.calls as f64 * Search::gain_ns(run, launch_ns) + acquisition;
+            // compile of the one kernel over the least the pieces cost, and a lowered instruction costs `unit_ns`. A program that does not fit is
+            // cut whatever the search costs, and what its whole search can save is what the cut of the first call (see below) leaves: that cut's
+            // time (where the pieces fit; a piece that does not is no time) and no more than the program costs written out.
+            let acquisition = if fits { Acquiring::saving_ns(&device, key, &plans, len, cost) } else { 0.0 };
+            let saves = if fits { run } else { meter.provisional.as_ref().map_or(f64::INFINITY, |&(_, t)| t).min(plans.written_out_ns()) };
+            let saved = meter.calls as f64 * Search::gain_ns(saves, launch_ns) + acquisition;
             let budget = if meter.unit_ns > 0.0 { (saved / meter.unit_ns) as u64 } else { u64::MAX };
-            let levels = if acquisition > 0.0 && meter.calls == 1 { 1 } else { SEARCH_DEPTH };
-            let mut search = Search::new(env, std::mem::take(&mut meter.memo), Some(budget));
+            let levels = if meter.calls == 1 && (acquisition > 0.0 || !fits) { 1 } else { SEARCH_DEPTH };
+            // The level of the first call of a program that does not fit is made whatever it costs.
+            let budget = if fits || levels > 1 { Some(budget) } else { None };
+            let mut search = Search::new(env, std::mem::take(&mut meter.memo), budget);
             let mut first = search.evaluate_first(key, len, &plans, levels);
             (meter.cut, meter.memo) = search.into_parts();
+            let gain = Search::gain_ns(saves, launch_ns);
+            meter.affordable_at = if gain > 0.0 { ((plans.lowered() as f64 * meter.unit_ns) / gain).ceil() as u64 } else { u64::MAX };
             if levels < SEARCH_DEPTH {
                 // What the level found holds until the whole search is made: the calls that follow do not run a program the first one
-                // evaluated in pieces as the one kernel that was not compiled for it.
-                meter.cut = true;
+                // evaluated in pieces as the one kernel that was not compiled for it. Where the level found no group of a program that does
+                // not fit, no level does: the deeper levels judge the pieces of a group.
+                meter.cut = fits || first.is_some();
                 meter.provisional = first.clone();
             } else if meter.cut {
                 first = first.or_else(|| meter.provisional.clone());
@@ -58,7 +67,6 @@ pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, la
             }
             first
         }
-        Searching::Within(meter) => first_cut(env, key, len, &plans, meter),
         _ => Search::new(env, Memo::default(), None).evaluate_first(key, len, &plans, SEARCH_DEPTH),
     };
     let mut estimates = Estimates { modelled: true, inline_ns: plans.inline_ns, best_sub: first.as_ref().map(|(group, t)| (group[0], *t)), staged_ns: plans.staged_ns, overrode: None, staging_saves_ns: None };
@@ -84,22 +92,4 @@ pub(crate) fn judge(key: &FusedKey, len: usize, cap: usize, cost: &CostModel, la
         }
         _ => (Judgement::Materialise { subs: vec![plans.inlined.err().map_or(0, |(sub, _)| sub)], reason: over_cap }, estimates),
     }
-}
-
-/// The group of sub-programs to evaluate first of a program that does not fit one kernel (`plans`).
-///
-/// Such a program is cut whatever the search costs, so the search is not priced by the calls it can save (see [`Search::gain_ns`]), and
-/// the first call makes the cut. Where the whole search is the most of that call (the first call of `cfd/muscl/3d_iterate` spent 16 of
-/// its 25 ms on it), the first call finds the cut one level deep: the group that makes the pieces cost least, with the pieces and what
-/// is left run as the kernels they are (a lowering of the program and of the two pieces of each group tried, where the whole search
-/// judges the pieces again and theirs). The second call, if there is one, makes the whole search, and every call after it runs what that
-/// found: the judgement is made again at once (see [`Meter::calls`]).
-fn first_cut(env: Env<'_>, key: &FusedKey, len: usize, plans: &Plans, meter: &mut Meter) -> Option<(Vec<u32>, f64)> {
-    if meter.calls > 1 {
-        return Search::new(env, Memo::default(), None).evaluate_first(key, len, plans, SEARCH_DEPTH);
-    }
-    let level = Search::new(env, Memo::default(), None).evaluate_first(key, len, plans, 1);
-    // Where the level found no group, no level does: the deeper levels judge the pieces of a group.
-    meter.cut = level.is_some();
-    level
 }

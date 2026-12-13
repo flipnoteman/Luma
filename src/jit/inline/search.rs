@@ -48,11 +48,26 @@ pub(crate) struct Meter {
     pub(crate) unit_ns: f64,
     /// What the searches before this one finished (they stay valid: the search is a function of the program, the length and the device).
     pub(crate) memo: Memo,
-    /// Set by [`judge`]: the search ran out of what the calls pay for (or was one level at the first call of a program that does not fit),
-    /// and the program is not searched yet.
+    /// Set by [`judge`]: the search ran out of what the calls pay for (or was one level at the first call), and the program is not searched yet.
     pub(crate) cut: bool,
     /// The group a search of one level found at the first call, which the judgement keeps for as long as the whole search is cut (see [`judge`]).
     pub(crate) provisional: Option<(Vec<u32>, f64)>,
+    /// Set by [`judge`] where it cut the search: the fewest calls whose saving pays for one lowering of the program, below which a try can do
+    /// nothing (`u64::MAX`: the calls save nothing).
+    pub(crate) affordable_at: u64,
+}
+
+impl Meter {
+    /// The call number the search is tried again at, after a try at call `calls` that was cut: as the calls double, but not before they can
+    /// pay for what a try needs to begin (a try that cannot lower the program once finds what the one before it did, and makes the plan or tape
+    /// that holds the program be made again for nothing).
+    pub(crate) fn next_try(&self, calls: u64) -> u64 {
+        let mut due = calls.saturating_mul(2);
+        while due < self.affordable_at && due < u64::MAX {
+            due = due.saturating_mul(2);
+        }
+        due
+    }
 }
 
 /// How much of the search [`judge`] does.
@@ -60,8 +75,8 @@ pub(crate) enum Searching<'a> {
     /// All of it (what the unit tests of the estimates judge with).
     #[cfg(test)]
     Whole,
-    /// What the calls of the program so far pay for, if the program fits one kernel. Another is cut where the search says, whatever that
-    /// costs: by one level at its first call and by the whole search from its second (see `first_cut` of the judgement).
+    /// What the calls of the program so far pay for. A program that does not fit one kernel is cut where the search says, whatever that
+    /// costs: by one level at its first call, and by what the calls pay for of the whole search from then on.
     Within(&'a mut Meter),
     /// None of it, where the program fits one kernel: the judgement of a program whose search found nothing that pays (or is put off) is
     /// that of a program that is not searched.
@@ -85,6 +100,14 @@ impl Plans {
             Ok(inlined) => inlined.instrs.len() as u64,
             Err((_, instructions)) => *instructions as u64,
         }
+    }
+}
+
+impl Plans {
+    /// What the program costs written out in full (see [`written_out_ns`]), where it does not fit one kernel: the most the pieces it is cut into
+    /// can take of it.
+    pub(super) fn written_out_ns(&self) -> f64 {
+        (self.unfit_ns - UNFIT_NS).max(0.0)
     }
 }
 

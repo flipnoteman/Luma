@@ -173,12 +173,12 @@ impl JitState {
                 None => (None, inline::Memo::default(), None),
             };
             let calls = wait.as_ref().map_or(1, |wait| wait.calls.load(Ordering::Relaxed));
-            let mut meter = inline::Meter { calls, unit_ns: ctx.params().host_ns_per_kinstr * inline::LOWERED_KINSTR, memo, cut: false, provisional };
+            let mut meter = inline::Meter { calls, unit_ns: ctx.params().host_ns_per_kinstr * inline::LOWERED_KINSTR, memo, cut: false, provisional, affordable_at: 0 };
             let judged = inline::judge(key, class, cap, &ctx.cost_model(), ctx.launch_ns(), device(), ctx.tuning(), staging_on, inline::Searching::Within(&mut meter));
             if meter.cut {
                 // What the calls paid for is spent: the next try has twice as many to spend.
                 let wait = wait.unwrap_or_else(|| Arc::new(SearchWait::new()));
-                wait.retry_at(calls.saturating_mul(2));
+                wait.retry_at(meter.next_try(calls));
                 *deferred = Some(Deferred { wait, memo: meter.memo, provisional: meter.provisional });
             }
             judged
