@@ -327,7 +327,9 @@ fn open_shared() -> Result<MetalSharedDevice, BackendError> {
                 max_workgroup_storage_bytes: device.maxThreadgroupMemoryLength() as u32,
             },
             compute_units: hw::gpu_core_count(device.registryID()),
-            threads_per_unit: apple_silicon.then_some(1024),
+            // Unknown: 1024 a core made the blocked strided reductions launch too few invocations (M5 Pro, 4096 x 4096 `any` over
+            // axis 1: 0.60 ms against 0.28 with the reference 1536).
+            threads_per_unit: None,
         };
         device.setShouldMaximizeConcurrentCompilation(true);
         let identity = format!("{name}\n{}\n{apple_silicon}", std::env::consts::ARCH);

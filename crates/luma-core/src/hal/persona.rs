@@ -414,7 +414,7 @@ fn metal_spec(persona: Persona, cost: CostModel, memory: Option<MemoryModel>) ->
                 max_workgroup_storage_bytes: 32768,
             },
             compute_units: Some(20),
-            threads_per_unit: Some(1024),
+            threads_per_unit: None,
         },
         l2_cache_bytes: Some(16 << 20),
         storage_offset_align: 16,

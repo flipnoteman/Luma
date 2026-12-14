@@ -21,7 +21,7 @@ accum/cov/push_4096f|32x4096x256|c|ld=43 fl=1 sy=1 kb=3 kc=3
 accum/cov/push_4096f|32x4096x256|w|ld=43 fl=1 sy=1
 accum/cov/push_4096f|32x4096x256|s|=
 accum/group/masked_meanvar_push||dc|Coarsen add coarsen 1 @wide.rs x3 ; Coarsen elementwise coarsen 1 @launch.rs x8 ; ReducePlan reduce_axis axis-merged @wide.rs x17
-accum/group/masked_meanvar_push|32x64x4096|c|ld=189 fl=1 sy=1 al=87 kb=9 kc=9
+accum/group/masked_meanvar_push|32x64x4096|c|ld=189 fl=1 sy=1 al=86 kb=9 kc=9
 accum/group/masked_meanvar_push|32x64x4096|w|ld=189 fl=1 sy=1
 accum/group/masked_meanvar_push|32x64x4096|s|=
 accum/group/meanvar_push||dc|Coarsen add coarsen 1 @wide.rs x3 ; Coarsen elementwise coarsen 1 @launch.rs x8 ; Inline put_add inline @state.rs x96 ; Inline select inline @wide.rs x3 ; ScatterPlan put_add atomic_private @state.rs x96 ; Staging put_add direct @state.rs x96 ; Staging select direct @wide.rs x3

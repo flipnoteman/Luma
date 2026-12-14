@@ -106,7 +106,6 @@ fn apple_silicon_reports_cores_and_cache() {
         return;
     }
     assert!(backend.info().compute_units.is_some_and(|n| n > 0));
-    assert_eq!(backend.info().threads_per_unit, Some(1024));
     assert!(backend.l2_cache_bytes().is_some());
 }
 

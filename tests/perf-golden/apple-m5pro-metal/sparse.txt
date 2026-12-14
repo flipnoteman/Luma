@@ -118,7 +118,7 @@ sparse/spmv/emptyrows_ell||dc|ReducePlan sum_axis axis @spmv.rs
 sparse/spmv/emptyrows_ell|16384 rows 104.3K nnz|c|ld=1 fl=1 sy=1 al=1
 sparse/spmv/emptyrows_ell|16384 rows 104.3K nnz|w|ld=1 fl=1 sy=1
 sparse/spmv/emptyrows_ell|16384 rows 104.3K nnz|s|=
-sparse/spmv/emptyrows_running||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen elementwise coarsen 2 @launch.rs ; ScanPlan scan chunk_three_pass @axis.rs ; ScanPlan scan rows @run.rs
+sparse/spmv/emptyrows_running||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; ScanPlan scan chunk_three_pass @axis.rs ; ScanPlan scan rows @run.rs
 sparse/spmv/emptyrows_running|16384 rows 104.3K nnz|c|ld=5 fl=1 sy=1 al=5
 sparse/spmv/emptyrows_running|16384 rows 104.3K nnz|w|ld=5 fl=1 sy=1
 sparse/spmv/emptyrows_running|16384 rows 104.3K nnz|s|=

@@ -438,7 +438,7 @@ datasci/take/random||dc|Coarsen elementwise coarsen 1 @launch.rs
 datasci/take/random|10000000|c|ld=1 fl=1 sy=1 al=1
 datasci/take/random|10000000|w|ld=1 fl=1 sy=1
 datasci/take/random|10000000|s|=
-datasci/take/random_100k||dc|Coarsen elementwise coarsen 2 @launch.rs
+datasci/take/random_100k||dc|Coarsen elementwise coarsen 1 @launch.rs
 datasci/take/random_100k|100000|c|ld=1 fl=1 sy=1 al=1
 datasci/take/random_100k|100000|w|ld=1 fl=1 sy=1
 datasci/take/random_100k|100000|s|=

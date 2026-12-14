@@ -213,7 +213,7 @@ cfd/lines/stack_b5|156x122:i|s|=
 cfd/lines/stack_b5|156x122:j|c|ld=1 fl=1 sy=1
 cfd/lines/stack_b5|156x122:j|w|=
 cfd/lines/stack_b5|156x122:j|s|=
-cfd/mg/prolong2d_bilinear||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen elementwise coarsen 2 @launch.rs x4 ; Inline select inline @poisson.rs ; Staging select direct @poisson.rs
+cfd/mg/prolong2d_bilinear||dc|Coarsen elementwise coarsen 1 @launch.rs x5 ; Inline select inline @poisson.rs ; Staging select direct @poisson.rs
 cfd/mg/prolong2d_bilinear|160x128|c|fl=1 sy=1
 cfd/mg/prolong2d_bilinear|160x128|w|=
 cfd/mg/prolong2d_bilinear|160x128|s|=
@@ -234,21 +234,21 @@ cfd/mg/prolong3d_pc|128x96x32|s|=
 cfd/mg/prolong3d_pc|48x40x12|c|fl=1 sy=1
 cfd/mg/prolong3d_pc|48x40x12|w|=
 cfd/mg/prolong3d_pc|48x40x12|s|=
-cfd/mg/restrict2d||dc|Coarsen elementwise coarsen 2 @launch.rs x2
+cfd/mg/restrict2d||dc|Coarsen elementwise coarsen 1 @launch.rs x2
 cfd/mg/restrict2d|160x128|c|fl=1 sy=1
 cfd/mg/restrict2d|160x128|w|=
 cfd/mg/restrict2d|160x128|s|=
-cfd/mg/restrict2d|700x512|c|ld=2 fl=1 sy=1 kb=1 kc=1
+cfd/mg/restrict2d|700x512|c|ld=2 fl=1 sy=1 kb=2 kc=2
 cfd/mg/restrict2d|700x512|w|ld=2 fl=1 sy=1
 cfd/mg/restrict2d|700x512|s|=
-cfd/mg/restrict3d||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen elementwise coarsen 2 @launch.rs x4
+cfd/mg/restrict3d||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; Coarsen elementwise coarsen 2 @launch.rs x2
 cfd/mg/restrict3d|128x96x32|c|ld=6 fl=1 sy=1 al=1 kb=5 kc=5
 cfd/mg/restrict3d|128x96x32|w|ld=6 fl=1 sy=1
 cfd/mg/restrict3d|128x96x32|s|=
 cfd/mg/restrict3d|48x40x12|c|fl=1 sy=1
 cfd/mg/restrict3d|48x40x12|w|=
 cfd/mg/restrict3d|48x40x12|s|=
-cfd/mg/vcycle2d||dc|Coarsen elementwise coarsen 1 @launch.rs x55 ; Coarsen elementwise coarsen 2 @launch.rs x74 ; Inline add inline @poisson.rs x90 ; Staging add direct @poisson.rs x89 ; Staging add staged tile=32x16 subs=1 @poisson.rs
+cfd/mg/vcycle2d||dc|Coarsen elementwise coarsen 1 @launch.rs x100 ; Coarsen elementwise coarsen 2 @launch.rs x29 ; Inline add inline @poisson.rs x90 ; Staging add direct @poisson.rs x89 ; Staging add staged tile=32x16 subs=1 @poisson.rs
 cfd/mg/vcycle2d|160x128:5cy|c|fl=1 sy=1
 cfd/mg/vcycle2d|160x128:5cy|w|=
 cfd/mg/vcycle2d|160x128:5cy|s|=
