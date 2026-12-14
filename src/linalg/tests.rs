@@ -561,8 +561,11 @@ fn solve_tridiagonal_fuses_pending_operands() {
         Array::from_slice_on(&ctx, &rhs, grid).unwrap(),
     );
     let start_a = Array::from_slice_on(&ctx, &start, lines).unwrap();
+    // The device's solve: the host's differs in the last bits.
+    ctx.set_assume_busy(true);
     let want = super::solve_tridiagonal(0, &lo_a, &diag_a, &up_a, &rhs_a).to_vec().unwrap();
     let want_from = super::solve_tridiagonal_from(0, &lo_a, &diag_a, &up_a, &rhs_a, &start_a).to_vec().unwrap();
+    ctx.set_assume_busy(false);
     // Exact in f32: the right-hand side is halved, then doubled back.
     let rhs_half = Array::from_slice_on(&ctx, &rhs.iter().map(|v| v * 0.5).collect::<Vec<_>>(), grid).unwrap();
     for from in [false, true] {

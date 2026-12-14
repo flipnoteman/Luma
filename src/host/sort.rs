@@ -11,7 +11,7 @@ use crate::sort::{KeyTransform, SortKey};
 
 use super::{host_ok, MAX_SORT_ELEMS, store_words};
 use super::eval::Opnd;
-use super::reduce::array_words;
+use super::reduce::{array_words, with_words};
 use super::scalar::f;
 
 /// The word that orders like the key, as the radix sort transforms it.
@@ -35,57 +35,98 @@ fn key_out(transform: KeyTransform, k: u32) -> u32 {
     }
 }
 
-/// The stable sort of the elements of `array`: (key, flat index) in order.
-fn sorted_keys<T: SortKey>(array: &Array<T>, descending: bool) -> Option<(Vec<(u32, u32)>, ElemTy)> {
-    let (words, ty) = array_words(array, MAX_SORT_ELEMS)?;
-    if ty == ElemTy::Bool {
-        return None;
+/// Below this many keys a comparison sort beats the radix passes' histograms.
+const RADIX_MIN: usize = 2048;
+
+/// Sorts the packed `(key << 32) | index` words by key. The words are in index order, so a stable sort by the key alone leaves equal
+/// keys in index order: the order of the whole words, which is also what a comparison sort of them gives.
+fn radix_sort(v: &mut Vec<u64>) {
+    if v.len() < RADIX_MIN {
+        v.sort_unstable();
+        return;
     }
-    let mut pairs: Vec<(u32, u32)> = words.iter().enumerate().map(|(i, &w)| (key_in(T::TRANSFORM, w), i as u32)).collect();
-    if descending {
-        pairs.sort_by_key(|a| std::cmp::Reverse(a.0));
-    } else {
-        pairs.sort_by_key(|p| p.0);
+    let digit = |p: u64, pass: usize| ((p >> (32 + 11 * pass)) & 2047) as usize;
+    let mut hist = [[0u32; 2048]; 3];
+    for &p in v.iter() {
+        for (pass, h) in hist.iter_mut().enumerate() {
+            h[digit(p, pass)] += 1;
+        }
     }
-    Some((pairs, ty))
+    let mut spare = vec![0u64; v.len()];
+    for (pass, h) in hist.iter().enumerate() {
+        // Every key has this digit: the pass would move nothing.
+        if h.iter().any(|&c| c as usize == v.len()) {
+            continue;
+        }
+        let mut at = [0u32; 2048];
+        let mut sum = 0;
+        for (slot, &c) in at.iter_mut().zip(h) {
+            (*slot, sum) = (sum, sum + c);
+        }
+        for &p in v.iter() {
+            let slot = &mut at[digit(p, pass)];
+            spare[*slot as usize] = p;
+            *slot += 1;
+        }
+        std::mem::swap(v, &mut spare);
+    }
+}
+
+/// The stable sort of `words`, as packed `(key << 32) | index` (the key of a descending sort inverted).
+fn sorted_keys<T: SortKey>(words: &[u32], descending: bool) -> Vec<u64> {
+    let mut packed: Vec<u64> = words
+        .iter()
+        .enumerate()
+        .map(|(i, &w)| {
+            let key = key_in(T::TRANSFORM, w);
+            (u64::from(if descending { !key } else { key }) << 32) | i as u64
+        })
+        .collect();
+    radix_sort(&mut packed);
+    packed
+}
+
+/// The key (as [`key_in`] gave it) and the index of a packed word of [`sorted_keys`].
+fn unpack(packed: u64, descending: bool) -> (u32, u32) {
+    let key = (packed >> 32) as u32;
+    (if descending { !key } else { key }, packed as u32)
+}
+
+/// The stable sort of the elements of `array`.
+fn sorted<T: SortKey>(array: &Array<T>, descending: bool) -> Option<(Vec<u64>, ElemTy)> {
+    with_words(array, MAX_SORT_ELEMS, |words, ty| (ty != ElemTy::Bool).then(|| (sorted_keys::<T>(words, descending), ty)))
 }
 
 pub(crate) fn try_sort<T: SortKey>(array: &Array<T>, descending: bool) -> Option<Array<T>> {
-    let (pairs, ty) = sorted_keys(array, descending)?;
+    let (packed, ty) = sorted(array, descending)?;
     let ctx = array.context();
-    let out: Vec<u32> = pairs.iter().map(|p| key_out(T::TRANSFORM, p.0)).collect();
+    let out: Vec<u32> = packed.iter().map(|&p| key_out(T::TRANSFORM, unpack(p, descending).0)).collect();
     Some(Array::from_storage(ctx, array.shape(), store_words(ctx, out.len(), ty, &out)?))
 }
 
 pub(crate) fn try_argsort<T: SortKey>(array: &Array<T>, descending: bool) -> Option<Arc<Storage>> {
-    let (pairs, _) = sorted_keys(array, descending)?;
-    let out: Vec<u32> = pairs.iter().map(|p| p.1).collect();
+    let (packed, _) = sorted(array, descending)?;
+    let out: Vec<u32> = packed.iter().map(|&p| unpack(p, descending).1).collect();
     store_words(array.context(), out.len(), ElemTy::U32, &out)
 }
 
 pub(crate) fn try_sort_with_indices<T: SortKey>(array: &Array<T>) -> Option<(Array<T>, Array<u32>)> {
-    let (pairs, ty) = sorted_keys(array, false)?;
+    let (packed, ty) = sorted(array, false)?;
     let ctx = array.context();
-    let keys: Vec<u32> = pairs.iter().map(|p| key_out(T::TRANSFORM, p.0)).collect();
-    let perm: Vec<u32> = pairs.iter().map(|p| p.1).collect();
+    let keys: Vec<u32> = packed.iter().map(|&p| key_out(T::TRANSFORM, unpack(p, false).0)).collect();
+    let perm: Vec<u32> = packed.iter().map(|&p| unpack(p, false).1).collect();
     let keys = Array::from_storage(ctx, array.shape(), store_words(ctx, keys.len(), ty, &keys)?);
     let perm = Array::from_storage(ctx, array.shape(), store_words(ctx, perm.len(), ElemTy::U32, &perm)?);
     Some((keys, perm))
 }
 
-/// The sorted distinct values of `array` and the index into them of every element. Floats treat
-/// all NaNs as one value and `-0.0` and `+0.0` as one (the first in sorted order, `-0.0`).
-pub(crate) fn try_factorize<T: SortKey>(array: &Array<T>) -> Option<(Array<T>, Array<u32>)> {
-    let (words, ty) = array_words(array, MAX_SORT_ELEMS)?;
-    if ty == ElemTy::Bool {
-        return None;
-    }
-    let ctx = array.context();
+/// The distinct values of `words` in sorted order and the index into them of every element.
+fn factorized<T: SortKey>(words: &[u32], ty: ElemTy) -> (Vec<u32>, Vec<u32>) {
     let n = words.len();
     if ty != ElemTy::F32 && n > 0 {
         let mut min_k = u32::MAX;
         let mut max_k = 0u32;
-        for &w in words.iter() {
+        for &w in words {
             let k = key_in(T::TRANSFORM, w);
             min_k = min_k.min(k);
             max_k = max_k.max(k);
@@ -93,7 +134,7 @@ pub(crate) fn try_factorize<T: SortKey>(array: &Array<T>) -> Option<(Array<T>, A
         let span = (max_k - min_k) as usize;
         if span < 4096 {
             let mut bits = [0u64; 64];
-            for &w in words.iter() {
+            for &w in words {
                 let d = (key_in(T::TRANSFORM, w) - min_k) as usize;
                 bits[d >> 6] |= 1u64 << (d & 63);
             }
@@ -109,27 +150,37 @@ pub(crate) fn try_factorize<T: SortKey>(array: &Array<T>) -> Option<(Array<T>, A
                     b &= b - 1;
                 }
             }
-            let codes: Vec<u32> = words.iter().map(|&w| rank[(key_in(T::TRANSFORM, w) - min_k) as usize]).collect();
-            let count = uniques.len();
-            let uniques = Array::from_storage(ctx, Shape::from(count), store_words(ctx, count, ty, &uniques)?);
-            let codes = Array::from_storage(ctx, array.shape(), store_words(ctx, n, ElemTy::U32, &codes)?);
-            return Some((uniques, codes));
+            let codes = words.iter().map(|&w| rank[(key_in(T::TRANSFORM, w) - min_k) as usize]).collect();
+            return (uniques, codes);
         }
     }
-    let (pairs, _) = sorted_keys(array, false)?;
     let same = |a: u32, b: u32| if ty == ElemTy::F32 { (f(a).is_nan() && f(b).is_nan()) || f(a) == f(b) } else { a == b };
     let mut uniques: Vec<u32> = Vec::new();
     let mut codes = vec![0u32; n];
-    for &(key, at) in &pairs {
+    for packed in sorted_keys::<T>(words, false) {
+        let (key, at) = unpack(packed, false);
         let word = key_out(T::TRANSFORM, key);
         if uniques.last().is_none_or(|&last| !same(last, word)) {
             uniques.push(word);
         }
         codes[at as usize] = uniques.len() as u32 - 1;
     }
+    (uniques, codes)
+}
+
+/// The sorted distinct values of `array` and the index into them of every element. Floats treat
+/// all NaNs as one value and `-0.0` and `+0.0` as one (the first in sorted order, `-0.0`).
+pub(crate) fn try_factorize<T: SortKey>(array: &Array<T>) -> Option<(Array<T>, Array<u32>)> {
+    let (ty, uniques, codes) = with_words(array, MAX_SORT_ELEMS, |words, ty| {
+        (ty != ElemTy::Bool).then(|| {
+            let (uniques, codes) = factorized::<T>(words, ty);
+            (ty, uniques, codes)
+        })
+    })?;
+    let ctx = array.context();
     let count = uniques.len();
     let uniques = Array::from_storage(ctx, Shape::from(count), store_words(ctx, count, ty, &uniques)?);
-    let codes = Array::from_storage(ctx, array.shape(), store_words(ctx, n, ElemTy::U32, &codes)?);
+    let codes = Array::from_storage(ctx, array.shape(), store_words(ctx, codes.len(), ElemTy::U32, &codes)?);
     Some((uniques, codes))
 }
 
@@ -171,4 +222,27 @@ fn put<T: ScalarType>(target: &Array<T>, indices: &Array<u32>, values: &Rhs<'_, 
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The radix passes leave equal keys in index order, whatever digits the keys share: the order of a stable sort by key.
+    #[test]
+    fn radix_sort_is_the_stable_sort_by_key() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 33) as u32
+        };
+        for (n, spread) in [(5000usize, u32::MAX), (5000, 40), (20_000, 1 << 11), (20_000, 1 << 22), (RADIX_MIN, 3), (4096, 1)] {
+            let keys: Vec<u32> = (0..n).map(|_| next() % spread.max(1)).map(|k| if spread == u32::MAX { k.rotate_left(7) ^ 0x8000_0001 } else { k }).collect();
+            let mut want: Vec<(u32, u32)> = keys.iter().enumerate().map(|(i, &k)| (k, i as u32)).collect();
+            want.sort_by_key(|p| p.0);
+            let mut packed: Vec<u64> = keys.iter().enumerate().map(|(i, &k)| (u64::from(k) << 32) | i as u64).collect();
+            radix_sort(&mut packed);
+            assert_eq!(packed.iter().map(|&p| unpack(p, false)).collect::<Vec<_>>(), want, "n {n}, spread {spread}");
+        }
+    }
 }

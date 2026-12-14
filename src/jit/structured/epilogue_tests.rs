@@ -429,8 +429,8 @@ enum Masking {
 fn own_reduction_case(masking: Masking) {
     // Site mode with the derived economy: the site probes after its wait.
     let ctx = Context::with_options(ContextOptions::from_env().calibrate(false).numerics(crate::numerics::Numerics::default())).unwrap();
-    // Scores larger than the host path takes.
-    let (k, m, n) = (16, 512, 256);
+    // Scores larger than the host path takes, matrix unit included (`host::MAX_AMX_ELEMS`).
+    let (k, m, n) = (16, 2048, 1024);
     let q = A::from_slice_on(&ctx, &ints(k * m, 1), [k, m]).unwrap();
     let kt = A::from_slice_on(&ctx, &ints(n * k, 2), [n, k]).unwrap();
     let mask = A::from_slice_on(&ctx, &ints(n * m, 3), [n, m]).unwrap();

@@ -29,9 +29,11 @@ use crate::error::LumaError;
 use crate::jit::PartSide;
 use crate::ops::{fold_workgroups, Outcome};
 use crate::shape::Shape;
+use luma_core::Buffer;
 use crate::solve::{Algo, Io, SolveSpec};
 use crate::tuning::Tuning;
 
+mod host;
 #[cfg(test)]
 mod tests;
 
@@ -382,9 +384,35 @@ fn run(
     let to_u32 = |v: usize| u32::try_from(v).map_err(|_| Failure::from(LumaError::DimensionTooLarge { shape: dims }));
     let (n, stride, lines32) = (to_u32(n)?, to_u32(stride)?, to_u32(lines)?);
 
+    let stack = Stack { block: b, n, stride, lines: lines32, cells, starts: start.is_some() };
+    let inputs = [(lo_pin.buffer(), lo_bytes), (diag_pin.buffer(), diag_bytes), (up_pin.buffer(), up_bytes), (rhs_pin.buffer(), rhs_bytes)];
+    if start.is_none()
+        && let Some(out) = host::solve(ctx, &stack, shape, inputs)
+    {
+        return Ok(out);
+    }
     let out = Array::<f32>::alloc(ctx, shape)?;
     let out_storage = Arc::clone(out.storage()?);
     let out_pin = out_storage.pin_single()?;
+    launch_stack(ctx, &stack, (out_pin.buffer(), rhs_bytes), inputs, start_ready.as_ref().map(|(pin, bytes)| (pin.buffer(), *bytes)))?;
+    crate::jit::check_finite(ctx, &out_storage, crate::jit::ElemTy::F32)?;
+    Ok(out)
+}
+
+/// The stacked solve of [`run`]: its lines (`lines` of `n` cells `stride` apart, `block` components per cell, `cells` in all).
+struct Stack {
+    block: usize,
+    n: u32,
+    stride: u32,
+    lines: u32,
+    cells: usize,
+    starts: bool,
+}
+
+/// Selects and launches the stacked solve on `ctx` over its buffers (each with the bytes it holds): `out` is written, `inputs` are
+/// `lo`, `diag`, `up` and `rhs`, `start` the first cell of each line, if given.
+fn launch_stack(ctx: &crate::context::Context, stack: &Stack, out: (&Buffer, u64), inputs: [(&Buffer, u64); 4], start: Option<(&Buffer, u64)>) -> Result<(), Failure> {
+    let Stack { block: b, n, stride, lines: lines32, cells, starts } = *stack;
     let mut scratch = Scratch::new(ctx);
     let params = [n, stride, lines32];
     let boundary = Boundary::new(
@@ -396,7 +424,7 @@ fn run(
             block: b as u8,
             parts: false,
             fused: false,
-            starts: start.is_some(),
+            starts,
             len: cells as u64,
             max_scratch: ctx.max_buffer_bytes(),
         }),
@@ -406,34 +434,27 @@ fn run(
     let Params::LineSolve(plan) = params_of else { unreachable!("a line-solve strategy runs with line-solve parameters") };
     let (core, groups, scratch_bytes) = if chosen == StrategyId::LINE_SOLVE_CYCLIC {
         let core = ctx.builtin(
-            Builtin::CyclicTridiagonal { block: b as u8, starts: start.is_some(), workgroup: plan.workgroup, shift: plan.shift, shared_rows: plan.shared_rows },
+            Builtin::CyclicTridiagonal { block: b as u8, starts, workgroup: plan.workgroup, shift: plan.shift, shared_rows: plan.shared_rows },
             "f32",
         )?;
         (core, fold_workgroups(ctx, lines32)?, plan.scratch_bytes)
     } else {
-        let core = ctx.builtin(Builtin::Tridiagonal { block: b as u8, starts: start.is_some(), workgroup: plan.workgroup as u8, twisted: plan.twisted }, "f32")?;
+        let core = ctx.builtin(Builtin::Tridiagonal { block: b as u8, starts, workgroup: plan.workgroup as u8, twisted: plan.twisted }, "f32")?;
         let groups = fold_workgroups(ctx, thomas_workgroups(lines32, plan.workgroup as u8, plan.twisted))?;
         (core, groups, plan.scratch_bytes)
     };
     let scratch_buffer = if scratch_bytes > 0 { Some(scratch.take(scratch_bytes)?) } else { None };
-    let mut args = vec![RawArg::write(out_pin.buffer(), rhs_bytes)];
+    let mut args = vec![RawArg::write(out.0, out.1)];
     if let Some(buffer) = &scratch_buffer {
         args.push(RawArg::write(buffer, scratch_bytes));
     }
-    args.extend([
-        RawArg::read(lo_pin.buffer(), lo_bytes),
-        RawArg::read(diag_pin.buffer(), diag_bytes),
-        RawArg::read(up_pin.buffer(), up_bytes),
-        RawArg::read(rhs_pin.buffer(), rhs_bytes),
-    ]);
-    if let Some((pin, bytes)) = &start_ready {
-        args.push(RawArg::read(pin.buffer(), *bytes));
+    args.extend(inputs.map(|(buffer, bytes)| RawArg::read(buffer, bytes)));
+    if let Some((buffer, bytes)) = start {
+        args.push(RawArg::read(buffer, bytes));
     }
     args.push(RawArg::Uniform(bytemuck::bytes_of(&params)));
     ctx.launch(&core, groups, [lines32, 1, 1], &args)?;
-    drop(args);
-    crate::jit::check_finite(ctx, &out_storage, crate::jit::ElemTy::F32)?;
-    Ok(out)
+    Ok(())
 }
 
 /// The side of a solve `array` stands for: its expression if it is pending (so it may be fused),
