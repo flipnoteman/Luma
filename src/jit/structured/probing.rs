@@ -64,7 +64,7 @@ const LONE_ROUTE_KINSTR: f64 = 3.6;
 const FIRST_ROUTE_KINSTR: f64 = 80.0;
 /// The most a site waits for its first probe, as a log2 of the calls less one: seven calls. The first step of a program (the case timed as
 /// `first_ms`) makes a site a few calls; what a loop gains by being lazy from its first call is lost for every call a site waits.
-pub(super) const MAX_FIRST_WAIT_LOG2: u8 = 3;
+pub(crate) const MAX_FIRST_WAIT_LOG2: u8 = 3;
 /// Thousands of host instructions of a chain absorbed into a lazy product, over the eager product and the chain's own launch.
 const ABSORB_KINSTR: f64 = 5.8;
 /// Thousands of host instructions that a part of a lazy `concat` join costs over writing the join at once (a view, a comparison and a
@@ -74,7 +74,7 @@ const CONCAT_PART_KINSTR: f64 = 21.0;
 /// The log2 of the calls between two probes of a site whose probes cost `probe_ns` and whose calls would gain `gain_ns`: the period
 /// at which the loss of waiting equals the loss of probing, rounded up to a power of two. A site that cannot gain never probes again
 /// (the longest period the table counts).
-fn period_log2(probe_ns: f64, gain_ns: f64) -> u8 {
+pub(crate) fn period_log2(probe_ns: f64, gain_ns: f64) -> u8 {
     if gain_ns.is_nan() || gain_ns <= 0.0 || !probe_ns.is_finite() {
         return Economy::MAX_PERIOD_LOG2;
     }

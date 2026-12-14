@@ -11,7 +11,7 @@
 //! it picks the host. `LUMA_HOST_EXEC=off` closes the aux context (upload-and-run, the A/B baseline).
 
 use std::any::Any;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use luma_core::hal::HostRegion;
@@ -32,6 +32,7 @@ use crate::context::{Context, Scratch};
 use crate::error::{LumaError, Result};
 use crate::gpu_type::ElemLayout;
 use crate::reduce::finish_passes;
+use super::structured::probing::{period_log2, MAX_FIRST_WAIT_LOG2};
 
 /// Counters of the host executor (see [`HostExec::stats`]).
 #[cfg_attr(not(test), allow(dead_code))]
@@ -49,10 +50,12 @@ pub(crate) struct HostStats {
 #[derive(Debug)]
 pub(crate) struct HostExec {
     cpu: Context,
-    /// Tests: run on the host whatever the pricing says (never set outside tests and the residency decision's forcing).
+    /// Tests: run on the host whatever the pricing says.
+    #[cfg(test)]
     force: std::sync::atomic::AtomicBool,
-    /// Stages run on the host over unified memory with none on the device in between (see [`device_launch_ns`]).
-    streak: AtomicU32,
+    /// Tests: the one-off gate of a stage over unified memory applies although the stages are forced (see [`paid_back`]).
+    #[cfg(test)]
+    gated: AtomicBool,
     imports: AtomicU64,
     copied: AtomicU64,
     runs: AtomicU64,
@@ -71,7 +74,7 @@ impl HostExec {
             return None;
         }
         let cpu = Context::cpu_beside(gpu).ok()?;
-        Some(HostExec { cpu, force: std::sync::atomic::AtomicBool::new(false), streak: AtomicU32::new(0), imports: AtomicU64::new(0), copied: AtomicU64::new(0), runs: AtomicU64::new(0) })
+        Some(HostExec { cpu, #[cfg(test)] force: std::sync::atomic::AtomicBool::new(false), #[cfg(test)] gated: AtomicBool::new(false), imports: AtomicU64::new(0), copied: AtomicU64::new(0), runs: AtomicU64::new(0) })
     }
 
     /// The CPU context (its cost model and learned kernel costs price a host stage).
@@ -191,6 +194,12 @@ impl HostExec {
     pub(crate) fn set_force(&self, on: bool) {
         self.force.store(on, Ordering::Relaxed);
     }
+
+    /// Apply the one-off gate of the stages over unified memory although they are forced.
+    #[cfg(test)]
+    pub(crate) fn set_gated(&self, on: bool) {
+        self.gated.store(on, Ordering::Relaxed);
+    }
 }
 
 /// Whether the program's result is bit-identical wherever it is computed: only ops of the measured exact set (IEEE `+ - *`,
@@ -235,15 +244,20 @@ pub(crate) const CPU_REDUCE_GBS: f64 = 8.0;
 /// and arithmetic beat the CPU's threads.
 const UMA_MAX_ELEMS: usize = 262_144;
 
-/// Whether a test asked for the host stages: it forced them (see [`HostExec::set_force`]).
+/// Whether a test forces the host stages whatever the pricing says (see [`HostExec::set_force`]).
 #[cfg(test)]
-fn forced(ctx: &Context) -> bool {
-    ctx.host_exec().is_some_and(|exec| exec.force.load(Ordering::Relaxed)) && ctx.zero_copy() && !ctx.is_cpu() && !ctx.recording_here() && !ctx.check_finite() && !ctx.is_profiling()
+fn forcing(ctx: &Context) -> bool {
+    ctx.host_exec().is_some_and(|exec| exec.force.load(Ordering::Relaxed))
 }
 
 #[cfg(not(test))]
-fn forced(_: &Context) -> bool {
+fn forcing(_: &Context) -> bool {
     false
+}
+
+/// [`forcing`] where the context lets the host stage over device buffers go at all.
+fn forced(ctx: &Context) -> bool {
+    forcing(ctx) && ctx.zero_copy() && !ctx.is_cpu() && !ctx.recording_here() && !ctx.check_finite() && !ctx.is_profiling()
 }
 
 /// Whether a GPU context whose memory the host addresses lets the host stage over device buffers run: where `Context::can_run_on_host`
@@ -253,25 +267,139 @@ fn uma_open(ctx: &Context) -> bool {
     (forced(ctx) || ctx.can_run_on_host()) && ctx.jit().policy.online() && !ctx.gpu_state_pinned()
 }
 
-/// Host stages in a row (over unified memory, nothing on the device between them) after which the device is priced as a pipeline: the
+/// Slots of [`HostSites`] (a power of two).
+const HOST_SITES: usize = 256;
+
+/// What a context knows of its host stages over unified memory before the aux CPU context exists: how many times each program (by its
+/// [`FusedKey::shape`]) was a stage the host would win, whether the aux context is being opened or is open, and what the stages have been
+/// seen to be part of (see [`idle_launch_ns`]). Read and written without a lock: a race costs a stage that goes a call early or late,
+/// never a wrong result.
+#[derive(Debug)]
+pub(crate) struct HostSites {
+    calls: [AtomicU32; HOST_SITES],
+    /// Per program, how many results of its host stages a device command bound (see [`HostSites::note_fed`]).
+    fed: [AtomicU8; HOST_SITES],
+    /// A thread was started to open the aux context (see [`HostSites::open_in_background`]).
+    opening: AtomicBool,
+    /// The aux context is open: the stages may use it.
+    opened: AtomicBool,
+    /// The aux context could not be opened (or `LUMA_HOST_EXEC` closes it): no stage over unified memory goes to the host.
+    failed: AtomicBool,
+    /// Host stages in a row with none on the device between them.
+    streak: AtomicU32,
+}
+
+impl Default for HostSites {
+    fn default() -> Self {
+        HostSites {
+            calls: std::array::from_fn(|_| AtomicU32::new(0)),
+            fed: std::array::from_fn(|_| AtomicU8::new(0)),
+            opening: AtomicBool::new(false),
+            opened: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+            streak: AtomicU32::new(0),
+        }
+    }
+}
+
+impl HostSites {
+    /// The slot of the program of `shape`.
+    fn slot(shape: u64) -> usize {
+        (shape.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as usize
+    }
+
+    /// Counts a call of the program in `slot` that the host would win, and returns the calls before it.
+    fn note_call(&self, slot: usize) -> u32 {
+        self.calls[slot].fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// The user read the result of a host stage: the run of host stages with no wait between them ends.
+    pub(crate) fn note_read(&self) {
+        self.streak.store(0, Ordering::Relaxed);
+    }
+
+    /// A device command bound the result of a host stage of the program in `slot`: its results feed kernels.
+    pub(crate) fn note_fed(&self, slot: usize) {
+        let fed = &self.fed[slot];
+        fed.store(fed.load(Ordering::Relaxed).saturating_add(1), Ordering::Relaxed);
+    }
+
+    /// Opens the aux CPU context on a thread of its own, once: it takes 7 to 13 ms (worker threads, code generator), which no call waits
+    /// for; the stages go on the device until it is open (a call of a program that is called once never starts it, see [`paid_back`]).
+    fn open_in_background(&self, ctx: &Context) {
+        if self.opening.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let ctx = ctx.clone();
+        let started = std::thread::Builder::new().name("luma-host-open".into()).spawn(move || {
+            let sites = &ctx.jit().host_sites;
+            match ctx.host_exec() {
+                Some(_) => sites.opened.store(true, Ordering::Release),
+                None => sites.failed.store(true, Ordering::Relaxed),
+            }
+        });
+        if started.is_err() {
+            self.failed.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Thousands of host instructions of the one-off work of the first host stage of a context, opening the aux CPU context (its worker threads
+/// and code generator: 7 to 13 ms on the M5 Pro, where H1 is 126 ns a kinstr), and of the first stage of a program, compiling it there
+/// (0.4 to 0.8 ms, on the calling thread). A stage that opens nothing and compiles nothing pays neither.
+const OPEN_KINSTR: f64 = 64_000.0;
+const COMPILE_KINSTR: f64 = 5_600.0;
+
+/// Whether this call of a program (`shape`) may start its host stage: the one-off work of the first (`open`: the aux CPU context is open,
+/// `built`: the program is built on it) is paid back by what the calls gain (`gain_ns`, the model's), as a lazy product's site waits for its
+/// first probe: the calls the one-off work needs, rounded up to a power of two and at most seven. What a longer wait would save is that work,
+/// and what it would cost is every call a stage that does gain waits. Counts the call.
+fn paid_back(ctx: &Context, slot: usize, open: bool, built: bool, gain_ns: f64) -> bool {
+    let one_off_ns = ctx.params().host_ns_per_kinstr * (if open { 0.0 } else { OPEN_KINSTR } + if built { 0.0 } else { COMPILE_KINSTR });
+    let wait = period_log2(one_off_ns, gain_ns).min(MAX_FIRST_WAIT_LOG2);
+    ctx.jit().host_sites.note_call(slot) >= (1u32 << wait) - 1
+}
+
+/// Whether a test lets a forced stage go without waiting for the one-off work to be paid back.
+#[cfg(test)]
+fn gate_bypassed(ctx: &Context) -> bool {
+    ctx.host_exec().is_some_and(|exec| exec.force.load(Ordering::Relaxed) && !exec.gated.load(Ordering::Relaxed))
+}
+
+#[cfg(not(test))]
+fn gate_bypassed(_: &Context) -> bool {
+    false
+}
+
+/// Host stages in a row (over unified memory, no device stage and no readback of a result between them) after which the next goes on the device: the
 /// host spends about 30 us on a stage of 2^17 floats that the device records in 3, and the device's one wait costs about 150 us, so after
 /// six stages the host has spent what the wait would have (measured on the M5 Pro).
 const HOST_STREAK: u32 = 6;
 
-/// What the device charges before its kernel: behind work in flight, or after a run of host stages, one more dispatch (`submit_ns`; the
-/// result is waited for with the rest of the queue); idle, a command buffer to commit and, with probability [`placement::PHI`], the wait
-/// for it before the host reads the result, which unified memory does not shorten (measured on the M5 Pro: a map over 2^17 floats is
-/// 120 to 175 us to the host, 11 to 15 us pipelined).
-fn device_launch_ns(ctx: &Context, exec: &HostExec) -> f64 {
-    let params = ctx.params();
+/// Results of a program's host stages that device commands bound (see [`HostSites::note_fed`]) after which the program is a pipeline: its
+/// results feed kernels, so that running it on the device saves no wait (`cfd/poisson/cg2d_iterate` 320x256: a host stage in each iteration
+/// of a loop that reads back a dot product was 0.43 to 0.58 ms).
+const FED: u8 = 2;
+
+/// What the device charges before its kernel when it is idle: a command buffer to commit and, with probability [`placement::PHI`], the wait for
+/// it before the host reads the result, which unified memory does not shorten (measured on the M5 Pro: a map over 2^17 floats is 120 to
+/// 175 us to the host, 11 to 15 us pipelined). `None` where the device is a pipeline, which a launch costs `submit_ns` and no wait: behind
+/// work in flight, after a run of host stages, or for a program whose results are seen to feed device work. The host does not win there.
+fn idle_launch_ns(ctx: &Context, sites: &HostSites, slot: usize) -> Option<f64> {
     if ctx.gpu_busy() || ctx.hal().pending_dispatches() > 0 {
-        exec.streak.store(0, Ordering::Relaxed);
-        params.submit_ns
-    } else if exec.streak.load(Ordering::Relaxed) >= HOST_STREAK {
-        params.submit_ns
-    } else {
-        ctx.launch_ns() + params.flush_ns + placement::PHI * params.sync_ns
+        sites.streak.store(0, Ordering::Relaxed);
+        return None;
     }
+    if sites.fed[slot].load(Ordering::Relaxed) >= FED {
+        return None;
+    }
+    // This stage goes on the device and ends the run.
+    if sites.streak.load(Ordering::Relaxed) >= HOST_STREAK {
+        sites.streak.store(0, Ordering::Relaxed);
+        return None;
+    }
+    let params = ctx.params();
+    Some(ctx.launch_ns() + params.flush_ns + placement::PHI * params.sync_ns)
 }
 
 /// Runs the store program `fused` of a node of `len` elements on the aux CPU context if every input is held in host memory
@@ -279,12 +407,21 @@ fn device_launch_ns(ctx: &Context, exec: &HostExec) -> f64 {
 /// numerics allow otherwise), there is room for the result and the pricing prefers the host by more than the hysteresis. Over unified
 /// memory the result is written straight into a shared device buffer (the next kernel binds it as it is); else it stays in host memory
 /// (`State::Host`). Nothing is copied or downloaded. `None` (nothing done) otherwise; the caller then runs the program as usual.
+/// Over unified memory a program that would open the CPU context or compile on it waits until what the calls gain pays that back
+/// ([`paid_back`]), and until then is priced against the device's own memory: nothing is opened for a program that is called once.
 /// The candidates are recorded in a `Schedule` decision.
 pub(super) fn try_store(ctx: &Context, fused: &Fused, len: usize, name: &'static str, location: &'static Location<'static>) -> Option<std::result::Result<Storage, crate::array::Failure>> {
     if len == 0 || fused.key.outputs.len() != 1 || check_plain(&fused.key, Tail::Store).is_err() || fused.inputs.is_empty() {
         return None;
     }
     let uma = len <= UMA_MAX_ELEMS && uma_open(ctx);
+    let sites = &ctx.jit().host_sites;
+    let slot = HostSites::slot(fused.key.shape);
+    // Over unified memory a device that is a pipeline (see [`idle_launch_ns`]) takes the stage before anything is read or priced.
+    let idle_ns = if uma { idle_launch_ns(ctx, sites, slot) } else { Some(ctx.launch_ns()) };
+    if uma && (sites.failed.load(Ordering::Relaxed) || idle_ns.is_none() && !forcing(ctx)) {
+        return None;
+    }
     let out_ty = fused.key.instrs[fused.key.outputs[0] as usize].op.out_ty();
     let layout = out_ty.layout();
     let out_bytes = layout.bytes(len);
@@ -319,20 +456,46 @@ pub(super) fn try_store(ctx: &Context, fused: &Fused, len: usize, name: &'static
     } else {
         None
     };
-    let exec = ctx.host_exec()?;
+    // Over unified memory the aux context is opened on a thread of its own once a program is called enough to pay for it; the stages before
+    // it is open are priced with the host as fast as the device's memory allows, and go on the device.
+    let open = !uma || sites.opened.load(Ordering::Acquire);
+    let mut exec = if open { Some(ctx.host_exec()?) } else { None };
     let work = Work { in_bytes: if uma { [0, in_bytes, 0, 0] } else { [0, 0, in_bytes, 0] }, out_bytes, len: len as u64, weight: fused.key.instrs.len() as f64, reduce: false };
     let rates = Rates::of(ctx);
     let dev = ctx.cost_model();
     let touched = (in_bytes + out_bytes) as f64;
     let kernel_ns = (touched / dev.bandwidth_gbs).max(work.weight * len as f64 / dev.f32_ops_per_ns);
-    let launch_ns = if uma { device_launch_ns(ctx, exec) } else { ctx.launch_ns() };
-    let price = placement::price(launch_ns, kernel_ns, &rates, &work, &HostEstimate { cpu: exec.cpu.cost_model(), launch_ns: exec.cpu.launch_ns(), learned_ns: None }, refused);
-    let go = refused.is_none() && crate::tuning::forced!(ctx.tuning(), place_host, bool).unwrap_or_else(|| price.host_wins() || exec.force.load(Ordering::Relaxed));
+    let launch_ns = idle_ns.unwrap_or(ctx.params().submit_ns);
+    let force = forcing(ctx);
+    let priced = |exec: Option<&HostExec>| {
+        let host = match exec {
+            Some(exec) => HostEstimate { cpu: exec.cpu.cost_model(), launch_ns: exec.cpu.launch_ns(), learned_ns: None },
+            None => HostEstimate { cpu: dev, launch_ns: ctx.params().submit_ns, learned_ns: None },
+        };
+        let price = placement::price(launch_ns, kernel_ns, &rates, &work, &host, refused);
+        let go = refused.is_none() && crate::tuning::forced!(ctx.tuning(), place_host, bool).unwrap_or_else(|| price.host_wins() || force);
+        (price, go)
+    };
+    let (mut price, mut go) = priced(exec);
+    if uma && go && !gate_bypassed(ctx) {
+        let built = exec.is_some_and(|exec| exec.cpu.jit().kernel_known(&exec.cpu, &fused.key, &fused.scalars));
+        if !paid_back(ctx, slot, open, built, price.device_ns - price.host_ns) {
+            go = false;
+        } else if exec.is_none() {
+            sites.open_in_background(ctx);
+            go = false;
+        }
+    } else if uma && go && exec.is_none() {
+        // A test that forces the stage and does not wait for what it pays for.
+        exec = Some(ctx.host_exec()?);
+        sites.opened.store(true, Ordering::Release);
+        (price, go) = priced(exec);
+    }
     if uma {
         if go {
-            exec.streak.fetch_add(1, Ordering::Relaxed);
+            sites.streak.fetch_add(1, Ordering::Relaxed);
         } else {
-            exec.streak.store(0, Ordering::Relaxed);
+            sites.streak.store(0, Ordering::Relaxed);
         }
     }
     if ctx.jit().recording_decisions() {
@@ -347,12 +510,14 @@ pub(super) fn try_store(ctx: &Context, fused: &Fused, len: usize, name: &'static
     if !go {
         return None;
     }
+    let exec = exec?;
     let slices: Vec<&[u8]> = reads.iter().map(crate::gpu::pager::HostRead::as_slice).collect();
     let copy = Fused { key: fused.key.clone(), inputs: Vec::new(), scalars: fused.scalars.clone(), fused_nodes: Vec::new(), instr_nodes: Vec::new(), sub_roots: Vec::new() };
     let storage = if uma {
         let mut ran = Ok(());
         let storage = Storage::alloc_host(ctx, len, layout, |bytes| ran = exec.run_store(copy, len, &slices, &mut [bytes])).ok()?;
         ran.ok()?;
+        storage.segment(0).mark_host_made(slot);
         Arc::into_inner(storage)?
     } else {
         let mut out = HostBytes::filled_by(out_bytes as usize, |dst| {
@@ -535,12 +700,66 @@ mod tests {
         assert_eq!(after.imports, before.imports + 3, "two inputs and the result are shown to the CPU backend in place");
         assert_eq!(after.imports_copied, before.imports_copied);
         assert!(c.storage().ok().unwrap().segment(0).on_device(), "the result is a device buffer");
-        // The next kernel binds that buffer as it is.
-        exec.set_force(false);
-        let want: Vec<f32> = ramp(n, 1).iter().zip(ramp(n, 2)).map(|(x, y)| (x - y).abs() * 3.0 + 1.0).collect();
-        assert_eq!((&c * 3.0 + 1.0).to_vec().unwrap(), want);
-        assert_eq!(exec.stats().runs, after.runs, "the second program ran on the device");
+        // Reading it on the host feeds nothing and ends the run of host stages; a kernel that binds the buffer of a result as it is, or an
+        // operation of the host that reads it, tells the stage that its result fed one.
+        let fed = || -> u32 { ctx.jit().host_sites.fed.iter().map(|fed| u32::from(fed.load(Ordering::Relaxed))).sum() };
+        assert_eq!(ctx.jit().host_sites.streak.load(Ordering::Relaxed), 1, "one host stage in a row");
+        assert_eq!(c.to_vec().unwrap().len(), n);
+        assert_eq!(ctx.jit().host_sites.streak.load(Ordering::Relaxed), 0, "the user's wait for the result ends the run");
+        assert_eq!(fed(), 0, "a readback of an idle buffer feeds nothing");
+        let e = a.maximum(&b);
+        e.eval().unwrap();
+        assert_eq!(exec.stats().runs, after.runs + 1);
+        let want: Vec<f32> = ramp(n, 1).iter().zip(ramp(n, 2)).map(|(x, y)| x.max(y) * 3.0 + 1.0).collect();
+        assert_eq!((&e * 3.0 + 1.0).to_vec().unwrap(), want);
+        assert_eq!(exec.stats().runs, after.runs + 1, "the product ran on the device");
+        assert_eq!(fed(), 1, "a kernel that binds the result feeds it");
         assert_eq!(ctx.paging_stats().uploaded_bytes, uploaded, "nothing was uploaded");
+        let g = a.minimum(&b);
+        g.eval().unwrap();
+        assert_eq!(g.storage().ok().unwrap().with_host_bytes(|bytes| bytes.len()), Some(4 * n));
+        assert_eq!(fed(), 2, "an operation of the host that reads a result feeds it");
+    }
+
+    #[test]
+    fn a_program_that_would_open_the_cpu_context_waits_for_its_one_off_work_to_be_paid_back() {
+        let Some(ctx) = unified() else { return };
+        let exec = ctx.host_exec().unwrap();
+        exec.set_force(true);
+        exec.set_gated(true);
+        // Repeated calls of one program would be replayed by the plan cache (which steps aside where `can_run_on_host` holds).
+        ctx.jit().set_plan_cache(false);
+        let n = 1 << 17;
+        let (a, b) = (Array::from_slice_on(&ctx, &ramp(n, 7), n).unwrap(), Array::from_slice_on(&ctx, &ramp(n, 8), n).unwrap());
+        let want: Vec<f32> = ramp(n, 7).iter().zip(ramp(n, 8)).map(|(x, y)| (x - y).abs()).collect();
+        let sites = &ctx.jit().host_sites;
+        let mut started = None;
+        for call in 0..8 {
+            let runs = exec.stats().runs;
+            let c = (&a - &b).abs();
+            c.eval().unwrap();
+            // The device kernel of the call reads the inputs: the next call finds them idle.
+            ctx.sync().unwrap();
+            assert_eq!(c.to_vec().unwrap(), want, "call {call}");
+            assert_eq!(exec.stats().runs, runs, "call {call}: until the context is open the program runs on the device");
+            if sites.opening.load(Ordering::Relaxed) {
+                started = Some(call);
+                break;
+            }
+        }
+        let started = started.expect("the calls pay for opening the context within seven calls");
+        assert!(started >= 1, "the first call opens nothing");
+        // The context is opened on a thread of its own; once it is, and the program is built on it, the calls go to the host.
+        let waited = std::time::Instant::now();
+        while !sites.opened.load(Ordering::Acquire) {
+            assert!(waited.elapsed() < std::time::Duration::from_secs(30), "the context opens");
+            std::thread::yield_now();
+        }
+        let runs = exec.stats().runs;
+        let c = (&a - &b).abs();
+        c.eval().unwrap();
+        assert_eq!(exec.stats().runs, runs + 1, "the program ran on the host");
+        assert_eq!(c.to_vec().unwrap(), want);
     }
 
     #[test]

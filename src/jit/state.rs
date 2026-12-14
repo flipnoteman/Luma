@@ -58,6 +58,8 @@ pub(crate) struct JitState {
     pub(crate) concats_prune_at: AtomicUsize,
     /// Per call site of `concat`, whether its joins are evaluated on their own (see [`stack::ConcatSites`]).
     pub(crate) concat_sites: stack::ConcatSites,
+    /// What the host stages over unified memory know before the auxiliary CPU context exists (see [`hostexec::HostSites`]).
+    pub(crate) host_sites: hostexec::HostSites,
     /// Kernels of store programs with transposed operands (see [`transpose::plan_fused`]).
     pub(super) fused: transpose::FusedCache,
     /// Time-blocked stencil kernels (see [`stencil`]) by their source.
@@ -280,6 +282,7 @@ impl JitState {
             concats: Mutex::new(Vec::new()),
             concats_prune_at: AtomicUsize::new(stack::CONCATS_PRUNE_MIN),
             concat_sites: stack::ConcatSites::default(),
+            host_sites: hostexec::HostSites::default(),
             fused: transpose::FusedCache::default(),
             stencils: BuildCache::default(),
             scans: BuildCache::default(),

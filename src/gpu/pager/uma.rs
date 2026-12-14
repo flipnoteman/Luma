@@ -18,6 +18,60 @@ impl Segment {
         self.side.get().map_or(0, |side| side.host_readers.load(Ordering::Acquire))
     }
 
+    /// Notes that this segment holds the result of the host stage of the program in `slot` (see [`crate::jit::hostexec::HostSites`]).
+    pub(crate) fn mark_host_made(&self, slot: usize) {
+        self.side.get_or_init(Box::default).host_made.store(slot as u16 + 1, Ordering::Relaxed);
+    }
+
+    /// The host stage whose result this segment holds is told that the result fed another operation (once).
+    fn feed(&self, side: &super::Side) {
+        let made = side.host_made.swap(0, Ordering::Relaxed);
+        if made != 0 {
+            self.ctx.jit().host_sites.note_fed(usize::from(made - 1));
+        }
+    }
+
+    /// A pin of the segment's device buffer: a command that binds the result of a host stage feeds device work. Whether a write pin must
+    /// wait for the host's readers.
+    pub(super) fn pinned_by_device(&self, write: bool) -> bool {
+        let Some(side) = self.side.get() else { return false };
+        self.feed(side);
+        write && side.host_readers.load(Ordering::Acquire) != 0
+    }
+
+    /// Calls `f` with the segment's data when the host can read it right now: held in host memory, or in an idle directly accessible
+    /// device buffer. `None` otherwise. An operation of the host that reads the result of a host stage feeds it (see [`HostSites`]).
+    ///
+    /// [`HostSites`]: crate::jit::hostexec::HostSites
+    pub(crate) fn with_host_bytes<R>(&self, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        self.host_bytes(true, f)
+    }
+
+    /// [`Segment::with_host_bytes`] for `feeds`: whether reading the bytes feeds an operation (a readback of the user's does not).
+    pub(super) fn host_bytes<R>(&self, feeds: bool, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        // A planned segment holds stale bytes: the caller falls into the pin path, which commits.
+        if self.is_planned() || self.ctx.recording_here() {
+            return None;
+        }
+        let read = match &*lock(&self.state) {
+            State::Host(data) => Some(f(&data.as_slice()[..self.bytes as usize])),
+            State::Device(buffer) if self.pins.load(Ordering::Acquire) == 0 => self.ctx.host_ptr(buffer, self.bytes).map(|ptr| {
+                // SAFETY: `host_ptr` vouches for `self.bytes` readable bytes no GPU command writes, and the state lock keeps the buffer from being evicted.
+                f(unsafe { std::slice::from_raw_parts(ptr, self.bytes as usize) })
+            }),
+            State::Device(_) | State::Empty | State::Window(_) | State::Lineage | State::Away => None,
+        };
+        if read.is_some() && let Some(side) = self.side.get() {
+            if feeds {
+                self.feed(side);
+            } else if side.host_made.swap(0, Ordering::Relaxed) != 0 {
+                // The user waits for the result of a host stage: the stage paid for itself.
+                self.ctx.jit().host_sites.note_read();
+            }
+        }
+        read
+    }
+
     /// The bytes of a segment held in host memory (`State::Host`), readable until the guard drops: the segment does not move
     /// to the device or change meanwhile (a pin that would wait for it). `None` for any other state.
     pub(crate) fn host_read(&self) -> Option<HostRead<'_>> {
