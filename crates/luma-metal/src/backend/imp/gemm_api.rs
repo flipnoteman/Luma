@@ -7,10 +7,19 @@ use luma_core::kir::KernelModule;
 use luma_core::{BackendError, GemmOut, GemmSpec, GemmUnit, RawKernel, TuningProfile};
 use objc2::rc::autoreleasepool;
 use objc2_foundation::NSString;
-use objc2_metal::{MTLCompileOptions, MTLComputePipelineState, MTLDevice, MTLLibrary};
+use objc2_metal::{MTLMathFloatingPointFunctions, MTLMathMode, MTLCompileOptions, MTLComputePipelineState, MTLDevice, MTLLibrary};
 
 use crate::codegen::MslAbi;
 use crate::gemm::{self, TILES_F32, TILES_HALF};
+
+/// The options every kernel compiles with: `+`, `*` and the `NaN`s and infinities stay IEEE (the order of a sum is the program's), and
+/// the transcendental functions are the fast ones when `fast_functions`, so a fused epilogue and a separate elementwise kernel agree.
+pub(super) fn compile_options(fast_functions: bool) -> objc2::rc::Retained<MTLCompileOptions> {
+    let options = MTLCompileOptions::new();
+    options.setMathMode(MTLMathMode::Safe);
+    options.setMathFloatingPointFunctions(if fast_functions { MTLMathFloatingPointFunctions::Fast } else { MTLMathFloatingPointFunctions::Precise });
+    options
+}
 
 use super::{MetalBackend, MetalKernel, MetalSharedDevice, lock};
 
@@ -19,18 +28,16 @@ impl MetalSharedDevice {
         self.info.profile == TuningProfile::Apple
     }
 
-    /// Compiles the MSL `source` of a product (never in fast math: the matrix units must keep `NaN` and infinities exact).
-    fn compile_gemm_msl(&self, source: String, group: [u32; 3], label: &str) -> Result<MetalKernel, BackendError> {
+    /// Compiles the MSL `source` of a product (`fast_functions` as [`compile_options`]).
+    fn compile_gemm_msl(&self, source: String, group: [u32; 3], label: &str, fast_functions: bool) -> Result<MetalKernel, BackendError> {
         let fail = |what: &str, message: String| BackendError::ShaderCompile(format!("matrix product `{label}`: {what}: {message}"));
-        let key = (source, false);
+        let key = (source, fast_functions);
         let cached = lock(&self.pipelines).get(&key).cloned();
         let pipeline = match cached {
             Some(pipeline) => pipeline,
             None => {
                 let pipeline = autoreleasepool(|_| {
-                    let options = MTLCompileOptions::new();
-                    #[allow(deprecated)]
-                    options.setFastMathEnabled(false);
+                    let options = compile_options(key.1);
                     let text = NSString::from_str(&key.0);
                     let library = self.device.newLibraryWithSource_options_error(&text, Some(&options)).map_err(|e| fail("Metal library", e.localizedDescription().to_string()))?;
                     let function = library.newFunctionWithName(&NSString::from_str("luma_main")).ok_or_else(|| fail("entry point", "`luma_main` is missing".into()))?;
@@ -79,8 +86,9 @@ impl MetalBackend {
         gemm::Config::of(&spec)?;
         Some(RawKernel::spawn(move || {
             let label = format!("{spec:?}");
+            let fast = hook.as_ref().is_some_and(|h| !h.uses_exact_f32);
             let (source, group) = gemm::generate(&spec, hook.as_deref()).map_err(|e| BackendError::ShaderCompile(format!("matrix product `{label}`: {e}")))?;
-            shared.compile_gemm_msl(source, group, &label).inspect_err(|error| log::warn!("luma-metal: the matrix product {spec:?} did not compile: {error}"))
+            shared.compile_gemm_msl(source, group, &label, fast).inspect_err(|error| log::warn!("luma-metal: the matrix product {spec:?} did not compile: {error}"))
         }))
     }
 }
