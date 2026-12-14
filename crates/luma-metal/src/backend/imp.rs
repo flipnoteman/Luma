@@ -28,6 +28,7 @@ mod buffers;
 mod device;
 mod encode;
 mod hw;
+mod texture;
 #[cfg(test)]
 mod tests;
 
@@ -227,6 +228,9 @@ struct Bound {
     pipeline: u64,
     /// The buffer slots `0..31`; slot 0 holds the `LumaGrid`.
     slots: [SlotState; 31],
+    /// The texture and sampler slots: ids of what is bound, 0 for none.
+    textures: [u64; 16],
+    samplers: [u64; 16],
 }
 
 struct Batch {
@@ -266,6 +270,8 @@ struct MetalSharedDevice {
     cap: u64,
     /// Compiled pipelines by `(MSL source, fast math)`, shared by every backend on the device.
     pipelines: Mutex<HashMap<(String, bool), MtlPipeline>>,
+    /// Textures over buffers, where the device has them.
+    textures: Option<texture::TextureSupport>,
 }
 
 /// Alignment of the offset of a bound storage range. [verify: Metal's device buffers allow 4]
@@ -313,7 +319,8 @@ fn open_shared() -> Result<MetalSharedDevice, BackendError> {
         let key = format!("metal-{:016x}", cache::fnv1a(identity.as_bytes()));
         let disk = DiskCache::open(cache::directory(), key);
         let cap = memory_bytes.map_or(1 << 30, |memory| memory / 5 * 4 / 2);
-        Ok(MetalSharedDevice { device, info, l2_bytes: hw::cache_bytes(), disk, cost: Arc::new(OnceLock::new()), cap, pipelines: Mutex::new(HashMap::new()) })
+        let textures = texture::TextureSupport::probe(&device);
+        Ok(MetalSharedDevice { device, info, l2_bytes: hw::cache_bytes(), disk, cost: Arc::new(OnceLock::new()), cap, pipelines: Mutex::new(HashMap::new()), textures })
     })
 }
 
@@ -479,6 +486,8 @@ type ByteSlice = (u32, u32);
 #[derive(Debug)]
 enum GraphDirectArg {
     Storage(ResolvedBuffer, usize),
+    /// The texture (or, `true`, the sampler) of a texture buffer.
+    Image(Buffer, bool),
     /// A uniform `setBytes` takes, stored in `MetalExecGraph::bytes`.
     InlineUniform(ByteSlice),
     /// A uniform copied into a uniform chunk at every replay, stored in `MetalExecGraph::bytes`.
@@ -489,6 +498,7 @@ enum GraphDirectArg {
 #[derive(Debug)]
 enum GraphArgEntry {
     Storage { buffer: ResolvedBuffer, offset: u64, writable: bool },
+    Image(Buffer, bool),
     Uniform(ByteSlice),
 }
 

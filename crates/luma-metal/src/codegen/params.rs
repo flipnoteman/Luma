@@ -13,7 +13,7 @@ impl<'a> Em<'a> {
             BindingKind::Uniform => "constant",
             BindingKind::StorageRead => "const device",
             BindingKind::StorageReadWrite => "device",
-            BindingKind::Texture2d | BindingKind::Sampler => unreachable!("the Metal backend rejects texture kernels"),
+            BindingKind::Texture2d | BindingKind::Sampler => unreachable!("textures and samplers take no address space"),
         }
     }
 
@@ -29,6 +29,11 @@ impl<'a> Em<'a> {
     }
 
     pub(super) fn binding_param(&mut self, b: u32) -> String {
+        match self.m.bindings[b as usize].kind {
+            BindingKind::Texture2d => return format!("texture2d<float, access::sample> b{b}"),
+            BindingKind::Sampler => return format!("sampler b{b}"),
+            _ => {}
+        }
         let space = self.binding_space(b);
         let e = self.binding_elem(b);
         let d = &self.m.bindings[b as usize];
