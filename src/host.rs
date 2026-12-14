@@ -42,9 +42,11 @@ pub(crate) const AMX_OPS_PER_NS: f64 = 1_500.0;
 pub(crate) const AMX_OVERHEAD_NS: f64 = 1_500.0;
 /// The same for the device's shader product: its operations per nanosecond as a multiple of the calibrated `f32_ops_per_ns` (1425 on the
 /// M5 Pro, where the product reaches 3.6 TFLOP/s) and the nanoseconds a product costs however small (pipelined: 256^3 38 us, 512^3 214 us; a
-/// product read at once adds the wait, 270 us and more). With these the matrix unit wins up to about 410^3, inside what was measured (it also wins at 512^3 alone, but loses in chains); the native
-/// `simdgroup` product (6 TFLOP/s) moves the crossover down.
+/// product read at once adds the wait, 270 us and more). With these the matrix unit wins up to about 410^3, inside what was measured (it also wins at 512^3 alone, but loses in chains).
 pub(crate) const GPU_GEMM_SHARE: f64 = 2.5;
+/// [`GPU_GEMM_SHARE`] of a device with its own `f32` product (`Backend::gemm_tiles(Fma)`): Metal's `simdgroup` product reaches 7 TFLOP/s
+/// (M5 Pro, `compute/matmul/square`: 512^3 in 219 us against 282 on the matrix unit, 256^3 174 against 25), a crossover near 360^3.
+pub(crate) const GPU_NATIVE_GEMM_SHARE: f64 = 4.9;
 pub(crate) const GPU_GEMM_FLOOR_NS: f64 = 50_000.0;
 /// Most element evaluations of one expression: beyond it a fused kernel is cheaper.
 const MAX_WORK: usize = 16 * MAX_HOST_ELEMS;

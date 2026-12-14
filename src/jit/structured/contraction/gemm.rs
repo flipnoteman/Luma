@@ -474,7 +474,7 @@ pub(super) fn padded_copy(array: &Array<f32>) -> Array<f32> {
 /// where the matrix unit's price (`host::AMX_*`) is below the device's, for operands that are not lazy products (those are the device's
 /// to fuse). Reads nothing of the device's state or the operands' buffers.
 fn amx_beats_gpu(view: &ContractionView<'_>, ctx: &Context, geom: Geometry) -> bool {
-    use crate::host::{AMX_OPS_PER_NS, AMX_OVERHEAD_NS, FAST_SGEMM, GPU_GEMM_FLOOR_NS, GPU_GEMM_SHARE, MAX_AMX_ELEMS, MAX_AMX_FMAS};
+    use crate::host::{AMX_OPS_PER_NS, AMX_OVERHEAD_NS, FAST_SGEMM, GPU_GEMM_FLOOR_NS, GPU_GEMM_SHARE, GPU_NATIVE_GEMM_SHARE, MAX_AMX_ELEMS, MAX_AMX_FMAS};
     let (m, n, k) = (u64::from(geom.m), u64::from(geom.n), u64::from(geom.k));
     let fmas = m * n * k;
     if !FAST_SGEMM || !ctx.zero_copy() || ctx.is_cpu() || ctx.gpu_state_pinned() || fmas > MAX_AMX_FMAS || m * k > MAX_AMX_ELEMS || k * n > MAX_AMX_ELEMS || m * n > MAX_AMX_ELEMS {
@@ -485,6 +485,7 @@ fn amx_beats_gpu(view: &ContractionView<'_>, ctx: &Context, geom: Geometry) -> b
     }
     let ops = 2.0 * fmas as f64;
     let host_ns = AMX_OVERHEAD_NS + ops / AMX_OPS_PER_NS;
-    let gpu_ns = ctx.launch_ns() + GPU_GEMM_FLOOR_NS + ops / (ctx.cost_model().f32_ops_per_ns * GPU_GEMM_SHARE);
+    let share = if ctx.hal().gemm_tiles(luma_core::GemmUnit::Fma).is_empty() { GPU_GEMM_SHARE } else { GPU_NATIVE_GEMM_SHARE };
+    let gpu_ns = ctx.launch_ns() + GPU_GEMM_FLOOR_NS + ops / (ctx.cost_model().f32_ops_per_ns * share);
     host_ns < gpu_ns
 }
