@@ -860,7 +860,7 @@ impl Context {
         // only cut them in two (the host executor opens one beside a GPU context in the middle of a chain).
         if options.opens_cpu() { crate::file::settle_writes() } else { release_finished() }
         let backend: Box<dyn Backend> = match options.persona {
-            Some(persona) => Box::new(luma_core::hal::NullBackend::new(persona.spec())),
+            Some(persona) => opens::persona_backend(persona),
             None => open_backend(options.backend, options.device)?,
         };
         let info = backend.info();
