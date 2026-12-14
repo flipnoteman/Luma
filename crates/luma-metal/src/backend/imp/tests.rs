@@ -338,10 +338,39 @@ fn add_module(add: u32) -> luma_core::kir::KernelModule {
     mb.finish()
 }
 
+/// The archive file of the pipeline an index `record` names.
+#[cfg(target_os = "macos")]
+fn pso_file(shared: &MetalSharedDevice, record: &[u8]) -> std::path::PathBuf {
+    let decoded = index::IndexRecord::decode(record).unwrap();
+    let source = String::from_utf8(shared.kernels.find_blob(&decoded.msl_stem, index::MSL_MAGIC).found().unwrap()).unwrap();
+    let invocations = decoded.workgroup.iter().product();
+    archive::path(shared.kernels.dir().unwrap(), &source, decoded.fast_math, invocations)
+}
+
+#[cfg(target_os = "macos")]
+fn launch_and_read(backend: &dyn Backend, loaded: MetalKernel) -> Vec<u32> {
+    use luma_core::{BindingInfo, BindingKind};
+    let bindings = vec![BindingInfo { name: "out".into(), kind: BindingKind::StorageReadWrite, element_stride: Some(4), min_size: None }];
+    let kernel = CompiledKernel::new("archive_test".into(), RawKernel::new(loaded), bindings, 1, None, [4, 1, 1]);
+    let buffer = backend.create_buffer(16, BufferUsage::STORAGE, false).unwrap();
+    launch(backend, &kernel, &buffer);
+    backend.sync(Duration::from_secs(5)).unwrap();
+    let mut out = [std::mem::MaybeUninit::<u8>::uninit(); 16];
+    backend.read_into(&buffer, &mut out, false, Duration::from_secs(5)).unwrap();
+    // SAFETY: `read_into` filled all 16 bytes.
+    let bytes = unsafe { std::mem::transmute::<[std::mem::MaybeUninit<u8>; 16], [u8; 16]>(out) };
+    bytes.chunks(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect()
+}
+
+/// A constant no earlier run compiled, so a device compiles the kernel it makes.
+#[cfg(target_os = "macos")]
+fn fresh_constant() -> u32 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos() | 1
+}
+
 #[cfg(target_os = "macos")]
 #[test]
-fn a_second_device_loads_the_kernel_of_a_record_from_the_archive_and_runs_it() {
-    use luma_core::{BindingInfo, BindingKind};
+fn a_second_device_loads_the_archive_of_its_pipeline_alone_and_runs_it() {
     let (Ok(first), Ok(second)) = (open_shared(), open_shared()) else {
         println!("SKIPPED: no Metal device");
         return;
@@ -350,47 +379,50 @@ fn a_second_device_loads_the_kernel_of_a_record_from_the_archive_and_runs_it() {
         println!("SKIPPED: no cache directory");
         return;
     }
-    // A constant no earlier run compiled, so the first device compiles it.
-    let add = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos() | 1;
+    let add = fresh_constant();
     first.disk.set_counting(true);
     let made = first.compile_msl_module(&add_module(add), None, "archive_test", KernelTrust::Trusted).unwrap();
-    let record = made.index.clone().expect("a trusted kernel is indexed");
-    assert_eq!(first.kernels.counts().kernels_compiled, 1);
-    lock(&first.archive).flush(first.kernels.dir());
+    let other = first.compile_msl_module(&add_module(add ^ 2), None, "archive_test", KernelTrust::Trusted).unwrap();
+    assert_eq!(first.kernels.counts().kernels_compiled, 2);
+    lock(&first.pending).flush();
+    let record = made.index.clone().expect("a kernel is indexed");
+    let (file, other_file) = (pso_file(&first, &record), pso_file(&first, other.index.as_deref().unwrap()));
+    assert_ne!(file, other_file, "a pipeline has an archive of its own");
+    let (kept, other_kept) = (std::fs::metadata(&file).unwrap().modified().unwrap(), std::fs::metadata(&other_file).unwrap().modified().unwrap());
 
     second.disk.set_counting(true);
     let loaded = second.load_msl_record(&record).expect("the record names stored MSL");
     assert_eq!(loaded.index.as_deref(), Some(&record[..]));
-    assert_eq!(second.kernels.counts().kernels_loaded, 1, "the pipeline comes from the archive");
+    assert_eq!(second.kernels.counts().kernels_loaded, 1, "the pipeline comes from its archive");
     assert_eq!(second.kernels.counts().kernels_compiled, 0);
+    assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), kept, "a load writes nothing");
+    assert_eq!(std::fs::metadata(&other_file).unwrap().modified().unwrap(), other_kept);
 
     let Ok(backend) = open() else { return };
-    let bindings = vec![BindingInfo { name: "out".into(), kind: BindingKind::StorageReadWrite, element_stride: Some(4), min_size: None }];
-    let kernel = CompiledKernel::new("archive_test".into(), RawKernel::new(loaded), bindings, 1, None, [4, 1, 1]);
-    let buffer = backend.create_buffer(16, BufferUsage::STORAGE, false).unwrap();
-    launch(&*backend, &kernel, &buffer);
-    backend.sync(Duration::from_secs(5)).unwrap();
-    let mut out = [std::mem::MaybeUninit::<u8>::uninit(); 16];
-    backend.read_into(&buffer, &mut out, false, Duration::from_secs(5)).unwrap();
-    // SAFETY: `read_into` filled all 16 bytes.
-    let bytes = unsafe { std::mem::transmute::<[std::mem::MaybeUninit<u8>; 16], [u8; 16]>(out) };
-    let words: Vec<u32> = bytes.chunks(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect();
-    assert_eq!(words, [add, add + 1, add + 2, add + 3]);
+    assert_eq!(launch_and_read(&*backend, loaded), [add, add + 1, add + 2, add + 3]);
 }
 
 #[cfg(target_os = "macos")]
 #[test]
 fn a_corrupt_archive_is_replaced_not_fatal() {
-    let Ok(shared) = open_shared() else {
+    let (Ok(first), Ok(second), Ok(third)) = (open_shared(), open_shared(), open_shared()) else {
         println!("SKIPPED: no Metal device");
         return;
     };
-    let dir = std::env::temp_dir().join(format!("luma-archive-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("pipelines.metallib");
+    if first.kernels.dir().is_none() {
+        println!("SKIPPED: no cache directory");
+        return;
+    }
+    let add = fresh_constant();
+    let made = first.compile_msl_module(&add_module(add), None, "archive_test", KernelTrust::Trusted).unwrap();
+    lock(&first.pending).flush();
+    let file = pso_file(&first, made.index.as_deref().unwrap());
     std::fs::write(&file, b"not a metal archive").unwrap();
-    let mut archive = archive::MetalArchive::default();
-    assert!(archive.handle(&shared.device, Some(&dir)).is_some(), "an empty archive takes its place");
-    assert!(!file.exists(), "the unloadable file is gone");
-    std::fs::remove_dir_all(&dir).unwrap();
+    second.disk.set_counting(true);
+    let again = second.compile_msl_module(&add_module(add), None, "archive_test", KernelTrust::Trusted).unwrap();
+    assert_eq!(second.kernels.counts().kernels_compiled, 1, "the unloadable archive is no hit");
+    lock(&second.pending).flush();
+    third.disk.set_counting(true);
+    third.load_msl_record(again.index.as_deref().unwrap()).expect("the archive was written again");
+    assert_eq!(third.kernels.counts().kernels_loaded, 1);
 }
