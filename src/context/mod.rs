@@ -1284,7 +1284,7 @@ impl Context {
     /// is being traced ends the recording.
     pub(crate) fn can_run_on_host(&self) -> bool {
         #[cfg(test)]
-        if self.inner.assume_busy.load(std::sync::atomic::Ordering::Relaxed) || std::env::var("LUMA_HOST_FAST").as_deref() != Ok("on") {
+        if self.inner.assume_busy.load(std::sync::atomic::Ordering::Relaxed) || self.jit().policy.host_fast() != Some(true) {
             return false;
         }
         !self.is_cpu()
@@ -1293,7 +1293,7 @@ impl Context {
             && !self.check_finite()
             && self.segment_bytes() >= 65536
             && !self.is_profiling()
-            && std::env::var("LUMA_HOST_FAST").as_deref() != Ok("off")
+            && self.jit().policy.host_fast() != Some(false)
     }
 
     /// The auxiliary CPU context host strategies run on, `None` on a CPU context, with `LUMA_HOST_EXEC=off`, or when the

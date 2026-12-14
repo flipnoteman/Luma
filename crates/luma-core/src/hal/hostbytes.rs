@@ -11,6 +11,12 @@ use std::sync::{Mutex, PoisonError};
 /// Alignment of every [`HostBytes`] block.
 pub const HOST_ALIGN: usize = 64;
 
+/// The page size a device may import host memory at (the VM page of Apple silicon; a multiple of the 4 KiB page of an Intel Mac).
+pub const HOST_PAGE: usize = 16384;
+
+/// Blocks of at least this many bytes are page-aligned and rounded up to whole pages where a device imports host memory (`target_vendor = "apple"`).
+const PAGE_BLOCK_MIN: usize = 64 << 10;
+
 /// An owned byte buffer, 64-byte aligned, whose address does not change while it is held.
 ///
 /// The representation is internal so that other backing stores (pinned memory, a file mapping,
@@ -69,9 +75,20 @@ pub fn trim_host_pool() {
 }
 
 impl Aligned {
+    /// The size and alignment of the allocation behind `len` bytes: whole pages on a page boundary for a large block where a device
+    /// imports host memory, so that `len` rounded up to [`HOST_PAGE`] is the memory it owns.
+    fn shape(len: usize) -> (usize, usize) {
+        if cfg!(target_vendor = "apple") && len >= PAGE_BLOCK_MIN {
+            (len.next_multiple_of(HOST_PAGE), HOST_PAGE)
+        } else {
+            (len, HOST_ALIGN)
+        }
+    }
+
     fn layout(len: usize) -> Layout {
+        let (size, align) = Self::shape(len);
         // Zero-length blocks are never allocated (see `new`), so the size is at least 1.
-        Layout::from_size_align(len.max(1), HOST_ALIGN).expect("host buffer size overflows")
+        Layout::from_size_align(size.max(1), align).expect("host buffer size overflows")
     }
 
     /// Returns the block to the allocator, leaving this value empty.
@@ -210,6 +227,16 @@ impl HostBytes {
         }
     }
 
+    /// The bytes the block owns from its start: [`HostBytes::len`], rounded up to whole [`HOST_PAGE`]s for a page-aligned block
+    /// (the bytes past `len` are uninitialised), so a device can import the block at that size.
+    pub fn capacity(&self) -> usize {
+        match &self.repr {
+            Repr::Heap(block) if block.len != 0 => Aligned::shape(block.len).0,
+            Repr::Heap(_) => 0,
+            Repr::Vec(data) => data.len(),
+        }
+    }
+
     /// Whether it holds no bytes.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -268,6 +295,18 @@ mod tests {
         assert_eq!(bytes.as_slice().as_ptr() as usize % HOST_ALIGN, 0);
         assert!(bytes.as_slice().iter().all(|&b| b == 0));
         assert!(HostBytes::zeroed(0).is_empty());
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn large_blocks_are_pages_a_device_can_import() {
+        let len = PAGE_BLOCK_MIN + 100;
+        let bytes = HostBytes::zeroed(len);
+        assert_eq!(bytes.len(), len);
+        assert_eq!(bytes.as_slice().as_ptr().align_offset(HOST_PAGE), 0);
+        assert_eq!(bytes.capacity(), len.next_multiple_of(HOST_PAGE));
+        let small = HostBytes::zeroed(PAGE_BLOCK_MIN - 1);
+        assert_eq!(small.capacity(), small.len());
     }
 
     #[test]

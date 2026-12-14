@@ -1,7 +1,9 @@
 //! `MetalBackend` as a `Backend`: buffers, kernels, dispatch, transfers and graph capture.
 
 use std::borrow::Cow;
+use std::ffi::c_void;
 use std::mem::MaybeUninit;
+use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -24,8 +26,10 @@ use luma_core::{
     RawArg,
     RawKernel,
 };
-use luma_core::hal::{copy_parallel, size_class};
+use luma_core::hal::hostbytes::HOST_PAGE;
+use luma_core::hal::{copy_parallel_host, size_class, HostRegion};
 use luma_core::kir::KernelModule;
+use block2::RcBlock;
 use objc2::rc::autoreleasepool;
 use objc2_foundation::{NSRange, NSString};
 use objc2_metal::{
@@ -37,6 +41,7 @@ use objc2_metal::{
     MTLComputePipelineState,
     MTLDevice,
     MTLLibrary,
+    MTLResourceOptions,
     MTLSize,
 };
 
@@ -55,6 +60,7 @@ use super::{
     lock,
     MAPPABLE_STORAGE_USAGE,
     MetalBackend,
+    MetalBuffer,
     MetalExecGraph,
     MetalKernel,
     push_lengths,
@@ -63,6 +69,7 @@ use super::{
     Retired,
     SET_BYTES_MAX,
     STORAGE_OFFSET_ALIGN,
+    STORAGE_USAGE,
     UPLOAD_USAGE,
 };
 
@@ -117,6 +124,24 @@ impl Backend for MetalBackend {
             return None;
         }
         Some(native.raw.contents().as_ptr().cast::<u8>())
+    }
+
+    /// Shows `region` to the GPU in place (unified memory only): the address and the length must be whole [`HOST_PAGE`]s, which is
+    /// what a [`HostBytes`](luma_core::hal::HostBytes) of at least 64 KiB owns up to its `capacity`. The region's owner lives until Metal frees the buffer.
+    fn import_host(&self, region: HostRegion) -> Option<Buffer> {
+        let len = usize::try_from(region.len).ok()?;
+        if !self.info.zero_copy || len == 0 || region.len > self.info.limits.max_buffer_bytes || !len.is_multiple_of(HOST_PAGE) || region.ptr.align_offset(HOST_PAGE) != 0 {
+            return None;
+        }
+        let ptr = NonNull::new(region.ptr)?.cast::<c_void>();
+        // Metal calls the deallocator once the buffer and every command buffer that retains it are gone, so the memory cannot be freed while the GPU reads it.
+        let keepalive = region.keepalive;
+        let release = RcBlock::new(move |_: NonNull<c_void>, _: usize| {
+            let _ = &keepalive;
+        });
+        // SAFETY: the importer owns `len` bytes at `ptr` from the page-aligned address on and guarantees exclusivity for a writable region (see `HostRegion`); `release` holds the owner.
+        let raw = autoreleasepool(|_| unsafe { self.device().newBufferWithBytesNoCopy_length_options_deallocator(ptr, len, MTLResourceOptions::StorageModeShared, Some(&release)) })?;
+        Some(Buffer::new_borrowed(region.len, STORAGE_USAGE, MetalBuffer::new(raw)))
     }
 
     fn alloc_host_buffer(&self, bytes: u64, max_buffer_bytes: u64) -> Result<Buffer, BackendError> {
@@ -411,8 +436,8 @@ impl Backend for MetalBackend {
         Ok(waited)
     }
 
-    /// Copies the first `dst.len()` bytes of `src` into `dst`, after everything recorded so
-    /// far. Buffers are shared memory, so once the GPU is done the bytes are read in place
+    /// Copies the first `dst.len()` bytes of `src` into `dst`, after the last command that touches
+    /// it (later commands on other buffers are not waited for). Buffers are shared memory, so once the GPU is done the bytes are read in place
     /// (also on a discrete GPU, where `Shared` storage lives in host memory).
     fn read_into(&self, src: &Buffer, dst: &mut [MaybeUninit<u8>], _spill: bool, spin_budget: Duration) -> Result<Duration, BackendError> {
         let native = raw(src)?;
@@ -420,11 +445,11 @@ impl Backend for MetalBackend {
         if bytes as u64 > src.size() {
             return Err(BackendError::MapRange(format!("reading {bytes} bytes of a buffer of {}", src.size())));
         }
-        let waited = self.sync(spin_budget)?;
+        let waited = self.wait_buffer(native, spin_budget)?;
         if bytes > 0 {
             // SAFETY: the buffer holds at least `bytes` bytes and the GPU finished with it.
             let view = unsafe { std::slice::from_raw_parts(native.raw.contents().as_ptr().cast::<u8>(), bytes) };
-            copy_parallel(view, dst);
+            copy_parallel_host(view, dst);
         }
         Ok(waited)
     }

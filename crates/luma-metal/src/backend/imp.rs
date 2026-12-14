@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use luma_core::hal::{cache, copy_parallel};
+use luma_core::hal::{cache, copy_parallel_host};
 use luma_core::{
     Backend, BackendError, BackendKind, Buffer, BufferUsage, CostModel, DeviceInfo, DeviceLimits,
     DiskCache, ExecGraph, Features, FreeUploads, NativeBuffer, NativeKernel, RawArg, TuningProfile,
@@ -386,7 +386,7 @@ fn host_write(buffer: &MetalBuffer, data: &[u8]) {
     // GPU work reads or writes: pooled ones are retired until completion, fresh ones unused,
     // and others only once their last command buffer has completed.
     let dst = unsafe { std::slice::from_raw_parts_mut(dst, data.len()) };
-    copy_parallel(data, dst);
+    copy_parallel_host(data, dst);
 }
 
 /// Binds `buf` at `offset` to `slot`, unless the slot already holds exactly that.
