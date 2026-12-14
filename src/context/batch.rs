@@ -66,7 +66,7 @@ impl Context {
 
     /// `true` while earlier submissions are still running on the GPU. A failed poll counts as
     /// idle, so that the submission goes ahead and the waiting paths report the error.
-    fn gpu_busy(&self) -> bool {
+    pub(crate) fn gpu_busy(&self) -> bool {
         if self.inner.assume_busy.load(std::sync::atomic::Ordering::Relaxed) {
             return true;
         }

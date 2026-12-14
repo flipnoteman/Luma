@@ -204,8 +204,8 @@ pub(crate) fn evaluate(node: &Arc<Node>, args: Args) -> Result<Storage, Failure>
     }
     let (fused, args) = flatten_bounded(node, args, Tail::Store)?;
     drop(args);
-    // Inputs held in host memory (spilled arrays) may be cheaper to compute on the CPU than to upload (W3-HOSTCPU).
-    if node.context().pager().any_host_state()
+    // Inputs held in host memory (spilled arrays), or in idle buffers of unified memory, may be cheaper to compute on the CPU than to upload or launch (W3-HOSTCPU).
+    if (node.context().pager().any_host_state() || (node.context().zero_copy() && !node.context().is_cpu()))
         && let Some(done) = super::hostexec::try_host(node, &fused)
     {
         return done;
