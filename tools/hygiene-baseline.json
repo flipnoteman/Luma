@@ -210,7 +210,7 @@
   "src/gpu/pager.rs": {
    "env_read": 1,
    "global_unjustified": 1,
-   "lines": 2089
+   "lines": 2056
   },
   "src/iterate.rs": {
    "global_unjustified": 1

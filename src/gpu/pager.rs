@@ -28,8 +28,10 @@ use crate::gpu::lock;
 
 mod lineage;
 mod writeback;
+mod uma;
 
 pub(crate) use writeback::{Goal, WriteJob};
+pub(crate) use uma::HostRead;
 use writeback::{Kind, OutRing};
 
 /// Smallest list length worth pruning.
@@ -151,8 +153,8 @@ struct Side {
     planned: Mutex<Option<Weak<Schedule>>>,
     /// Why the step that was to write the segment failed; every later use of the data fails with it.
     failed: OnceLock<Arc<LumaError>>,
-    /// Number of live [`HostRead`]s: the host executor is reading the bytes of a `State::Host` segment, which neither moves
-    /// to the device nor changes meanwhile.
+    /// Number of live [`HostRead`]s: the host executor is reading the bytes of a segment in host memory or in an idle device buffer
+    /// of unified memory, which neither moves, nor is evicted, nor changes meanwhile.
     host_readers: AtomicU32,
 }
 
@@ -998,6 +1000,11 @@ impl Segment {
         }
         loop {
             if let State::Device(buffer) = &*lock(&self.state) {
+                // A host read of the buffer ends before a write pin: the host executor reads it in place.
+                if write && self.host_readers_live() {
+                    std::thread::yield_now();
+                    continue;
+                }
                 if write {
                     // A write-back may still be reading the buffer.
                     if self.flushing() {
@@ -1372,24 +1379,6 @@ impl Segment {
         }
     }
 
-    /// Whether a [`HostRead`] of this segment is live (cold: only read where a `State::Host` segment is about to move or change).
-    #[cold]
-    fn host_readers_live(&self) -> bool {
-        self.side.get().is_some_and(|side| side.host_readers.load(Ordering::Acquire) != 0)
-    }
-
-    /// The bytes of a segment held in host memory (`State::Host`), readable until the guard drops: the segment does not move
-    /// to the device or change meanwhile (a pin that would wait for it). `None` for any other state.
-    pub(crate) fn host_read(&self) -> Option<HostRead<'_>> {
-        if self.is_planned() || self.ctx.recording_here() {
-            return None;
-        }
-        let state = lock(&self.state);
-        let State::Host(data) = &*state else { return None };
-        self.side.get_or_init(Box::default).host_readers.fetch_add(1, Ordering::AcqRel);
-        Some(HostRead { segment: self, ptr: data.as_slice().as_ptr(), len: self.bytes as usize })
-    }
-
     /// [`Segment::with_host_bytes`] with write access; a device buffer must not be pinned by a recording.
     pub(crate) fn with_host_bytes_mut<R>(self: &Arc<Self>, f: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
         if self.is_planned() || self.ctx.recording_here() {
@@ -1589,28 +1578,6 @@ impl Segment {
         }
         self.ctx.pager().resident_homed_bytes.fetch_sub(buffer.size(), Ordering::Relaxed);
         false
-    }
-}
-
-/// Read access to the host bytes of a segment (see [`Segment::host_read`]).
-pub(crate) struct HostRead<'a> {
-    segment: &'a Segment,
-    ptr: *const u8,
-    len: usize,
-}
-
-impl HostRead<'_> {
-    pub(crate) fn as_slice(&self) -> &[u8] {
-        // SAFETY: `host_readers` keeps the `State::Host` block in place and unwritten while this guard lives.
-        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
-    }
-}
-
-impl Drop for HostRead<'_> {
-    fn drop(&mut self) {
-        if let Some(side) = self.segment.side.get() {
-            side.host_readers.fetch_sub(1, Ordering::AcqRel);
-        }
     }
 }
 

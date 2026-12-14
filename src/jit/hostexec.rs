@@ -5,12 +5,13 @@
 //! context-independent), compiles its key on the aux context (`jit().kernel`) and runs it over
 //! caller-provided host slabs: inputs are imported read-only, outputs writable, through
 //! `Backend::import_host`, so nothing is copied for 16-byte aligned regions (`HostBytes` is 64-byte
-//! aligned). Placement is not decided here: the residency decision of W3-U6 prices a host stage with
+//! aligned). Over unified memory the inputs are idle device buffers read in place and the result is a shared device buffer. Placement
+//! is not decided here: the residency decision of W3-U6 prices a host stage with
 //! [`super::placement::host_cost`] and calls [`HostExec::run_store`] / [`HostExec::run_reduce`] when
 //! it picks the host. `LUMA_HOST_EXEC=off` closes the aux context (upload-and-run, the A/B baseline).
 
 use std::any::Any;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use luma_core::hal::HostRegion;
@@ -50,6 +51,8 @@ pub(crate) struct HostExec {
     cpu: Context,
     /// Tests: run on the host whatever the pricing says (never set outside tests and the residency decision's forcing).
     force: std::sync::atomic::AtomicBool,
+    /// Stages run on the host over unified memory with none on the device in between (see [`device_launch_ns`]).
+    streak: AtomicU32,
     imports: AtomicU64,
     copied: AtomicU64,
     runs: AtomicU64,
@@ -68,7 +71,7 @@ impl HostExec {
             return None;
         }
         let cpu = Context::cpu_beside(gpu).ok()?;
-        Some(HostExec { cpu, force: std::sync::atomic::AtomicBool::new(false), imports: AtomicU64::new(0), copied: AtomicU64::new(0), runs: AtomicU64::new(0) })
+        Some(HostExec { cpu, force: std::sync::atomic::AtomicBool::new(false), streak: AtomicU32::new(0), imports: AtomicU64::new(0), copied: AtomicU64::new(0), runs: AtomicU64::new(0) })
     }
 
     /// The CPU context (its cost model and learned kernel costs price a host stage).
@@ -148,7 +151,7 @@ impl HostExec {
 
     /// Runs the reduction program `fused` (its tail is `Tail::Reduce(ops)`) over `inputs` and returns the final
     /// values, `elem` bytes per op. One segment of the aux context only (`Err` otherwise).
-    #[allow(dead_code)] // run by W3-U6's host stages; measured not to pay as an automatic placement (see the spec's Measurement)
+    #[allow(dead_code)] // run by W3-U6's host stages; measured not to pay as an automatic placement (see the spec's Measurement); over unified memory only min and max pass `host_exact`, and `host.rs` runs the small ones
     pub(super) fn run_reduce(&self, fused: Fused, len: usize, inputs: &[&[u8]], wgsl: &'static str, elem: u64) -> Result<Vec<u8>> {
         let Tail::Reduce(ops) = fused.key.tail else {
             return Err(LumaError::Gpu("host reduce: not a reduction".into()));
@@ -228,43 +231,110 @@ pub(crate) fn host_exact(key: &FusedKey) -> bool {
 /// its elementwise rate, so reductions are priced at it (W3-HOSTCPU measurement).
 pub(crate) const CPU_REDUCE_GBS: f64 = 8.0;
 
+/// Most elements a stage over unified memory runs on the host for: about 1 MiB of floats an array, above which the device's bandwidth
+/// and arithmetic beat the CPU's threads.
+const UMA_MAX_ELEMS: usize = 262_144;
+
+/// Whether a test asked for the host stages: it forced them (see [`HostExec::set_force`]).
+#[cfg(test)]
+fn forced(ctx: &Context) -> bool {
+    ctx.host_exec().is_some_and(|exec| exec.force.load(Ordering::Relaxed)) && ctx.zero_copy() && !ctx.is_cpu() && !ctx.recording_here() && !ctx.check_finite() && !ctx.is_profiling()
+}
+
+#[cfg(not(test))]
+fn forced(_: &Context) -> bool {
+    false
+}
+
+/// Whether a GPU context whose memory the host addresses lets the host stage over device buffers run: where `Context::can_run_on_host`
+/// holds (the gate of every host route, which the plan cache and the follow path stand aside for), and the decisions may follow the GPU's
+/// timing (no device state pinned for a test or a persona). The crate's tests keep to the device unless `LUMA_HOST_FAST=on` or they force.
+fn uma_open(ctx: &Context) -> bool {
+    (forced(ctx) || ctx.can_run_on_host()) && ctx.jit().policy.online() && !ctx.gpu_state_pinned()
+}
+
+/// Host stages in a row (over unified memory, nothing on the device between them) after which the device is priced as a pipeline: the
+/// host spends about 30 us on a stage of 2^17 floats that the device records in 3, and the device's one wait costs about 150 us, so after
+/// six stages the host has spent what the wait would have (measured on the M5 Pro).
+const HOST_STREAK: u32 = 6;
+
+/// What the device charges before its kernel: behind work in flight, or after a run of host stages, one more dispatch (`submit_ns`; the
+/// result is waited for with the rest of the queue); idle, a command buffer to commit and, with probability [`placement::PHI`], the wait
+/// for it before the host reads the result, which unified memory does not shorten (measured on the M5 Pro: a map over 2^17 floats is
+/// 120 to 175 us to the host, 11 to 15 us pipelined).
+fn device_launch_ns(ctx: &Context, exec: &HostExec) -> f64 {
+    let params = ctx.params();
+    if ctx.gpu_busy() || ctx.hal().pending_dispatches() > 0 {
+        exec.streak.store(0, Ordering::Relaxed);
+        params.submit_ns
+    } else if exec.streak.load(Ordering::Relaxed) >= HOST_STREAK {
+        params.submit_ns
+    } else {
+        ctx.launch_ns() + params.flush_ns + placement::PHI * params.sync_ns
+    }
+}
+
 /// Runs the store program `fused` of a node of `len` elements on the aux CPU context if every input is held in host memory
-/// (`State::Host`), the program is host-exact (or `+host` numerics allow otherwise), the host budget has room and the pricing
-/// prefers the host by more than the hysteresis. The output stays in host memory (`State::Host`), nothing is copied or downloaded.
-/// `None` (nothing done) otherwise; the caller then runs the program as usual. The candidates are recorded in a `Schedule` decision.
+/// (`State::Host`) or, over unified memory, in a device buffer the GPU is not working on, the program is host-exact (or `+host`
+/// numerics allow otherwise), there is room for the result and the pricing prefers the host by more than the hysteresis. Over unified
+/// memory the result is written straight into a shared device buffer (the next kernel binds it as it is); else it stays in host memory
+/// (`State::Host`). Nothing is copied or downloaded. `None` (nothing done) otherwise; the caller then runs the program as usual.
+/// The candidates are recorded in a `Schedule` decision.
 pub(super) fn try_store(ctx: &Context, fused: &Fused, len: usize, name: &'static str, location: &'static Location<'static>) -> Option<std::result::Result<Storage, crate::array::Failure>> {
-    let exec = ctx.host_exec()?;
     if len == 0 || fused.key.outputs.len() != 1 || check_plain(&fused.key, Tail::Store).is_err() || fused.inputs.is_empty() {
         return None;
     }
-    // Inputs: every one a single segment of `len` elements held in host memory, read until the run is done.
+    let uma = len <= UMA_MAX_ELEMS && uma_open(ctx);
+    let out_ty = fused.key.instrs[fused.key.outputs[0] as usize].op.out_ty();
+    let layout = out_ty.layout();
+    let out_bytes = layout.bytes(len);
+    // A result in one buffer of the context: `Storage::alloc_host` makes a single segment.
+    if uma && out_bytes > ctx.segment_bytes() {
+        return None;
+    }
+    let inexact = !host_exact(&fused.key) && !ctx.numerics().host_placement();
+    // Over unified memory a program that would not be run on the host anyway does not open the CPU context (a few milliseconds).
+    if uma && inexact {
+        if ctx.jit().recording_decisions() {
+            ctx.jit().note_decision(Decision::new(name, location, DecisionSite::Schedule, "device").candidate("host", crate::profile::Verdict::Rejected("numerics")));
+        }
+        return None;
+    }
+    // Inputs: every one a single segment of `len` elements the host reads in place until the run is done.
     let mut reads = Vec::with_capacity(fused.inputs.len());
     let mut in_bytes = 0u64;
     for input in &fused.inputs {
         if input.segments() != 1 || input.len() != len {
             return None;
         }
-        let read = input.segment(0).host_read()?;
+        let segment = input.segment(0);
+        let read = if uma { segment.uma_read()? } else { segment.host_read()? };
         in_bytes += read.as_slice().len() as u64;
         reads.push(read);
     }
-    let out_ty = fused.key.instrs[fused.key.outputs[0] as usize].op.out_ty();
-    let layout = out_ty.layout();
-    let out_bytes = layout.bytes(len);
-    let work = Work { in_bytes: [0, 0, in_bytes, 0], out_bytes, len: len as u64, weight: fused.key.instrs.len() as f64, reduce: false };
-    let refused = if !ctx.pager().host_room(out_bytes) {
+    let refused = if !uma && !ctx.pager().host_room(out_bytes) {
         Some("host budget")
-    } else if !host_exact(&fused.key) && !ctx.numerics().host_placement() {
+    } else if inexact {
         Some("numerics")
     } else {
         None
     };
+    let exec = ctx.host_exec()?;
+    let work = Work { in_bytes: if uma { [0, in_bytes, 0, 0] } else { [0, 0, in_bytes, 0] }, out_bytes, len: len as u64, weight: fused.key.instrs.len() as f64, reduce: false };
     let rates = Rates::of(ctx);
     let dev = ctx.cost_model();
     let touched = (in_bytes + out_bytes) as f64;
     let kernel_ns = (touched / dev.bandwidth_gbs).max(work.weight * len as f64 / dev.f32_ops_per_ns);
-    let price = placement::price(ctx.launch_ns(), kernel_ns, &rates, &work, &HostEstimate { cpu: exec.cpu.cost_model(), launch_ns: exec.cpu.launch_ns(), learned_ns: None }, refused);
+    let launch_ns = if uma { device_launch_ns(ctx, exec) } else { ctx.launch_ns() };
+    let price = placement::price(launch_ns, kernel_ns, &rates, &work, &HostEstimate { cpu: exec.cpu.cost_model(), launch_ns: exec.cpu.launch_ns(), learned_ns: None }, refused);
     let go = refused.is_none() && crate::tuning::forced!(ctx.tuning(), place_host, bool).unwrap_or_else(|| price.host_wins() || exec.force.load(Ordering::Relaxed));
+    if uma {
+        if go {
+            exec.streak.fetch_add(1, Ordering::Relaxed);
+        } else {
+            exec.streak.store(0, Ordering::Relaxed);
+        }
+    }
     if ctx.jit().recording_decisions() {
         let mut decision = Decision::new(name, location, DecisionSite::Schedule, if go { "host" } else { "device" });
         for (label, verdict) in price.candidates() {
@@ -277,29 +347,42 @@ pub(super) fn try_store(ctx: &Context, fused: &Fused, len: usize, name: &'static
     if !go {
         return None;
     }
-    let mut out = HostBytes::filled_by(out_bytes as usize, |dst| {
-        // The program writes every byte; the slab is handed over as plain bytes.
-        // SAFETY: `MaybeUninit<u8>` and `u8` have the same layout, and the kernel overwrites the whole slab before it is read.
-        let bytes = unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<u8>(), dst.len()) };
-        let slices: Vec<&[u8]> = reads.iter().map(crate::gpu::pager::HostRead::as_slice).collect();
-        let copy = Fused { key: fused.key.clone(), inputs: Vec::new(), scalars: fused.scalars.clone(), fused_nodes: Vec::new(), instr_nodes: Vec::new(), sub_roots: Vec::new() };
-        exec.run_store(copy, len, &slices, &mut [bytes])
-    });
-    let out = match out.as_mut() {
-        Ok(_) => out.ok()?,
-        Err(_) => return None,
+    let slices: Vec<&[u8]> = reads.iter().map(crate::gpu::pager::HostRead::as_slice).collect();
+    let copy = Fused { key: fused.key.clone(), inputs: Vec::new(), scalars: fused.scalars.clone(), fused_nodes: Vec::new(), instr_nodes: Vec::new(), sub_roots: Vec::new() };
+    let storage = if uma {
+        let mut ran = Ok(());
+        let storage = Storage::alloc_host(ctx, len, layout, |bytes| ran = exec.run_store(copy, len, &slices, &mut [bytes])).ok()?;
+        ran.ok()?;
+        Arc::into_inner(storage)?
+    } else {
+        let mut out = HostBytes::filled_by(out_bytes as usize, |dst| {
+            // The program writes every byte; the slab is handed over as plain bytes.
+            // SAFETY: `MaybeUninit<u8>` and `u8` have the same layout, and the kernel overwrites the whole slab before it is read.
+            let bytes = unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<u8>(), dst.len()) };
+            exec.run_store(copy, len, &slices, &mut [bytes])
+        });
+        let out = match out.as_mut() {
+            Ok(_) => out.ok()?,
+            Err(_) => return None,
+        };
+        Storage::from_host(ctx, len, layout, out)?
     };
+    drop(slices);
     drop(reads);
     fused.mark_fused();
-    let storage = Storage::from_host(ctx, len, layout, out)?;
     Some(Ok(storage))
 }
 
-/// The host strategy of [`evaluate`] (W3-HOSTCPU), out of line: only taken with data in host memory.
+/// The host strategy of [`evaluate`] (W3-HOSTCPU), out of line: taken with data in host memory, or over unified memory.
 #[cold]
 #[inline(never)]
 pub(super) fn try_host(node: &Arc<super::Node>, fused: &Fused) -> Option<Result<Storage, crate::array::Failure>> {
-    try_store(node.context(), fused, node.len(), node.name, node.location)
+    let ctx = node.context();
+    // Over unified memory with nothing spilled, the size and policy gates cost no lock.
+    if !ctx.pager().any_host_state() && (node.len() > UMA_MAX_ELEMS || !ctx.jit().policy.online()) {
+        return None;
+    }
+    try_store(ctx, fused, node.len(), node.name, node.location)
 }
 
 #[cfg(test)]
@@ -424,5 +507,75 @@ mod tests {
         if exec.stats().runs == before {
             assert!(log.iter().any(|d| d.candidates.iter().any(|(l, v)| l == "host" && *v == Verdict::Rejected("host budget"))), "{log:?}");
         }
+    }
+
+    /// A GPU context whose memory the host addresses (Apple silicon, `LUMA_BACKEND=metal`), with its host executor; `None` elsewhere.
+    fn unified() -> Option<Context> {
+        let ctx = Context::with_options(ContextOptions::from_env().calibrate(false)).ok()?;
+        (ctx.zero_copy() && !ctx.is_cpu() && ctx.host_exec().is_some()).then_some(ctx)
+    }
+
+    fn ramp(n: usize, salt: usize) -> Vec<f32> {
+        (0..n).map(|i| (((i * 7 + salt * 131) % 1021) as f32 - 500.0) * 0.5).collect()
+    }
+
+    #[test]
+    fn an_idle_device_buffer_is_read_in_place_and_the_result_feeds_the_device() {
+        let Some(ctx) = unified() else { return };
+        let exec = ctx.host_exec().unwrap();
+        exec.set_force(true);
+        // Above what `host.rs` interprets, so that the program reaches the executor whatever `LUMA_HOST_FAST` says.
+        let n = 1 << 17;
+        let (a, b) = (Array::from_slice_on(&ctx, &ramp(n, 1), n).unwrap(), Array::from_slice_on(&ctx, &ramp(n, 2), n).unwrap());
+        let (before, uploaded) = (exec.stats(), ctx.paging_stats().uploaded_bytes);
+        let c = (&a - &b).abs();
+        c.eval().unwrap();
+        let after = exec.stats();
+        assert_eq!(after.runs, before.runs + 1, "the program ran on the host");
+        assert_eq!(after.imports, before.imports + 3, "two inputs and the result are shown to the CPU backend in place");
+        assert_eq!(after.imports_copied, before.imports_copied);
+        assert!(c.storage().ok().unwrap().segment(0).on_device(), "the result is a device buffer");
+        // The next kernel binds that buffer as it is.
+        exec.set_force(false);
+        let want: Vec<f32> = ramp(n, 1).iter().zip(ramp(n, 2)).map(|(x, y)| (x - y).abs() * 3.0 + 1.0).collect();
+        assert_eq!((&c * 3.0 + 1.0).to_vec().unwrap(), want);
+        assert_eq!(exec.stats().runs, after.runs, "the second program ran on the device");
+        assert_eq!(ctx.paging_stats().uploaded_bytes, uploaded, "nothing was uploaded");
+    }
+
+    #[test]
+    fn an_input_the_gpu_is_still_computing_keeps_the_program_on_the_device() {
+        let Some(ctx) = unified() else { return };
+        let exec = ctx.host_exec().unwrap();
+        exec.set_force(true);
+        let (rows, k) = (512, 4096);
+        let a = Array::from_slice_on(&ctx, &ramp(rows * k, 3), [k, rows]).unwrap();
+        let b = Array::from_slice_on(&ctx, &ramp(k * rows, 4), [rows, k]).unwrap();
+        let m = a.matmul(&b).matmul(&Array::from_slice_on(&ctx, &ramp(rows * rows, 5), [rows, rows]).unwrap());
+        let before = exec.stats().runs;
+        let c = (&m - 1.0).abs();
+        let got = c.to_vec().unwrap();
+        assert_eq!(exec.stats().runs, before, "the matrix product is in flight: the elementwise program follows it on the device");
+        let want: Vec<f32> = m.to_vec().unwrap().iter().map(|v| (v - 1.0).abs()).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_device_write_waits_for_the_host_that_reads_the_buffer() {
+        let Some(ctx) = unified() else { return };
+        let n = 1 << 16;
+        let x = Array::from_slice_on(&ctx, &ramp(n, 6), n).unwrap();
+        let segment = Arc::clone(x.storage().ok().unwrap().segment(0));
+        let read = segment.uma_read().expect("an idle buffer of unified memory is readable in place");
+        assert!(segment.is_pinned() && segment.uma_read().is_some(), "reads share the buffer; no eviction takes it");
+        let writer = {
+            let segment = Arc::clone(&segment);
+            std::thread::spawn(move || drop(segment.pin().ok().unwrap()))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(!writer.is_finished(), "a write pin does not go ahead while the host reads the buffer");
+        drop(read);
+        writer.join().unwrap();
+        assert!(!segment.is_pinned());
     }
 }
