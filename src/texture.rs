@@ -146,4 +146,35 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             assert_eq!(out.to_vec().unwrap(), want, "{name}");
         }
     }
+
+    /// A texture that aliases its buffer shows what an in-place write puts there, and the launch
+    /// recorded before the write still reads the old texels.
+    #[test]
+    fn a_texture_shows_the_array_written_in_place() {
+        let ctx = crate::context::default_context().unwrap();
+        if ctx.hal().texture_caps().is_none() {
+            return;
+        }
+        let image = |k: usize| -> Vec<f32> { (0..W * H).map(|i| (i * 7 % 101 + k * 13) as f32 - 50.0).collect() };
+        let (first, second) = (image(0), image(1));
+        let mut a = Array::from_slice(&first, [W, H]).unwrap();
+        let kernel = ctx.kernel(SOURCE).entry("main").build().unwrap();
+        let params = P { w: W as u32, h: H as u32 };
+        let run = |a: &Array<f32>| {
+            let texture = ctx.texture_2d(a, W, H, TextureFilter::Nearest).unwrap().unwrap();
+            let mut out = Array::<f32>::zeros_on(&ctx, W * H * 6).unwrap();
+            kernel.launch([(W * H) as u32], [KernelArg::texture(&texture), KernelArg::texture(&texture), KernelArg::from(&mut out), uniform(&params)]).unwrap();
+            out
+        };
+        let before = run(&a);
+        a.write(&second).unwrap();
+        let after = run(&a);
+        for (out, img) in [(before, &first), (after, &second)] {
+            let out = out.to_vec().unwrap();
+            let loads: Vec<f32> = out.chunks(6).map(|texel| texel[0]).collect();
+            let samples: Vec<f32> = out.chunks(6).map(|texel| texel[5]).collect();
+            assert_eq!(&loads, img);
+            assert_eq!(&samples, img);
+        }
+    }
 }

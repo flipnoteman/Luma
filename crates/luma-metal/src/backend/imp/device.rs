@@ -19,10 +19,13 @@ use luma_core::{
     ExecGraph,
     GraphLaunch,
     KernelTrust,
+    BindingKind,
     MemoryNow,
     Profile,
     RawArg,
     RawKernel,
+    TextureCaps,
+    TextureDesc,
 };
 use luma_core::hal::{copy_parallel, size_class};
 use luma_core::kir::KernelModule;
@@ -42,6 +45,7 @@ use objc2_metal::{
 
 use crate::codegen::{emit_with_workgroup_init, MslAbi};
 
+use super::texture::{check_arg, is_image};
 use super::{
     ByteSlice,
     CHUNK_BYTES,
@@ -135,9 +139,6 @@ impl Backend for MetalBackend {
         {
             return Err(BackendError::KernelBinding(format!("the used-binding mask has {} entries for {} bindings", mask.len(), module.bindings.len())));
         }
-        if module.bindings.iter().any(|b| matches!(b.kind, luma_core::BindingKind::Texture2d | luma_core::BindingKind::Sampler)) {
-            return Err(BackendError::Unsupported(format!("kernel `{label}` reads a texture; the Metal backend has no textures")));
-        }
         let checked = if trust.checks_bounds() { luma_core::kir::opt::with_bounds_checks(module) } else { Cow::Borrowed(module) };
         let optimized = luma_core::kir::optimize_for_target(&checked, false);
         let msl = emit_with_workgroup_init(&optimized, used, trust.zero_workgroup_memory());
@@ -180,6 +181,14 @@ impl Backend for MetalBackend {
         Ok(RawKernel::new(MetalKernel { pipeline, abi: msl.abi, array_lengths }))
     }
 
+    fn texture_caps(&self) -> Option<TextureCaps> {
+        self.texture_caps_of()
+    }
+
+    fn create_texture(&self, source: &Buffer, offset: u64, pitch: u64, desc: &TextureDesc) -> Result<Buffer, BackendError> {
+        self.make_texture(source, offset, pitch, desc)
+    }
+
     fn record_launch(&self, kernel: &CompiledKernel, dispatch: Dispatch<'_>, size: [u32; 3], args: &[RawArg<'_>]) -> Result<u32, BackendError> {
         kernel.check_count(args.len())?;
         kernel.check_kinds(args)?;
@@ -190,7 +199,7 @@ impl Backend for MetalBackend {
             .ok_or_else(|| BackendError::Unsupported("the kernel was compiled by another backend".into()))?;
         for (_, arg) in kernel.bound(args) {
             if let RawArg::Storage { buffer, .. } = arg {
-                raw(buffer)?;
+                check_arg(buffer)?;
             }
         }
         if let Dispatch::Indirect { buffer, .. } = dispatch {
@@ -502,8 +511,9 @@ impl Backend for MetalBackend {
             let abi = match native.abi {
                 MslAbi::Direct => {
                     let arg_start = u32::try_from(direct_args.len()).ok()?;
-                    for (_, arg) in kernel.bound(launch.args) {
+                    for ((_, arg), info) in kernel.bound(launch.args).zip(&kernel.bindings) {
                         let entry = match arg {
+                            RawArg::Storage { buffer, .. } if is_image(info.kind) => GraphDirectArg::Image(Buffer::clone(buffer), info.kind == BindingKind::Sampler),
                             RawArg::Storage { buffer, .. } => GraphDirectArg::Storage(ResolvedBuffer::new(buffer)?, buffer.offset() as usize),
                             RawArg::Uniform(data) if data.len() <= SET_BYTES_MAX => GraphDirectArg::InlineUniform(push_bytes(&mut bytes, data)?),
                             RawArg::Uniform(data) => GraphDirectArg::LargeUniform(push_bytes(&mut bytes, data)?),
@@ -515,8 +525,9 @@ impl Backend for MetalBackend {
                 }
                 MslAbi::ArgBuffer => {
                     let mut entries = Vec::new();
-                    for (_, arg) in kernel.bound(launch.args) {
+                    for ((_, arg), info) in kernel.bound(launch.args).zip(&kernel.bindings) {
                         entries.push(match arg {
+                            RawArg::Storage { buffer, .. } if is_image(info.kind) => GraphArgEntry::Image(Buffer::clone(buffer), info.kind == BindingKind::Sampler),
                             RawArg::Storage { buffer, writable, .. } => {
                                 GraphArgEntry::Storage { buffer: ResolvedBuffer::new(buffer)?, offset: buffer.offset(), writable: *writable }
                             }
@@ -524,7 +535,7 @@ impl Backend for MetalBackend {
                         });
                     }
                     // Without uniforms every address is fixed: pack the argument buffer once.
-                    let packed = if entries.iter().all(|entry| matches!(entry, GraphArgEntry::Storage { .. })) {
+                    let packed = if !entries.iter().any(|entry| matches!(entry, GraphArgEntry::Uniform(_))) {
                         let pack_start = u32::try_from(bytes.len()).ok()?;
                         for entry in &entries {
                             if let GraphArgEntry::Storage { buffer, offset, .. } = entry {

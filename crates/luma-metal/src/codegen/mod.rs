@@ -6,12 +6,15 @@
 //! ABI of the emitted `luma_main` kernel:
 //!
 //! - `buffer(0)`: `LumaGrid` (16 bytes: `packed_uint3 size; uint _pad`).
-//! - [`MslAbi::Direct`]: the *active* bindings (those `used` selects, ascending) at `buffer(1..=m)`
-//!   and, when the kernel calls `arrayLength`, one `constant uint*` of element counts (ascending
-//!   binding order, see [`MslTranslated::array_lengths`]) at `buffer(m + 1)`. Used when the total
-//!   buffer slot count is at most 31.
+//! - [`MslAbi::Direct`]: the *active* buffer bindings (those `used` selects, ascending) at
+//!   `buffer(1..=m)` and, when the kernel calls `arrayLength`, one `constant uint*` of element counts
+//!   (ascending binding order, see [`MslTranslated::array_lengths`]) at `buffer(m + 1)`. Used when the
+//!   total buffer slot count is at most 31.
 //! - [`MslAbi::ArgBuffer`]: `constant LumaArgs& _luma_args` at `buffer(1)`, holding one 64-bit
-//!   pointer per active binding followed by the `uint` element counts.
+//!   pointer per active buffer binding followed by the `uint` element counts.
+//! - Active texture and sampler bindings are direct parameters in both ABIs, numbered from 0 in
+//!   ascending binding order in the `texture(t)` and `sampler(s)` namespaces, which share no slots
+//!   with the buffers.
 //!
 //! Every name in the output is numeric-prefixed (`b3`, `l7`, `f0`, `S2`, `m1`, ...) so no WGSL name
 //! can collide with an MSL or C++ keyword.
@@ -28,6 +31,7 @@ mod tests;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 
+use luma_core::BindingKind;
 use luma_core::kir::*;
 
 use self::helpers::{Res, atomic_res, builtin_attr, lvalue_res};
@@ -51,13 +55,23 @@ pub struct MslTranslated {
     pub array_lengths: Vec<u32>,
 }
 
+/// Whether a binding is a texture or a sampler, passed outside the buffer slots.
+fn is_image(d: &BindingDecl) -> bool {
+    matches!(d.kind, BindingKind::Texture2d | BindingKind::Sampler)
+}
+
+/// The sampler fetches that filter or gather use: the first one the module declares.
+fn sampler_binding(m: &KernelModule) -> Option<u32> {
+    m.bindings.iter().position(|d| d.kind == BindingKind::Sampler).map(|b| b as u32)
+}
+
 const LANES: [&str; 4] = ["x", "y", "z", "w"];
 const MIN_I32: &str = "(-2147483647 - 1)";
 
 struct Em<'a> {
     res: Vec<Res>,
     m: &'a KernelModule,
-    /// Position among the active bindings, per binding number.
+    /// Whether each binding number is passed to the kernel.
     rank: Vec<Option<usize>>,
     lens: Vec<u32>,
     helpers: BTreeMap<String, String>,
@@ -86,7 +100,6 @@ pub fn emit_with_workgroup_init(module: &KernelModule, used: Option<&[bool]>, in
             next += 1;
         }
     }
-    let active_count = next;
 
     // Element counts the kernel reads.
     let reachable = m.reachable_functions();
@@ -113,7 +126,8 @@ pub fn emit_with_workgroup_init(module: &KernelModule, used: Option<&[bool]>, in
     }
     lens.sort_unstable();
 
-    let slots = 1 + active_count + usize::from(!lens.is_empty());
+    let buffers = (0..m.bindings.len()).filter(|&b| rank[b].is_some() && !is_image(&m.bindings[b])).count();
+    let slots = 1 + buffers + usize::from(!lens.is_empty());
     let abi = if slots <= 31 { MslAbi::Direct } else { MslAbi::ArgBuffer };
 
     let mut res: Vec<Res> = vec![Res::default(); m.functions.len()];
@@ -136,6 +150,14 @@ pub fn emit_with_workgroup_init(module: &KernelModule, used: Option<&[bool]>, in
                 e.walk(&mut |x| match x {
                     Expr::UniformRead { binding, .. } | Expr::Load { binding, .. } | Expr::StorageRead { binding, .. } => {
                         r.binds.insert(*binding);
+                    }
+                    Expr::Texture { op, binding, .. } => {
+                        r.binds.insert(*binding);
+                        if !matches!(op, TextureOp::Load)
+                            && let Some(sampler) = sampler_binding(m)
+                        {
+                            r.binds.insert(sampler);
+                        }
                     }
                     Expr::SharedLoad { shared, .. } | Expr::SharedRead { shared, .. } => {
                         r.shared.insert(*shared);
@@ -265,19 +287,21 @@ pub fn emit_with_workgroup_init(module: &KernelModule, used: Option<&[bool]>, in
     let active = em.active();
     match abi {
         MslAbi::Direct => {
-            for (r, b) in active.iter().enumerate() {
+            let mut slot = 1;
+            for b in active.iter().filter(|&&b| !is_image(&m.bindings[b as usize])) {
                 let p = em.binding_param(*b);
-                args.push(format!("{p} [[buffer({})]]", r + 1));
+                args.push(format!("{p} [[buffer({slot})]]"));
+                slot += 1;
             }
             if !em.lens.is_empty() {
-                args.push(format!("constant uint* _luma_lengths [[buffer({})]]", active.len() + 1));
+                args.push(format!("constant uint* _luma_lengths [[buffer({slot})]]"));
                 prologue.push_str("    constant uint* _ll = _luma_lengths;\n");
             }
         }
         MslAbi::ArgBuffer => {
             args.push("constant LumaArgs& _luma_args [[buffer(1)]]".to_owned());
             args_struct.push_str("struct LumaArgs {\n");
-            for b in &active {
+            for b in active.iter().filter(|&&b| !is_image(&m.bindings[b as usize])) {
                 let space = em.binding_space(*b);
                 let e = em.binding_elem(*b);
                 let _ = writeln!(args_struct, "    {space} {e}* b{b};");
@@ -294,6 +318,17 @@ pub fn emit_with_workgroup_init(module: &KernelModule, used: Option<&[bool]>, in
                 prologue.push_str("    constant uint* _ll = _luma_args._lens;\n");
             }
             args_struct.push_str("};\n");
+        }
+    }
+    let (mut textures, mut samplers) = (0, 0);
+    for b in active.iter().filter(|&&b| is_image(&m.bindings[b as usize])) {
+        let p = em.binding_param(*b);
+        if m.bindings[*b as usize].kind == BindingKind::Texture2d {
+            args.push(format!("{p} [[texture({textures})]]"));
+            textures += 1;
+        } else {
+            args.push(format!("{p} [[sampler({samplers})]]"));
+            samplers += 1;
         }
     }
     for (k, (b, _)) in m.entry_builtins.iter().enumerate() {

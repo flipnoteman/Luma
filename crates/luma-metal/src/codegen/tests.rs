@@ -297,3 +297,94 @@ fn bool_vectors_use_componentwise_bit_ops() {
     assert!(src.contains("bool4(uint4(bool4(false)) | uint4(bool4(false)))"));
     assert!(!src.contains("&&"));
 }
+
+fn image(name: &str, kind: BindingKind) -> BindingDecl {
+    BindingDecl { name: name.into(), kind, elem_ty: KirType::U32, is_unsized_array: false, element_stride: None, min_size: None }
+}
+
+fn fetch(op: TextureOp, binding: u32, coords: Expr) -> Expr {
+    Expr::Texture { op, binding, coords: coords.boxed() }
+}
+
+fn xy(ty: ScalarTy, x: Expr, y: Expr) -> Expr {
+    Expr::Compose { ty: KirType::vec(ty, 2), comps: vec![x, y] }
+}
+
+/// Texture 0, buffer 1, sampler 2 and buffer 3, each fetch stored into its own element.
+fn textured() -> KernelModule {
+    let mut m = module();
+    m.bindings.push(image("t", BindingKind::Texture2d));
+    m.bindings.push(rw("a", KirType::vec(ScalarTy::F32, 4)));
+    m.bindings.push(image("s", BindingKind::Sampler));
+    m.bindings.push(rw("b", KirType::vec(ScalarTy::F32, 4)));
+    let at = |x: f32, y: f32| xy(ScalarTy::F32, lit(x), lit(y));
+    m.entry_body.push(store(1, fetch(TextureOp::Load, 0, xy(ScalarTy::I32, Expr::LitI32(3), Expr::LitI32(-2)))));
+    m.entry_body.push(store(3, fetch(TextureOp::Gather(2), 0, at(0.5, 0.25))));
+    m.entry_body.push(store(1, fetch(TextureOp::Sample, 0, at(0.5, 0.25))));
+    m
+}
+
+#[test]
+fn textures_and_samplers_use_their_own_slots() {
+    let t = emit(&textured(), None);
+    assert_eq!(t.abi, MslAbi::Direct);
+    let src = &t.source;
+    for s in [
+        "texture2d<float, access::sample> b0 [[texture(0)]]",
+        "device float4* __restrict b1 [[buffer(1)]]",
+        "sampler b2 [[sampler(0)]]",
+        "device float4* __restrict b3 [[buffer(2)]]",
+    ] {
+        assert!(src.contains(s), "missing {s}\n{src}");
+    }
+}
+
+#[test]
+fn texture_fetches_lower_to_the_wgsl_semantics() {
+    let src = emit(&textured(), None).source;
+    // The load clamps to the texture, as clamp-to-edge addressing does; the gather takes component `k & 3`.
+    assert!(src.contains("_luma_texture_load(b0, int2(int2(3, (-2))))"), "{src}");
+    assert!(src.contains("t.read(uint2(clamp(c, int2(0), int2(int(t.get_width()), int(t.get_height())) - 1)))"), "{src}");
+    assert!(src.contains("b0.gather(b2, float2(float2(0.5f, 0.25f)), int2(0), component::z)"), "{src}");
+    assert!(src.contains("b0.sample(b2, float2(float2(0.5f, 0.25f)), level(0.0f))"), "{src}");
+}
+
+#[test]
+fn only_buffers_count_toward_the_direct_slots() {
+    let mut m = module();
+    for i in 0..31 {
+        m.bindings.push(rw(&format!("b{i}"), KirType::F32));
+        m.entry_body.push(store(i, lit(1.0)));
+    }
+    m.bindings.push(image("t", BindingKind::Texture2d));
+    m.bindings.push(image("s", BindingKind::Sampler));
+    m.entry_body.push(store(0, fetch(TextureOp::Sample, 31, xy(ScalarTy::F32, lit(0.5), lit(0.5)))));
+    // 30 buffers and the grid fill the 31 slots; the texture and the sampler take none.
+    let used: Vec<bool> = (0..33).map(|i| i != 30).collect();
+    let t = emit(&m, Some(&used));
+    assert_eq!(t.abi, MslAbi::Direct);
+    assert!(t.source.contains("texture2d<float, access::sample> b31 [[texture(0)]]"), "{}", t.source);
+    // One more buffer needs the argument buffer, where the texture and the sampler stay parameters.
+    let t = emit(&m, None);
+    assert_eq!(t.abi, MslAbi::ArgBuffer);
+    assert!(t.source.contains("texture2d<float, access::sample> b31 [[texture(0)]]"), "{}", t.source);
+    assert!(t.source.contains("sampler b32 [[sampler(0)]]"), "{}", t.source);
+    assert!(!t.source.contains("b31;"), "{}", t.source);
+}
+
+#[test]
+fn helpers_that_sample_take_the_texture_and_the_sampler() {
+    let mut m = textured();
+    let sample = fetch(TextureOp::Sample, 0, xy(ScalarTy::F32, lit(0.5), lit(0.5)));
+    m.functions.push(KirFunction {
+        name: "f".into(),
+        params: Vec::new(),
+        ret_ty: Some(KirType::vec(ScalarTy::F32, 4)),
+        locals: Vec::new(),
+        body: vec![Stmt::Return(Some(sample))],
+    });
+    m.entry_body.push(store(1, Expr::Call { func: FnId(0), args: Vec::new(), ty: Some(KirType::vec(ScalarTy::F32, 4)) }));
+    let src = emit(&m, None).source;
+    assert!(src.contains("f0(texture2d<float, access::sample> b0, sampler b2)"), "{src}");
+    assert!(src.contains("f0(b0, b2)"), "{src}");
+}

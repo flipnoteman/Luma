@@ -50,7 +50,8 @@ texture, a view that costs nothing and is kept with the array) the gather takes 
 `rotate` / `transform` and `approx2` at scattered positions, 5-13 % off a bilinear one, and it is
 chosen for those; kernels bound by memory (`approx2` at smooth positions, `resize`) keep the loads.
 A backend that has to copy the source to
-make a texture (wgpu) reads the buffer, as do the CPU and Metal backends, which have no textures.
+make a texture (wgpu) reads the buffer, as does the CPU backend, which has no textures; Metal makes
+textures of the buffers without a copy, but its measured saving is none, so it reads the buffer too.
 Only a source that is one two-dimensional slice (extent 1 along dimensions 2 and 3, sampled
 along dimensions 0 and 1) can be read through a texture. Nothing in the API changes and the
 choice is not configurable.
@@ -61,7 +62,7 @@ multiples of 1/256), so along each axis a result is off from `Interp::Linear`'s 
 difference of the two neighbouring samples over 256. Luma never chooses it. It acts in two-dimensional
 sampling (`approx2`, `resize`, `rotate`, `transform`); `approx1` reads it as `Interp::Linear`. Where
 the source cannot be a texture (more than one two-dimensional slice, a width the device cannot
-bind as a texture, the CPU and Metal backends, which have no textures) it is exactly
+bind as a texture, the CPU backend, which has no textures) it is exactly
 `Interp::Linear`. On wgpu the source is copied into a texture for every launch.
 
 ## Images
