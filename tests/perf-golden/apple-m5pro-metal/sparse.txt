@@ -52,7 +52,7 @@ sparse/spmm/csr_c64||dc|ScatterPlan group_sum atomic_global @spmm.rs
 sparse/spmm/csr_c64|262144 rows 4197030 nnz, 64 columns|c|ld=1 fl=1 sy=1 al=1
 sparse/spmm/csr_c64|262144 rows 4197030 nnz, 64 columns|w|ld=1 fl=1 sy=1
 sparse/spmm/csr_c64|262144 rows 4197030 nnz, 64 columns|s|=
-sparse/spmm/dense_matmul||dc|MatmulPlan matmul tiled 128x32 split=4 aligned @spmm.rs
+sparse/spmm/dense_matmul||dc|MatmulPlan matmul gemm 64x64 exact split=8 @spmm.rs
 sparse/spmm/dense_matmul|4096 rows 261743 nnz (1.6% dense), 64 columns|c|ld=2 fl=1 sy=1 al=2
 sparse/spmm/dense_matmul|4096 rows 261743 nnz (1.6% dense), 64 columns|w|ld=2 fl=1 sy=1
 sparse/spmm/dense_matmul|4096 rows 261743 nnz (1.6% dense), 64 columns|s|=

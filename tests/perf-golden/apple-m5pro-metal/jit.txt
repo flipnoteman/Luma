@@ -44,28 +44,28 @@ jit/explore/cumsum||dc|ScanPlan scan chunk_single @run.rs ; ScanPlan scan chunk_
 jit/explore/cumsum|n=1048576|c|ld=3 fl=2 sy=2 kb=3 kc=3
 jit/explore/cumsum|n=1048576|w|ld=3 fl=2 sy=2
 jit/explore/cumsum|n=1048576|s|=
-jit/explore/matmul_large||dc|MatmulPlan matmul tiled 128x128 split=1 @explore.rs x2
-jit/explore/matmul_large|4097x4097x4097 f32|c|ld=1 fl=2 sy=2
+jit/explore/matmul_large||dc|Coarsen pad coarsen 1 @gemm.rs x2 ; MatmulPlan matmul gemm 64x64 exact padded split=1 @explore.rs x2
+jit/explore/matmul_large|4097x4097x4097 f32|c|ld=2 fl=2 sy=2
 jit/explore/matmul_large|4097x4097x4097 f32|w|=
 jit/explore/matmul_large|4097x4097x4097 f32|s|=
-jit/explore/matmul_large|4097x4097x4097 tf32|c|ld=1 fl=2 sy=2 al=1
-jit/explore/matmul_large|4097x4097x4097 tf32|w|ld=1 fl=2 sy=2
+jit/explore/matmul_large|4097x4097x4097 tf32|c|ld=2 fl=2 sy=2 al=3 kb=1 kc=2
+jit/explore/matmul_large|4097x4097x4097 tf32|w|ld=2 fl=2 sy=2
 jit/explore/matmul_large|4097x4097x4097 tf32|s|=
-jit/explore/matmul_ragged||dc|MatmulPlan matmul tiled 128x128 split=1 @explore.rs x2
+jit/explore/matmul_ragged||dc|MatmulPlan matmul gemm 64x64 exact ragged split=1 @explore.rs x2
 jit/explore/matmul_ragged|1801x1801x1801 f32|c|ld=1 fl=2 sy=2
 jit/explore/matmul_ragged|1801x1801x1801 f32|w|=
 jit/explore/matmul_ragged|1801x1801x1801 f32|s|=
 jit/explore/matmul_ragged|1801x1801x1801 tf32|c|ld=1 fl=2 sy=2
 jit/explore/matmul_ragged|1801x1801x1801 tf32|w|=
 jit/explore/matmul_ragged|1801x1801x1801 tf32|s|=
-jit/explore/matmul_skinny||dc|MatmulPlan matmul tiled 32x32 split=4 aligned @explore.rs x2
+jit/explore/matmul_skinny||dc|MatmulPlan matmul gemm 32x32 exact split=8 @explore.rs x2
 jit/explore/matmul_skinny|4096x32x4096 f32|c|ld=2 fl=2 sy=2
 jit/explore/matmul_skinny|4096x32x4096 f32|w|=
 jit/explore/matmul_skinny|4096x32x4096 f32|s|=
-jit/explore/matmul_skinny|4096x32x4096 tf32|c|ld=2 fl=2 sy=2 kc=2
+jit/explore/matmul_skinny|4096x32x4096 tf32|c|ld=2 fl=2 sy=2 al=1 kc=2
 jit/explore/matmul_skinny|4096x32x4096 tf32|w|ld=2 fl=2 sy=2
 jit/explore/matmul_skinny|4096x32x4096 tf32|s|=
-jit/explore/matmul_square||dc|MatmulPlan matmul tiled 128x128 split=1 @explore.rs x2
+jit/explore/matmul_square||dc|MatmulPlan matmul gemm 64x64 exact ragged split=1 @explore.rs x2
 jit/explore/matmul_square|1001x1001x1001 f32|c|ld=1 fl=2 sy=2
 jit/explore/matmul_square|1001x1001x1001 f32|w|=
 jit/explore/matmul_square|1001x1001x1001 f32|s|=
@@ -91,15 +91,15 @@ jit/ext/op_apply||dc|Extension bench_scale plain @ext.rs x64
 jit/ext/op_apply|n=1024|c|ld=64 fl=2 sy=2
 jit/ext/op_apply|n=1024|w|=
 jit/ext/op_apply|n=1024|s|=
-jit/fuse/bias_relu_1024||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @epilogue.rs ; Epilogue epilogue tiled: slices 1, program applied true @fuse.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @fuse.rs
+jit/fuse/bias_relu_1024||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @fuse.rs
 jit/fuse/bias_relu_1024|1024x1024x1024|c|ld=1 fl=1 sy=1
 jit/fuse/bias_relu_1024|1024x1024x1024|w|=
 jit/fuse/bias_relu_1024|1024x1024x1024|s|=
-jit/fuse/bias_relu_256||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @epilogue.rs ; Epilogue epilogue tiled: slices 1, program applied true @fuse.rs ; MatmulPlan matmul tiled 64x64 split=1 aligned @fuse.rs
+jit/fuse/bias_relu_256||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; MatmulPlan matmul gemm 32x32 exact split=1 @fuse.rs
 jit/fuse/bias_relu_256|256x256x256|c|ld=1 fl=1 sy=1 kc=1
 jit/fuse/bias_relu_256|256x256x256|w|ld=1 fl=1 sy=1
 jit/fuse/bias_relu_256|256x256x256|s|=
-jit/fuse/bias_relu_4096||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @epilogue.rs ; Epilogue epilogue tiled: slices 1, program applied true @fuse.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @fuse.rs
+jit/fuse/bias_relu_4096||dc|Epilogue epilogue absorbed 1 ops @fuse.rs ; Epilogue epilogue absorbed 2 ops @fuse.rs ; Epilogue epilogue chain of 2 steps became the value of its product @fuse.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @fuse.rs
 jit/fuse/bias_relu_4096|4096x4096x4096|c|ld=1 fl=1 sy=1
 jit/fuse/bias_relu_4096|4096x4096x4096|w|=
 jit/fuse/bias_relu_4096|4096x4096x4096|s|=

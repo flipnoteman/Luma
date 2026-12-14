@@ -216,6 +216,8 @@ pub fn gemm_unit_index(unit: GemmUnit) -> Option<usize> {
 }
 
 const NO_TILES: &[(u32, u32)] = &[];
+const APPLE_F32_TILES: &[(u32, u32)] = &[(64, 64), (64, 32), (32, 64), (32, 32)];
+const APPLE_HALF_TILES: &[(u32, u32)] = &[(64, 64), (64, 32), (32, 64)];
 const TENSOR_TILES: &[(u32, u32)] = &[(128, 128), (128, 64), (64, 128), (64, 64)];
 const SGEMM_TILES: &[(u32, u32)] = &[(128, 256), (64, 128), (128, 64), (64, 64), (64, 32), (32, 64), (32, 32)];
 const COOP_TILES: &[(u32, u32)] = &[(128, 128), (64, 64)];
@@ -384,8 +386,7 @@ fn wgpu_spec(persona: Persona, name: &str, profile: TuningProfile, compute_units
     }
 }
 
-/// What `luma-metal` reports for an Apple M5 Pro. The backend has no matrix-product tiles, textures or native kernels at this revision, so
-/// those fields are empty here (see the tools README before re-recording them).
+/// What `luma-metal` reports for an Apple M5 Pro.
 fn metal_spec(persona: Persona, cost: CostModel, memory: Option<MemoryModel>) -> NullSpec {
     const MEMORY_BYTES: u64 = 19_069_665_280;
     NullSpec {
@@ -418,11 +419,12 @@ fn metal_spec(persona: Persona, cost: CostModel, memory: Option<MemoryModel>) ->
         l2_cache_bytes: Some(16 << 20),
         storage_offset_align: 16,
         memory_now: Some(MemoryNow { free: MEMORY_BYTES, total: MEMORY_BYTES }),
-        texture_caps: None,
-        gemm_tiles: [NO_TILES; GEMM_UNITS],
-        gemm_half: false,
-        gemm_ragged: false,
+        texture_caps: Some(TextureCaps { max_dim: 16384, pitch_align: 16, aliases: true }),
+        gemm_tiles: [APPLE_F32_TILES, NO_TILES, APPLE_HALF_TILES, APPLE_HALF_TILES, NO_TILES, APPLE_HALF_TILES, NO_TILES, APPLE_HALF_TILES],
+        gemm_half: true,
+        gemm_ragged: true,
         gemm_hooks: false,
+        gemm_fma_hooks: true,
         launches_on_record: false,
         can_time_launches: true,
         native_line_solve: false,

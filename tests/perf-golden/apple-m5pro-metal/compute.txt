@@ -10,11 +10,11 @@ compute/approx/approx1_nearest||dc|SamplePlan approx1 sample::buffer @resample.r
 compute/approx/approx1_nearest|16777216 samples|c|ld=1 fl=1 sy=1
 compute/approx/approx1_nearest|16777216 samples|w|=
 compute/approx/approx1_nearest|16777216 samples|s|=
-compute/approx/approx2_bicubic||dc|SamplePlan approx2 sample::buffer @resample.rs
+compute/approx/approx2_bicubic||dc|ReadPath read plain @sampler.rs ; SamplePlan approx2 sample::buffer @resample.rs
 compute/approx/approx2_bicubic|3840x2160|c|ld=1 fl=1 sy=1 kc=1
 compute/approx/approx2_bicubic|3840x2160|w|ld=1 fl=1 sy=1
 compute/approx/approx2_bicubic|3840x2160|s|=
-compute/approx/approx2_bilinear||dc|SamplePlan approx2 sample::buffer @resample.rs
+compute/approx/approx2_bilinear||dc|ReadPath read plain @sampler.rs ; SamplePlan approx2 sample::buffer @resample.rs
 compute/approx/approx2_bilinear|3840x2160|c|ld=1 fl=1 sy=1
 compute/approx/approx2_bilinear|3840x2160|w|=
 compute/approx/approx2_bilinear|3840x2160|s|=
@@ -100,13 +100,13 @@ compute/comprehension/abcd,cd->ab/hand|64^4|s|=
 compute/comprehension/bhqd,bhkd->bhqk/einsum|q=k=128|c|ld=2 fl=1 sy=1
 compute/comprehension/bhqd,bhkd->bhqk/einsum|q=k=128|w|=
 compute/comprehension/bhqd,bhkd->bhqk/einsum|q=k=128|s|=
-compute/comprehension/bhqd,bhkd->bhqk/einsum|q=k=256|c|ld=2 fl=1 sy=1
+compute/comprehension/bhqd,bhkd->bhqk/einsum|q=k=256|c|ld=1 fl=1 sy=1
 compute/comprehension/bhqd,bhkd->bhqk/einsum|q=k=256|w|=
 compute/comprehension/bhqd,bhkd->bhqk/einsum|q=k=256|s|=
 compute/comprehension/bhqd,bhkd->bhqk/hand|q=k=128|c|ld=2 fl=1 sy=1
 compute/comprehension/bhqd,bhkd->bhqk/hand|q=k=128|w|=
 compute/comprehension/bhqd,bhkd->bhqk/hand|q=k=128|s|=
-compute/comprehension/bhqd,bhkd->bhqk/hand|q=k=256|c|ld=2 fl=1 sy=1
+compute/comprehension/bhqd,bhkd->bhqk/hand|q=k=256|c|ld=1 fl=1 sy=1
 compute/comprehension/bhqd,bhkd->bhqk/hand|q=k=256|w|=
 compute/comprehension/bhqd,bhkd->bhqk/hand|q=k=256|s|=
 compute/comprehension/bi,bj,bij->b/einsum||dc|Inline sum_axis inline @comprehension.rs x2 ; ReducePlan sum_axis axis @comprehension.rs x3 ; Staging sum_axis direct @comprehension.rs x2
@@ -137,8 +137,8 @@ compute/comprehension/ij,ij->/hand|1024x1024|s|=
 compute/comprehension/ij,ij->/hand|4096x4096|c|ld=2 fl=1 sy=1
 compute/comprehension/ij,ij->/hand|4096x4096|w|=
 compute/comprehension/ij,ij->/hand|4096x4096|s|=
-compute/comprehension/ijk,jkl->il/einsum||dc|Comprehension comprehension generic-contract @comprehension.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @comprehension.rs ; MatmulPlan matmul tiled 128x128 split=4 aligned @comprehension.rs
-compute/comprehension/ijk,jkl->il/einsum|i=l=1024 j=k=64|c|ld=2 fl=1 sy=1
+compute/comprehension/ijk,jkl->il/einsum||dc|Comprehension comprehension generic-contract @comprehension.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @comprehension.rs x2
+compute/comprehension/ijk,jkl->il/einsum|i=l=1024 j=k=64|c|ld=1 fl=1 sy=1
 compute/comprehension/ijk,jkl->il/einsum|i=l=1024 j=k=64|w|=
 compute/comprehension/ijk,jkl->il/einsum|i=l=1024 j=k=64|s|=
 compute/comprehension/ijk,jkl->il/einsum|i=l=2048 j=k=128|c|ld=1 fl=1 sy=1
@@ -147,17 +147,17 @@ compute/comprehension/ijk,jkl->il/einsum|i=l=2048 j=k=128|s|=
 compute/comprehension/ijk,jkl->il/einsum|i=l=256 j=k=32|c|ld=1 fl=1 sy=1
 compute/comprehension/ijk,jkl->il/einsum|i=l=256 j=k=32|w|=
 compute/comprehension/ijk,jkl->il/einsum|i=l=256 j=k=32|s|=
-compute/comprehension/ijk,jkl->il/hand||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @comprehension.rs ; MatmulPlan matmul tiled 128x128 split=4 aligned @comprehension.rs ; MatmulPlan matmul tiled 64x64 split=1 aligned @comprehension.rs
-compute/comprehension/ijk,jkl->il/hand|i=l=1024 j=k=64|c|ld=2 fl=1 sy=1
+compute/comprehension/ijk,jkl->il/hand||dc|MatmulPlan matmul gemm 64x64 exact split=1 @comprehension.rs x2 ; MatmulPlan matmul gemm 64x64 exact split=8 @comprehension.rs
+compute/comprehension/ijk,jkl->il/hand|i=l=1024 j=k=64|c|ld=1 fl=1 sy=1
 compute/comprehension/ijk,jkl->il/hand|i=l=1024 j=k=64|w|=
 compute/comprehension/ijk,jkl->il/hand|i=l=1024 j=k=64|s|=
 compute/comprehension/ijk,jkl->il/hand|i=l=2048 j=k=128|c|ld=1 fl=1 sy=1
 compute/comprehension/ijk,jkl->il/hand|i=l=2048 j=k=128|w|=
 compute/comprehension/ijk,jkl->il/hand|i=l=2048 j=k=128|s|=
-compute/comprehension/ijk,jkl->il/hand|i=l=256 j=k=32|c|ld=1 fl=1 sy=1
+compute/comprehension/ijk,jkl->il/hand|i=l=256 j=k=32|c|ld=2 fl=1 sy=1
 compute/comprehension/ijk,jkl->il/hand|i=l=256 j=k=32|w|=
 compute/comprehension/ijk,jkl->il/hand|i=l=256 j=k=32|s|=
-compute/comprehension/ijk,kl->ijl/einsum||dc|Comprehension comprehension generic-contract @comprehension.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @comprehension.rs x2
+compute/comprehension/ijk,kl->ijl/einsum||dc|Comprehension comprehension generic-contract @comprehension.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @comprehension.rs x2
 compute/comprehension/ijk,kl->ijl/einsum|i=j=128 k=l=512|c|ld=1 fl=1 sy=1
 compute/comprehension/ijk,kl->ijl/einsum|i=j=128 k=l=512|w|=
 compute/comprehension/ijk,kl->ijl/einsum|i=j=128 k=l=512|s|=
@@ -167,7 +167,7 @@ compute/comprehension/ijk,kl->ijl/einsum|i=j=32 k=l=128|s|=
 compute/comprehension/ijk,kl->ijl/einsum|i=j=64 k=l=256|c|ld=1 fl=1 sy=1
 compute/comprehension/ijk,kl->ijl/einsum|i=j=64 k=l=256|w|=
 compute/comprehension/ijk,kl->ijl/einsum|i=j=64 k=l=256|s|=
-compute/comprehension/ijk,kl->ijl/hand||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @comprehension.rs x2 ; MatmulPlan matmul tiled 64x64 split=1 aligned @comprehension.rs
+compute/comprehension/ijk,kl->ijl/hand||dc|MatmulPlan matmul gemm 32x32 exact split=1 @comprehension.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @comprehension.rs x2
 compute/comprehension/ijk,kl->ijl/hand|i=j=128 k=l=512|c|ld=1 fl=1 sy=1
 compute/comprehension/ijk,kl->ijl/hand|i=j=128 k=l=512|w|=
 compute/comprehension/ijk,kl->ijl/hand|i=j=128 k=l=512|s|=
@@ -177,7 +177,7 @@ compute/comprehension/ijk,kl->ijl/hand|i=j=32 k=l=128|s|=
 compute/comprehension/ijk,kl->ijl/hand|i=j=64 k=l=256|c|ld=1 fl=1 sy=1
 compute/comprehension/ijk,kl->ijl/hand|i=j=64 k=l=256|w|=
 compute/comprehension/ijk,kl->ijl/hand|i=j=64 k=l=256|s|=
-compute/comprehension/ijk,lj->ikl/einsum||dc|Comprehension comprehension generic-contract @comprehension.rs x2 ; MatmulPlan matmul tiled 128x32 split=1 aligned @comprehension.rs x2
+compute/comprehension/ijk,lj->ikl/einsum||dc|Comprehension comprehension generic-contract @comprehension.rs x2 ; MatmulPlan matmul gemm 64x64 exact split=1 @comprehension.rs x2
 compute/comprehension/ijk,lj->ikl/einsum|i=k=256 j=1024|c|ld=2 fl=1 sy=1
 compute/comprehension/ijk,lj->ikl/einsum|i=k=256 j=1024|w|=
 compute/comprehension/ijk,lj->ikl/einsum|i=k=256 j=1024|s|=
@@ -190,21 +190,21 @@ compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=1024|s|=
 compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=64|c|ld=1 fl=1 sy=1
 compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=64|w|=
 compute/comprehension/ijk,lj->ikl/einsum|i=k=32 j=64|s|=
-compute/comprehension/ijk,lj->ikl/hand||dc|MatmulPlan matmul tiled 128x32 split=1 aligned @comprehension.rs x4
-compute/comprehension/ijk,lj->ikl/hand|i=k=256 j=1024|c|ld=1 fl=1 sy=1
+compute/comprehension/ijk,lj->ikl/hand||dc|MatmulPlan matmul gemm 32x32 exact split=1 @comprehension.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @comprehension.rs x2 ; MatmulPlan matmul gemm 64x64 exact split=8 @comprehension.rs
+compute/comprehension/ijk,lj->ikl/hand|i=k=256 j=1024|c|ld=2 fl=1 sy=1
 compute/comprehension/ijk,lj->ikl/hand|i=k=256 j=1024|w|=
 compute/comprehension/ijk,lj->ikl/hand|i=k=256 j=1024|s|=
-compute/comprehension/ijk,lj->ikl/hand|i=k=256 j=64|c|ld=1 fl=1 sy=1
+compute/comprehension/ijk,lj->ikl/hand|i=k=256 j=64|c|ld=2 fl=1 sy=1
 compute/comprehension/ijk,lj->ikl/hand|i=k=256 j=64|w|=
 compute/comprehension/ijk,lj->ikl/hand|i=k=256 j=64|s|=
-compute/comprehension/ijk,lj->ikl/hand|i=k=32 j=1024|c|ld=1 fl=1 sy=1
+compute/comprehension/ijk,lj->ikl/hand|i=k=32 j=1024|c|ld=3 fl=1 sy=1
 compute/comprehension/ijk,lj->ikl/hand|i=k=32 j=1024|w|=
 compute/comprehension/ijk,lj->ikl/hand|i=k=32 j=1024|s|=
 compute/comprehension/ijk,lj->ikl/hand|i=k=32 j=64|c|ld=1 fl=1 sy=1
 compute/comprehension/ijk,lj->ikl/hand|i=k=32 j=64|w|=
 compute/comprehension/ijk,lj->ikl/hand|i=k=32 j=64|s|=
-compute/comprehension/ijl,ljk->ik/einsum||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Comprehension comprehension generic-contract @comprehension.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @comprehension.rs ; MatmulPlan matmul tiled 128x128 split=4 aligned @comprehension.rs
-compute/comprehension/ijl,ljk->ik/einsum|i=k=1024 j=l=64|c|ld=3 fl=1 sy=1
+compute/comprehension/ijl,ljk->ik/einsum||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Comprehension comprehension generic-contract @comprehension.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @comprehension.rs x2
+compute/comprehension/ijl,ljk->ik/einsum|i=k=1024 j=l=64|c|ld=2 fl=1 sy=1
 compute/comprehension/ijl,ljk->ik/einsum|i=k=1024 j=l=64|w|=
 compute/comprehension/ijl,ljk->ik/einsum|i=k=1024 j=l=64|s|=
 compute/comprehension/ijl,ljk->ik/einsum|i=k=2048 j=l=128|c|ld=2 fl=1 sy=1
@@ -213,19 +213,19 @@ compute/comprehension/ijl,ljk->ik/einsum|i=k=2048 j=l=128|s|=
 compute/comprehension/ijl,ljk->ik/einsum|i=k=256 j=l=32|c|ld=1 fl=1 sy=1
 compute/comprehension/ijl,ljk->ik/einsum|i=k=256 j=l=32|w|=
 compute/comprehension/ijl,ljk->ik/einsum|i=k=256 j=l=32|s|=
-compute/comprehension/ijl,ljk->ik/hand||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @comprehension.rs ; MatmulPlan matmul tiled 128x128 split=4 aligned @comprehension.rs ; MatmulPlan matmul tiled 64x64 split=1 aligned @comprehension.rs
+compute/comprehension/ijl,ljk->ik/hand||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen elementwise coarsen 2 @launch.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @comprehension.rs x2 ; MatmulPlan matmul gemm 64x64 exact split=8 @comprehension.rs
 compute/comprehension/ijl,ljk->ik/hand|i=k=1024 j=l=64|c|ld=2 fl=1 sy=1
 compute/comprehension/ijl,ljk->ik/hand|i=k=1024 j=l=64|w|=
 compute/comprehension/ijl,ljk->ik/hand|i=k=1024 j=l=64|s|=
-compute/comprehension/ijl,ljk->ik/hand|i=k=2048 j=l=128|c|ld=1 fl=1 sy=1
+compute/comprehension/ijl,ljk->ik/hand|i=k=2048 j=l=128|c|ld=2 fl=1 sy=1
 compute/comprehension/ijl,ljk->ik/hand|i=k=2048 j=l=128|w|=
 compute/comprehension/ijl,ljk->ik/hand|i=k=2048 j=l=128|s|=
-compute/comprehension/ijl,ljk->ik/hand|i=k=256 j=l=32|c|ld=1 fl=1 sy=1
+compute/comprehension/ijl,ljk->ik/hand|i=k=256 j=l=32|c|ld=3 fl=1 sy=1
 compute/comprehension/ijl,ljk->ik/hand|i=k=256 j=l=32|w|=
 compute/comprehension/ijl,ljk->ik/hand|i=k=256 j=l=32|s|=
-compute/dense/svd||dc|Coarsen elementwise coarsen 1 @launch.rs x56 ; Coarsen elementwise coarsen 1 vec4 @launch.rs x2 ; Coarsen elementwise coarsen 2 @launch.rs x14 ; FactorPlan qr qr_recursive @svd.rs x32 ; FactorPlan qr qr_tsqr_panel @svd.rs x32 ; FactorPlan svd svd_block_jacobi @dense_svd.rs ; FactorPlan svd svd_jacobi @dense_svd.rs ; FactorPlan svd svd_preconditioned @dense_svd.rs ; Inline slice inline @qr.rs ; Inline transpose inline @svd.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @qr.rs x10 ; MatmulPlan matmul tiled 128x32 split=1 @qr.rs x7 ; MatmulPlan matmul tiled 128x32 split=1 aligned @qr.rs x16 ; MatmulPlan matmul tiled 32x32 split=1 aligned @qr.rs x121 ; MatmulPlan matmul tiled 64x64 split=1 aligned @qr.rs x35 ; QrPanel qr tsqr groups=1 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=10 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=11 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=12 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=13 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=14 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=15 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=16 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=2 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=3 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=4 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=5 bs=160 k=4 @svd.rs x2 ; QrPanel qr tsqr groups=5 bs=160 k=5 @svd.rs ; QrPanel qr tsqr groups=5 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=6 bs=192 k=3 @svd.rs x2 ; QrPanel qr tsqr groups=6 bs=192 k=4 @svd.rs x3 ; QrPanel qr tsqr groups=6 bs=192 k=5 @svd.rs x2 ; QrPanel qr tsqr groups=6 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=7 bs=224 k=3 @svd.rs ; QrPanel qr tsqr groups=7 bs=224 k=4 @svd.rs x3 ; QrPanel qr tsqr groups=7 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=8 bs=256 k=4 @svd.rs x2 ; QrPanel qr tsqr groups=8 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=9 bs=512 k=1 @svd.rs ; ReducePlan max two-pass groups=1024 @svd.rs x2 ; Staging slice direct @qr.rs ; Staging transpose direct @svd.rs ; TransposeFusion elementwise generic @launch.rs
-compute/dense/svd|1024x1024|c|ld=1910 fl=1 sy=1 rb=2 rbb=4340 al=1
-compute/dense/svd|1024x1024|w|ld=1910 fl=1 sy=1 rb=2 rbb=4340
+compute/dense/svd||dc|Coarsen elementwise coarsen 1 @launch.rs x56 ; Coarsen elementwise coarsen 1 vec4 @launch.rs x2 ; Coarsen elementwise coarsen 2 @launch.rs x14 ; FactorPlan qr qr_recursive @svd.rs x32 ; FactorPlan qr qr_tsqr_panel @svd.rs x32 ; FactorPlan svd svd_block_jacobi @dense_svd.rs ; FactorPlan svd svd_jacobi @dense_svd.rs ; FactorPlan svd svd_preconditioned @dense_svd.rs ; Inline slice inline @qr.rs ; Inline transpose inline @svd.rs ; MatmulPlan matmul gemm 32x32 exact split=1 @qr.rs x145 ; MatmulPlan matmul gemm 32x32 exact split=4 @qr.rs x7 ; MatmulPlan matmul gemm 32x32 exact split=5 @qr.rs x7 ; MatmulPlan matmul gemm 32x32 exact split=6 @qr.rs x7 ; MatmulPlan matmul gemm 32x32 exact split=7 @qr.rs x7 ; MatmulPlan matmul gemm 32x32 exact split=8 @qr.rs x3 ; MatmulPlan matmul gemm 64x64 exact split=1 @qr.rs x10 ; MatmulPlan matmul gemm 64x64 exact split=4 @qr.rs ; MatmulPlan matmul gemm 64x64 exact split=6 @qr.rs ; MatmulPlan matmul gemm 64x64 exact split=8 @qr.rs ; QrPanel qr tsqr groups=1 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=10 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=11 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=12 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=13 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=14 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=15 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=16 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=2 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=3 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=4 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=5 bs=160 k=4 @svd.rs x2 ; QrPanel qr tsqr groups=5 bs=160 k=5 @svd.rs ; QrPanel qr tsqr groups=5 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=6 bs=192 k=3 @svd.rs x2 ; QrPanel qr tsqr groups=6 bs=192 k=4 @svd.rs x3 ; QrPanel qr tsqr groups=6 bs=192 k=5 @svd.rs x2 ; QrPanel qr tsqr groups=6 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=7 bs=224 k=3 @svd.rs ; QrPanel qr tsqr groups=7 bs=224 k=4 @svd.rs x3 ; QrPanel qr tsqr groups=7 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=8 bs=256 k=4 @svd.rs x2 ; QrPanel qr tsqr groups=8 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=9 bs=512 k=1 @svd.rs ; ReducePlan max two-pass groups=1024 @svd.rs x2 ; Staging slice direct @qr.rs ; Staging transpose direct @svd.rs ; TransposeFusion elementwise generic @launch.rs
+compute/dense/svd|1024x1024|c|ld=1944 fl=1 sy=1 rb=2 rbb=4340 al=1
+compute/dense/svd|1024x1024|w|ld=1944 fl=1 sy=1 rb=2 rbb=4340
 compute/dense/svd|1024x1024|s|=
 compute/dense/svd|256x256|c|ld=364 fl=1 sy=1 rb=2 rbb=1268 al=1
 compute/dense/svd|256x256|w|ld=364 fl=1 sy=1 rb=2 rbb=1268
@@ -263,8 +263,8 @@ compute/dense/svd_eigh_batched|4096 x 32x32|s|=
 compute/dense/svd_eigh_batched|4096 x 8x8|c|ld=1 fl=1 sy=1
 compute/dense/svd_eigh_batched|4096 x 8x8|w|=
 compute/dense/svd_eigh_batched|4096 x 8x8|s|=
-compute/dense/svd_values||dc|Coarsen elementwise coarsen 1 @launch.rs x55 ; Coarsen elementwise coarsen 2 @launch.rs x13 ; FactorPlan qr qr_recursive @svd.rs x32 ; FactorPlan qr qr_tsqr_panel @svd.rs x32 ; FactorPlan singular_values svd_block_jacobi @dense_svd.rs ; FactorPlan singular_values svd_preconditioned @dense_svd.rs ; FactorPlan singular_values svd_small @dense_svd.rs ; Inline slice inline @qr.rs ; Inline transpose inline @svd.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @qr.rs x7 ; MatmulPlan matmul tiled 128x32 split=1 @qr.rs x7 ; MatmulPlan matmul tiled 128x32 split=1 aligned @qr.rs x16 ; MatmulPlan matmul tiled 32x32 split=1 aligned @qr.rs x121 ; MatmulPlan matmul tiled 64x64 split=1 aligned @qr.rs x35 ; QrPanel qr tsqr groups=1 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=10 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=11 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=12 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=13 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=14 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=15 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=16 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=2 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=3 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=4 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=5 bs=160 k=4 @svd.rs x2 ; QrPanel qr tsqr groups=5 bs=160 k=5 @svd.rs ; QrPanel qr tsqr groups=5 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=6 bs=192 k=3 @svd.rs x2 ; QrPanel qr tsqr groups=6 bs=192 k=4 @svd.rs x3 ; QrPanel qr tsqr groups=6 bs=192 k=5 @svd.rs x2 ; QrPanel qr tsqr groups=6 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=7 bs=224 k=3 @svd.rs ; QrPanel qr tsqr groups=7 bs=224 k=4 @svd.rs x3 ; QrPanel qr tsqr groups=7 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=8 bs=256 k=4 @svd.rs x2 ; QrPanel qr tsqr groups=8 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=9 bs=512 k=1 @svd.rs ; ReducePlan max two-pass groups=1024 @svd.rs x2 ; Staging slice direct @qr.rs ; Staging transpose direct @svd.rs ; TransposeFusion elementwise generic @launch.rs
-compute/dense/svd_values|1024x1024|c|ld=1900 fl=1 sy=1 rb=1 rbb=244
+compute/dense/svd_values||dc|Coarsen elementwise coarsen 1 @launch.rs x55 ; Coarsen elementwise coarsen 2 @launch.rs x13 ; FactorPlan qr qr_recursive @svd.rs x32 ; FactorPlan qr qr_tsqr_panel @svd.rs x32 ; FactorPlan singular_values svd_block_jacobi @dense_svd.rs ; FactorPlan singular_values svd_preconditioned @dense_svd.rs ; FactorPlan singular_values svd_small @dense_svd.rs ; Inline slice inline @qr.rs ; Inline transpose inline @svd.rs ; MatmulPlan matmul gemm 32x32 exact split=1 @qr.rs x145 ; MatmulPlan matmul gemm 32x32 exact split=4 @qr.rs x7 ; MatmulPlan matmul gemm 32x32 exact split=5 @qr.rs x7 ; MatmulPlan matmul gemm 32x32 exact split=6 @qr.rs x7 ; MatmulPlan matmul gemm 32x32 exact split=7 @qr.rs x7 ; MatmulPlan matmul gemm 32x32 exact split=8 @qr.rs x3 ; MatmulPlan matmul gemm 64x64 exact split=1 @qr.rs x7 ; MatmulPlan matmul gemm 64x64 exact split=4 @qr.rs ; MatmulPlan matmul gemm 64x64 exact split=6 @qr.rs ; MatmulPlan matmul gemm 64x64 exact split=8 @qr.rs ; QrPanel qr tsqr groups=1 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=10 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=11 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=12 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=13 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=14 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=15 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=16 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=2 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=3 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=4 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=5 bs=160 k=4 @svd.rs x2 ; QrPanel qr tsqr groups=5 bs=160 k=5 @svd.rs ; QrPanel qr tsqr groups=5 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=6 bs=192 k=3 @svd.rs x2 ; QrPanel qr tsqr groups=6 bs=192 k=4 @svd.rs x3 ; QrPanel qr tsqr groups=6 bs=192 k=5 @svd.rs x2 ; QrPanel qr tsqr groups=6 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=7 bs=224 k=3 @svd.rs ; QrPanel qr tsqr groups=7 bs=224 k=4 @svd.rs x3 ; QrPanel qr tsqr groups=7 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=8 bs=256 k=4 @svd.rs x2 ; QrPanel qr tsqr groups=8 bs=512 k=1 @svd.rs ; QrPanel qr tsqr groups=9 bs=512 k=1 @svd.rs ; ReducePlan max two-pass groups=1024 @svd.rs x2 ; Staging slice direct @qr.rs ; Staging transpose direct @svd.rs ; TransposeFusion elementwise generic @launch.rs
+compute/dense/svd_values|1024x1024|c|ld=1934 fl=1 sy=1 rb=1 rbb=244
 compute/dense/svd_values|1024x1024|w|=
 compute/dense/svd_values|1024x1024|s|=
 compute/dense/svd_values|256x256|c|ld=363 fl=1 sy=1 rb=1 rbb=244
@@ -332,7 +332,7 @@ compute/edges/mean_shift_s2_x5|1920x1080|s|=
 compute/edges/mean_shift_s2_x5|3840x2160|c|ld=1 fl=1 sy=1
 compute/edges/mean_shift_s2_x5|3840x2160|w|=
 compute/edges/mean_shift_s2_x5|3840x2160|s|=
-compute/einsum/chain4||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x5 ; MatmulPlan matmul tiled 128x32 split=1 aligned @dense.rs ; MatmulPlan matmul tiled 64x64 split=1 aligned @dense.rs x3
+compute/einsum/chain4||dc|MatmulPlan matmul gemm 32x32 exact split=1 @dense.rs x4 ; MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs x5
 compute/einsum/chain4|ij,jk,kl,lm->im 1024x128|c|ld=3 fl=1 sy=1
 compute/einsum/chain4|ij,jk,kl,lm->im 1024x128|w|=
 compute/einsum/chain4|ij,jk,kl,lm->im 1024x128|s|=
@@ -342,7 +342,7 @@ compute/einsum/chain4|ij,jk,kl,lm->im 256x32|s|=
 compute/einsum/chain4|ij,jk,kl,lm->im 4096x512|c|ld=3 fl=1 sy=1
 compute/einsum/chain4|ij,jk,kl,lm->im 4096x512|w|=
 compute/einsum/chain4|ij,jk,kl,lm->im 4096x512|s|=
-compute/einsum/pair||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x2 ; MatmulPlan matmul tiled 64x64 split=1 aligned @dense.rs
+compute/einsum/pair||dc|MatmulPlan matmul gemm 32x32 exact split=1 @dense.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs x2
 compute/einsum/pair|ij,jk->ik 1024x1024|c|ld=1 fl=1 sy=1
 compute/einsum/pair|ij,jk->ik 1024x1024|w|=
 compute/einsum/pair|ij,jk->ik 1024x1024|s|=
@@ -953,11 +953,11 @@ compute/props/band_matmul_w33||dc|Coarsen elementwise coarsen 1 @launch.rs ; Inl
 compute/props/band_matmul_w33|[4096,4096] x [64,4096]|c|ld=1 fl=1 sy=1
 compute/props/band_matmul_w33|[4096,4096] x [64,4096]|w|=
 compute/props/band_matmul_w33|[4096,4096] x [64,4096]|s|=
-compute/props/band_matmul_w33_dense||dc|MatmulPlan matmul tiled 128x32 split=4 aligned @props.rs
+compute/props/band_matmul_w33_dense||dc|MatmulPlan matmul gemm 64x64 exact split=8 @props.rs
 compute/props/band_matmul_w33_dense|[4096,4096] x [64,4096]|c|ld=2 fl=1 sy=1
 compute/props/band_matmul_w33_dense|[4096,4096] x [64,4096]|w|=
 compute/props/band_matmul_w33_dense|[4096,4096] x [64,4096]|s|=
-compute/props/band_matmul_w3_dense||dc|MatmulPlan matmul tiled 128x32 split=4 aligned @props.rs
+compute/props/band_matmul_w3_dense||dc|MatmulPlan matmul gemm 64x64 exact split=8 @props.rs
 compute/props/band_matmul_w3_dense|[4096,4096] x [64,4096]|c|ld=2 fl=1 sy=1
 compute/props/band_matmul_w3_dense|[4096,4096] x [64,4096]|w|=
 compute/props/band_matmul_w3_dense|[4096,4096] x [64,4096]|s|=
@@ -971,8 +971,8 @@ compute/props/band_matmul_w9|[4096,4096] x [512,4096]|s|=
 compute/props/band_matmul_w9|[4096,4096] x [64,4096]|c|ld=1 fl=1 sy=1
 compute/props/band_matmul_w9|[4096,4096] x [64,4096]|w|=
 compute/props/band_matmul_w9|[4096,4096] x [64,4096]|s|=
-compute/props/band_matmul_w9_dense||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @props.rs ; MatmulPlan matmul tiled 128x32 split=1 aligned @props.rs ; MatmulPlan matmul tiled 128x32 split=4 aligned @props.rs
-compute/props/band_matmul_w9_dense|[1024,1024] x [64,1024]|c|ld=1 fl=1 sy=1
+compute/props/band_matmul_w9_dense||dc|MatmulPlan matmul gemm 64x64 exact split=1 @props.rs ; MatmulPlan matmul gemm 64x64 exact split=8 @props.rs x2
+compute/props/band_matmul_w9_dense|[1024,1024] x [64,1024]|c|ld=2 fl=1 sy=1
 compute/props/band_matmul_w9_dense|[1024,1024] x [64,1024]|w|=
 compute/props/band_matmul_w9_dense|[1024,1024] x [64,1024]|s|=
 compute/props/band_matmul_w9_dense|[4096,4096] x [512,4096]|c|ld=1 fl=1 sy=1
@@ -999,47 +999,47 @@ compute/props/band_solve_tridiagonal_direct|n=32768 rhs=1|s|=
 compute/props/band_solve_tridiagonal_direct|n=32768 rhs=64|c|ld=1 fl=1 sy=1
 compute/props/band_solve_tridiagonal_direct|n=32768 rhs=64|w|=
 compute/props/band_solve_tridiagonal_direct|n=32768 rhs=64|s|=
-compute/props/syrk||dc|MatmulPlan matmul syrk tiled 128x128 split=1 aligned @props.rs ; MatmulPlan matmul tiled 128x128 split=4 aligned @props.rs
-compute/props/syrk|x [1024,4096]|c|ld=2 fl=1 sy=1
+compute/props/syrk||dc|MatmulPlan matmul syrk 64x64 exact split=1 @props.rs x2
+compute/props/syrk|x [1024,4096]|c|ld=1 fl=1 sy=1
 compute/props/syrk|x [1024,4096]|w|=
 compute/props/syrk|x [1024,4096]|s|=
 compute/props/syrk|x [4096,1024]|c|ld=1 fl=1 sy=1
 compute/props/syrk|x [4096,1024]|w|=
 compute/props/syrk|x [4096,1024]|s|=
-compute/props/syrk_full||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @props.rs ; MatmulPlan matmul tiled 128x128 split=4 aligned @props.rs
-compute/props/syrk_full|x [1024,4096]|c|ld=2 fl=1 sy=1
+compute/props/syrk_full||dc|MatmulPlan matmul gemm 64x64 exact split=1 @props.rs x2
+compute/props/syrk_full|x [1024,4096]|c|ld=1 fl=1 sy=1
 compute/props/syrk_full|x [1024,4096]|w|=
 compute/props/syrk_full|x [1024,4096]|s|=
 compute/props/syrk_full|x [4096,1024]|c|ld=1 fl=1 sy=1
 compute/props/syrk_full|x [4096,1024]|w|=
 compute/props/syrk_full|x [4096,1024]|s|=
-compute/props/syrk_tf32||dc|MatmulPlan matmul syrk tiled 128x128 split=1 aligned @props.rs ; MatmulPlan matmul tiled 128x128 split=4 aligned @props.rs
-compute/props/syrk_tf32|x [1024,4096]|c|ld=2 fl=1 sy=1
+compute/props/syrk_tf32||dc|MatmulPlan matmul syrk 64x64 exact split=1 @props.rs x2
+compute/props/syrk_tf32|x [1024,4096]|c|ld=1 fl=1 sy=1
 compute/props/syrk_tf32|x [1024,4096]|w|=
 compute/props/syrk_tf32|x [1024,4096]|s|=
 compute/props/syrk_tf32|x [4096,1024]|c|ld=1 fl=1 sy=1
 compute/props/syrk_tf32|x [4096,1024]|w|=
 compute/props/syrk_tf32|x [4096,1024]|s|=
-compute/props/syrk_tf32_full||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @props.rs ; MatmulPlan matmul tiled 128x128 split=4 aligned @props.rs
-compute/props/syrk_tf32_full|x [1024,4096]|c|ld=2 fl=1 sy=1
+compute/props/syrk_tf32_full||dc|MatmulPlan matmul gemm 64x64 exact split=1 @props.rs x2
+compute/props/syrk_tf32_full|x [1024,4096]|c|ld=1 fl=1 sy=1
 compute/props/syrk_tf32_full|x [1024,4096]|w|=
 compute/props/syrk_tf32_full|x [1024,4096]|s|=
 compute/props/syrk_tf32_full|x [4096,1024]|c|ld=1 fl=1 sy=1
 compute/props/syrk_tf32_full|x [4096,1024]|w|=
 compute/props/syrk_tf32_full|x [4096,1024]|s|=
-compute/props/trimm||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @props.rs
-compute/props/trimm|lower(a) [4096,4096] x b|c|ld=1 fl=1 sy=1
+compute/props/trimm||dc|Coarsen elementwise coarsen 1 @launch.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @props.rs
+compute/props/trimm|lower(a) [4096,4096] x b|c|ld=2 fl=1 sy=1
 compute/props/trimm|lower(a) [4096,4096] x b|w|=
 compute/props/trimm|lower(a) [4096,4096] x b|s|=
-compute/props/trimm_full||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @props.rs
+compute/props/trimm_full||dc|MatmulPlan matmul gemm 64x64 exact split=1 @props.rs
 compute/props/trimm_full|lower(a) [4096,4096] x b|c|ld=1 fl=1 sy=1
 compute/props/trimm_full|lower(a) [4096,4096] x b|w|=
 compute/props/trimm_full|lower(a) [4096,4096] x b|s|=
-compute/props/trimm_tf32||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @props.rs
-compute/props/trimm_tf32|lower(a) [4096,4096] x b|c|ld=1 fl=1 sy=1
+compute/props/trimm_tf32||dc|Coarsen elementwise coarsen 1 @launch.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @props.rs
+compute/props/trimm_tf32|lower(a) [4096,4096] x b|c|ld=2 fl=1 sy=1
 compute/props/trimm_tf32|lower(a) [4096,4096] x b|w|=
 compute/props/trimm_tf32|lower(a) [4096,4096] x b|s|=
-compute/props/trimm_tf32_full||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @props.rs
+compute/props/trimm_tf32_full||dc|MatmulPlan matmul gemm 64x64 exact split=1 @props.rs
 compute/props/trimm_tf32_full|lower(a) [4096,4096] x b|c|ld=1 fl=1 sy=1
 compute/props/trimm_tf32_full|lower(a) [4096,4096] x b|w|=
 compute/props/trimm_tf32_full|lower(a) [4096,4096] x b|s|=
@@ -1198,15 +1198,15 @@ compute/regions/snake_8||dc|OpaquePlan regions opaque::vision_regions @regions.r
 compute/regions/snake_8|1920x1080|c|ld=5 fl=1 sy=1
 compute/regions/snake_8|1920x1080|w|=
 compute/regions/snake_8|1920x1080|s|=
-compute/rules/chain3||dc|MatmulPlan matmul skinny 8x1 groups=32 width=64 along-k split=2 @dense.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x2 ; MatmulPlan matmul tiled 128x32 split=1 @dense.rs
+compute/rules/chain3||dc|MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs x2 ; MatmulPlan matmul skinny 8x1 groups=32 width=64 along-k split=2 @dense.rs ; MatmulPlan matmul tiled 128x32 split=1 @dense.rs
 compute/rules/chain3|1024x1024|c|ld=2 fl=1 sy=1
 compute/rules/chain3|1024x1024|w|=
 compute/rules/chain3|1024x1024|s|=
 compute/rules/chain3|4096x4096|c|ld=3 fl=1 sy=1
 compute/rules/chain3|4096x4096|w|=
 compute/rules/chain3|4096x4096|s|=
-compute/rules/diag_product||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; Comprehension comprehension generic-contract @index.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x4 ; Rewrite matmul diag_of_product @dense.rs
-compute/rules/diag_product||dw|Coarsen elementwise coarsen 1 @launch.rs x5 ; MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x5
+compute/rules/diag_product||dc|Coarsen elementwise coarsen 1 @launch.rs x4 ; Comprehension comprehension generic-contract @index.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs x4 ; Rewrite matmul diag_of_product @dense.rs
+compute/rules/diag_product||dw|Coarsen elementwise coarsen 1 @launch.rs x5 ; MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs x5
 compute/rules/diag_product|1024x1024|c|ld=1 fl=1 sy=1 kb=1 kc=1
 compute/rules/diag_product|1024x1024|w|ld=1 fl=1 sy=1
 compute/rules/diag_product|1024x1024|s|=
@@ -1222,11 +1222,11 @@ compute/rules/diag_product|3072x3072|s|=
 compute/rules/diag_product|4096x4096|c|ld=1 fl=1 sy=1
 compute/rules/diag_product|4096x4096|w|ld=2 fl=1 sy=1
 compute/rules/diag_product|4096x4096|s|=
-compute/rules/diag_scale||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x2
-compute/rules/diag_scale|1024x1024|c|ld=1 fl=1 sy=1 kb=1 kc=1
-compute/rules/diag_scale|1024x1024|w|ld=1 fl=1 sy=1
+compute/rules/diag_scale||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen elementwise coarsen 2 @launch.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs x2
+compute/rules/diag_scale|1024x1024|c|ld=2 fl=1 sy=1 kb=1 kc=1
+compute/rules/diag_scale|1024x1024|w|ld=2 fl=1 sy=1
 compute/rules/diag_scale|1024x1024|s|=
-compute/rules/diag_scale|4096x4096|c|ld=1 fl=1 sy=1
+compute/rules/diag_scale|4096x4096|c|ld=2 fl=1 sy=1
 compute/rules/diag_scale|4096x4096|w|=
 compute/rules/diag_scale|4096x4096|s|=
 compute/rules/scaled_t_sum||dc|ReducePlan sum_axis axis @dense.rs x5
@@ -1245,22 +1245,22 @@ compute/rules/scaled_t_sum|3072x3072|s|=
 compute/rules/scaled_t_sum|4096x4096|c|ld=1 fl=1 sy=1
 compute/rules/scaled_t_sum|4096x4096|w|=
 compute/rules/scaled_t_sum|4096x4096|s|=
-compute/rules/shared_operand||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x4
+compute/rules/shared_operand||dc|MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs x4
 compute/rules/shared_operand|1024x1024|c|ld=2 fl=1 sy=1
 compute/rules/shared_operand|1024x1024|w|=
 compute/rules/shared_operand|1024x1024|s|=
 compute/rules/shared_operand|4096x4096|c|ld=2 fl=1 sy=1
 compute/rules/shared_operand|4096x4096|w|=
 compute/rules/shared_operand|4096x4096|s|=
-compute/rules/sum_of_product||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x2
+compute/rules/sum_of_product||dc|MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs x2
 compute/rules/sum_of_product|1024x1024|c|ld=3 fl=1 sy=1 rb=1 rbb=4 kc=1
 compute/rules/sum_of_product|1024x1024|w|ld=3 fl=1 sy=1 rb=1 rbb=4
 compute/rules/sum_of_product|1024x1024|s|=
 compute/rules/sum_of_product|4096x4096|c|ld=3 fl=1 sy=1 rb=1 rbb=4
 compute/rules/sum_of_product|4096x4096|w|=
 compute/rules/sum_of_product|4096x4096|s|=
-compute/rules/trace_product||dc|Comprehension comprehension generic-contract @index.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x4 ; Rewrite matmul diag_of_product @dense.rs
-compute/rules/trace_product||dw|MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x5
+compute/rules/trace_product||dc|Comprehension comprehension generic-contract @index.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs x4 ; Rewrite matmul diag_of_product @dense.rs
+compute/rules/trace_product||dw|MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs x5
 compute/rules/trace_product|1024x1024|c|ld=2 fl=1 sy=1 rb=1 rbb=4
 compute/rules/trace_product|1024x1024|w|=
 compute/rules/trace_product|1024x1024|s|=
@@ -1349,11 +1349,11 @@ compute/visionops/homography_ransac|1000 points|s|=
 compute/visionops/homography_ransac|10000 points|c|ld=2 fl=1 sy=1
 compute/visionops/homography_ransac|10000 points|w|=
 compute/visionops/homography_ransac|10000 points|s|=
-compute/warp/resize_bicubic||dc|SamplePlan resize sample::buffer @resample.rs
+compute/warp/resize_bicubic||dc|ReadPath read plain @sampler.rs ; SamplePlan resize sample::buffer @resample.rs
 compute/warp/resize_bicubic|3840x2160 -> 2881x1443|c|ld=1 fl=1 sy=1 kc=1
 compute/warp/resize_bicubic|3840x2160 -> 2881x1443|w|ld=1 fl=1 sy=1
 compute/warp/resize_bicubic|3840x2160 -> 2881x1443|s|=
-compute/warp/resize_bilinear||dc|SamplePlan resize sample::buffer @resample.rs
+compute/warp/resize_bilinear||dc|ReadPath read plain @sampler.rs ; SamplePlan resize sample::buffer @resample.rs
 compute/warp/resize_bilinear|3840x2160 -> 2881x1443|c|ld=1 fl=1 sy=1
 compute/warp/resize_bilinear|3840x2160 -> 2881x1443|w|=
 compute/warp/resize_bilinear|3840x2160 -> 2881x1443|s|=
@@ -1361,11 +1361,11 @@ compute/warp/resize_bilinear_rgb||dc|SamplePlan resize sample::buffer @resample.
 compute/warp/resize_bilinear_rgb|3840x2160x3 -> 2881x1443x3|c|ld=1 fl=1 sy=1
 compute/warp/resize_bilinear_rgb|3840x2160x3 -> 2881x1443x3|w|=
 compute/warp/resize_bilinear_rgb|3840x2160x3 -> 2881x1443x3|s|=
-compute/warp/resize_down_bicubic||dc|SamplePlan resize sample::buffer @resample.rs
+compute/warp/resize_down_bicubic||dc|ReadPath read plain @sampler.rs ; SamplePlan resize sample::buffer @resample.rs
 compute/warp/resize_down_bicubic|3840x2160 -> 1920x1080|c|ld=1 fl=1 sy=1
 compute/warp/resize_down_bicubic|3840x2160 -> 1920x1080|w|=
 compute/warp/resize_down_bicubic|3840x2160 -> 1920x1080|s|=
-compute/warp/resize_down_bilinear||dc|SamplePlan resize sample::buffer @resample.rs
+compute/warp/resize_down_bilinear||dc|ReadPath read plain @sampler.rs ; SamplePlan resize sample::buffer @resample.rs
 compute/warp/resize_down_bilinear|3840x2160 -> 1920x1080|c|ld=1 fl=1 sy=1
 compute/warp/resize_down_bilinear|3840x2160 -> 1920x1080|w|=
 compute/warp/resize_down_bilinear|3840x2160 -> 1920x1080|s|=
@@ -1377,7 +1377,7 @@ compute/warp/resize_nearest||dc|SamplePlan resize sample::buffer @resample.rs
 compute/warp/resize_nearest|3840x2160 -> 2881x1443|c|ld=1 fl=1 sy=1 kc=1
 compute/warp/resize_nearest|3840x2160 -> 2881x1443|w|ld=1 fl=1 sy=1
 compute/warp/resize_nearest|3840x2160 -> 2881x1443|s|=
-compute/warp/rotate_bilinear||dc|SamplePlan rotate sample::buffer @resample.rs
+compute/warp/rotate_bilinear||dc|ReadPath read plain @sampler.rs ; SamplePlan rotate sample::buffer @resample.rs
 compute/warp/rotate_bilinear|3840x2160|c|ld=1 fl=1 sy=1
 compute/warp/rotate_bilinear|3840x2160|w|=
 compute/warp/rotate_bilinear|3840x2160|s|=
@@ -1385,7 +1385,7 @@ compute/warp/rotate_nearest||dc|SamplePlan rotate sample::buffer @resample.rs
 compute/warp/rotate_nearest|3840x2160|c|ld=1 fl=1 sy=1 kc=1
 compute/warp/rotate_nearest|3840x2160|w|ld=1 fl=1 sy=1
 compute/warp/rotate_nearest|3840x2160|s|=
-compute/warp/transform_bilinear||dc|SamplePlan transform sample::buffer @resample.rs
+compute/warp/transform_bilinear||dc|ReadPath read plain @sampler.rs ; SamplePlan transform sample::buffer @resample.rs
 compute/warp/transform_bilinear|3840x2160|c|ld=1 fl=1 sy=1
 compute/warp/transform_bilinear|3840x2160|w|=
 compute/warp/transform_bilinear|3840x2160|s|=

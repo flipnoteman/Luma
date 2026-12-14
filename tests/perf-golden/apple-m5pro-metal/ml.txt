@@ -1,38 +1,38 @@
-ml/attention/block||dc|Epilogue epilogue absorbed 1 ops @attention.rs x2 ; Epilogue epilogue chain of 1 steps became the value of its product @attention.rs x2 ; Epilogue epilogue tiled: slices 1, program applied true @attention.rs x2 ; Epilogue max_axis separate: operand shape @attention.rs x12 ; Epilogue sum_axis separate: operand shape @attention.rs x12 ; MatmulPlan matmul tiled 128x128 split=1 aligned @attention.rs x16 ; MatmulPlan matmul tiled 128x32 split=1 aligned @attention.rs x20 ; MatmulPlan matmul tiled 64x64 split=1 aligned @attention.rs x12 ; ReducePlan max_axis axis @attention.rs x12 ; ReducePlan sum_axis axis @attention.rs x12
-ml/attention/block|T1024 dm768 H12|c|ld=52 fl=1 sy=1
+ml/attention/block||dc|Coarsen elementwise coarsen 1 @launch.rs x8 ; Coarsen elementwise coarsen 2 @launch.rs x12 ; Epilogue epilogue absorbed 1 ops @attention.rs x2 ; Epilogue epilogue chain of 1 steps became the value of its product @attention.rs x2 ; Epilogue max_axis separate: operand shape @attention.rs x12 ; Epilogue sum_axis separate: operand shape @attention.rs x12 ; MatmulPlan matmul gemm 32x32 exact split=1 @attention.rs x20 ; MatmulPlan matmul gemm 64x64 exact split=1 @attention.rs x16 ; MatmulPlan matmul gemm 64x64 exact split=8 @attention.rs x12 ; ReducePlan max_axis axis @attention.rs x12 ; ReducePlan sum_axis axis @attention.rs x12
+ml/attention/block|T1024 dm768 H12|c|ld=77 fl=1 sy=1
 ml/attention/block|T1024 dm768 H12|w|=
 ml/attention/block|T1024 dm768 H12|s|=
-ml/attention/block|T256 dm512 H8|c|ld=36 fl=1 sy=1
+ml/attention/block|T256 dm512 H8|c|ld=45 fl=1 sy=1
 ml/attention/block|T256 dm512 H8|w|=
 ml/attention/block|T256 dm512 H8|s|=
-ml/attention/causal||dc|Epilogue max_axis separate: operand shape @attention.rs x2 ; Epilogue sum_axis separate: operand shape @attention.rs x2 ; MatmulPlan matmul tiled 128x128 split=1 aligned @attention.rs x2 ; MatmulPlan matmul tiled 128x32 split=1 aligned @attention.rs x2 ; ReducePlan max_axis axis @attention.rs x2 ; ReducePlan sum_axis axis @attention.rs x2
-ml/attention/causal|T2048 d64|c|ld=4 fl=1 sy=1
+ml/attention/causal||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen elementwise coarsen 2 @launch.rs ; Epilogue max_axis separate: operand shape @attention.rs x2 ; Epilogue sum_axis separate: operand shape @attention.rs x2 ; MatmulPlan matmul gemm 32x32 exact split=1 @attention.rs ; MatmulPlan matmul gemm 64x32 exact split=4 @attention.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @attention.rs x2 ; ReducePlan max_axis axis @attention.rs x2 ; ReducePlan sum_axis axis @attention.rs x2
+ml/attention/causal|T2048 d64|c|ld=5 fl=1 sy=1
 ml/attention/causal|T2048 d64|w|=
 ml/attention/causal|T2048 d64|s|=
-ml/attention/causal|T512 d64|c|ld=4 fl=1 sy=1
+ml/attention/causal|T512 d64|c|ld=6 fl=1 sy=1
 ml/attention/causal|T512 d64|w|=
 ml/attention/causal|T512 d64|s|=
-ml/attention/heads||dc|Epilogue max_axis separate: operand shape @attention.rs x8 ; Epilogue sum_axis separate: operand shape @attention.rs x8 ; MatmulPlan matmul tiled 128x128 split=1 aligned @attention.rs x8 ; MatmulPlan matmul tiled 128x32 split=1 aligned @attention.rs x24 ; MatmulPlan matmul tiled 64x64 split=1 aligned @attention.rs x16 ; ReducePlan max_axis axis @attention.rs x8 ; ReducePlan sum_axis axis @attention.rs x8
-ml/attention/heads|H16 T128 d64|c|ld=64 fl=1 sy=1 al=16
-ml/attention/heads|H16 T128 d64|w|ld=64 fl=1 sy=1
+ml/attention/heads||dc|Coarsen elementwise coarsen 1 @launch.rs x40 ; Coarsen elementwise coarsen 2 @launch.rs x8 ; Coarsen slice coarsen 1 @attention.rs x24 ; Epilogue max_axis separate: operand shape @attention.rs x8 ; Epilogue sum_axis separate: operand shape @attention.rs x8 ; MatmulPlan matmul gemm 32x32 exact split=1 @attention.rs x32 ; MatmulPlan matmul gemm 64x32 exact split=4 @attention.rs x8 ; MatmulPlan matmul gemm 64x64 exact split=1 @attention.rs x8 ; ReducePlan max_axis axis @attention.rs x8 ; ReducePlan sum_axis axis @attention.rs x8
+ml/attention/heads|H16 T128 d64|c|ld=112 fl=1 sy=1 al=17
+ml/attention/heads|H16 T128 d64|w|ld=112 fl=1 sy=1
 ml/attention/heads|H16 T128 d64|s|=
-ml/attention/heads|H8 T512 d64|c|ld=33 fl=1 sy=1 al=8
-ml/attention/heads|H8 T512 d64|w|ld=32 fl=1 sy=1 al=1
-ml/attention/heads|H8 T512 d64|s|ld=32 fl=1 sy=1
-ml/attention/single||dc|Epilogue max_axis separate: operand shape @attention.rs x4 ; Epilogue sum_axis separate: operand shape @attention.rs x4 ; MatmulPlan matmul tiled 128x128 split=1 aligned @attention.rs x4 ; MatmulPlan matmul tiled 128x32 split=1 aligned @attention.rs x3 ; MatmulPlan matmul tiled 128x32 split=4 aligned @attention.rs ; MatmulPlan matmul tiled 64x64 split=1 aligned @attention.rs x2 ; ReducePlan max_axis axis @attention.rs x4 ; ReducePlan sum_axis axis @attention.rs x4
-ml/attention/single|T1024 d128|c|ld=4 fl=1 sy=1
+ml/attention/heads|H8 T512 d64|c|ld=68 fl=1 sy=1 al=8
+ml/attention/heads|H8 T512 d64|w|ld=64 fl=1 sy=1 al=1
+ml/attention/heads|H8 T512 d64|s|ld=64 fl=1 sy=1
+ml/attention/single||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen elementwise coarsen 2 @launch.rs x2 ; Epilogue max_axis separate: operand shape @attention.rs x4 ; Epilogue sum_axis separate: operand shape @attention.rs x4 ; MatmulPlan matmul gemm 32x32 exact split=1 @attention.rs x4 ; MatmulPlan matmul gemm 64x32 exact split=4 @attention.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @attention.rs x4 ; MatmulPlan matmul gemm 64x64 exact split=8 @attention.rs ; ReducePlan max_axis axis @attention.rs x4 ; ReducePlan sum_axis axis @attention.rs x4
+ml/attention/single|T1024 d128|c|ld=5 fl=1 sy=1
 ml/attention/single|T1024 d128|w|=
 ml/attention/single|T1024 d128|s|=
-ml/attention/single|T128 d64|c|ld=4 fl=1 sy=1
+ml/attention/single|T128 d64|c|ld=5 fl=1 sy=1
 ml/attention/single|T128 d64|w|=
 ml/attention/single|T128 d64|s|=
-ml/attention/single|T2048 d64|c|ld=4 fl=1 sy=1
+ml/attention/single|T2048 d64|c|ld=5 fl=1 sy=1
 ml/attention/single|T2048 d64|w|=
 ml/attention/single|T2048 d64|s|=
-ml/attention/single|T4096 d64|c|ld=5 fl=1 sy=1
+ml/attention/single|T4096 d64|c|ld=6 fl=1 sy=1
 ml/attention/single|T4096 d64|w|=
 ml/attention/single|T4096 d64|s|=
-ml/attention/single|T512 d64|c|ld=4 fl=1 sy=1
+ml/attention/single|T512 d64|c|ld=6 fl=1 sy=1
 ml/attention/single|T512 d64|w|=
 ml/attention/single|T512 d64|s|=
 ml/batched/broadcast_reduce||dc|ReducePlan sum_axis axis @batched.rs x3
@@ -98,20 +98,20 @@ ml/classic/logreg_iterate||dc|Coarsen elementwise coarsen 1 @launch.rs ; MatmulP
 ml/classic/logreg_iterate|N262144 D32 x20|c|ld=80 fl=1 sy=1
 ml/classic/logreg_iterate|N262144 D32 x20|w|=
 ml/classic/logreg_iterate|N262144 D32 x20|s|=
-ml/classic/pca||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Epilogue epilogue absorbed 1 ops @classic.rs x3 ; Epilogue epilogue chain of 1 steps became the value of its product @classic.rs x3 ; Epilogue epilogue epilogue kernel ready true (slices 1024, sides ready false) @epilogue.rs ; Epilogue epilogue epilogue kernel ready true (slices 256, sides ready false) @epilogue.rs ; Epilogue epilogue epilogue kernel ready true (slices 32, sides ready false) @epilogue.rs ; Epilogue epilogue tiled: slices 1024, program applied true @classic.rs ; Epilogue epilogue tiled: slices 256, program applied true @classic.rs ; Epilogue epilogue tiled: slices 32, program applied true @classic.rs ; Epilogue sum_axis absorbed 1 ops @classic.rs x3 ; Epilogue sum_axis separate: operand shape @classic.rs x3 ; Inline div inline @classic.rs x91 ; Inline transpose inline @classic.rs x3 ; MatmulPlan matmul tiled 128x128 split=256 aligned @classic.rs ; MatmulPlan matmul tiled 128x128 split=32 aligned @classic.rs ; MatmulPlan matmul tiled 128x32 split=1 @classic.rs x62 ; MatmulPlan matmul tiled 32x32 split=1 @classic.rs x31 ; MatmulPlan matmul tiled 32x32 split=1024 aligned @classic.rs ; ReducePlan sum_axis axis @classic.rs x3 ; Staging div direct @classic.rs x91 ; Staging transpose direct @classic.rs x3
+ml/classic/pca||dc|Coarsen elementwise coarsen 1 @launch.rs x6 ; Coarsen elementwise coarsen 2 @launch.rs ; Epilogue epilogue absorbed 1 ops @classic.rs ; Epilogue epilogue chain of 1 steps became the value of its product @classic.rs ; Epilogue epilogue epilogue kernel ready true (slices 1024, sides ready false) @epilogue.rs ; Epilogue epilogue tiled: slices 1024, program applied true @classic.rs ; Epilogue sum_axis absorbed 1 ops @classic.rs x3 ; Epilogue sum_axis separate: operand shape @classic.rs x3 ; Inline div inline @classic.rs x31 ; Inline transpose inline @classic.rs ; MatmulPlan matmul gemm 64x64 exact split=16 @classic.rs ; MatmulPlan matmul gemm 64x64 exact split=256 @classic.rs ; MatmulPlan matmul tiled 128x32 split=1 @classic.rs x62 ; MatmulPlan matmul tiled 32x32 split=1 @classic.rs x31 ; MatmulPlan matmul tiled 32x32 split=1024 aligned @classic.rs ; ReducePlan reduce two-pass @classic.rs x60 ; ReducePlan sum_axis axis @classic.rs x3 ; Staging div direct @classic.rs x31 ; Staging transpose direct @classic.rs
 ml/classic/pca|N1048576 D32|c|ld=67 fl=1 sy=1 kb=1 kc=1
 ml/classic/pca|N1048576 D32|w|ld=67 fl=1 sy=1
 ml/classic/pca|N1048576 D32|s|=
-ml/classic/pca|N262144 D128|c|ld=67 fl=1 sy=1
-ml/classic/pca|N262144 D128|w|=
+ml/classic/pca|N262144 D128|c|ld=69 fl=1 sy=1 kb=2 kc=2
+ml/classic/pca|N262144 D128|w|ld=69 fl=1 sy=1
 ml/classic/pca|N262144 D128|s|=
-ml/classic/pca|N32768 D512|c|ld=67 fl=1 sy=1
-ml/classic/pca|N32768 D512|w|=
+ml/classic/pca|N32768 D512|c|ld=69 fl=1 sy=1 kb=1 kc=1
+ml/classic/pca|N32768 D512|w|ld=69 fl=1 sy=1
 ml/classic/pca|N32768 D512|s|=
-ml/classic/softmax||dc|Coarsen elementwise coarsen 1 @launch.rs x50 ; Epilogue epilogue absorbed 1 ops @classic.rs x7 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 1, hooked Some(false), narrow Some(true), waste Some(2), claimable false") @classic.rs x2 ; Epilogue max_axis separate: operand shape @classic.rs x23 ; Epilogue sum_axis separate: operand shape @classic.rs x30 ; MatmulPlan matmul skinny 8x5 groups=4 width=64 split=512 @classic.rs x20 ; MatmulPlan matmul tiled 128x32 split=1 @classic.rs x30 ; MatmulPlan matmul tiled 128x32 split=962 @classic.rs x10 ; ReducePlan max_axis axis @classic.rs x30 ; ReducePlan sum_axis axis @classic.rs x30
-ml/classic/softmax||dw|Coarsen elementwise coarsen 1 @launch.rs x50 ; Epilogue epilogue absorbed 1 ops @classic.rs x8 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 1, hooked Some(false), narrow Some(true), waste Some(2), claimable false") @classic.rs x3 ; Epilogue max_axis separate: operand shape @classic.rs x22 ; Epilogue sum_axis separate: operand shape @classic.rs x30 ; MatmulPlan matmul skinny 8x5 groups=4 width=64 split=512 @classic.rs x20 ; MatmulPlan matmul tiled 128x32 split=1 @classic.rs x30 ; MatmulPlan matmul tiled 128x32 split=962 @classic.rs x10 ; ReducePlan max_axis axis @classic.rs x30 ; ReducePlan sum_axis axis @classic.rs x30
-ml/classic/softmax|N1000000 D128 C20 x10|c|ld=60 fl=1 sy=1 al=1 kb=2 kc=2
-ml/classic/softmax|N1000000 D128 C20 x10|w|ld=60 fl=1 sy=1
+ml/classic/softmax||dc|Coarsen elementwise coarsen 1 @launch.rs x60 ; Epilogue epilogue absorbed 1 ops @classic.rs x7 ; Epilogue max_axis separate: operand shape @classic.rs x23 ; Epilogue sum_axis separate: operand shape @classic.rs x30 ; MatmulPlan matmul gemm 64x32 exact split=509 @classic.rs x10 ; MatmulPlan matmul skinny 8x5 groups=4 width=64 split=512 @classic.rs x20 ; MatmulPlan matmul tiled 128x32 split=1 @classic.rs x30 ; ReducePlan max_axis axis @classic.rs x30 ; ReducePlan sum_axis axis @classic.rs x30
+ml/classic/softmax||dw|Coarsen elementwise coarsen 1 @launch.rs x60 ; Epilogue epilogue absorbed 1 ops @classic.rs x8 ; Epilogue max_axis separate: operand shape @classic.rs x22 ; Epilogue sum_axis separate: operand shape @classic.rs x30 ; MatmulPlan matmul gemm 64x32 exact split=509 @classic.rs x10 ; MatmulPlan matmul skinny 8x5 groups=4 width=64 split=512 @classic.rs x20 ; MatmulPlan matmul tiled 128x32 split=1 @classic.rs x30 ; ReducePlan max_axis axis @classic.rs x30 ; ReducePlan sum_axis axis @classic.rs x30
+ml/classic/softmax|N1000000 D128 C20 x10|c|ld=70 fl=1 sy=1 al=2 kb=2 kc=3
+ml/classic/softmax|N1000000 D128 C20 x10|w|ld=70 fl=1 sy=1
 ml/classic/softmax|N1000000 D128 C20 x10|s|=
 ml/classic/softmax|N200000 D64 C10 x20|c|ld=140 fl=1 sy=1 al=1 kb=2 kc=2
 ml/classic/softmax|N200000 D64 C10 x20|w|ld=140 fl=1 sy=1
@@ -142,7 +142,7 @@ ml/conv/conv1d_fft|L1048576 k4095|s|=
 ml/conv/conv1d_fft|L1048576 k63|c|ld=2 fl=1 sy=1
 ml/conv/conv1d_fft|L1048576 k63|w|=
 ml/conv/conv1d_fft|L1048576 k63|s|=
-ml/conv/conv2d_im2col||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Epilogue epilogue absorbed 1 ops @conv.rs x3 ; Epilogue epilogue absorbed 2 ops @conv.rs x3 ; Epilogue epilogue chain of 2 steps became the value of its product @conv.rs x3 ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @epilogue.rs x3 ; Epilogue epilogue tiled: slices 1, program applied true @conv.rs x3 ; Inline select inline @conv.rs x3 ; MatmulPlan matmul tiled 128x128 split=1 aligned @conv.rs ; MatmulPlan matmul tiled 128x32 split=1 @conv.rs ; MatmulPlan matmul tiled 128x32 split=1 aligned @conv.rs ; Staging select direct @conv.rs x3
+ml/conv/conv2d_im2col||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Epilogue epilogue absorbed 1 ops @conv.rs x3 ; Epilogue epilogue absorbed 2 ops @conv.rs x3 ; Epilogue epilogue chain of 2 steps became the value of its product @conv.rs x3 ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @epilogue.rs ; Epilogue epilogue tiled: slices 1, program applied true @conv.rs ; Inline select inline @conv.rs x3 ; MatmulPlan matmul gemm 64x64 exact split=1 @conv.rs x2 ; MatmulPlan matmul tiled 128x32 split=1 @conv.rs ; Staging select direct @conv.rs x3
 ml/conv/conv2d_im2col|N32 128->128 14x14|c|ld=2 fl=1 sy=1
 ml/conv/conv2d_im2col|N32 128->128 14x14|w|=
 ml/conv/conv2d_im2col|N32 128->128 14x14|s|=
@@ -160,36 +160,36 @@ ml/conv/stencil5x5||dc|Coarsen elementwise coarsen 1 @launch.rs
 ml/conv/stencil5x5|2048x2048|c|ld=1 fl=1 sy=1
 ml/conv/stencil5x5|2048x2048|w|=
 ml/conv/stencil5x5|2048x2048|s|=
-ml/dense/gelu||dc|Coarsen elementwise coarsen 2 @launch.rs ; Epilogue epilogue absorbed 1 ops @dense.rs ; Epilogue epilogue separate: operand pending @dense.rs x2 ; MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs
+ml/dense/gelu||dc|Coarsen elementwise coarsen 2 @launch.rs ; Epilogue epilogue absorbed 1 ops @dense.rs ; Epilogue epilogue separate: operand pending @dense.rs x2 ; MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs
 ml/dense/gelu|1024x1024x1024|c|ld=2 fl=1 sy=1 kb=1 kc=1
 ml/dense/gelu|1024x1024x1024|w|ld=2 fl=1 sy=1
 ml/dense/gelu|1024x1024x1024|s|=
-ml/dense/linear||dc|Epilogue epilogue absorbed 1 ops @dense.rs ; Epilogue epilogue chain of 1 steps became the value of its product @dense.rs ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @epilogue.rs ; Epilogue epilogue tiled: slices 1, program applied true @dense.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs
+ml/dense/linear||dc|Epilogue epilogue absorbed 1 ops @dense.rs ; Epilogue epilogue chain of 1 steps became the value of its product @dense.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs
 ml/dense/linear|1024x1024x1024|c|ld=1 fl=1 sy=1
 ml/dense/linear|1024x1024x1024|w|=
 ml/dense/linear|1024x1024x1024|s|=
-ml/dense/matmul_nn||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x2
+ml/dense/matmul_nn||dc|MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs x2
 ml/dense/matmul_nn|1024x1024x1024|c|ld=1 fl=1 sy=1
 ml/dense/matmul_nn|1024x1024x1024|w|=
 ml/dense/matmul_nn|1024x1024x1024|s|=
 ml/dense/matmul_nn|2048x512x128|c|ld=1 fl=1 sy=1
 ml/dense/matmul_nn|2048x512x128|w|=
 ml/dense/matmul_nn|2048x512x128|s|=
-ml/dense/matmul_nt||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x2
+ml/dense/matmul_nt||dc|MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs x2
 ml/dense/matmul_nt|1024x1024x1024|c|ld=1 fl=1 sy=1
 ml/dense/matmul_nt|1024x1024x1024|w|=
 ml/dense/matmul_nt|1024x1024x1024|s|=
 ml/dense/matmul_nt|2048x512x128|c|ld=1 fl=1 sy=1
 ml/dense/matmul_nt|2048x512x128|w|=
 ml/dense/matmul_nt|2048x512x128|s|=
-ml/dense/matmul_tn||dc|MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x2
+ml/dense/matmul_tn||dc|MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs x2
 ml/dense/matmul_tn|1024x1024x1024|c|ld=1 fl=1 sy=1
 ml/dense/matmul_tn|1024x1024x1024|w|=
 ml/dense/matmul_tn|1024x1024x1024|s|=
 ml/dense/matmul_tn|2048x512x128|c|ld=1 fl=1 sy=1
 ml/dense/matmul_tn|2048x512x128|w|=
 ml/dense/matmul_tn|2048x512x128|s|=
-ml/dense/relu||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue epilogue absorbed 1 ops @dense.rs x8 ; Epilogue epilogue absorbed 2 ops @dense.rs x8 ; Epilogue epilogue chain of 2 steps became the value of its product @dense.rs x8 ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @epilogue.rs x6 ; Epilogue epilogue epilogue kernel ready true (slices 16, sides ready true) @epilogue.rs ; Epilogue epilogue epilogue kernel ready true (slices 4, sides ready true) @epilogue.rs ; Epilogue epilogue tiled: slices 1, program applied true @dense.rs x6 ; Epilogue epilogue tiled: slices 16, program applied true @dense.rs ; Epilogue epilogue tiled: slices 4, program applied true @dense.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x5 ; MatmulPlan matmul tiled 128x32 split=1 aligned @dense.rs ; MatmulPlan matmul tiled 128x32 split=16 aligned @dense.rs ; MatmulPlan matmul tiled 32x128 split=1 aligned @dense.rs ; MatmulPlan matmul tiled 32x128 split=4 aligned @dense.rs
+ml/dense/relu||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue epilogue absorbed 1 ops @dense.rs x8 ; Epilogue epilogue absorbed 2 ops @dense.rs x8 ; Epilogue epilogue chain of 2 steps became the value of its product @dense.rs x8 ; Epilogue epilogue epilogue kernel ready true (slices 32, sides ready true) @epilogue.rs ; Epilogue epilogue epilogue kernel ready true (slices 8, sides ready true) @epilogue.rs ; MatmulPlan matmul gemm 32x32 exact split=1 @dense.rs ; MatmulPlan matmul gemm 32x64 exact split=8 @dense.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs x6 ; MatmulPlan matmul gemm 64x64 exact split=32 @dense.rs
 ml/dense/relu|1024x1024x1024|c|ld=1 fl=1 sy=1
 ml/dense/relu|1024x1024x1024|w|=
 ml/dense/relu|1024x1024x1024|s|=
@@ -217,7 +217,7 @@ ml/dense/relu|4096x1024x1024|s|=
 ml/dense/relu|4096x4096x4096|c|ld=1 fl=1 sy=1
 ml/dense/relu|4096x4096x4096|w|=
 ml/dense/relu|4096x4096x4096|s|=
-ml/dense/tanh||dc|Epilogue epilogue absorbed 1 ops @dense.rs ; Epilogue epilogue absorbed 2 ops @dense.rs ; Epilogue epilogue chain of 2 steps became the value of its product @dense.rs ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @epilogue.rs ; Epilogue epilogue tiled: slices 1, program applied true @dense.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs
+ml/dense/tanh||dc|Epilogue epilogue absorbed 1 ops @dense.rs ; Epilogue epilogue absorbed 2 ops @dense.rs ; Epilogue epilogue chain of 2 steps became the value of its product @dense.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs
 ml/dense/tanh|1024x1024x1024|c|ld=1 fl=1 sy=1
 ml/dense/tanh|1024x1024x1024|w|=
 ml/dense/tanh|1024x1024x1024|s|=
@@ -235,8 +235,8 @@ ml/embed/gather|V32768 D128 T4096|s|=
 ml/embed/gather|V50000 D256 T16384|c|ld=1 fl=1 sy=1
 ml/embed/gather|V50000 D256 T16384|w|=
 ml/embed/gather|V50000 D256 T16384|s|=
-ml/embed/lookup_linear||dc|Inline take inline @embed.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @embed.rs ; Staging take direct @embed.rs
-ml/embed/lookup_linear|V50000 D256 T4096 N512|c|ld=1 fl=1 sy=1
+ml/embed/lookup_linear||dc|Coarsen elementwise coarsen 2 @launch.rs ; Inline take inline @embed.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @embed.rs ; Staging take direct @embed.rs
+ml/embed/lookup_linear|V50000 D256 T4096 N512|c|ld=2 fl=1 sy=1
 ml/embed/lookup_linear|V50000 D256 T4096 N512|w|=
 ml/embed/lookup_linear|V50000 D256 T4096 N512|s|=
 ml/embed/scatter_add||dc|Inline put_add inline @embed.rs x2 ; ScatterPlan put_add atomic_global @embed.rs x2 ; Staging put_add direct @embed.rs x2
@@ -257,13 +257,13 @@ ml/embed/sparse_update||dc|Inline put_add inline @embed.rs ; ScatterPlan put_add
 ml/embed/sparse_update|V50000 D256 T16384|c|ld=1 fl=1 sy=1
 ml/embed/sparse_update|V50000 D256 T16384|w|=
 ml/embed/sparse_update|V50000 D256 T16384|s|=
-ml/fuse/bias_relu_4096||dc|Epilogue epilogue absorbed 1 ops @dense.rs ; Epilogue epilogue absorbed 2 ops @dense.rs ; Epilogue epilogue chain of 2 steps became the value of its product @dense.rs ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @epilogue.rs ; Epilogue epilogue tiled: slices 1, program applied true @dense.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs
+ml/fuse/bias_relu_4096||dc|Epilogue epilogue absorbed 1 ops @dense.rs ; Epilogue epilogue absorbed 2 ops @dense.rs ; Epilogue epilogue chain of 2 steps became the value of its product @dense.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs
 ml/fuse/bias_relu_4096|4096x4096x4096|c|ld=1 fl=1 sy=1
 ml/fuse/bias_relu_4096|4096x4096x4096|w|=
 ml/fuse/bias_relu_4096|4096x4096x4096|s|=
-ml/fuse/shared_operand||dc|Epilogue epilogue absorbed 1 ops @dense.rs x6 ; Epilogue epilogue absorbed 2 ops @dense.rs x6 ; Epilogue epilogue chain of 2 steps became the value of its product @dense.rs x6 ; Epilogue epilogue epilogue kernel ready true (slices 1, sides ready true) @epilogue.rs x6 ; Epilogue epilogue tiled: slices 1, program applied true @dense.rs x6 ; MatmulPlan matmul tiled 128x128 split=1 aligned @dense.rs x3 ; MatmulPlan matmul tiled 64x64 split=1 aligned @dense.rs x3
-ml/fuse/shared_operand|256x512x512|c|ld=3 fl=1 sy=1 al=1
-ml/fuse/shared_operand|256x512x512|w|ld=3 fl=1 sy=1
+ml/fuse/shared_operand||dc|Epilogue epilogue absorbed 1 ops @dense.rs x6 ; Epilogue epilogue absorbed 2 ops @dense.rs x6 ; Epilogue epilogue chain of 2 steps became the value of its product @dense.rs x6 ; Epilogue epilogue epilogue kernel ready true (slices 4, sides ready true) @epilogue.rs ; MatmulPlan matmul gemm 32x32 exact split=1 @dense.rs x2 ; MatmulPlan matmul gemm 64x64 exact split=1 @dense.rs x3 ; MatmulPlan matmul gemm 64x64 exact split=4 @dense.rs
+ml/fuse/shared_operand|256x512x512|c|ld=4 fl=1 sy=1 al=2 kc=2
+ml/fuse/shared_operand|256x512x512|w|ld=4 fl=1 sy=1
 ml/fuse/shared_operand|256x512x512|s|=
 ml/fuse/shared_operand|512x1024x1024|c|ld=3 fl=1 sy=1
 ml/fuse/shared_operand|512x1024x1024|w|=
@@ -336,46 +336,46 @@ ml/norm/softmax_axis1||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue ma
 ml/norm/softmax_axis1|4096x1024|c|ld=5 fl=1 sy=1
 ml/norm/softmax_axis1|4096x1024|w|=
 ml/norm/softmax_axis1|4096x1024|s|=
-ml/rules/gram||dc|MatmulPlan matmul tiled 128x128 split=4 aligned @dense.rs
-ml/rules/gram|4096x1024|c|ld=2 fl=1 sy=1 al=2 kb=1 kc=2
-ml/rules/gram|4096x1024|w|ld=2 fl=1 sy=1
+ml/rules/gram||dc|MatmulPlan matmul syrk 64x64 exact split=1 @dense.rs
+ml/rules/gram|4096x1024|c|ld=1 fl=1 sy=1 al=1 kc=1
+ml/rules/gram|4096x1024|w|ld=1 fl=1 sy=1
 ml/rules/gram|4096x1024|s|=
-ml/train/adam_large||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen sub coarsen 1 @train.rs x3 ; Coarsen sub coarsen 1 vec4 @train.rs ; Epilogue epilogue absorbed 1 ops @train.rs x2 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(false), narrow Some(false), waste Some(1), claimable false") @train.rs x7 ; Epilogue sum_axis absorbed 1 ops @train.rs x2 ; Epilogue sum_axis separate: merge @train.rs x4 ; Inline transpose inline @train.rs x2 ; MatmulPlan matmul tiled 128x128 split=1 @train.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @train.rs x5 ; MatmulPlan matmul tiled 128x32 split=1 @train.rs x2 ; ReducePlan sum two-pass @train.rs ; ReducePlan sum two-pass groups=10 @train.rs ; ReducePlan sum_axis axis-merged @train.rs ; Staging transpose direct @train.rs x2
-ml/train/adam_large||dw|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen sub coarsen 1 @train.rs x3 ; Coarsen sub coarsen 1 vec4 @train.rs ; Epilogue sum_axis absorbed 1 ops @train.rs x2 ; Epilogue sum_axis separate: merge @train.rs x4 ; Inline transpose inline @train.rs x2 ; MatmulPlan matmul tiled 128x128 split=1 @train.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @train.rs x5 ; MatmulPlan matmul tiled 128x32 split=1 @train.rs x2 ; ReducePlan sum two-pass @train.rs ; ReducePlan sum two-pass groups=10 @train.rs ; ReducePlan sum_axis axis-merged @train.rs ; Staging transpose direct @train.rs x2
-ml/train/adam_large|b1024 1024-1024-1024-10|c|ld=22 fl=1 sy=1 al=2 kb=1 kc=1
-ml/train/adam_large|b1024 1024-1024-1024-10|w|ld=22 fl=1 sy=1
-ml/train/adam_large|b1024 1024-1024-1024-10|s|=
-ml/train/adam_medium||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen sub coarsen 1 @train.rs x3 ; Coarsen sub coarsen 1 vec4 @train.rs x2 ; Epilogue epilogue absorbed 1 ops @train.rs x2 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 1, hooked Some(false), narrow Some(false), waste Some(1), claimable false") @train.rs x2 ; Epilogue epilogue separate: reads its own product @train.rs x2 ; Epilogue sum_axis absorbed 1 ops @train.rs x2 ; Epilogue sum_axis separate: merge @train.rs x4 ; Inline transpose inline @train.rs x2 ; MatmulPlan matmul tiled 128x128 split=1 @train.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @train.rs ; MatmulPlan matmul tiled 128x32 split=1 @train.rs x2 ; MatmulPlan matmul tiled 64x64 split=1 @train.rs ; MatmulPlan matmul tiled 64x64 split=1 aligned @train.rs x3 ; ReducePlan sum two-pass @train.rs ; ReducePlan sum two-pass groups=3 @train.rs ; ReducePlan sum_axis axis-merged @train.rs ; Staging transpose direct @train.rs x2
-ml/train/adam_medium||dw|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen sub coarsen 1 @train.rs x3 ; Coarsen sub coarsen 1 vec4 @train.rs x2 ; Epilogue sum_axis absorbed 1 ops @train.rs x2 ; Epilogue sum_axis separate: merge @train.rs x4 ; Inline transpose inline @train.rs x2 ; MatmulPlan matmul tiled 128x128 split=1 @train.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @train.rs ; MatmulPlan matmul tiled 128x32 split=1 @train.rs x2 ; MatmulPlan matmul tiled 64x64 split=1 @train.rs ; MatmulPlan matmul tiled 64x64 split=1 aligned @train.rs x3 ; ReducePlan sum two-pass @train.rs ; ReducePlan sum two-pass groups=3 @train.rs ; ReducePlan sum_axis axis-merged @train.rs ; Staging transpose direct @train.rs x2
-ml/train/adam_medium|b256 784-512-512-10|c|ld=23 fl=1 sy=1 al=5 kb=2 kc=2
-ml/train/adam_medium|b256 784-512-512-10|w|ld=23 fl=1 sy=1
-ml/train/adam_medium|b256 784-512-512-10|s|=
-ml/train/adam_small||dc|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen sub coarsen 1 @train.rs x4 ; Epilogue epilogue absorbed 1 ops @train.rs x2 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(false), narrow Some(true), waste Some(1), claimable false") @train.rs x8 ; Inline transpose inline @train.rs x3 ; MatmulPlan matmul tiled 128x32 split=1 @train.rs ; MatmulPlan matmul tiled 32x128 split=1 @train.rs ; MatmulPlan matmul tiled 32x128 split=1 aligned @train.rs x3 ; MatmulPlan matmul tiled 32x32 split=1 @train.rs ; MatmulPlan matmul tiled 64x64 split=1 aligned @train.rs x2 ; ReducePlan sum two-pass @train.rs x2 ; Staging transpose direct @train.rs x3
-ml/train/adam_small||dw|Coarsen elementwise coarsen 1 @launch.rs ; Coarsen sub coarsen 1 @train.rs x4 ; Epilogue epilogue absorbed 1 ops @train.rs x4 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(false), narrow Some(true), waste Some(1), claimable false") @train.rs x8 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 1, hooked Some(false), narrow Some(false), waste Some(1), claimable false") @train.rs x2 ; Epilogue epilogue separate: reads its own product @train.rs x2 ; Inline transpose inline @train.rs x3 ; MatmulPlan matmul tiled 128x32 split=1 @train.rs ; MatmulPlan matmul tiled 32x128 split=1 @train.rs ; MatmulPlan matmul tiled 32x128 split=1 aligned @train.rs x3 ; MatmulPlan matmul tiled 32x32 split=1 @train.rs ; MatmulPlan matmul tiled 64x64 split=1 aligned @train.rs x2 ; ReducePlan sum two-pass @train.rs x2 ; Staging transpose direct @train.rs x3
-ml/train/adam_small|b64 256-256-256-10|c|ld=20 fl=1 sy=1 al=6 kb=2 kc=2
-ml/train/adam_small|b64 256-256-256-10|w|ld=20 fl=1 sy=1
+ml/train/adam_large||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen elementwise coarsen 2 @launch.rs x4 ; Coarsen maximum coarsen 2 @train.rs ; Coarsen sub coarsen 1 @train.rs x3 ; Coarsen sub coarsen 1 vec4 @train.rs ; Epilogue epilogue absorbed 1 ops @train.rs x2 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x2 ; Epilogue epilogue chain runs plain: an array holds a step @train.rs x6 ; Epilogue sum_axis absorbed 1 ops @train.rs x2 ; Epilogue sum_axis separate: merge @train.rs x4 ; Inline pad inline @gemm.rs ; MatmulPlan matmul gemm 64x32 exact padded split=8 @train.rs x2 ; MatmulPlan matmul gemm 64x64 exact split=1 @train.rs x5 ; MatmulPlan matmul tiled 128x128 split=1 @train.rs ; ReducePlan sum two-pass @train.rs ; ReducePlan sum two-pass groups=10 @train.rs ; ReducePlan sum_axis axis-merged @train.rs ; Staging pad direct @gemm.rs
+ml/train/adam_large||dw|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen elementwise coarsen 2 @launch.rs x4 ; Coarsen maximum coarsen 2 @train.rs ; Coarsen sub coarsen 1 @train.rs x3 ; Coarsen sub coarsen 1 vec4 @train.rs ; Epilogue sum_axis absorbed 1 ops @train.rs x2 ; Epilogue sum_axis separate: merge @train.rs x4 ; Inline pad inline @gemm.rs ; MatmulPlan matmul gemm 64x32 exact padded split=8 @train.rs x2 ; MatmulPlan matmul gemm 64x64 exact split=1 @train.rs x5 ; MatmulPlan matmul tiled 128x128 split=1 @train.rs ; ReducePlan sum two-pass @train.rs ; ReducePlan sum two-pass groups=10 @train.rs ; ReducePlan sum_axis axis-merged @train.rs ; Staging pad direct @gemm.rs
+ml/train/adam_large|b1024 1024-1024-1024-10|c|ld=31 fl=1 sy=1 al=2 kb=1 kc=1
+ml/train/adam_large|b1024 1024-1024-1024-10|w|ld=32 fl=1 sy=1
+ml/train/adam_large|b1024 1024-1024-1024-10|s|ld=31 fl=1 sy=1
+ml/train/adam_medium||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen elementwise coarsen 2 @launch.rs x6 ; Coarsen sub coarsen 1 @train.rs x3 ; Coarsen sub coarsen 1 vec4 @train.rs x2 ; Epilogue epilogue absorbed 1 ops @train.rs x2 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 1, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x2 ; Epilogue epilogue separate: reads its own product @train.rs x2 ; Epilogue sum_axis absorbed 1 ops @train.rs x2 ; Epilogue sum_axis separate: merge @train.rs x4 ; Inline pad inline @gemm.rs ; MatmulPlan matmul gemm 32x32 exact padded split=1 @train.rs ; MatmulPlan matmul gemm 32x32 exact padded split=4 @train.rs ; MatmulPlan matmul gemm 32x32 exact split=1 @train.rs x3 ; MatmulPlan matmul gemm 64x64 exact split=1 @train.rs x2 ; MatmulPlan matmul tiled 64x64 split=1 @train.rs ; ReducePlan sum two-pass @train.rs ; ReducePlan sum two-pass groups=3 @train.rs ; ReducePlan sum_axis axis-merged @train.rs ; Staging pad direct @gemm.rs
+ml/train/adam_medium||dw|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen elementwise coarsen 2 @launch.rs x4 ; Coarsen maximum coarsen 2 @train.rs ; Coarsen sub coarsen 1 @train.rs x3 ; Coarsen sub coarsen 1 vec4 @train.rs x2 ; Epilogue sum_axis absorbed 1 ops @train.rs x2 ; Epilogue sum_axis separate: merge @train.rs x4 ; Inline pad inline @gemm.rs ; MatmulPlan matmul gemm 32x32 exact padded split=1 @train.rs ; MatmulPlan matmul gemm 32x32 exact padded split=4 @train.rs ; MatmulPlan matmul gemm 32x32 exact split=1 @train.rs x3 ; MatmulPlan matmul gemm 64x64 exact split=1 @train.rs x2 ; MatmulPlan matmul tiled 64x64 split=1 @train.rs ; ReducePlan sum two-pass @train.rs ; ReducePlan sum two-pass groups=3 @train.rs ; ReducePlan sum_axis axis-merged @train.rs ; Staging pad direct @gemm.rs
+ml/train/adam_medium|b256 784-512-512-10|c|ld=31 fl=1 sy=1 al=4 kb=2 kc=2
+ml/train/adam_medium|b256 784-512-512-10|w|ld=31 fl=1 sy=1
+ml/train/adam_medium|b256 784-512-512-10|s|ld=32 fl=1 sy=1
+ml/train/adam_small||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen maximum coarsen 1 @train.rs ; Coarsen sub coarsen 1 @train.rs x4 ; Epilogue epilogue absorbed 1 ops @train.rs x2 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable false") @train.rs x3 ; Epilogue epilogue chain runs plain: an array holds a step @train.rs x3 ; Inline transpose inline @train.rs ; MatmulPlan matmul gemm 32x32 exact split=1 @train.rs x5 ; MatmulPlan matmul tiled 128x32 split=1 @train.rs ; MatmulPlan matmul tiled 32x128 split=1 @train.rs ; MatmulPlan matmul tiled 32x32 split=1 @train.rs ; ReducePlan sum two-pass @train.rs x2 ; Staging transpose direct @train.rs
+ml/train/adam_small||dw|Coarsen elementwise coarsen 1 @launch.rs x5 ; Coarsen sub coarsen 1 @train.rs x4 ; Epilogue epilogue absorbed 1 ops @train.rs x2 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 1, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x2 ; Epilogue epilogue separate: reads its own product @train.rs x2 ; Inline transpose inline @train.rs ; MatmulPlan matmul gemm 32x32 exact split=1 @train.rs x5 ; MatmulPlan matmul tiled 128x32 split=1 @train.rs ; MatmulPlan matmul tiled 32x128 split=1 @train.rs ; MatmulPlan matmul tiled 32x32 split=1 @train.rs ; ReducePlan sum two-pass @train.rs x2 ; Staging transpose direct @train.rs
+ml/train/adam_small|b64 256-256-256-10|c|ld=23 fl=1 sy=1 al=6 kb=2 kc=2
+ml/train/adam_small|b64 256-256-256-10|w|ld=23 fl=1 sy=1
 ml/train/adam_small|b64 256-256-256-10|s|=
-ml/train/inference_large||dc|Coarsen elementwise coarsen 1 @launch.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @train.rs x2 ; MatmulPlan matmul tiled 128x32 split=1 @train.rs
-ml/train/inference_large|b1024 1024-1024-1024-10|c|ld=7 fl=1 sy=1
+ml/train/inference_large||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen elementwise coarsen 2 @launch.rs x2 ; MatmulPlan matmul gemm 64x32 exact padded split=8 @train.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @train.rs x2
+ml/train/inference_large|b1024 1024-1024-1024-10|c|ld=11 fl=1 sy=1
 ml/train/inference_large|b1024 1024-1024-1024-10|w|=
 ml/train/inference_large|b1024 1024-1024-1024-10|s|=
-ml/train/inference_medium||dc|Coarsen elementwise coarsen 1 @launch.rs ; MatmulPlan matmul tiled 128x32 split=1 @train.rs ; MatmulPlan matmul tiled 64x64 split=1 aligned @train.rs x2
-ml/train/inference_medium|b256 784-512-512-10|c|ld=7 fl=1 sy=1 kb=1 kc=1
-ml/train/inference_medium|b256 784-512-512-10|w|ld=7 fl=1 sy=1
+ml/train/inference_medium||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen elementwise coarsen 2 @launch.rs x2 ; MatmulPlan matmul gemm 32x32 exact padded split=4 @train.rs ; MatmulPlan matmul gemm 32x32 exact split=1 @train.rs x2
+ml/train/inference_medium|b256 784-512-512-10|c|ld=11 fl=1 sy=1 kb=1 kc=1
+ml/train/inference_medium|b256 784-512-512-10|w|ld=11 fl=1 sy=1
 ml/train/inference_medium|b256 784-512-512-10|s|=
-ml/train/sgd_large||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen sub coarsen 1 @train.rs ; Coarsen sub coarsen 1 vec4 @train.rs ; Epilogue epilogue absorbed 1 ops @train.rs x5 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain of 1 steps became the value of its product @train.rs ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(false), narrow Some(false), waste Some(1), claimable false") @train.rs x7 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 1, hooked Some(false), narrow Some(false), waste Some(1), claimable false") @train.rs x2 ; Epilogue epilogue tiled: slices 1, program applied true @train.rs ; Epilogue sum_axis absorbed 1 ops @train.rs x2 ; Epilogue sum_axis separate: merge @train.rs x2 ; Inline transpose inline @train.rs x2 ; MatmulPlan matmul tiled 128x128 split=1 @train.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @train.rs x5 ; MatmulPlan matmul tiled 128x32 split=1 @train.rs x2 ; ReducePlan sum two-pass @train.rs ; ReducePlan sum two-pass groups=10 @train.rs ; ReducePlan sum_axis axis-merged @train.rs ; Staging transpose direct @train.rs x2
-ml/train/sgd_large|b1024 1024-1024-1024-10|c|ld=22 fl=1 sy=1
+ml/train/sgd_large||dc|Coarsen elementwise coarsen 1 @launch.rs x5 ; Coarsen elementwise coarsen 2 @launch.rs x6 ; Coarsen sub coarsen 1 @train.rs ; Coarsen sub coarsen 1 vec4 @train.rs ; Epilogue epilogue absorbed 1 ops @train.rs x4 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain runs plain: an array holds a step @train.rs x6 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 1, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x2 ; Epilogue sum_axis absorbed 1 ops @train.rs x2 ; Epilogue sum_axis separate: merge @train.rs x2 ; Inline pad inline @gemm.rs ; MatmulPlan matmul gemm 64x32 exact padded split=8 @train.rs x2 ; MatmulPlan matmul gemm 64x64 exact split=1 @train.rs x5 ; MatmulPlan matmul tiled 128x128 split=1 @train.rs ; ReducePlan sum two-pass @train.rs ; ReducePlan sum two-pass groups=10 @train.rs ; ReducePlan sum_axis axis-merged @train.rs ; Staging pad direct @gemm.rs
+ml/train/sgd_large|b1024 1024-1024-1024-10|c|ld=32 fl=1 sy=1
 ml/train/sgd_large|b1024 1024-1024-1024-10|w|=
 ml/train/sgd_large|b1024 1024-1024-1024-10|s|=
-ml/train/sgd_medium||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen elementwise coarsen 1 vec4 @launch.rs x2 ; Coarsen sub coarsen 1 @train.rs ; Epilogue epilogue absorbed 1 ops @train.rs x5 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain of 1 steps became the value of its product @train.rs ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(false), narrow Some(false), waste Some(1), claimable false") @train.rs x8 ; Epilogue epilogue tiled: slices 1, program applied true @train.rs ; Epilogue sum_axis absorbed 1 ops @train.rs x2 ; Epilogue sum_axis separate: merge @train.rs x2 ; Inline transpose inline @train.rs x2 ; MatmulPlan matmul tiled 128x128 split=1 @train.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @train.rs ; MatmulPlan matmul tiled 128x32 split=1 @train.rs x2 ; MatmulPlan matmul tiled 64x64 split=1 @train.rs ; MatmulPlan matmul tiled 64x64 split=1 aligned @train.rs x3 ; ReducePlan sum two-pass @train.rs ; ReducePlan sum two-pass groups=3 @train.rs ; ReducePlan sum_axis axis-merged @train.rs ; Staging transpose direct @train.rs x2
-ml/train/sgd_medium|b256 784-512-512-10|c|ld=23 fl=1 sy=1
+ml/train/sgd_medium||dc|Coarsen elementwise coarsen 1 @launch.rs x5 ; Coarsen elementwise coarsen 1 vec4 @launch.rs x2 ; Coarsen elementwise coarsen 2 @launch.rs x6 ; Coarsen sub coarsen 1 @train.rs ; Epilogue epilogue absorbed 1 ops @train.rs x4 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain runs plain: an array holds a step @train.rs x6 ; Epilogue sum_axis absorbed 1 ops @train.rs x2 ; Epilogue sum_axis separate: merge @train.rs x2 ; Inline pad inline @gemm.rs ; MatmulPlan matmul gemm 32x32 exact padded split=1 @train.rs ; MatmulPlan matmul gemm 32x32 exact padded split=4 @train.rs ; MatmulPlan matmul gemm 32x32 exact split=1 @train.rs x3 ; MatmulPlan matmul gemm 64x64 exact split=1 @train.rs x2 ; MatmulPlan matmul tiled 64x64 split=1 @train.rs ; ReducePlan sum two-pass @train.rs ; ReducePlan sum two-pass groups=3 @train.rs ; ReducePlan sum_axis axis-merged @train.rs ; Staging pad direct @gemm.rs
+ml/train/sgd_medium|b256 784-512-512-10|c|ld=32 fl=1 sy=1
 ml/train/sgd_medium|b256 784-512-512-10|w|=
 ml/train/sgd_medium|b256 784-512-512-10|s|=
-ml/train/sgd_small||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen sub coarsen 1 @train.rs x2 ; Epilogue epilogue absorbed 1 ops @train.rs x3 ; Epilogue epilogue absorbed 2 ops @train.rs ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(false), narrow Some(true), waste Some(1), claimable false") @train.rs x4 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 1, hooked Some(false), narrow Some(false), waste Some(1), claimable false") @train.rs x2 ; Inline transpose inline @train.rs x3 ; MatmulPlan matmul tiled 128x32 split=1 @train.rs ; MatmulPlan matmul tiled 32x128 split=1 @train.rs ; MatmulPlan matmul tiled 32x128 split=1 aligned @train.rs x3 ; MatmulPlan matmul tiled 32x32 split=1 @train.rs ; MatmulPlan matmul tiled 64x64 split=1 aligned @train.rs x2 ; ReducePlan sum two-pass @train.rs x2 ; Staging transpose direct @train.rs x3
-ml/train/sgd_small|b64 256-256-256-10|c|ld=20 fl=1 sy=1
+ml/train/sgd_small||dc|Coarsen elementwise coarsen 1 @launch.rs x7 ; Coarsen sub coarsen 1 @train.rs x2 ; Epilogue epilogue absorbed 1 ops @train.rs x3 ; Epilogue epilogue absorbed 2 ops @train.rs ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(true), narrow Some(true), waste Some(1), claimable false") @train.rs ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 1, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x2 ; Inline transpose inline @train.rs ; MatmulPlan matmul gemm 32x32 exact split=1 @train.rs x5 ; MatmulPlan matmul tiled 128x32 split=1 @train.rs ; MatmulPlan matmul tiled 32x128 split=1 @train.rs ; MatmulPlan matmul tiled 32x32 split=1 @train.rs ; ReducePlan sum two-pass @train.rs x2 ; Staging transpose direct @train.rs
+ml/train/sgd_small|b64 256-256-256-10|c|ld=24 fl=1 sy=1
 ml/train/sgd_small|b64 256-256-256-10|w|=
 ml/train/sgd_small|b64 256-256-256-10|s|=
-ml/train/sgd_wide||dc|Coarsen elementwise coarsen 1 @launch.rs x2 ; Coarsen elementwise coarsen 1 vec4 @launch.rs ; Coarsen sub coarsen 1 @train.rs x2 ; Epilogue epilogue absorbed 1 ops @train.rs x5 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain of 1 steps became the value of its product @train.rs ; Epilogue epilogue chain runs plain: absent Some("1 steps, arrays 0, hooked Some(false), narrow Some(false), waste Some(1), claimable false") @train.rs x7 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 1, hooked Some(false), narrow Some(false), waste Some(1), claimable false") @train.rs x2 ; Epilogue epilogue tiled: slices 1, program applied true @train.rs ; Epilogue sum_axis absorbed 1 ops @train.rs x2 ; Epilogue sum_axis separate: merge @train.rs x2 ; Inline transpose inline @train.rs x2 ; MatmulPlan matmul tiled 128x128 split=1 @train.rs ; MatmulPlan matmul tiled 128x128 split=1 aligned @train.rs x5 ; MatmulPlan matmul tiled 128x32 split=1 @train.rs x2 ; ReducePlan sum two-pass @train.rs ; ReducePlan sum two-pass groups=13 @train.rs ; ReducePlan sum_axis axis-merged @train.rs ; Staging transpose direct @train.rs x2
-ml/train/sgd_wide|b128 2048-2048-2048-100|c|ld=21 fl=1 sy=1
-ml/train/sgd_wide|b128 2048-2048-2048-100|w|=
+ml/train/sgd_wide||dc|Coarsen elementwise coarsen 1 @launch.rs x3 ; Coarsen elementwise coarsen 1 vec4 @launch.rs ; Coarsen elementwise coarsen 2 @launch.rs x6 ; Coarsen sub coarsen 1 @train.rs x2 ; Epilogue epilogue absorbed 1 ops @train.rs x4 ; Epilogue epilogue absorbed 2 ops @train.rs x2 ; Epilogue epilogue chain runs plain: an array holds a step @train.rs x6 ; Epilogue epilogue chain runs plain: fused Some("1 steps, arrays 1, hooked Some(true), narrow Some(false), waste Some(1), claimable false") @train.rs x2 ; Epilogue sum_axis absorbed 1 ops @train.rs x2 ; Epilogue sum_axis separate: merge @train.rs x2 ; MatmulPlan matmul gemm 32x32 exact split=8 @train.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @train.rs x7 ; ReducePlan sum two-pass @train.rs ; ReducePlan sum two-pass groups=13 @train.rs ; ReducePlan sum_axis axis-merged @train.rs
+ml/train/sgd_wide|b128 2048-2048-2048-100|c|ld=29 fl=1 sy=1 al=1
+ml/train/sgd_wide|b128 2048-2048-2048-100|w|ld=29 fl=1 sy=1
 ml/train/sgd_wide|b128 2048-2048-2048-100|s|=

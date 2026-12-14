@@ -124,9 +124,9 @@ datasci/pivot/onehot_100||dc|Coarsen elementwise coarsen 1 @launch.rs
 datasci/pivot/onehot_100|100000x100|c|ld=1 fl=1 sy=1 al=1
 datasci/pivot/onehot_100|100000x100|w|ld=1 fl=1 sy=1
 datasci/pivot/onehot_100|100000x100|s|=
-datasci/pivot/onehot_matmul||dc|MatmulPlan matmul tiled 128x32 split=1 @tables.rs
-datasci/pivot/onehot_matmul|100000x100x64|c|ld=1 fl=1 sy=1 al=1
-datasci/pivot/onehot_matmul|100000x100x64|w|ld=1 fl=1 sy=1
+datasci/pivot/onehot_matmul||dc|Coarsen elementwise coarsen 1 @launch.rs ; MatmulPlan matmul gemm 64x64 exact split=1 @tables.rs
+datasci/pivot/onehot_matmul|100000x100x64|c|ld=2 fl=1 sy=1 al=2
+datasci/pivot/onehot_matmul|100000x100x64|w|ld=2 fl=1 sy=1
 datasci/pivot/onehot_matmul|100000x100x64|s|=
 datasci/pivot/sum_1000x100||dc|ScatterPlan put_add atomic_global @tables.rs
 datasci/pivot/sum_1000x100|10000000|c|ld=1 fl=1 sy=1 al=1
@@ -414,9 +414,9 @@ datasci/table/corr||dc|Epilogue epilogue absorbed 1 ops @tables.rs ; Epilogue ep
 datasci/table/corr|1000000x32|c|ld=4 fl=1 sy=1 al=6
 datasci/table/corr|1000000x32|w|ld=4 fl=1 sy=1
 datasci/table/corr|1000000x32|s|=
-datasci/table/cov_wide||dc|Epilogue epilogue absorbed 1 ops @tables.rs ; Epilogue epilogue chain of 1 steps became the value of its product @tables.rs ; Epilogue epilogue epilogue kernel ready true (slices 97, sides ready false) @epilogue.rs ; Epilogue epilogue tiled: slices 97, program applied true @tables.rs ; Epilogue sum_axis absorbed 1 ops @tables.rs ; Epilogue sum_axis separate: operand shape @tables.rs ; Inline sub inline @tables.rs ; MatmulPlan matmul tiled 128x128 split=97 aligned @tables.rs ; ReducePlan sum_axis axis @tables.rs ; Staging sub direct @tables.rs
-datasci/table/cov_wide|100000x256|c|ld=4 fl=1 sy=1 al=4
-datasci/table/cov_wide|100000x256|w|ld=4 fl=1 sy=1
+datasci/table/cov_wide||dc|Coarsen elementwise coarsen 1 @launch.rs ; Epilogue epilogue absorbed 1 ops @tables.rs ; Epilogue epilogue chain of 1 steps became the value of its product @tables.rs ; Epilogue epilogue epilogue kernel ready true (slices 64, sides ready true) @epilogue.rs ; Epilogue sum_axis absorbed 1 ops @tables.rs ; Epilogue sum_axis separate: operand shape @tables.rs ; MatmulPlan matmul gemm 64x64 exact split=64 @tables.rs ; ReducePlan sum_axis axis @tables.rs
+datasci/table/cov_wide|100000x256|c|ld=5 fl=1 sy=1 al=5
+datasci/table/cov_wide|100000x256|w|ld=5 fl=1 sy=1
 datasci/table/cov_wide|100000x256|s|=
 datasci/table/describe_1pass||dc|ReducePlan reduce_axis axis-merged @tables.rs
 datasci/table/describe_1pass|1000000x32|c|ld=2 fl=1 sy=1 al=5
