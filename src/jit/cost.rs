@@ -9,7 +9,7 @@ use crate::profile::{Decision, DecisionSite};
 
 pub(crate) use luma_core::{CostModel, MemoryModel};
 pub(crate) use super::calibrate::{calibrate_clean, contended, measure_at_open};
-use luma_core::{DeviceParams, Release, TuningProfile};
+use luma_core::{DeviceParams, Release};
 
 use super::{Edge, ElemTy, Gen, Op, OpKind, ShiftKind};
 
@@ -394,15 +394,7 @@ pub(crate) enum ReadPath {
 /// the index arithmetic, texture reads are between 0.84 and 1.0 of the buffer's (windows: 0.71-0.97,
 /// the texture's out-of-range read is 0, so the clamp stays in the kernel) with one outlier, 1.13
 /// on a 512x512 source of the laptop part. The JIT never reads through a texture.
-///
-/// On an Apple GPU (M5 Pro, 4K, interleaved runs) the gathers lose: `transform` bilinear takes
-/// 0.40-0.54 ms from the buffer and 0.66-0.92 ms from a texture, `rotate` bilinear 0.41-0.51 and
-/// 0.87-1.3, `approx2` bicubic is level (0.74-0.77 against 0.79-1.0); the unified cache serves
-/// buffer loads as well as the texture unit serves gathers. The saving there is 0.
-fn gather_saving(profile: TuningProfile, pattern: ReadPattern, taps: u32) -> f64 {
-    if profile != TuningProfile::Nvidia {
-        return 0.0;
-    }
+fn gather_saving(pattern: ReadPattern, taps: u32) -> f64 {
     match (pattern, taps) {
         (ReadPattern::Positions, 16) => 0.25,
         (ReadPattern::Warp, 4) => 0.05,
@@ -415,8 +407,8 @@ fn gather_saving(profile: TuningProfile, pattern: ReadPattern, taps: u32) -> f64
 /// saving must beat the cost of making the texture. A texture over the source's own buffer costs
 /// nothing (and is kept for the array's next reader); one that copies the source costs a read and
 /// a write of it and a launch, and is made per use, so it pays only when the saving exceeds that.
-/// The saving is the table of [`gather_saving`] where measured (NVIDIA gains, Apple none); every
-/// other device reads from the buffer.
+/// The saving is the table of [`gather_saving`] where measured (NVIDIA); every other device reads
+/// from the buffer.
 #[track_caller]
 pub(crate) fn read_path(ctx: &Context, read: &TextureRead) -> ReadPath {
     let path = choose_read_path(ctx, read);
@@ -436,7 +428,7 @@ fn choose_read_path(ctx: &Context, read: &TextureRead) -> ReadPath {
     let out_bytes = read.outputs as f64 * 4.0;
     let pos_bytes = if read.pattern == ReadPattern::Positions { read.outputs as f64 * 8.0 } else { 0.0 };
     let work_ns = (read.src_bytes as f64 + out_bytes + pos_bytes) / cost.bandwidth_gbs;
-    let saving_ns = gather_saving(ctx.tuning().profile, read.pattern, read.taps) * work_ns;
+    let saving_ns = gather_saving(read.pattern, read.taps) * work_ns;
     let view_ns = if read.zero_copy { 0.0 } else { ctx.launch_ns() + 2.0 * read.src_bytes as f64 / cost.bandwidth_gbs };
     if saving_ns > view_ns && saving_ns > 0.0 { ReadPath::Texture } else { ReadPath::Plain }
 }
