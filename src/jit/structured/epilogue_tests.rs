@@ -125,7 +125,8 @@ fn ops_past_what_the_kernels_apply_stop_absorbing() {
 fn a_product_of_a_strategy_without_an_epilogue_kernel_absorbs_nothing() {
     use crate::numerics::Numerics;
     let ctx = Sites::forced(Context::with_tuning(ContextOptions::from_env().calibrate(false).numerics(Numerics::strict()), |_| {}).unwrap(), Laziness::Lazy);
-    if !ctx.caps().contains(crate::caps::Caps::GEMM_TILES) {
+    // A backend whose exact kernels take a hook (Metal's) applies the epilogue at the stores.
+    if !ctx.caps().contains(crate::caps::Caps::GEMM_TILES) || ctx.hal().gemm_fma_hooks() {
         return;
     }
     let (k, m, n) = (128, 128, 128);

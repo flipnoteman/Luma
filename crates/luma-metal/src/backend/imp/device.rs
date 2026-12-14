@@ -40,7 +40,6 @@ use objc2_metal::{
     MTLBuffer,
     MTLCommandBuffer,
     MTLCommandBufferStatus,
-    MTLCompileOptions,
     MTLComputePipelineState,
     MTLDevice,
     MTLLibrary,
@@ -185,9 +184,7 @@ impl Backend for MetalBackend {
             Some(pipeline) => pipeline,
             None => {
                 let pipeline = autoreleasepool(|_| {
-                    let options = MTLCompileOptions::new();
-                    #[allow(deprecated)]
-                    options.setFastMathEnabled(fast_math);
+                    let options = super::gemm_api::compile_options(fast_math);
                     let source = NSString::from_str(&msl.source);
                     let library = self
                         .device()

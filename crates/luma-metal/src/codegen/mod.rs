@@ -405,6 +405,9 @@ pub fn emit_with_workgroup_init(module: &KernelModule, used: Option<&[bool]>, in
     src.push_str("#include <metal_stdlib>\nusing namespace metal;\n");
     if m.uses_exact_f32 {
         src.push_str("#pragma METAL fp math_mode(safe)\n#pragma METAL fp contract(off)\n");
+    } else {
+        // The runtime compiles in safe math (a sum keeps its order); a multiply and an add still fuse, wherever they are written.
+        src.push_str("#pragma METAL fp contract(fast)\n");
     }
     src.push_str("struct LumaGrid { packed_uint3 size; uint _pad; };\n");
     src.push_str("static_assert(sizeof(LumaGrid) == 16, \"LumaGrid layout\");\n");
