@@ -27,6 +27,7 @@ use crate::codegen::MslAbi;
 mod buffers;
 mod device;
 mod encode;
+mod gemm_api;
 mod hw;
 mod texture;
 #[cfg(test)]
@@ -111,6 +112,8 @@ struct MetalKernel {
     /// `(binding, element stride)` of every binding whose element count the kernel reads,
     /// ascending, in the order the lengths are packed.
     array_lengths: Vec<(u32, u32)>,
+    /// The threadgroup size the kernel runs on when it is not the launch's own (the matrix products').
+    group: Option<[u32; 3]>,
 }
 
 // SAFETY: a compute pipeline state is immutable and Metal documents it as thread safe.
@@ -266,6 +269,8 @@ struct MetalSharedDevice {
     l2_bytes: Option<u64>,
     disk: Arc<DiskCache>,
     cost: Arc<OnceLock<CostModel>>,
+    /// Whether the GPU is of Apple family 8 or later (`bfloat` matrices).
+    apple8: bool,
     /// Most bytes of idle buffers a backend keeps for reuse.
     cap: u64,
     /// Compiled pipelines by `(MSL source, fast math)`, shared by every backend on the device.
@@ -285,6 +290,7 @@ fn open_shared() -> Result<MetalSharedDevice, BackendError> {
         let device = MTLCreateSystemDefaultDevice().ok_or_else(|| BackendError::NoAdapter("no Metal GPU device available".into()))?;
         let name = device.name().to_string();
         let apple_silicon = device.supportsFamily(MTLGPUFamily::Apple7);
+        let apple8 = device.supportsFamily(MTLGPUFamily::Apple8);
         let memory_bytes = Some(device.recommendedMaxWorkingSetSize()).filter(|&bytes| bytes > 0);
         let threads = device.maxThreadsPerThreadgroup();
         let invocations = (threads.width as u64).saturating_mul(threads.height as u64).saturating_mul(threads.depth as u64).min(1024) as u32;
@@ -320,7 +326,7 @@ fn open_shared() -> Result<MetalSharedDevice, BackendError> {
         let disk = DiskCache::open(cache::directory(), key);
         let cap = memory_bytes.map_or(1 << 30, |memory| memory / 5 * 4 / 2);
         let textures = texture::TextureSupport::probe(&device);
-        Ok(MetalSharedDevice { device, info, l2_bytes: hw::cache_bytes(), disk, cost: Arc::new(OnceLock::new()), cap, pipelines: Mutex::new(HashMap::new()), textures })
+        Ok(MetalSharedDevice { device, info, l2_bytes: hw::cache_bytes(), disk, cost: Arc::new(OnceLock::new()), apple8, cap, pipelines: Mutex::new(HashMap::new()), textures })
     })
 }
 

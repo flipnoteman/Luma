@@ -207,7 +207,27 @@ impl Backend for MetalBackend {
         if invocations > limit {
             return Err(BackendError::KernelWorkgroup(format!("kernel `{label}` runs {invocations} invocations per workgroup, the pipeline allows {limit}")));
         }
-        Ok(RawKernel::new(MetalKernel { pipeline, abi: msl.abi, array_lengths }))
+        Ok(RawKernel::new(MetalKernel { pipeline, abi: msl.abi, array_lengths, group: None }))
+    }
+
+    fn gemm_tiles(&self, unit: luma_core::GemmUnit) -> &[(u32, u32)] {
+        self.gemm_tiles_of(unit)
+    }
+
+    fn gemm_half(&self) -> bool {
+        self.gemm_enabled()
+    }
+
+    fn gemm_ragged(&self) -> bool {
+        self.gemm_enabled()
+    }
+
+    fn gemm_fma_hooks(&self) -> bool {
+        self.gemm_enabled()
+    }
+
+    fn compile_gemm(&self, spec: &luma_core::GemmSpec, hook: Option<&Arc<KernelModule>>) -> Option<RawKernel> {
+        self.compile_gemm_kernel(spec, hook)
     }
 
     fn texture_caps(&self) -> Option<TextureCaps> {
@@ -222,10 +242,7 @@ impl Backend for MetalBackend {
         kernel.check_count(args.len())?;
         kernel.check_kinds(args)?;
         kernel.check_offsets(args, STORAGE_OFFSET_ALIGN)?;
-        let native = kernel
-            .raw
-            .downcast_ref::<MetalKernel>()
-            .ok_or_else(|| BackendError::Unsupported("the kernel was compiled by another backend".into()))?;
+        let native = kernel.raw.resolve::<MetalKernel>()?;
         for (_, arg) in kernel.bound(args) {
             if let RawArg::Storage { buffer, .. } = arg {
                 check_arg(buffer)?;
@@ -589,11 +606,12 @@ impl Backend for MetalBackend {
                     GraphDispatch::Indirect { buffer: ResolvedBuffer::new(buffer)?, offset: offset as usize }
                 }
             };
+            let group = native.group.unwrap_or(kernel.workgroup);
             cmds.push(GraphCmd {
                 label: Arc::clone(&kernel.label),
                 pipeline_id: kernel.raw.id(),
                 pipeline: native.pipeline.clone(),
-                group: MTLSize { width: kernel.workgroup[0] as usize, height: kernel.workgroup[1] as usize, depth: kernel.workgroup[2] as usize },
+                group: MTLSize { width: group[0] as usize, height: group[1] as usize, depth: group[2] as usize },
                 grid: [launch.size[0], launch.size[1], launch.size[2], 0],
                 dispatch,
                 abi,
