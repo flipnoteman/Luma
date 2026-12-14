@@ -96,3 +96,106 @@ fn a_flushed_arm_is_dropped() {
     backend.drain_launch_times(&mut out);
     assert!(out.is_empty());
 }
+
+/// Records `copies` blits of `bytes` bytes between two large buffers and submits them: a command buffer that runs for a while.
+#[cfg(target_os = "macos")]
+fn long_tail(backend: &dyn Backend, bytes: u64, copies: u32) -> (Buffer, Buffer) {
+    let src = backend.create_buffer(bytes, STORAGE_USAGE, false).unwrap();
+    let dst = backend.create_buffer(bytes, STORAGE_USAGE, false).unwrap();
+    for _ in 0..copies {
+        backend.record_copy(&src, 0, &dst, 0, bytes).unwrap();
+    }
+    backend.flush_batch().unwrap();
+    (src, dst)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn reading_a_finished_buffer_does_not_wait_for_a_later_command_buffer() {
+    let Ok(metal) = MetalBackend::new() else {
+        println!("SKIPPED: no Metal device");
+        return;
+    };
+    let backend: &dyn Backend = &metal;
+    let (kernel, buffer) = store_kernel(backend);
+    launch(backend, &kernel, &buffer);
+    backend.sync(Duration::from_secs(5)).unwrap();
+    let (src, dst) = long_tail(backend, 256 << 20, 64);
+    assert!(metal.poll_done() < metal.submitted.load(Ordering::Acquire), "the long command buffer finished before the read");
+    let mut out = [MaybeUninit::<u8>::uninit(); 16];
+    let waited = backend.read_into(&buffer, &mut out, false, Duration::from_secs(5)).unwrap();
+    assert_eq!(waited, Duration::ZERO);
+    assert!(metal.poll_done() < metal.submitted.load(Ordering::Acquire), "the read waited for the long command buffer");
+    // SAFETY: `read_into` wrote all 16 bytes.
+    let words: Vec<u32> = out.iter().map(|b| unsafe { b.assume_init() }).collect::<Vec<u8>>().chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+    assert_eq!(words, [1, 2, 3, 4]);
+    // The buffer that command buffer writes is waited for.
+    let mut tail = [MaybeUninit::<u8>::uninit(); 16];
+    backend.read_into(&dst, &mut tail, false, Duration::from_secs(5)).unwrap();
+    assert_eq!(metal.poll_done(), metal.submitted.load(Ordering::Acquire));
+    drop(src);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn reading_a_buffer_of_the_open_batch_submits_it() {
+    let Ok(backend) = open() else {
+        println!("SKIPPED: no Metal device");
+        return;
+    };
+    let (kernel, buffer) = store_kernel(&*backend);
+    launch(&*backend, &kernel, &buffer);
+    let mut out = [MaybeUninit::<u8>::uninit(); 16];
+    backend.read_into(&buffer, &mut out, false, Duration::from_secs(5)).unwrap();
+    // SAFETY: `read_into` wrote all 16 bytes.
+    assert_eq!(unsafe { out[0].assume_init() }, 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_imported_page_aligned_region_is_read_in_place_and_keeps_its_owner() {
+    use std::sync::Arc;
+    use luma_core::hal::{HostBytes, HostRegion};
+    let Ok(backend) = open() else {
+        println!("SKIPPED: no Metal device");
+        return;
+    };
+    if !backend.info().zero_copy {
+        println!("SKIPPED: discrete GPU");
+        return;
+    }
+    let len = 100_000;
+    let owner = Arc::new(
+        HostBytes::filled_by::<()>(len, |dst| {
+            dst.iter_mut().enumerate().for_each(|(i, b)| {
+                b.write((i % 251) as u8);
+            });
+            Ok(())
+        })
+        .unwrap(),
+    );
+    let ptr = owner.as_slice().as_ptr().cast_mut();
+    let region = |ptr: *mut u8, len: usize| HostRegion { ptr, len: len as u64, writable: false, keepalive: owner.clone() };
+    // The block owns whole pages, nothing else may be imported.
+    assert!(backend.import_host(region(ptr, len)).is_none());
+    // SAFETY: stays within the block's first page.
+    assert!(backend.import_host(region(unsafe { ptr.add(64) }, owner.capacity() - 16384)).is_none());
+    assert_eq!(Arc::strong_count(&owner), 1, "a refused region is dropped");
+    let buffer = backend.import_host(region(ptr, owner.capacity())).expect("a page-aligned block imports");
+    assert!(buffer.is_borrowed());
+    assert_eq!(backend.host_ptr(&buffer, len as u64), Some(ptr), "the buffer is the owner's memory, not a copy");
+    assert_eq!(Arc::strong_count(&owner), 2);
+    // A copy command reads the host memory in place.
+    let copy = backend.create_buffer(len as u64, STORAGE_USAGE, false).unwrap();
+    backend.record_copy(&buffer, 0, &copy, 0, len as u64).unwrap();
+    let mut out = vec![MaybeUninit::<u8>::uninit(); len];
+    backend.read_into(&copy, &mut out, false, Duration::from_secs(5)).unwrap();
+    // SAFETY: `read_into` wrote every byte.
+    assert!(out.iter().enumerate().all(|(i, b)| unsafe { b.assume_init() } == (i % 251) as u8));
+    drop(buffer);
+    let start = Instant::now();
+    while Arc::strong_count(&owner) > 1 && start.elapsed() < Duration::from_secs(5) {
+        std::thread::yield_now();
+    }
+    assert_eq!(Arc::strong_count(&owner), 1, "the owner is released with the buffer");
+}

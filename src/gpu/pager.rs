@@ -1248,12 +1248,12 @@ impl Segment {
     }
 
     /// Fills `buffer` (idle, at least `self.bytes` bytes) with the data at `home`: read straight
-    /// into it where the host can write the buffer (the CPU backend), through a host buffer
-    /// and an upload elsewhere. The bytes past the file's are zero.
+    /// into it where the host can write the buffer (unified memory, unless a read ahead is in flight),
+    /// through a host buffer and an upload elsewhere. The bytes past the file's are zero.
     fn fill_from_home(&self, home: &Home, buffer: &Buffer) -> Result<()> {
         let file_bytes = home.file_bytes as usize;
         let total = self.bytes as usize;
-        if self.ctx.is_cpu()
+        if (self.ctx.is_cpu() || (self.ctx.zero_copy() && self.ahead.as_ref().is_none_or(|ahead| lock(&ahead.read).is_none())))
             && !self.ctx.recording_here()
             && let Some(ptr) = self.ctx.host_ptr(buffer, self.bytes)
         {
@@ -1346,8 +1346,8 @@ impl Segment {
             self.ctx.pager().io_read_bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
             return Ok(());
         }
-        // On the CPU backend the segment is in the same memory as `dst`: a copy between host buffers, bound by the host's memory.
-        let copy = if self.ctx.is_cpu() { copy_parallel_host } else { copy_parallel };
+        // In unified memory the segment is host memory like `dst`: a copy between host buffers, bound by the host's memory.
+        let copy = if self.ctx.zero_copy() { copy_parallel_host } else { copy_parallel };
         if self.with_host_bytes(|data| copy(&data[..dst.len()], dst)).is_some() {
             return Ok(());
         }

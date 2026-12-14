@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use luma_core::{
     Backend,
@@ -90,6 +90,26 @@ impl MetalBackend {
             Some(message) => Err(BackendError::Gpu(message)),
             None => Ok(()),
         }
+    }
+
+    /// Waits until the command buffers up to the last one that touches `native` have completed; later ones may still run.
+    /// Returns how long it waited.
+    pub(super) fn wait_buffer(&self, native: &MetalBuffer, spin_budget: Duration) -> Result<Duration, BackendError> {
+        let need = native.last_used.load(Ordering::Acquire);
+        if need > self.submitted.load(Ordering::Acquire) {
+            self.flush_batch()?;
+        }
+        if self.done.reached(need) {
+            self.take_error()?;
+            return Ok(Duration::ZERO);
+        }
+        let start = Instant::now();
+        if !self.spin_until(need, spin_budget) {
+            self.done.wait(need);
+        }
+        let waited = start.elapsed();
+        self.take_error()?;
+        Ok(waited)
     }
 
     // -- Buffers --
