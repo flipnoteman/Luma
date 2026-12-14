@@ -249,7 +249,8 @@ impl MetalBackend {
             }
         }
 
-        let group = MTLSize { width: kernel.workgroup[0] as usize, height: kernel.workgroup[1] as usize, depth: kernel.workgroup[2] as usize };
+        let own = native.group.unwrap_or(kernel.workgroup);
+        let group = MTLSize { width: own[0] as usize, height: own[1] as usize, depth: own[2] as usize };
         match dispatch {
             Dispatch::Direct([x, y, z]) => {
                 encoder.dispatchThreadgroups_threadsPerThreadgroup(MTLSize { width: x as usize, height: y as usize, depth: z as usize }, group);
