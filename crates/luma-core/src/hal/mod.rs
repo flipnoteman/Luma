@@ -1999,17 +1999,14 @@ pub trait Backend: fmt::Debug + Send + Sync + 'static {
     fn compile_matmul(&self, _spec: &MatmulSpec) -> Option<RawKernel> {
         None
     }
-    /// The native product of `spec` ([`Backend::compile_matmul`]) with an epilogue applied to each output tile right after the
-    /// tile's sum (W3-U4 B3). `tile` is the KIR module of the epilogue over one tile (`luma`'s `epi_hook::tile_module`): bindings
-    /// `e0..e(E-1)` (read-only operands), `c` (read-write, the whole output) and the uniform `p` of words `rows, cols, row, col, n`
-    /// (the tile and the output's width), three zero words, then the epilogue's scalars; the kernel's workgroup size is
-    /// `[spec.edge, 1, 1]` and its workgroup `x` (of `rows`) applies the epilogue to row `x` of the tile. The launch passes `c, a, b, e0..e(E-1)` and the uniform (the product's eight words, then the scalars). `None` if the
-    /// backend has no such kernel; the kernel may still be compiling (see [`RawKernel::spawn`]).
+    /// The native product of `spec` ([`Backend::compile_matmul`]) with an epilogue applied to each output tile right after the tile's sum (W3-U4 B3). `tile` is the KIR module of the epilogue over one tile
+    /// (`luma`'s `epi_hook::tile_module`): bindings `e0..e(E-1)` (read-only operands), `c` (read-write, the whole output) and the uniform `p` of words `rows, cols, row, col, n` (the tile and the output's width),
+    /// three zero words, then the epilogue's scalars; the kernel's workgroup size is `[spec.edge, 1, 1]` and its workgroup `x` (of `rows`) applies the epilogue to row `x` of the tile. The launch passes
+    /// `c, a, b, e0..e(E-1)` and the uniform (the product's eight words, then the scalars). `None` if the backend has no such kernel; the kernel may still be compiling (see [`RawKernel::spawn`]).
     fn compile_matmul_epilogue(&self, _spec: &MatmulSpec, _tile: &Arc<crate::kir::KernelModule>) -> Option<RawKernel> {
         None
     }
-    /// The output tiles (rows, columns) of the products ([`Backend::compile_gemm`]) the backend
-    /// runs on `unit`, largest first; empty if it has none.
+    /// The output tiles (rows, columns) of the products ([`Backend::compile_gemm`]) the backend runs on `unit`, largest first; empty if it has none.
     fn gemm_tiles(&self, _unit: GemmUnit) -> &[(u32, u32)] {
         &[]
     }
@@ -2021,15 +2018,18 @@ pub trait Backend: fmt::Debug + Send + Sync + 'static {
     fn gemm_ragged(&self) -> bool {
         false
     }
-    /// The code of a matrix product with one of the tiles of [`Backend::gemm_tiles`]. With `spec.hook` set, `hook` is the module of
-    /// that [`HookId`] and the kernel applies its function 0 to each output (after the whole K sum) before storing it: the launch
-    /// then passes the hook's `e` extra operands as read-only storage arguments between `b` and the uniform, and the uniform's words
-    /// after the eight of the product are the hook's scalars. `None` if the backend has no such kernel (`gemm_hooks`).
+    /// The code of a matrix product with one of the tiles of [`Backend::gemm_tiles`]. With `spec.hook` set, `hook` is the module of that [`HookId`] and the kernel applies its function 0 to each output (after the whole K sum)
+    /// before storing it: the launch then passes the hook's `e` extra operands as read-only storage arguments between `b` and the uniform, and the uniform's words after the eight of the product are the hook's scalars.
+    /// `None` if the backend has no such kernel (`gemm_hooks` for `GemmUnit::Tf32`, `gemm_fma_hooks` for `GemmUnit::Fma`).
     fn compile_gemm(&self, _spec: &GemmSpec, _hook: Option<&Arc<crate::kir::KernelModule>>) -> Option<RawKernel> {
         None
     }
     /// Whether [`Backend::compile_gemm`] takes epilogue hooks for the products on the tensor-core tiles (`GemmUnit::Tf32`).
     fn gemm_hooks(&self) -> bool {
+        false
+    }
+    /// Whether [`Backend::compile_gemm`] takes epilogue hooks for the exact `f32` products (`GemmUnit::Fma`).
+    fn gemm_fma_hooks(&self) -> bool {
         false
     }
     /// The native code of a batched matrix product (`Builtin::Bmm` of `luma`), `None` to compile

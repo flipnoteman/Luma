@@ -84,10 +84,21 @@ pub(super) const fn epilogued(mut strategy: Strategy) -> Strategy {
 }
 
 /// Whether the strategy `id` applies `ContractionView::epilogue` itself: the native tensor-core products (TF32), through the hook of
-/// their store stage (`gemm_hook`), and the CPU's native product, which runs the epilogue over each tile after its sum. The exact (`f32`) kernel is not hooked: ptxas gives it 125 registers instead of 153 for any change
-/// to its store stage, and it loses 1-6 % (spike D).
+/// their store stage (`gemm_hook`), and the CPU's native product, which runs the epilogue over each tile after its sum. The exact (`f32`)
+/// kernel is not hooked here (see [`takes_epilogue_on`]): ptxas gives CUDA's 125 registers instead of 153 for any change to its store stage,
+/// and it loses 1-6 % (spike D).
 pub(super) const fn takes_epilogue(id: StrategyId) -> bool {
     matches!(id, StrategyId::GEMM_TF32 | StrategyId::GEMM_TF32_RAGGED | StrategyId::GEMM_TF32_PADDED | StrategyId::CONTRACTION_NATIVE_CPU)
+}
+
+/// Whether the strategy `id` hooks the exact `f32` kernels of the backend of `ctx` (`Backend::gemm_fma_hooks`).
+pub(super) fn hooks_exact(ctx: &Context, id: StrategyId) -> bool {
+    is_exact(id) && ctx.hal().gemm_fma_hooks()
+}
+
+/// [`takes_epilogue`] on the backend of `ctx`: also the exact `f32` kernels where it hooks them.
+pub(super) fn takes_epilogue_on(ctx: &Context, id: StrategyId) -> bool {
+    takes_epilogue(id) || hooks_exact(ctx, id)
 }
 
 /// Whether the strategy that would run the product of `lhs` and `rhs` applies an absorbed epilogue at its stores. A consumer is absorbed
@@ -104,9 +115,9 @@ pub(crate) fn takes_epilogue_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f
     let view = ContractionView { lhs, rhs, attrs, location, epilogue: None };
     let subject = Subject::Contraction(&view);
     if let Some(id) = ctx.strategy_override(FamilyTag::Contraction) {
-        return CONTRACTION_STRATEGIES.iter().find(|strategy| strategy.id == id).is_some_and(|strategy| strategy.epilogue && select::admit(strategy, &subject, ctx, &Residencies::DEVICE).is_ok());
+        return CONTRACTION_STRATEGIES.iter().find(|strategy| strategy.id == id).is_some_and(|strategy| (strategy.epilogue || hooks_exact(ctx, id)) && select::admit(strategy, &subject, ctx, &Residencies::DEVICE).is_ok());
     }
-    CONTRACTION_STRATEGIES.iter().find(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).is_ok()).is_some_and(|strategy| strategy.epilogue)
+    CONTRACTION_STRATEGIES.iter().find(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).is_ok()).is_some_and(|strategy| strategy.epilogue || hooks_exact(ctx, strategy.id))
 }
 
 /// How many times the strategy that would run the product repeats an absorbed epilogue per valid output when it applies it at its
@@ -171,9 +182,9 @@ pub(crate) fn hooks_epilogue_here(ctx: &Context, lhs: &Array<f32>, rhs: &Array<f
     let view = ContractionView { lhs, rhs, attrs, location, epilogue: None };
     let subject = Subject::Contraction(&view);
     if let Some(id) = ctx.strategy_override(FamilyTag::Contraction) {
-        return takes_epilogue(id);
+        return takes_epilogue_on(ctx, id);
     }
-    CONTRACTION_STRATEGIES.iter().find(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).is_ok()).is_some_and(|strategy| takes_epilogue(strategy.id))
+    CONTRACTION_STRATEGIES.iter().find(|strategy| select::admit(strategy, &subject, ctx, &Residencies::DEVICE).is_ok()).is_some_and(|strategy| takes_epilogue_on(ctx, strategy.id))
 }
 
 /// The estimated nanoseconds of the product of `view` on the kernel it runs on its own, which is what the cost model says the product

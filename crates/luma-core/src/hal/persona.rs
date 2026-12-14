@@ -136,6 +136,8 @@ pub struct NullSpec {
     pub gemm_ragged: bool,
     /// [`Backend::gemm_hooks`].
     pub gemm_hooks: bool,
+    /// [`Backend::gemm_fma_hooks`].
+    pub gemm_fma_hooks: bool,
     /// [`Backend::launches_on_record`].
     pub launches_on_record: bool,
     /// [`Backend::can_time_launches`].
@@ -244,6 +246,7 @@ fn cpu_spec(persona: Persona, threads: u32, cost: CostModel, memory: Option<Memo
         gemm_half: false,
         gemm_ragged: false,
         gemm_hooks: false,
+        gemm_fma_hooks: false,
         launches_on_record: true,
         can_time_launches: true,
         native_line_solve: true,
@@ -298,6 +301,7 @@ fn cuda_spec(persona: Persona, name: &str, multiprocessors: u32, memory_bytes: u
         gemm_half: true,
         gemm_ragged: true,
         gemm_hooks: true,
+        gemm_fma_hooks: false,
         launches_on_record: true,
         can_time_launches: true,
         native_line_solve: false,
@@ -352,6 +356,7 @@ fn wgpu_spec(persona: Persona, name: &str, profile: TuningProfile, compute_units
         gemm_half: false,
         gemm_ragged: false,
         gemm_hooks: false,
+        gemm_fma_hooks: false,
         launches_on_record: false,
         can_time_launches: true,
         native_line_solve: false,
