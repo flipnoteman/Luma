@@ -21,7 +21,7 @@ mod reduce;
 mod scalar;
 mod sort;
 
-pub(crate) use self::matmul::try_matmul;
+pub(crate) use self::matmul::{try_matmul, try_matmul_in_place, FAST_SGEMM};
 use self::reduce::fold;
 pub(crate) use self::reduce::{try_arg_reduce, try_axis_reduce};
 use self::scalar::{binary, unary};
@@ -29,10 +29,23 @@ pub(crate) use self::sort::{try_argsort, try_factorize, try_put, try_sort, try_s
 
 /// Most elements of an array an operation runs on the host for.
 pub(crate) const MAX_HOST_ELEMS: usize = 65_536;
-/// Most elements a sort, factorization or scatter runs on the host for.
-pub(crate) const MAX_SORT_ELEMS: usize = 32_768;
+/// Most elements a sort, factorization or scatter runs on the host for (M5 Pro, radix sort of f32 keys: 4x faster than the device up to 32K, even at 100K).
+pub(crate) const MAX_SORT_ELEMS: usize = 131_072;
 /// Most multiply-adds of a matrix product that runs on the host.
 pub(crate) const MAX_MATMUL_FMAS: u64 = 1_000_000;
+/// Most multiply-adds / elements of an operand or the result of a product the host's matrix unit (`FAST_SGEMM`) takes from an idle device.
+pub(crate) const MAX_AMX_FMAS: u64 = 150_000_000;
+pub(crate) const MAX_AMX_ELEMS: u64 = 1_048_576;
+/// What the matrix unit does, as the price of a product on it: multiply-add operations per nanosecond and the nanoseconds a call costs
+/// (M5 Pro, `cblas_sgemm` over shared buffers: 256^3 in 23 us, 512^3 in 194 us).
+pub(crate) const AMX_OPS_PER_NS: f64 = 1_500.0;
+pub(crate) const AMX_OVERHEAD_NS: f64 = 1_500.0;
+/// The same for the device's shader product: its operations per nanosecond as a multiple of the calibrated `f32_ops_per_ns` (1425 on the
+/// M5 Pro, where the product reaches 3.6 TFLOP/s) and the nanoseconds a product costs however small (pipelined: 256^3 38 us, 512^3 214 us; a
+/// product read at once adds the wait, 270 us and more). With these the matrix unit wins up to about 410^3, inside what was measured (it also wins at 512^3 alone, but loses in chains); the native
+/// `simdgroup` product (6 TFLOP/s) moves the crossover down.
+pub(crate) const GPU_GEMM_SHARE: f64 = 2.5;
+pub(crate) const GPU_GEMM_FLOOR_NS: f64 = 50_000.0;
 /// Most element evaluations of one expression: beyond it a fused kernel is cheaper.
 const MAX_WORK: usize = 16 * MAX_HOST_ELEMS;
 

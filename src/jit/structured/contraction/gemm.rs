@@ -5,26 +5,43 @@ use super::*;
 
 // -- host --
 
-/// `host_product`'s checks: a small product whose operands are on the host (not `try_matmul` itself, which evaluates).
+/// `host_product`'s checks: a small product whose operands are on the host (not `try_matmul` itself, which evaluates), or one the host's
+/// matrix unit takes from an idle device (see [`amx_beats_gpu`]; `lower_host` checks the device and the operands, which a selection
+/// cached by shape cannot).
 pub(super) fn fits_host(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let view = view(subject)?;
     if !ctx.can_run_on_host() {
         return None;
     }
     let geom = view.geometry()?;
-    let (m, n, k) = (u64::from(geom.m), u64::from(geom.n), u64::from(geom.k));
-    let limit = crate::host::MAX_HOST_ELEMS as u64;
-    if m * n * k > crate::host::MAX_MATMUL_FMAS || m * k > limit || k * n > limit || m * n > limit {
+    if !small_for_host(geom) && !amx_beats_gpu(view, ctx, geom) {
         return None;
     }
     Some(params(StrategyId::CONTRACTION_HOST, geom))
+}
+
+/// Whether the host takes the product whatever the device is doing.
+fn small_for_host(geom: Geometry) -> bool {
+    let (m, n, k) = (u64::from(geom.m), u64::from(geom.n), u64::from(geom.k));
+    let limit = crate::host::MAX_HOST_ELEMS as u64;
+    m * n * k <= crate::host::MAX_MATMUL_FMAS && m * k <= limit && k * n <= limit && m * n <= limit
 }
 
 /// The product on the host; `None` from it (it did not work out) is `Declined`.
 pub(super) fn lower_host(subject: &Subject<'_>, params: &Params, emit: &mut Emit<'_>) -> Result<Lowered, Failure> {
     let (Some(view), Params::Contraction(params)) = (view(subject), params) else { return Ok(Lowered::Declined) };
     let geom = params.geom;
-    match crate::host::try_matmul(emit.ctx(), view.lhs, view.rhs, geom.m as usize, geom.n as usize, geom.k as usize) {
+    let ctx = emit.ctx();
+    let (m, n, k) = (geom.m as usize, geom.n as usize, geom.k as usize);
+    let out = if small_for_host(geom) {
+        crate::host::try_matmul(ctx, view.lhs, view.rhs, m, n, k)
+    } else if ctx.hal().gpu_busy() || ctx.hal().pending_dispatches() != 0 {
+        // Work queued on the device stays there: a product that waits for it, or one that breaks the chain, costs more than it saves.
+        None
+    } else {
+        crate::host::try_matmul_in_place(ctx, view.lhs, view.rhs, m, n, k)
+    };
+    match out {
         Some(out) => done(Arc::clone(out.storage()?)),
         None => Ok(Lowered::Declined),
     }
@@ -451,4 +468,23 @@ pub(super) fn padded_copy(array: &Array<f32>) -> Array<f32> {
     let first = array.shape().dims()[0];
     let extra = first.next_multiple_of(4) - first;
     if extra > 0 { array.pad([(0, extra), (0, 0)], PadMode::Zero) } else { array.cache() }
+}
+
+/// Whether a product too large for the host's usual limits runs faster on its matrix unit than on the device: on a unified-memory device
+/// where the matrix unit's price (`host::AMX_*`) is below the device's, for operands that are not lazy products (those are the device's
+/// to fuse). Reads nothing of the device's state or the operands' buffers.
+fn amx_beats_gpu(view: &ContractionView<'_>, ctx: &Context, geom: Geometry) -> bool {
+    use crate::host::{AMX_OPS_PER_NS, AMX_OVERHEAD_NS, FAST_SGEMM, GPU_GEMM_FLOOR_NS, GPU_GEMM_SHARE, MAX_AMX_ELEMS, MAX_AMX_FMAS};
+    let (m, n, k) = (u64::from(geom.m), u64::from(geom.n), u64::from(geom.k));
+    let fmas = m * n * k;
+    if !FAST_SGEMM || !ctx.zero_copy() || ctx.is_cpu() || ctx.gpu_state_pinned() || fmas > MAX_AMX_FMAS || m * k > MAX_AMX_ELEMS || k * n > MAX_AMX_ELEMS || m * n > MAX_AMX_ELEMS {
+        return false;
+    }
+    if view.lhs.structured().is_some() || view.rhs.structured().is_some() {
+        return false;
+    }
+    let ops = 2.0 * fmas as f64;
+    let host_ns = AMX_OVERHEAD_NS + ops / AMX_OPS_PER_NS;
+    let gpu_ns = ctx.launch_ns() + GPU_GEMM_FLOOR_NS + ops / (ctx.cost_model().f32_ops_per_ns * GPU_GEMM_SHARE);
+    host_ns < gpu_ns
 }
