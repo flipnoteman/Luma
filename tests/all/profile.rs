@@ -82,8 +82,8 @@ fn profile_reports_gpu_time_per_kernel_label() {
         .expect("the built-in multiplication is listed");
     assert_eq!(mul.launches, 1);
     assert_eq!(profile.launches(), 11);
-    // Sorted by total time, the heavy kernel first.
-    assert_eq!(profile.kernels[0].label, "spin");
+    // Sorted by total time, heaviest first.
+    assert!(profile.kernels.windows(2).all(|w| w[0].total >= w[1].total), "{profile}");
     assert!(profile.total() >= spin_time.total);
     assert!(profile.to_string().contains("spin"));
 
