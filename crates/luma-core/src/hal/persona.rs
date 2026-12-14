@@ -31,11 +31,13 @@ pub enum Persona {
     Cpu16t,
     /// A GPU of the generic tuning profile through wgpu (the profile's fixed numbers, measured on an AMD Raphael iGPU).
     GenericWgpu,
+    /// An Apple M5 Pro (20 GPU cores, 24 GiB of unified memory) through Metal, as the Metal backend reports it and a calibration on it measured.
+    AppleM5ProMetal,
 }
 
 impl Persona {
     /// Every persona, in the order the snapshots list them.
-    pub const ALL: [Persona; 8] = [
+    pub const ALL: [Persona; 9] = [
         Persona::Defaults,
         Persona::Rtx3090Cuda,
         Persona::Rtx3090Wgpu,
@@ -44,6 +46,7 @@ impl Persona {
         Persona::Cpu1t,
         Persona::Cpu16t,
         Persona::GenericWgpu,
+        Persona::AppleM5ProMetal,
     ];
 
     /// The name snapshots and `--persona` use.
@@ -57,6 +60,7 @@ impl Persona {
             Persona::Cpu1t => "cpu-1t",
             Persona::Cpu16t => "cpu-16t",
             Persona::GenericWgpu => "generic-wgpu",
+            Persona::AppleM5ProMetal => "apple-m5pro-metal",
         }
     }
 
@@ -71,6 +75,7 @@ impl Persona {
             Persona::Defaults | Persona::Cpu1t | Persona::Cpu16t => BackendKind::Cpu,
             Persona::Rtx3090Cuda | Persona::Rtx3080lCuda => BackendKind::Cuda,
             Persona::Rtx3090Wgpu | Persona::Rtx3080lWgpu | Persona::GenericWgpu => BackendKind::Wgpu,
+            Persona::AppleM5ProMetal => BackendKind::Metal,
         }
     }
 
@@ -83,6 +88,9 @@ impl Persona {
             Persona::Cpu1t | Persona::Cpu16t => Some([1.0, 126.0, 17.0, 157.0]),
             Persona::Rtx3090Cuda => Some([1806.0, 734.0, 649.0, 397.0]),
             Persona::Rtx3080lCuda => Some([2378.0, 977.0, 693.0, 572.0]),
+            // Medians of seven calibrations on a machine other jobs were using: capture and per-launch cost are measured, the saving
+            // and the replay cost sat at the probe's floor of 1 ns.
+            Persona::AppleM5ProMetal => Some([101.14, 34.23, 1.0, 1.0]),
             Persona::Defaults | Persona::Rtx3090Wgpu | Persona::Rtx3080lWgpu | Persona::GenericWgpu => None,
         };
         // The launch terms (H2, D8, D11) of the C1 experiment on each device (`replay-data/params-*.json` of the wave-5 spec: the host cost of a
@@ -94,6 +102,8 @@ impl Persona {
             Persona::Rtx3090Wgpu => Some([785.9, 0.0, 1862.2]),
             Persona::Rtx3080lCuda => Some([1474.0, 0.0, 1659.0]),
             Persona::Rtx3080lWgpu => Some([2334.0, 1059.0, 2436.0]),
+            // Submit cost: median of seven calibrations; the empty kernel is the least of the seven (a busy device only adds to it).
+            Persona::AppleM5ProMetal => Some([281.25, 1.0, 179.58]),
             Persona::Defaults | Persona::GenericWgpu => None,
         };
         spec
@@ -109,6 +119,7 @@ impl Persona {
             Persona::Rtx3090Wgpu => wgpu_spec(self, "NVIDIA GeForce RTX 3090", TuningProfile::Nvidia, Some(82), 25_769_803_776, RTX3090_WGPU_COST, Some(RTX3090_WGPU_MEMORY)),
             Persona::Rtx3080lWgpu => wgpu_spec(self, "NVIDIA GeForce RTX 3080 Laptop GPU", TuningProfile::Nvidia, Some(48), 17_179_869_184, RTX3080L_WGPU_COST, Some(RTX3080L_WGPU_MEMORY)),
             Persona::GenericWgpu => wgpu_spec(self, "Generic wgpu GPU (AMD Raphael iGPU)", TuningProfile::Generic, Some(2), 16 << 30, CostModel::GENERIC, None),
+            Persona::AppleM5ProMetal => metal_spec(self, APPLE_M5PRO_COST, Some(APPLE_M5PRO_MEMORY)),
         }
     }
 }
@@ -368,6 +379,61 @@ fn wgpu_spec(persona: Persona, name: &str, profile: TuningProfile, compute_units
     }
 }
 
+/// What `luma-metal` reports for an Apple M5 Pro. The backend has no matrix-product tiles, textures or native kernels at this revision, so
+/// those fields are empty here (see the tools README before re-recording them).
+fn metal_spec(persona: Persona, cost: CostModel, memory: Option<MemoryModel>) -> NullSpec {
+    const MEMORY_BYTES: u64 = 19_069_665_280;
+    NullSpec {
+        persona,
+        info: DeviceInfo {
+            backend: BackendKind::Metal,
+            name: "Apple M5 Pro".to_owned(),
+            cpu: false,
+            zero_copy: true,
+            profile: TuningProfile::Apple,
+            features: Features::TIMESTAMP_QUERY | Features::SUBGROUP | Features::SHADER_F16,
+            subgroup_size: Some((32, 32)),
+            memory_bytes: Some(MEMORY_BYTES),
+            ieee_f32_intrinsics: false,
+            hardware_fma: Some(true),
+            limits: DeviceLimits {
+                max_buffer_bytes: 14_302_248_960,
+                max_storage_buffers: 256,
+                max_uniform_bytes: 65536,
+                uniform_align: 16,
+                max_dynamic_uniforms: u32::MAX,
+                max_workgroups_per_dim: 65535,
+                max_workgroup_size: [1024, 1024, 1024],
+                max_workgroup_invocations: 1024,
+                max_workgroup_storage_bytes: 32768,
+            },
+            compute_units: Some(20),
+            threads_per_unit: Some(1024),
+        },
+        l2_cache_bytes: Some(16 << 20),
+        storage_offset_align: 16,
+        memory_now: Some(MemoryNow { free: MEMORY_BYTES, total: MEMORY_BYTES }),
+        texture_caps: None,
+        gemm_tiles: [NO_TILES; GEMM_UNITS],
+        gemm_half: false,
+        gemm_ragged: false,
+        gemm_hooks: false,
+        launches_on_record: false,
+        can_time_launches: true,
+        native_line_solve: false,
+        native_matmul: None,
+        native_batched_matmul: false,
+        pinned_staging: false,
+        transfers_free_stage_on_record: false,
+        ring_batch_bytes: 0,
+        capture_graphs: true,
+        graph_costs: None,
+        launch_costs: None,
+        cost,
+        memory,
+    }
+}
+
 // The calibrations stored in the cache directories of the two machines (`cost-<device>.bin`, see `DiskCache::load_calibration`).
 
 /// `cost-cuda-sm86-d9d6bd2ea9469ee6` (RTX 3090, CUDA).
@@ -441,3 +507,18 @@ const CPU_16T_MEMORY: MemoryModel = MemoryModel {
     transfer: None,
 };
 
+
+/// `cost-metal-a714bbf16bee5417` (Apple M5 Pro, Metal): the median of each number over seven calibrations in empty cache directories,
+/// taken while other jobs shared the GPU (one of the seven read a third of the throughput and is outvoted).
+const APPLE_M5PRO_COST: CostModel = CostModel::new(225.0692511856949, 1394.185028859904, 5.27973869877449, None);
+const APPLE_M5PRO_MEMORY: MemoryModel = MemoryModel {
+    l2_bytes: Some(16777216),
+    l2_exact: true,
+    l2_gbs: 359.37389779311786,
+    shared_gbs: Some(1410.4545209764406),
+    strided_factor: [1.4806388025775459, 4.677901409170102, 8.89823703972041],
+    gather_factor: 7.920537952330405,
+    transpose_factor: 1.2968599826305123,
+    latency_ns: 50.03341316252497,
+    transfer: None,
+};

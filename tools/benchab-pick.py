@@ -8,7 +8,8 @@ a decisions change start with spaces and are ignored). The cases that changed ar
 that changed names the backend the change can show on:
 
     rtx3090-cuda, rtx3080l-cuda -> cuda     rtx3090-wgpu, rtx3080l-wgpu, generic-wgpu -> wgpu
-    defaults -> cuda and wgpu               cpu-1t, cpu-16t -> none (the CPU backend is measured with `benchab.sh BASE NEW cpu`)
+    defaults -> cuda and wgpu               apple-m5pro-metal -> none (no A/B queue for Metal)
+    cpu-1t, cpu-16t -> none (the CPU backend is measured with `benchab.sh BASE NEW cpu`)
 
 Prints `key=value` lines for benchab.sh:
     ONLY=<case>$,<case>$,...    exact luma-bench --only filters of the changed cases ("" when nothing changed)
@@ -32,6 +33,7 @@ BACKENDS = {
     "defaults": ("cuda", "wgpu"),
     "cpu-1t": (),
     "cpu-16t": (),
+    "apple-m5pro-metal": (),
 }
 
 

@@ -53,7 +53,7 @@ CACHE = os.environ.get("PERFSNAP_CACHE") or os.path.join(os.path.expanduser("~")
 
 
 
-PERSONAS = ["defaults", "rtx3090-cuda", "rtx3090-wgpu", "rtx3080l-cuda", "rtx3080l-wgpu", "cpu-1t", "cpu-16t", "generic-wgpu"]
+PERSONAS = ["defaults", "rtx3090-cuda", "rtx3090-wgpu", "rtx3080l-cuda", "rtx3080l-wgpu", "cpu-1t", "cpu-16t", "generic-wgpu", "apple-m5pro-metal"]
 SUITES = ["ml", "cfd", "datasci", "compute", "compact", "jit", "sparse", "accum"]
 # Groups (`suite/group`) that took a second or more on the null backend of rtx3090-cuda when the set was drawn: the full set only.
 SLOW_GROUPS = {
