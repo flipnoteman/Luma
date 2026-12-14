@@ -1,4 +1,4 @@
-//! Compiling kernels: KIR to MSL to a pipeline, through the binary archive and the in-memory cache.
+//! Compiling kernels: KIR to MSL to a pipeline, through the archive of its pipeline and the in-memory cache.
 
 use std::borrow::Cow;
 
@@ -8,6 +8,7 @@ use objc2::rc::autoreleasepool;
 use objc2_foundation::{NSArray, NSString};
 use objc2_metal::{MTLComputePipelineDescriptor, MTLComputePipelineState, MTLDevice, MTLLibrary, MTLPipelineOption};
 
+use super::archive;
 use super::gemm_api::compile_options;
 use super::index::{IndexRecord, MSL_MAGIC, msl_stem};
 use super::{MetalKernel, MetalSharedDevice, MtlPipeline, lock};
@@ -51,7 +52,7 @@ impl MetalSharedDevice {
         Some(MetalKernel { pipeline, abi: decoded.abi, array_lengths: decoded.array_lengths, group: None, index: Some(record.to_vec()) })
     }
 
-    /// The pipeline of the MSL `source`: one a backend of the process made already, else loaded from the binary archive, else compiled.
+    /// The pipeline of the MSL `source`: one a backend of the process made already, else loaded from the archive of the pipeline, else compiled.
     pub(super) fn pipeline_for(&self, source: &str, entry: &str, fast_math: bool, invocations: u64, label: &str) -> Result<MtlPipeline, BackendError> {
         let invocations = u32::try_from(invocations).unwrap_or(u32::MAX);
         let key = (source.to_owned(), fast_math, invocations);
@@ -86,21 +87,23 @@ impl MetalSharedDevice {
             // SAFETY: every dispatch of the kernel uses a threadgroup of exactly `invocations` threads, a multiple of the execution width.
             unsafe { descriptor.setThreadGroupSizeIsMultipleOfThreadExecutionWidth(true) };
         }
-        let archive = lock(&self.archive).handle(&self.device, self.kernels.dir());
-        if let Some(archive) = &archive {
-            descriptor.setBinaryArchives(Some(&NSArray::from_retained_slice(std::slice::from_ref(archive))));
+        let file = self.kernels.dir().map(|dir| archive::path(dir, source, fast_math, invocations));
+        let archive = file.as_deref().and_then(|file| archive::open(&self.device, file));
+        if let Some(archive) = archive {
+            descriptor.setBinaryArchives(Some(&NSArray::from_retained_slice(std::slice::from_ref(&archive))));
             if let Ok(pipeline) = self.device.newComputePipelineStateWithDescriptor_options_reflection_error(&descriptor, MTLPipelineOption::FailOnBinaryArchiveMiss, None) {
                 self.kernels.note_kernel_loaded();
                 return Ok(pipeline);
             }
+            descriptor.setBinaryArchives(None);
         }
         let pipeline = self
             .kernels
             .timed_compile(|| self.device.newComputePipelineStateWithDescriptor_options_reflection_error(&descriptor, MTLPipelineOption::None, None))
             .map_err(|e| fail("pipeline", e.localizedDescription().to_string()))?;
         self.kernels.note_kernel_compiled();
-        if archive.is_some() {
-            lock(&self.archive).add(&descriptor);
+        if let Some(file) = &file {
+            lock(&self.pending).add(&self.device, file.clone(), &descriptor);
         }
         Ok(pipeline)
     }

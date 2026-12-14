@@ -282,8 +282,8 @@ struct MetalSharedDevice {
     pipelines: Mutex<HashMap<(String, bool, u32), MtlPipeline>>,
     /// The cache of this device's kernel binaries and the MSL they are compiled from.
     kernels: Arc<DiskCache>,
-    /// The binary archive of the pipelines, in the directory of `kernels`.
-    archive: Mutex<archive::MetalArchive>,
+    /// The archives of the pipelines compiled since the last flush.
+    pending: Mutex<archive::Pending>,
     /// Textures over buffers, where the device has them.
     textures: Option<texture::TextureSupport>,
 }
@@ -335,8 +335,11 @@ fn open_shared() -> Result<MetalSharedDevice, BackendError> {
         let disk = DiskCache::open(cache::directory(), key);
         let cap = memory_bytes.map_or(1 << 30, |memory| memory / 5 * 4 / 2);
         let kernels = disk.kernels("metal", crate::CODE_REVISION ^ crate::GEMM_REVISION.rotate_left(17));
+        if let Some(dir) = kernels.dir() {
+            archive::remove_legacy(dir);
+        }
         let textures = texture::TextureSupport::probe(&device);
-        Ok(MetalSharedDevice { device, info, l2_bytes: hw::cache_bytes(), disk, cost: Arc::new(OnceLock::new()), apple8, cap, pipelines: Mutex::new(HashMap::new()), kernels, archive: Mutex::new(archive::MetalArchive::default()), textures })
+        Ok(MetalSharedDevice { device, info, l2_bytes: hw::cache_bytes(), disk, cost: Arc::new(OnceLock::new()), apple8, cap, pipelines: Mutex::new(HashMap::new()), kernels, pending: Mutex::new(archive::Pending::default()), textures })
     })
 }
 
@@ -391,7 +394,7 @@ impl Drop for MetalBackend {
     fn drop(&mut self) {
         // Submitted work must be finished before its buffers and the device are handed on.
         let _ = self.sync(Duration::ZERO);
-        lock(&self.shared.archive).flush(self.shared.kernels.dir());
+        lock(&self.shared.pending).flush();
     }
 }
 

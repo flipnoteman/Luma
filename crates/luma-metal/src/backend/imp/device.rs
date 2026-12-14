@@ -186,8 +186,7 @@ impl Backend for MetalBackend {
         if record != luma_core::hal::kidx::NATIVE_RECORD && IndexRecord::decode(record).is_none() {
             return;
         }
-        // A marker names no pipeline that is not in the archive file.
-        lock(&self.shared.archive).flush(self.shared.kernels.dir());
+        lock(&self.shared.pending).flush();
         self.shared.kernels.store_blob(stem, luma_core::hal::kidx::KERNEL_INDEX_MAGIC, &payload);
     }
 
