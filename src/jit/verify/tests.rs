@@ -106,6 +106,7 @@ fn the_wait_is_the_trials_cost_over_the_saving_of_a_launch() {
     let ctx = timed_at(40_000.0);
     assert_eq!((wait(&ctx, said(320_000.0)), wait(&ctx, said(1_000.0)), wait(&ctx, said(7_000.0))), (1, 320, 46));
     assert_eq!(wait(&ctx, said(0.0)), u64::MAX, "no saving is never paid back");
+    assert_eq!(wait(&ctx, said(f64::NAN)), u64::MAX, "a saving that is no number is never paid back");
     // Timings that were not measured are not charged: the trial starts at once.
     assert_eq!(wait(&timed_at(0.0), said(1_000.0)), 0);
 }

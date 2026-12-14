@@ -122,7 +122,10 @@ fn wait(ctx: &Context, said: Said) -> u64 {
     if trial_ns <= 0.0 {
         return 0;
     }
-    // (A saving that is no number, or none, is never paid back: the saturating cast makes the wait as long as can be counted.)
+    // (A saving that is no number, or none, is never paid back: the wait is as long as can be counted.)
+    if said.saving_ns.is_nan() {
+        return u64::MAX;
+    }
     (trial_ns / said.saving_ns.abs()).ceil() as u64
 }
 

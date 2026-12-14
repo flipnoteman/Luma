@@ -123,12 +123,12 @@ impl MetalBackend {
         let block = RcBlock::new(move |finished: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
             // SAFETY: Metal passes the command buffer that completed, alive for the call.
             let finished = unsafe { finished.as_ref() };
-            if let Some((tag, times)) = &times {
-                if finished.status() != MTLCommandBufferStatus::Error {
-                    let seconds = finished.GPUEndTime() - finished.GPUStartTime();
-                    if seconds.is_finite() && seconds > 0.0 {
-                        lock(times).push((*tag, Duration::from_secs_f64(seconds)));
-                    }
+            if let Some((tag, times)) = &times
+                && finished.status() != MTLCommandBufferStatus::Error
+            {
+                let seconds = finished.GPUEndTime() - finished.GPUStartTime();
+                if seconds.is_finite() && seconds > 0.0 {
+                    lock(times).push((*tag, Duration::from_secs_f64(seconds)));
                 }
             }
             let error = (finished.status() == MTLCommandBufferStatus::Error).then(|| match finished.error() {
