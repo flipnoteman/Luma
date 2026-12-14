@@ -10,7 +10,7 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::mem::MaybeUninit;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use luma_core::hal::{copy_parallel, copy_parallel_host, HostBytes, Stage};
@@ -30,8 +30,7 @@ mod lineage;
 mod writeback;
 mod uma;
 
-pub(crate) use writeback::{Goal, WriteJob};
-pub(crate) use uma::HostRead;
+pub(crate) use {uma::HostRead, writeback::{Goal, WriteJob}};
 use writeback::{Kind, OutRing};
 
 /// Smallest list length worth pruning.
@@ -153,9 +152,10 @@ struct Side {
     planned: Mutex<Option<Weak<Schedule>>>,
     /// Why the step that was to write the segment failed; every later use of the data fails with it.
     failed: OnceLock<Arc<LumaError>>,
-    /// Number of live [`HostRead`]s: the host executor is reading the bytes of a segment in host memory or in an idle device buffer
-    /// of unified memory, which neither moves, nor is evicted, nor changes meanwhile.
+    /// Number of live [`HostRead`]s: the bytes neither move, nor are evicted, nor change meanwhile (see [`Segment::uma_read`]).
     host_readers: AtomicU32,
+    /// The program (plus one) of the host stage whose result this segment holds, until a command binds it (see `uma.rs`).
+    host_made: AtomicU16,
 }
 
 /// The read-ahead state of a file-backed segment.
@@ -1000,8 +1000,8 @@ impl Segment {
         }
         loop {
             if let State::Device(buffer) = &*lock(&self.state) {
-                // A host read of the buffer ends before a write pin: the host executor reads it in place.
-                if write && self.host_readers_live() {
+                // A host read of the buffer ends before a write pin; a command that binds a host stage's result tells the stage.
+                if self.side.get().is_some() && self.pinned_by_device(write) {
                     std::thread::yield_now();
                     continue;
                 }
@@ -1355,28 +1355,11 @@ impl Segment {
         }
         // In unified memory the segment is host memory like `dst`: a copy between host buffers, bound by the host's memory.
         let copy = if self.ctx.zero_copy() { copy_parallel_host } else { copy_parallel };
-        if self.with_host_bytes(|data| copy(&data[..dst.len()], dst)).is_some() {
+        if self.host_bytes(false, |data| copy(&data[..dst.len()], dst)).is_some() {
             return Ok(());
         }
         let pin = self.pin_read()?;
         self.ctx.read_into(pin.buffer(), dst)
-    }
-
-    /// Calls `f` with the segment's data when the host can read it right now: held in host
-    /// memory, or in an idle directly accessible device buffer. `None` otherwise.
-    pub(crate) fn with_host_bytes<R>(&self, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
-        // A planned segment holds stale bytes: the caller falls into the pin path, which commits.
-        if self.is_planned() || self.ctx.recording_here() {
-            return None;
-        }
-        match &*lock(&self.state) {
-            State::Host(data) => Some(f(&data.as_slice()[..self.bytes as usize])),
-            State::Device(buffer) if self.pins.load(Ordering::Acquire) == 0 => self.ctx.host_ptr(buffer, self.bytes).map(|ptr| {
-                // SAFETY: `host_ptr` vouches for `self.bytes` readable bytes no GPU command writes, and the state lock keeps the buffer from being evicted.
-                f(unsafe { std::slice::from_raw_parts(ptr, self.bytes as usize) })
-            }),
-            State::Device(_) | State::Empty | State::Window(_) | State::Lineage | State::Away => None,
-        }
     }
 
     /// [`Segment::with_host_bytes`] with write access; a device buffer must not be pinned by a recording.
