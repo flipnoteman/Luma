@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use luma_core::{Backend, Buffer, BufferUsage, CompiledKernel, Dispatch, KernelTrust, RawArg};
+use luma_core::{Backend, Buffer, BufferUsage, CompiledKernel, Dispatch, KernelTrust, RawArg, RawKernel};
 use luma_core::hal::size_class;
 
 use super::*;
@@ -95,4 +95,75 @@ fn a_flushed_arm_is_dropped() {
     let mut out = Vec::new();
     backend.drain_launch_times(&mut out);
     assert!(out.is_empty());
+}
+
+/// A kernel that stores `index + add` to `out`.
+#[cfg(target_os = "macos")]
+fn add_module(add: u32) -> luma_core::kir::KernelModule {
+    use luma_core::kir::{BuiltinVar, KirType, ModuleBuilder};
+    let mut mb = ModuleBuilder::new("archive_test", "main", [4, 1, 1]);
+    let out = mb.add_storage_read_write("out", KirType::U32);
+    let mut b = mb.entry_builder();
+    let gid = b.builtin(BuiltinVar::GlobalInvocationId);
+    let i = b.field(gid, 0, KirType::U32);
+    b.store(out, i, i + b.lit_u32(add));
+    b.finish();
+    mb.finish()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_second_device_loads_the_kernel_of_a_record_from_the_archive_and_runs_it() {
+    use luma_core::{BindingInfo, BindingKind};
+    let (Ok(first), Ok(second)) = (open_shared(), open_shared()) else {
+        println!("SKIPPED: no Metal device");
+        return;
+    };
+    if first.kernels.dir().is_none() {
+        println!("SKIPPED: no cache directory");
+        return;
+    }
+    // A constant no earlier run compiled, so the first device compiles it.
+    let add = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos() | 1;
+    first.disk.set_counting(true);
+    let made = first.compile_msl_module(&add_module(add), None, "archive_test", KernelTrust::Trusted).unwrap();
+    let record = made.index.clone().expect("a trusted kernel is indexed");
+    assert_eq!(first.kernels.counts().kernels_compiled, 1);
+    lock(&first.archive).flush(first.kernels.dir());
+
+    second.disk.set_counting(true);
+    let loaded = second.load_msl_record(&record).expect("the record names stored MSL");
+    assert_eq!(loaded.index.as_deref(), Some(&record[..]));
+    assert_eq!(second.kernels.counts().kernels_loaded, 1, "the pipeline comes from the archive");
+    assert_eq!(second.kernels.counts().kernels_compiled, 0);
+
+    let Ok(backend) = open() else { return };
+    let bindings = vec![BindingInfo { name: "out".into(), kind: BindingKind::StorageReadWrite, element_stride: Some(4), min_size: None }];
+    let kernel = CompiledKernel::new("archive_test".into(), RawKernel::new(loaded), bindings, 1, None, [4, 1, 1]);
+    let buffer = backend.create_buffer(16, BufferUsage::STORAGE, false).unwrap();
+    launch(&*backend, &kernel, &buffer);
+    backend.sync(Duration::from_secs(5)).unwrap();
+    let mut out = [std::mem::MaybeUninit::<u8>::uninit(); 16];
+    backend.read_into(&buffer, &mut out, false, Duration::from_secs(5)).unwrap();
+    // SAFETY: `read_into` filled all 16 bytes.
+    let bytes = unsafe { std::mem::transmute::<[std::mem::MaybeUninit<u8>; 16], [u8; 16]>(out) };
+    let words: Vec<u32> = bytes.chunks(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect();
+    assert_eq!(words, [add, add + 1, add + 2, add + 3]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_corrupt_archive_is_replaced_not_fatal() {
+    let Ok(shared) = open_shared() else {
+        println!("SKIPPED: no Metal device");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("luma-archive-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("pipelines.metallib");
+    std::fs::write(&file, b"not a metal archive").unwrap();
+    let mut archive = archive::MetalArchive::default();
+    assert!(archive.handle(&shared.device, Some(&dir)).is_some(), "an empty archive takes its place");
+    assert!(!file.exists(), "the unloadable file is gone");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

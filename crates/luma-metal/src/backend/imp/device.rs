@@ -1,6 +1,5 @@
 //! `MetalBackend` as a `Backend`: buffers, kernels, dispatch, transfers and graph capture.
 
-use std::borrow::Cow;
 use std::mem::MaybeUninit;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::Ordering;
@@ -26,22 +25,20 @@ use luma_core::{
 };
 use luma_core::hal::{copy_parallel, size_class};
 use luma_core::kir::KernelModule;
-use objc2::rc::autoreleasepool;
-use objc2_foundation::{NSRange, NSString};
+use objc2_foundation::NSRange;
 use objc2_metal::{
     MTLBlitCommandEncoder,
     MTLBuffer,
     MTLCommandBuffer,
     MTLCommandBufferStatus,
-    MTLCompileOptions,
-    MTLComputePipelineState,
     MTLDevice,
-    MTLLibrary,
     MTLSize,
 };
 
-use crate::codegen::{emit_with_workgroup_init, MslAbi};
+use crate::codegen::MslAbi;
 
+use super::compile::check_module;
+use super::index::IndexRecord;
 use super::{
     ByteSlice,
     CHUNK_BYTES,
@@ -130,54 +127,38 @@ impl Backend for MetalBackend {
     }
 
     fn compile_kernel(&self, module: &KernelModule, used: Option<&[bool]>, label: &str, trust: KernelTrust) -> Result<RawKernel, BackendError> {
-        if let Some(mask) = used
-            && mask.len() != module.bindings.len()
-        {
-            return Err(BackendError::KernelBinding(format!("the used-binding mask has {} entries for {} bindings", mask.len(), module.bindings.len())));
-        }
-        if module.bindings.iter().any(|b| matches!(b.kind, luma_core::BindingKind::Texture2d | luma_core::BindingKind::Sampler)) {
-            return Err(BackendError::Unsupported(format!("kernel `{label}` reads a texture; the Metal backend has no textures")));
-        }
-        let checked = if trust.checks_bounds() { luma_core::kir::opt::with_bounds_checks(module) } else { Cow::Borrowed(module) };
-        let optimized = luma_core::kir::optimize_for_target(&checked, false);
-        let msl = emit_with_workgroup_init(&optimized, used, trust.zero_workgroup_memory());
-        let array_lengths = msl
-            .array_lengths
-            .iter()
-            .map(|&binding| (binding, checked.bindings.get(binding as usize).and_then(|b| b.element_stride).unwrap_or(1)))
-            .collect();
+        self.shared.compile_msl_module(module, used, label, trust).map(RawKernel::new)
+    }
 
-        let fail = |what: &str, message: String| BackendError::ShaderCompile(format!("kernel `{label}`: {what}: {message}"));
-        let fast_math = !optimized.uses_exact_f32;
-        let key = (msl.source.clone(), fast_math);
-        let cached = lock(&self.shared.pipelines).get(&key).cloned();
-        let pipeline = match cached {
-            Some(pipeline) => pipeline,
-            None => {
-                let pipeline = autoreleasepool(|_| {
-                    let options = MTLCompileOptions::new();
-                    #[allow(deprecated)]
-                    options.setFastMathEnabled(fast_math);
-                    let source = NSString::from_str(&msl.source);
-                    let library = self
-                        .device()
-                        .newLibraryWithSource_options_error(&source, Some(&options))
-                        .map_err(|e| fail("Metal library", e.localizedDescription().to_string()))?;
-                    let name = NSString::from_str(&msl.entry_name);
-                    let function = library.newFunctionWithName(&name).ok_or_else(|| fail("entry point", format!("`{}` is missing", msl.entry_name)))?;
-                    self.device().newComputePipelineStateWithFunction_error(&function).map_err(|e| fail("pipeline", e.localizedDescription().to_string()))
-                })?;
-                lock(&self.shared.pipelines).insert(key, pipeline.clone());
-                pipeline
-            }
-        };
+    fn compile_kernel_deferred(&self, module: KernelModule, used: Option<Box<[bool]>>, label: &str, trust: KernelTrust) -> Result<RawKernel, BackendError> {
+        check_module(&module, used.as_deref(), label)?;
+        let shared = Arc::clone(&self.shared);
+        let label = label.to_owned();
+        Ok(RawKernel::spawn(move || shared.compile_msl_module(&module, used.as_deref(), &label, trust)))
+    }
 
-        let invocations: u64 = optimized.workgroup_size.iter().map(|&x| u64::from(x.max(1))).product();
-        let limit = pipeline.maxTotalThreadsPerThreadgroup() as u64;
-        if invocations > limit {
-            return Err(BackendError::KernelWorkgroup(format!("kernel `{label}` runs {invocations} invocations per workgroup, the pipeline allows {limit}")));
+    fn kernel_index(&self) -> Option<&Arc<DiskCache>> {
+        Some(&self.shared.kernels)
+    }
+
+    fn index_record(&self, kernel: &RawKernel) -> Option<Vec<u8>> {
+        if !kernel.is_ready() {
+            return None;
         }
-        Ok(RawKernel::new(MetalKernel { pipeline, abi: msl.abi, array_lengths }))
+        kernel.resolve::<MetalKernel>().ok()?.index.clone()
+    }
+
+    fn index_store(&self, stem: &str, payload: Vec<u8>, record: &[u8]) {
+        if record != luma_core::hal::kidx::NATIVE_RECORD && IndexRecord::decode(record).is_none() {
+            return;
+        }
+        // A marker names no pipeline that is not in the archive file.
+        lock(&self.shared.archive).flush(self.shared.kernels.dir());
+        self.shared.kernels.store_blob(stem, luma_core::hal::kidx::KERNEL_INDEX_MAGIC, &payload);
+    }
+
+    fn load_indexed(&self, record: &[u8]) -> Option<RawKernel> {
+        self.shared.load_msl_record(record).map(RawKernel::new)
     }
 
     fn record_launch(&self, kernel: &CompiledKernel, dispatch: Dispatch<'_>, size: [u32; 3], args: &[RawArg<'_>]) -> Result<u32, BackendError> {

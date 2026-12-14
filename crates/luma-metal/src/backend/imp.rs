@@ -24,9 +24,12 @@ use objc2_metal::{
 
 use crate::codegen::MslAbi;
 
+mod archive;
 mod buffers;
+mod compile;
 mod device;
 mod encode;
+mod index;
 #[cfg(test)]
 mod tests;
 
@@ -109,6 +112,8 @@ struct MetalKernel {
     /// `(binding, element stride)` of every binding whose element count the kernel reads,
     /// ascending, in the order the lengths are packed.
     array_lengths: Vec<(u32, u32)>,
+    /// What the structural index keeps of the kernel (see `index::IndexRecord`), `None` where it is not kept.
+    index: Option<Vec<u8>>,
 }
 
 // SAFETY: a compute pipeline state is immutable and Metal documents it as thread safe.
@@ -262,7 +267,11 @@ struct MetalSharedDevice {
     /// Most bytes of idle buffers a backend keeps for reuse.
     cap: u64,
     /// Compiled pipelines by `(MSL source, fast math)`, shared by every backend on the device.
-    pipelines: Mutex<HashMap<(String, bool), MtlPipeline>>,
+    pipelines: Mutex<HashMap<(String, bool, u32), MtlPipeline>>,
+    /// The cache of this device's kernel binaries and the MSL they are compiled from.
+    kernels: Arc<DiskCache>,
+    /// The binary archive of the pipelines, in the directory of `kernels`.
+    archive: Mutex<archive::MetalArchive>,
 }
 
 /// Alignment of the offset of a bound storage range. [verify: Metal's device buffers allow 4]
@@ -310,7 +319,8 @@ fn open_shared() -> Result<MetalSharedDevice, BackendError> {
         let key = format!("metal-{:016x}", cache::fnv1a(identity.as_bytes()));
         let disk = DiskCache::open(cache::directory(), key);
         let cap = memory_bytes.map_or(1 << 30, |memory| memory / 5 * 4 / 2);
-        Ok(MetalSharedDevice { device, info, disk, cost: Arc::new(OnceLock::new()), cap, pipelines: Mutex::new(HashMap::new()) })
+        let kernels = disk.kernels("metal", crate::CODE_REVISION ^ crate::GEMM_REVISION.rotate_left(17));
+        Ok(MetalSharedDevice { device, info, disk, cost: Arc::new(OnceLock::new()), cap, pipelines: Mutex::new(HashMap::new()), kernels, archive: Mutex::new(archive::MetalArchive::default()) })
     })
 }
 
@@ -365,6 +375,7 @@ impl Drop for MetalBackend {
     fn drop(&mut self) {
         // Submitted work must be finished before its buffers and the device are handed on.
         let _ = self.sync(Duration::ZERO);
+        lock(&self.shared.archive).flush(self.shared.kernels.dir());
     }
 }
 

@@ -61,6 +61,20 @@ fn wait_for_marker(index: &DiskCache, stem: &str) {
     }
 }
 
+/// The cache files a backend's record of a kernel names: its binary, and the module a CUDA binary is linked from.
+fn binary_of(record: &[u8]) -> (String, String) {
+    // Metal's record holds the stem of the MSL (`msl-` and 16 hex digits) as its last text.
+    if let Some(at) = record.windows(4).rposition(|window| window == b"msl-") {
+        let stem = String::from_utf8_lossy(&record[at..(at + 20).min(record.len())]).into_owned();
+        return (stem.clone(), stem);
+    }
+    // The CUDA record: the revision of the code generator (8 bytes), the length of the binary's stem and the stem.
+    let len = u32::from_le_bytes(record[8..12].try_into().unwrap()) as usize;
+    let binary = std::str::from_utf8(&record[12..12 + len]).unwrap().to_owned();
+    let module = format!("cumod-{}", binary.trim_start_matches("cubin-"));
+    (binary, module)
+}
+
 fn scratch(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("luma-kidx-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -227,15 +241,15 @@ fn a_second_process_child() {
     // A library kernel whose marker is good but whose binary is gone (the cache was pruned): only that kernel is lowered again, from its key.
     for (what, marker) in [("keyed", &markers[4]), ("built-in", &markers[3]), ("user", &markers[6])] {
         let record = IndexedKernel::decode(&index.load_blob(marker, KERNEL_INDEX_MAGIC).expect("the marker is there")).expect("a marker").backend;
-        // The CUDA record: the revision of the code generator (8 bytes), the length of the binary's stem and the stem.
-        let len = u32::from_le_bytes(record[8..12].try_into().unwrap()) as usize;
-        let binary = std::str::from_utf8(&record[12..12 + len]).unwrap().to_owned();
-        assert!(index.has_blob(&binary) || index.has_blob(&format!("cumod-{}", binary.trim_start_matches("cubin-"))), "the {what} kernel's binary is kept");
+        let (binary, companion) = binary_of(&record);
+        assert!(index.has_blob(&binary) || index.has_blob(&companion), "the {what} kernel's binary is kept");
         index.remove_blob(&binary);
-        index.remove_blob(&format!("cumod-{}", binary.trim_start_matches("cubin-")));
+        index.remove_blob(&companion);
         let ctx = open();
         let (_, _, _, loaded, lowered) = run(&ctx);
-        assert_eq!((loaded, lowered), (1 + LIBRARY, 1), "the {what} kernel whose binary is gone is lowered again, the others load");
+        // Metal's pipeline is in its binary archive when only the MSL it is made from is gone: it is loaded again, not compiled.
+        let relinked = if ctx.info().backend == luma_core::BackendKind::Metal { 2 + LIBRARY } else { 1 + LIBRARY };
+        assert_eq!((loaded, lowered), (relinked, 1), "the {what} kernel whose binary is gone is lowered again, the others load");
         drop(ctx);
         wait_for_all();
     }
