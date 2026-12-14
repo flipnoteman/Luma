@@ -292,7 +292,8 @@ fn lazy_operands_and_errors() {
     let (lo, diag, up, rhs) = (arr(&sys.lo), arr(&sys.diag), arr(&sys.up), arr(&sys.rhs));
     let got = solve_tridiagonal(0, &(&lo * 1.0), &(&diag + 0.0), &up, &(&rhs * 1.0)).to_vec().unwrap();
     let want = solve_tridiagonal(0, &lo, &diag, &up, &rhs).to_vec().unwrap();
-    assert_eq!(got, want);
+    // The stored operands of an idle unified-memory device may be solved on the host, whose arithmetic is not the device's bit for bit.
+    assert_close(&got, &want, 1e-5, 1e-6);
 
     let other = Array::from_slice_on(&ctx, &values(40 * 6, 1, 0.0, 1.0), [40, 6]).unwrap();
     let err = solve_tridiagonal(0, &lo, &other, &up, &rhs).to_vec().unwrap_err();

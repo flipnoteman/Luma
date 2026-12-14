@@ -474,10 +474,10 @@ pub(super) fn padded_copy(array: &Array<f32>) -> Array<f32> {
 /// where the matrix unit's price (`host::AMX_*`) is below the device's, for operands that are not lazy products (those are the device's
 /// to fuse). Reads nothing of the device's state or the operands' buffers.
 fn amx_beats_gpu(view: &ContractionView<'_>, ctx: &Context, geom: Geometry) -> bool {
-    use crate::host::{AMX_OPS_PER_NS, AMX_OVERHEAD_NS, FAST_SGEMM, GPU_GEMM_FLOOR_NS, GPU_GEMM_SHARE, GPU_NATIVE_GEMM_SHARE, MAX_AMX_ELEMS, MAX_AMX_FMAS};
+    use crate::host::{AMX_OPS_PER_NS, AMX_OVERHEAD_NS, FAST_SGEMM, GPU_GEMM_FLOOR_NS, GPU_GEMM_SHARE, GPU_NATIVE_GEMM_SHARE, MAX_AMX_ELEMS, MAX_AMX_FMAS, MAX_AMX_K};
     let (m, n, k) = (u64::from(geom.m), u64::from(geom.n), u64::from(geom.k));
     let fmas = m * n * k;
-    if !FAST_SGEMM || !ctx.zero_copy() || ctx.is_cpu() || ctx.gpu_state_pinned() || fmas > MAX_AMX_FMAS || m * k > MAX_AMX_ELEMS || k * n > MAX_AMX_ELEMS || m * n > MAX_AMX_ELEMS {
+    if !FAST_SGEMM || !ctx.zero_copy() || ctx.is_cpu() || ctx.gpu_state_pinned() || fmas > MAX_AMX_FMAS || k > MAX_AMX_K || m * k > MAX_AMX_ELEMS || k * n > MAX_AMX_ELEMS || m * n > MAX_AMX_ELEMS {
         return false;
     }
     if view.lhs.structured().is_some() || view.rhs.structured().is_some() {

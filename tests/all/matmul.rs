@@ -286,9 +286,9 @@ fn a_lazy_operand_is_not_evaluated_separately() {
     a.eval().unwrap();
     b.eval().unwrap();
     ctx.flush().unwrap();
-    // A backend with native products (the CPU one, or CUDA's own kernels) computes lazy operands first, together.
+    // A backend with native products (the CPU one, or CUDA's and Metal's own kernels) computes lazy operands first, together.
     let own_gemm = std::env::var("LUMA_OWN_GEMM").as_deref().map(str::trim) != Ok("off");
-    let native = (ctx.backend() == luma::BackendKind::Cpu && std::env::var("LUMA_NATIVE_GEMM").as_deref().map(str::trim) != Ok("off")) || (ctx.backend() == luma::BackendKind::Cuda && own_gemm);
+    let native = (ctx.backend() == luma::BackendKind::Cpu && std::env::var("LUMA_NATIVE_GEMM").as_deref().map(str::trim) != Ok("off")) || (matches!(ctx.backend(), luma::BackendKind::Cuda | luma::BackendKind::Metal) && own_gemm);
     // The product is made and used inside the region, so a lazy call site launches within it too, and `eval` evaluates the product alone
     // (a `check` would also evaluate the operand, which an array still holds).
     let (c, profile) = ctx.profile(|| {

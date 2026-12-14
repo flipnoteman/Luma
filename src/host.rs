@@ -36,6 +36,9 @@ pub(crate) const MAX_MATMUL_FMAS: u64 = 1_000_000;
 /// Most multiply-adds / elements of an operand or the result of a product the host's matrix unit (`FAST_SGEMM`) takes from an idle device.
 pub(crate) const MAX_AMX_FMAS: u64 = 150_000_000;
 pub(crate) const MAX_AMX_ELEMS: u64 = 1_048_576;
+/// Longest K the matrix unit takes: `cblas_sgemm` sums K in one chain (the error of an `fma` chain, 6.1e-4 at K = 16384 on values in
+/// [-1, 1] against 1.2e-4 for a sum the device splits), so a long product stays on the device.
+pub(crate) const MAX_AMX_K: u64 = 4096;
 /// What the matrix unit does, as the price of a product on it: multiply-add operations per nanosecond and the nanoseconds a call costs
 /// (M5 Pro, `cblas_sgemm` over shared buffers: 256^3 in 23 us, 512^3 in 194 us).
 pub(crate) const AMX_OPS_PER_NS: f64 = 1_500.0;
