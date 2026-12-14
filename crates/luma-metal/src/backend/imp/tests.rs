@@ -96,3 +96,16 @@ fn a_flushed_arm_is_dropped() {
     backend.drain_launch_times(&mut out);
     assert!(out.is_empty());
 }
+
+#[test]
+fn apple_silicon_reports_cores_and_cache() {
+    let Ok(backend) = open() else {
+        return;
+    };
+    if backend.info().profile != luma_core::TuningProfile::Apple {
+        return;
+    }
+    assert!(backend.info().compute_units.is_some_and(|n| n > 0));
+    assert_eq!(backend.info().threads_per_unit, Some(1024));
+    assert!(backend.l2_cache_bytes().is_some());
+}

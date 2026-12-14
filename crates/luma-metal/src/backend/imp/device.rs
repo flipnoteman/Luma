@@ -71,6 +71,10 @@ impl Backend for MetalBackend {
         &self.info
     }
 
+    fn l2_cache_bytes(&self) -> Option<u64> {
+        self.shared.l2_bytes
+    }
+
     fn storage_offset_align(&self) -> u64 {
         STORAGE_OFFSET_ALIGN
     }

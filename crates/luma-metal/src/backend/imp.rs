@@ -27,6 +27,7 @@ use crate::codegen::MslAbi;
 mod buffers;
 mod device;
 mod encode;
+mod hw;
 #[cfg(test)]
 mod tests;
 
@@ -257,6 +258,8 @@ unsafe impl Send for Batch {}
 struct MetalSharedDevice {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     info: DeviceInfo,
+    /// Bytes of the performance cores' L2 cache.
+    l2_bytes: Option<u64>,
     disk: Arc<DiskCache>,
     cost: Arc<OnceLock<CostModel>>,
     /// Most bytes of idle buffers a backend keeps for reuse.
@@ -302,15 +305,15 @@ fn open_shared() -> Result<MetalSharedDevice, BackendError> {
                 max_workgroup_invocations: invocations,
                 max_workgroup_storage_bytes: device.maxThreadgroupMemoryLength() as u32,
             },
-            // Metal does not report the GPU core count.
-            compute_units: None,
-            threads_per_unit: None,
+            compute_units: hw::gpu_core_count(device.registryID()),
+            threads_per_unit: apple_silicon.then_some(1024),
         };
+        device.setShouldMaximizeConcurrentCompilation(true);
         let identity = format!("{name}\n{}\n{apple_silicon}", std::env::consts::ARCH);
         let key = format!("metal-{:016x}", cache::fnv1a(identity.as_bytes()));
         let disk = DiskCache::open(cache::directory(), key);
         let cap = memory_bytes.map_or(1 << 30, |memory| memory / 5 * 4 / 2);
-        Ok(MetalSharedDevice { device, info, disk, cost: Arc::new(OnceLock::new()), cap, pipelines: Mutex::new(HashMap::new()) })
+        Ok(MetalSharedDevice { device, info, l2_bytes: hw::cache_bytes(), disk, cost: Arc::new(OnceLock::new()), cap, pipelines: Mutex::new(HashMap::new()) })
     })
 }
 
