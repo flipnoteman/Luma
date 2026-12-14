@@ -344,4 +344,44 @@ mod tests {
         let got = try_matmul_in_place(&ctx, &lhs, &rhs, m, n, k).expect("the host takes the product");
         close(&got.to_vec().unwrap(), &want, k);
     }
+
+    /// Where each of `calls` products at one call site ran (`true`: on the host), the result of each read back or fed to a device kernel.
+    fn routes(ctx: &Context, calls: usize, read_back: bool) -> Vec<bool> {
+        let (m, n, k) = (1024usize, 512usize, 64usize);
+        let a = Array::from_slice_on(ctx, &data(k * m, 8), [k, m]).unwrap();
+        let b = Array::from_slice_on(ctx, &data(n * k, 9), [n, k]).unwrap();
+        a.eval().unwrap();
+        b.eval().unwrap();
+        ctx.sync().unwrap();
+        ctx.record_decisions(true);
+        let mut routes = Vec::new();
+        for _ in 0..calls {
+            let c = a.matmul(&b);
+            if read_back {
+                c.to_vec().unwrap();
+            } else {
+                // More elements than the host's elementwise route takes: a device kernel binds the product's buffer.
+                (&c * 2.0).eval().unwrap();
+            }
+            ctx.sync().unwrap();
+            let plans: Vec<_> = ctx.take_decisions().into_iter().filter(|d| d.site == DecisionSite::MatmulPlan).collect();
+            assert_eq!(plans.len(), 1, "{plans:?}");
+            routes.push(plans[0].chosen == "host");
+        }
+        routes
+    }
+
+    #[test]
+    fn a_product_whose_results_feed_device_kernels_leaves_the_host() {
+        let Some(ctx) = matrix_unit() else { return };
+        let routes = routes(&ctx, 5, false);
+        assert!(routes[0], "{routes:?}");
+        assert!(!routes[3] && !routes[4], "{routes:?}");
+    }
+
+    #[test]
+    fn a_product_that_is_read_back_stays_on_the_host() {
+        let Some(ctx) = matrix_unit() else { return };
+        assert_eq!(routes(&ctx, 5, true), [true; 5]);
+    }
 }

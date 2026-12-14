@@ -303,8 +303,8 @@ impl Default for HostSites {
 }
 
 impl HostSites {
-    /// The slot of the program of `shape`.
-    fn slot(shape: u64) -> usize {
+    /// The slot of the program (or product site) of `shape`.
+    pub(crate) fn slot(shape: u64) -> usize {
         (shape.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as usize
     }
 
@@ -322,6 +322,11 @@ impl HostSites {
     pub(crate) fn note_fed(&self, slot: usize) {
         let fed = &self.fed[slot];
         fed.store(fed.load(Ordering::Relaxed).saturating_add(1), Ordering::Relaxed);
+    }
+
+    /// Whether the results of the host stages in `slot` fed device work often enough (see [`FED`]) for the device to be a pipeline there.
+    pub(crate) fn is_pipeline(&self, slot: usize) -> bool {
+        self.fed[slot].load(Ordering::Relaxed) >= FED
     }
 
     /// Opens the aux CPU context on a thread of its own, once: it takes 7 to 13 ms (worker threads, code generator), which no call waits
@@ -390,7 +395,7 @@ fn idle_launch_ns(ctx: &Context, sites: &HostSites, slot: usize) -> Option<f64> 
         sites.streak.store(0, Ordering::Relaxed);
         return None;
     }
-    if sites.fed[slot].load(Ordering::Relaxed) >= FED {
+    if sites.is_pipeline(slot) {
         return None;
     }
     // This stage goes on the device and ends the run.

@@ -20,6 +20,14 @@ pub(super) fn fits_host(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -
     Some(params(StrategyId::CONTRACTION_HOST, geom))
 }
 
+/// The slot of `HostSites` of the product at a call site and of a shape.
+fn host_site(view: &ContractionView<'_>, geom: Geometry) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = crate::gpu::hash::FxHasher::default();
+    (view.location.file(), view.location.line(), view.location.column(), geom.m, geom.n, geom.k).hash(&mut hasher);
+    crate::jit::hostexec::HostSites::slot(hasher.finish())
+}
+
 /// Whether the host takes the product whatever the device is doing.
 fn small_for_host(geom: Geometry) -> bool {
     let (m, n, k) = (u64::from(geom.m), u64::from(geom.n), u64::from(geom.k));
@@ -39,7 +47,17 @@ pub(super) fn lower_host(subject: &Subject<'_>, params: &Params, emit: &mut Emit
         // Work queued on the device stays there: a product that waits for it, or one that breaks the chain, costs more than it saves.
         None
     } else {
-        crate::host::try_matmul_in_place(ctx, view.lhs, view.rhs, m, n, k)
+        // A product whose results feed device kernels is part of a pipeline the device keeps without a wait (see `HostSites`).
+        let slot = host_site(view, geom);
+        if ctx.jit().host_sites.is_pipeline(slot) {
+            None
+        } else {
+            let out = crate::host::try_matmul_in_place(ctx, view.lhs, view.rhs, m, n, k);
+            if let Some(out) = &out {
+                out.storage()?.segment(0).mark_host_made(slot);
+            }
+            out
+        }
     };
     match out {
         Some(out) => done(Arc::clone(out.storage()?)),
