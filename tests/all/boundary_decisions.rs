@@ -26,7 +26,7 @@ fn every_boundary_family_logs_its_choice() {
     let ctx = Context::new().unwrap();
     let cpu = ctx.backend() == BackendKind::Cpu;
     // Above the host paths' limits, so the kernels run on every device.
-    let n = 1 << 17;
+    let n = 1 << 18;
     let x = Array::<u32>::from_slice_on(&ctx, &keys(n), n).unwrap();
     let mask = x.gt(1000u32);
 

@@ -125,7 +125,8 @@ fn the_tier_one_shadow_pass_changes_nothing() {
     // `diag(a·b)` and `trace(a·b)` are exact rewrites at the default numerics (they run, they are not suggestions); explaining them
     // runs the shadow pass of tier 1 over every form and must leave the results as they are.
     let ctx = Context::new().unwrap();
-    let n = 128;
+    // Above the host paths' limits: an explained call never runs on the host, so the plain call must not either.
+    let n = 1024;
     let (a, b) = (square(&ctx, n, 9), square(&ctx, n, 10));
     let want = a.matmul(&b).diag(0).sum().item().unwrap();
     let (got, report) = ctx.explain(|| a.matmul(&b).diag(0).sum().item()).unwrap();
