@@ -75,6 +75,10 @@ impl Backend for MetalBackend {
         STORAGE_OFFSET_ALIGN
     }
 
+    fn kernel_revision(&self) -> u64 {
+        crate::GEMM_REVISION ^ crate::CODE_REVISION.rotate_left(17)
+    }
+
     fn memory_now(&self) -> Option<MemoryNow> {
         let total = self.info.memory_bytes?;
         let allocated = self.device().currentAllocatedSize() as u64;

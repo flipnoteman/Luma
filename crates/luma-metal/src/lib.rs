@@ -5,6 +5,9 @@
 pub mod backend;
 pub mod codegen;
 
+#[cfg(target_vendor = "apple")]
+include!(concat!(env!("OUT_DIR"), "/revisions.rs"));
+
 // `MTLCreateSystemDefaultDevice` needs the WindowServer/GPU connection that CoreGraphics sets up;
 // command line binaries do not link it otherwise.
 #[cfg(target_vendor = "apple")]

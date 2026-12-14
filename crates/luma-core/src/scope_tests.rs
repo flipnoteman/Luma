@@ -10,10 +10,11 @@ fn no_source_outside_the_revision_holds_kernel_code() {
     assert!(found.is_empty(), "these sources generate kernels and the revision leaves them out (`build/scope.rs`): {found:?}");
 }
 
-/// `luma` and `luma-cuda` carry a copy of `srcrev.rs` for their build scripts.
+/// `luma`, `luma-cuda` and `luma-metal` carry a copy of `srcrev.rs` for their build scripts.
 #[test]
 fn the_copies_of_srcrev_are_the_same_file() {
     let this = include_str!("srcrev.rs");
     assert_eq!(this, include_str!("../../../build/srcrev.rs"), "build/srcrev.rs of `luma` differs: copy crates/luma-core/src/srcrev.rs over it");
     assert_eq!(this, include_str!("../../luma-cuda/build/srcrev.rs"), "build/srcrev.rs of `luma-cuda` differs: copy crates/luma-core/src/srcrev.rs over it");
+    assert_eq!(this, include_str!("../../luma-metal/build/srcrev.rs"), "build/srcrev.rs of `luma-metal` differs: copy crates/luma-core/src/srcrev.rs over it");
 }
