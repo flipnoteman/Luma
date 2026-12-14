@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use luma_core::hal::{cache, copy_parallel};
+use luma_core::hal::{cache, copy_parallel_host};
 use luma_core::{
     Backend, BackendError, BackendKind, Buffer, BufferUsage, CostModel, DeviceInfo, DeviceLimits,
     DiskCache, ExecGraph, Features, FreeUploads, NativeBuffer, NativeKernel, RawArg, TuningProfile,
@@ -29,7 +29,10 @@ mod buffers;
 mod compile;
 mod device;
 mod encode;
+mod gemm_api;
+mod hw;
 mod index;
+mod texture;
 #[cfg(test)]
 mod tests;
 
@@ -114,6 +117,8 @@ struct MetalKernel {
     array_lengths: Vec<(u32, u32)>,
     /// What the structural index keeps of the kernel (see `index::IndexRecord`), `None` where it is not kept.
     index: Option<Vec<u8>>,
+    /// The threadgroup size the kernel runs on when it is not the launch's own (the matrix products').
+    group: Option<[u32; 3]>,
 }
 
 // SAFETY: a compute pipeline state is immutable and Metal documents it as thread safe.
@@ -231,6 +236,9 @@ struct Bound {
     pipeline: u64,
     /// The buffer slots `0..31`; slot 0 holds the `LumaGrid`.
     slots: [SlotState; 31],
+    /// The texture and sampler slots: ids of what is bound, 0 for none.
+    textures: [u64; 16],
+    samplers: [u64; 16],
 }
 
 struct Batch {
@@ -262,8 +270,12 @@ unsafe impl Send for Batch {}
 struct MetalSharedDevice {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     info: DeviceInfo,
+    /// Bytes of the performance cores' L2 cache.
+    l2_bytes: Option<u64>,
     disk: Arc<DiskCache>,
     cost: Arc<OnceLock<CostModel>>,
+    /// Whether the GPU is of Apple family 8 or later (`bfloat` matrices).
+    apple8: bool,
     /// Most bytes of idle buffers a backend keeps for reuse.
     cap: u64,
     /// Compiled pipelines by `(MSL source, fast math)`, shared by every backend on the device.
@@ -272,6 +284,8 @@ struct MetalSharedDevice {
     kernels: Arc<DiskCache>,
     /// The binary archive of the pipelines, in the directory of `kernels`.
     archive: Mutex<archive::MetalArchive>,
+    /// Textures over buffers, where the device has them.
+    textures: Option<texture::TextureSupport>,
 }
 
 /// Alignment of the offset of a bound storage range. [verify: Metal's device buffers allow 4]
@@ -285,6 +299,7 @@ fn open_shared() -> Result<MetalSharedDevice, BackendError> {
         let device = MTLCreateSystemDefaultDevice().ok_or_else(|| BackendError::NoAdapter("no Metal GPU device available".into()))?;
         let name = device.name().to_string();
         let apple_silicon = device.supportsFamily(MTLGPUFamily::Apple7);
+        let apple8 = device.supportsFamily(MTLGPUFamily::Apple8);
         let memory_bytes = Some(device.recommendedMaxWorkingSetSize()).filter(|&bytes| bytes > 0);
         let threads = device.maxThreadsPerThreadgroup();
         let invocations = (threads.width as u64).saturating_mul(threads.height as u64).saturating_mul(threads.depth as u64).min(1024) as u32;
@@ -311,16 +326,17 @@ fn open_shared() -> Result<MetalSharedDevice, BackendError> {
                 max_workgroup_invocations: invocations,
                 max_workgroup_storage_bytes: device.maxThreadgroupMemoryLength() as u32,
             },
-            // Metal does not report the GPU core count.
-            compute_units: None,
-            threads_per_unit: None,
+            compute_units: hw::gpu_core_count(device.registryID()),
+            threads_per_unit: apple_silicon.then_some(1024),
         };
+        device.setShouldMaximizeConcurrentCompilation(true);
         let identity = format!("{name}\n{}\n{apple_silicon}", std::env::consts::ARCH);
         let key = format!("metal-{:016x}", cache::fnv1a(identity.as_bytes()));
         let disk = DiskCache::open(cache::directory(), key);
         let cap = memory_bytes.map_or(1 << 30, |memory| memory / 5 * 4 / 2);
         let kernels = disk.kernels("metal", crate::CODE_REVISION ^ crate::GEMM_REVISION.rotate_left(17));
-        Ok(MetalSharedDevice { device, info, disk, cost: Arc::new(OnceLock::new()), cap, pipelines: Mutex::new(HashMap::new()), kernels, archive: Mutex::new(archive::MetalArchive::default()) })
+        let textures = texture::TextureSupport::probe(&device);
+        Ok(MetalSharedDevice { device, info, l2_bytes: hw::cache_bytes(), disk, cost: Arc::new(OnceLock::new()), apple8, cap, pipelines: Mutex::new(HashMap::new()), kernels, archive: Mutex::new(archive::MetalArchive::default()), textures })
     })
 }
 
@@ -394,7 +410,7 @@ fn host_write(buffer: &MetalBuffer, data: &[u8]) {
     // GPU work reads or writes: pooled ones are retired until completion, fresh ones unused,
     // and others only once their last command buffer has completed.
     let dst = unsafe { std::slice::from_raw_parts_mut(dst, data.len()) };
-    copy_parallel(data, dst);
+    copy_parallel_host(data, dst);
 }
 
 /// Binds `buf` at `offset` to `slot`, unless the slot already holds exactly that.
@@ -487,6 +503,8 @@ type ByteSlice = (u32, u32);
 #[derive(Debug)]
 enum GraphDirectArg {
     Storage(ResolvedBuffer, usize),
+    /// The texture (or, `true`, the sampler) of a texture buffer.
+    Image(Buffer, bool),
     /// A uniform `setBytes` takes, stored in `MetalExecGraph::bytes`.
     InlineUniform(ByteSlice),
     /// A uniform copied into a uniform chunk at every replay, stored in `MetalExecGraph::bytes`.
@@ -497,6 +515,7 @@ enum GraphDirectArg {
 #[derive(Debug)]
 enum GraphArgEntry {
     Storage { buffer: ResolvedBuffer, offset: u64, writable: bool },
+    Image(Buffer, bool),
     Uniform(ByteSlice),
 }
 

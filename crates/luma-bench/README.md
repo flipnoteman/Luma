@@ -8,7 +8,7 @@ PageRank, BFS, connected components, shortest paths, SpMM); `LUMA_BENCH_KERNELS=
 of one call under each of its rows. The other `LUMA_BENCH_*` variables are in the guide's environment variables page.
 
 `--persona <name>` runs the cases on the plan-only null backend of a device persona (`defaults`, `rtx3090-cuda`, `rtx3090-wgpu`,
-`rtx3080l-cuda`, `rtx3080l-wgpu`, `cpu-1t`, `cpu-16t`, `generic-wgpu`): nothing executes, results are not verified, and
+`rtx3080l-cuda`, `rtx3080l-wgpu`, `cpu-1t`, `cpu-16t`, `generic-wgpu`, `apple-m5pro-metal`): nothing executes, results are not verified, and
 `--counters <path>` writes the event counters of each case's first four calls (cold, warm, steady) instead of timing it. The cases that read
 a count from the device and shape the next step from it are left out with a reason (`src/null.rs`). `tools/perfsnap` runs both with and
 without decision logging and compares them with the compact snapshots in `tests/perf-golden/` (decisions and user-meaningful counters only). The slow groups have no stored snapshot: `perfsnap check --set full --base REV` builds REV and diffs it against the current tree.

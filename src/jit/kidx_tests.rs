@@ -167,7 +167,9 @@ fn a_second_process_child() {
     const LIBRARY: u64 = 5;
     // A matrix product the backend makes from its spec (CUDA, compute capability 8 and up): the marker holds what the host learned, and the
     // product is made from the spec again with no shader parsed. How many kernels the product lowered, `None` where the backend has none.
-    let product = Builtin::Matmul { tile: MatmulTile::Gemm { rows: 64, cols: 64, lhs_t: false, rhs_t: false, exact: false }, aligned: true, split: false };
+    // On the exact `f32` units where the backend has no TF32 ones (Metal).
+    let exact = ctx().hal().gemm_tiles(luma_core::GemmUnit::Tf32).is_empty();
+    let product = Builtin::Matmul { tile: MatmulTile::Gemm { rows: 64, cols: 64, lhs_t: false, rhs_t: false, exact }, aligned: true, split: false };
     let run_product = |ctx: &Context| {
         let before = ctx.counts();
         ctx.builtin(product, "f32").ok()?.raw.resolve_any().ok()?;
@@ -214,7 +216,9 @@ fn a_second_process_child() {
     assert_eq!(second.jit().acquire(&second, &key), Acquire::OnDisk);
     let (_, _, generated, loaded, lowered) = run(&second);
     assert_eq!((generated, loaded, lowered), (0, 2 + LIBRARY, 0), "the second process generates and lowers nothing and loads every kernel from disk");
+    let loaded_before = second.counts().get(Counter::KernelDiskLoaded);
     assert_eq!(run_product(&second), has_product.map(|_| 0), "and makes the product from its spec without parsing its shader");
+    assert_eq!(second.counts().get(Counter::KernelDiskLoaded) - loaded_before, u64::from(has_product.is_some()), "from the binary the cache keeps");
     drop(second);
     assert!(index.has_blob(&stem), "a kernel that was loaded keeps its marker");
 

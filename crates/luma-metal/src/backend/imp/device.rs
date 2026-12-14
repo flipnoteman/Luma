@@ -1,6 +1,8 @@
 //! `MetalBackend` as a `Backend`: buffers, kernels, dispatch, transfers and graph capture.
 
+use std::ffi::c_void;
 use std::mem::MaybeUninit;
+use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -18,13 +20,19 @@ use luma_core::{
     ExecGraph,
     GraphLaunch,
     KernelTrust,
+    BindingKind,
     MemoryNow,
     Profile,
     RawArg,
     RawKernel,
+    TextureCaps,
+    TextureDesc,
 };
-use luma_core::hal::{copy_parallel, size_class};
+use luma_core::hal::hostbytes::HOST_PAGE;
+use luma_core::hal::{copy_parallel_host, size_class, HostRegion};
 use luma_core::kir::KernelModule;
+use block2::RcBlock;
+use objc2::rc::autoreleasepool;
 use objc2_foundation::NSRange;
 use objc2_metal::{
     MTLBlitCommandEncoder,
@@ -32,6 +40,7 @@ use objc2_metal::{
     MTLCommandBuffer,
     MTLCommandBufferStatus,
     MTLDevice,
+    MTLResourceOptions,
     MTLSize,
 };
 
@@ -39,6 +48,7 @@ use crate::codegen::MslAbi;
 
 use super::compile::check_module;
 use super::index::IndexRecord;
+use super::texture::{check_arg, is_image};
 use super::{
     ByteSlice,
     CHUNK_BYTES,
@@ -52,6 +62,7 @@ use super::{
     lock,
     MAPPABLE_STORAGE_USAGE,
     MetalBackend,
+    MetalBuffer,
     MetalExecGraph,
     MetalKernel,
     push_lengths,
@@ -60,12 +71,17 @@ use super::{
     Retired,
     SET_BYTES_MAX,
     STORAGE_OFFSET_ALIGN,
+    STORAGE_USAGE,
     UPLOAD_USAGE,
 };
 
 impl Backend for MetalBackend {
     fn info(&self) -> &DeviceInfo {
         &self.info
+    }
+
+    fn l2_cache_bytes(&self) -> Option<u64> {
+        self.shared.l2_bytes
     }
 
     fn storage_offset_align(&self) -> u64 {
@@ -112,6 +128,24 @@ impl Backend for MetalBackend {
         Some(native.raw.contents().as_ptr().cast::<u8>())
     }
 
+    /// Shows `region` to the GPU in place (unified memory only): the address and the length must be whole [`HOST_PAGE`]s, which is
+    /// what a [`HostBytes`](luma_core::hal::HostBytes) of at least 64 KiB owns up to its `capacity`. The region's owner lives until Metal frees the buffer.
+    fn import_host(&self, region: HostRegion) -> Option<Buffer> {
+        let len = usize::try_from(region.len).ok()?;
+        if !self.info.zero_copy || len == 0 || region.len > self.info.limits.max_buffer_bytes || !len.is_multiple_of(HOST_PAGE) || region.ptr.align_offset(HOST_PAGE) != 0 {
+            return None;
+        }
+        let ptr = NonNull::new(region.ptr)?.cast::<c_void>();
+        // Metal calls the deallocator once the buffer and every command buffer that retains it are gone, so the memory cannot be freed while the GPU reads it.
+        let keepalive = region.keepalive;
+        let release = RcBlock::new(move |_: NonNull<c_void>, _: usize| {
+            let _ = &keepalive;
+        });
+        // SAFETY: the importer owns `len` bytes at `ptr` from the page-aligned address on and guarantees exclusivity for a writable region (see `HostRegion`); `release` holds the owner.
+        let raw = autoreleasepool(|_| unsafe { self.device().newBufferWithBytesNoCopy_length_options_deallocator(ptr, len, MTLResourceOptions::StorageModeShared, Some(&release)) })?;
+        Some(Buffer::new_borrowed(region.len, STORAGE_USAGE, MetalBuffer::new(raw)))
+    }
+
     fn alloc_host_buffer(&self, bytes: u64, max_buffer_bytes: u64) -> Result<Buffer, BackendError> {
         let class = size_class(bytes, max_buffer_bytes).ok_or(BackendError::OutOfMemory { requested: bytes })?;
         self.take_upload_buffer(&self.mappable, class, MAPPABLE_STORAGE_USAGE)
@@ -131,7 +165,7 @@ impl Backend for MetalBackend {
     }
 
     fn compile_kernel_deferred(&self, module: KernelModule, used: Option<Box<[bool]>>, label: &str, trust: KernelTrust) -> Result<RawKernel, BackendError> {
-        check_module(&module, used.as_deref(), label)?;
+        check_module(&module, used.as_deref())?;
         let shared = Arc::clone(&self.shared);
         let label = label.to_owned();
         Ok(RawKernel::spawn(move || shared.compile_msl_module(&module, used.as_deref(), &label, trust)))
@@ -161,17 +195,42 @@ impl Backend for MetalBackend {
         self.shared.load_msl_record(record).map(RawKernel::new)
     }
 
+    fn gemm_tiles(&self, unit: luma_core::GemmUnit) -> &[(u32, u32)] {
+        self.gemm_tiles_of(unit)
+    }
+
+    fn gemm_half(&self) -> bool {
+        self.gemm_enabled()
+    }
+
+    fn gemm_ragged(&self) -> bool {
+        self.gemm_enabled()
+    }
+
+    fn gemm_fma_hooks(&self) -> bool {
+        self.gemm_enabled()
+    }
+
+    fn compile_gemm(&self, spec: &luma_core::GemmSpec, hook: Option<&Arc<KernelModule>>) -> Option<RawKernel> {
+        self.compile_gemm_kernel(spec, hook)
+    }
+
+    fn texture_caps(&self) -> Option<TextureCaps> {
+        self.texture_caps_of()
+    }
+
+    fn create_texture(&self, source: &Buffer, offset: u64, pitch: u64, desc: &TextureDesc) -> Result<Buffer, BackendError> {
+        self.make_texture(source, offset, pitch, desc)
+    }
+
     fn record_launch(&self, kernel: &CompiledKernel, dispatch: Dispatch<'_>, size: [u32; 3], args: &[RawArg<'_>]) -> Result<u32, BackendError> {
         kernel.check_count(args.len())?;
         kernel.check_kinds(args)?;
         kernel.check_offsets(args, STORAGE_OFFSET_ALIGN)?;
-        let native = kernel
-            .raw
-            .downcast_ref::<MetalKernel>()
-            .ok_or_else(|| BackendError::Unsupported("the kernel was compiled by another backend".into()))?;
+        let native = kernel.raw.resolve::<MetalKernel>()?;
         for (_, arg) in kernel.bound(args) {
             if let RawArg::Storage { buffer, .. } = arg {
-                raw(buffer)?;
+                check_arg(buffer)?;
             }
         }
         if let Dispatch::Indirect { buffer, .. } = dispatch {
@@ -388,8 +447,8 @@ impl Backend for MetalBackend {
         Ok(waited)
     }
 
-    /// Copies the first `dst.len()` bytes of `src` into `dst`, after everything recorded so
-    /// far. Buffers are shared memory, so once the GPU is done the bytes are read in place
+    /// Copies the first `dst.len()` bytes of `src` into `dst`, after the last command that touches
+    /// it (later commands on other buffers are not waited for). Buffers are shared memory, so once the GPU is done the bytes are read in place
     /// (also on a discrete GPU, where `Shared` storage lives in host memory).
     fn read_into(&self, src: &Buffer, dst: &mut [MaybeUninit<u8>], _spill: bool, spin_budget: Duration) -> Result<Duration, BackendError> {
         let native = raw(src)?;
@@ -397,11 +456,11 @@ impl Backend for MetalBackend {
         if bytes as u64 > src.size() {
             return Err(BackendError::MapRange(format!("reading {bytes} bytes of a buffer of {}", src.size())));
         }
-        let waited = self.sync(spin_budget)?;
+        let waited = self.wait_buffer(native, spin_budget)?;
         if bytes > 0 {
             // SAFETY: the buffer holds at least `bytes` bytes and the GPU finished with it.
             let view = unsafe { std::slice::from_raw_parts(native.raw.contents().as_ptr().cast::<u8>(), bytes) };
-            copy_parallel(view, dst);
+            copy_parallel_host(view, dst);
         }
         Ok(waited)
     }
@@ -483,8 +542,9 @@ impl Backend for MetalBackend {
             let abi = match native.abi {
                 MslAbi::Direct => {
                     let arg_start = u32::try_from(direct_args.len()).ok()?;
-                    for (_, arg) in kernel.bound(launch.args) {
+                    for ((_, arg), info) in kernel.bound(launch.args).zip(&kernel.bindings) {
                         let entry = match arg {
+                            RawArg::Storage { buffer, .. } if is_image(info.kind) => GraphDirectArg::Image(Buffer::clone(buffer), info.kind == BindingKind::Sampler),
                             RawArg::Storage { buffer, .. } => GraphDirectArg::Storage(ResolvedBuffer::new(buffer)?, buffer.offset() as usize),
                             RawArg::Uniform(data) if data.len() <= SET_BYTES_MAX => GraphDirectArg::InlineUniform(push_bytes(&mut bytes, data)?),
                             RawArg::Uniform(data) => GraphDirectArg::LargeUniform(push_bytes(&mut bytes, data)?),
@@ -496,8 +556,9 @@ impl Backend for MetalBackend {
                 }
                 MslAbi::ArgBuffer => {
                     let mut entries = Vec::new();
-                    for (_, arg) in kernel.bound(launch.args) {
+                    for ((_, arg), info) in kernel.bound(launch.args).zip(&kernel.bindings) {
                         entries.push(match arg {
+                            RawArg::Storage { buffer, .. } if is_image(info.kind) => GraphArgEntry::Image(Buffer::clone(buffer), info.kind == BindingKind::Sampler),
                             RawArg::Storage { buffer, writable, .. } => {
                                 GraphArgEntry::Storage { buffer: ResolvedBuffer::new(buffer)?, offset: buffer.offset(), writable: *writable }
                             }
@@ -505,7 +566,7 @@ impl Backend for MetalBackend {
                         });
                     }
                     // Without uniforms every address is fixed: pack the argument buffer once.
-                    let packed = if entries.iter().all(|entry| matches!(entry, GraphArgEntry::Storage { .. })) {
+                    let packed = if !entries.iter().any(|entry| matches!(entry, GraphArgEntry::Uniform(_))) {
                         let pack_start = u32::try_from(bytes.len()).ok()?;
                         for entry in &entries {
                             if let GraphArgEntry::Storage { buffer, offset, .. } = entry {
@@ -530,11 +591,12 @@ impl Backend for MetalBackend {
                     GraphDispatch::Indirect { buffer: ResolvedBuffer::new(buffer)?, offset: offset as usize }
                 }
             };
+            let group = native.group.unwrap_or(kernel.workgroup);
             cmds.push(GraphCmd {
                 label: Arc::clone(&kernel.label),
                 pipeline_id: kernel.raw.id(),
                 pipeline: native.pipeline.clone(),
-                group: MTLSize { width: kernel.workgroup[0] as usize, height: kernel.workgroup[1] as usize, depth: kernel.workgroup[2] as usize },
+                group: MTLSize { width: group[0] as usize, height: group[1] as usize, depth: group[2] as usize },
                 grid: [launch.size[0], launch.size[1], launch.size[2], 0],
                 dispatch,
                 abi,

@@ -404,7 +404,7 @@ pub(super) fn gemm(emit: &mut Emit<'_>, view: &ContractionView<'_>, params: &Con
     } else {
         sides
     };
-    if let Some(program) = view.epilogue.filter(|_| takes_epilogue(params.by))
+    if let Some(program) = view.epilogue.filter(|_| takes_epilogue_on(ctx, params.by))
         && let Some(storage) = launch_hooked(ctx, &sides, &plan, params.geom, (layouts, tri), program)?
     {
         return Ok(Lowered::Done(Output::Epilogued(smallvec::smallvec![storage])));

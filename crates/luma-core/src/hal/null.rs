@@ -425,6 +425,10 @@ impl Backend for NullBackend {
         self.spec.gemm_hooks
     }
 
+    fn gemm_fma_hooks(&self) -> bool {
+        self.spec.gemm_fma_hooks
+    }
+
     fn compile_gemm(&self, spec: &GemmSpec, hook: Option<&Arc<crate::kir::KernelModule>>) -> Option<RawKernel> {
         // The conditions the device backends check before they build a product kernel.
         let tiles = self.gemm_tiles(spec.unit);
@@ -434,7 +438,7 @@ impl Backend for NullBackend {
         if spec.batched && (!matches!(spec.unit, GemmUnit::Fma | GemmUnit::Tf32) || spec.hook.is_some() || spec.half) {
             return None;
         }
-        if spec.hook.is_some() && (hook.is_none() || spec.unit == GemmUnit::Fma || spec.half || !self.gemm_hooks()) {
+        if spec.hook.is_some() && (hook.is_none() || spec.half || if spec.unit == GemmUnit::Fma { !self.gemm_fma_hooks() } else { !self.gemm_hooks() }) {
             return None;
         }
         self.disk.note_kernel_compiled();

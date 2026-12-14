@@ -1,6 +1,6 @@
 //! Which logical CPUs share a core, for the threads that keep several cores busy (the copy
 //! workers of [`copy_parallel`](super::copy_parallel), the workers of the CPU backend). Linux
-//! reads the sysfs topology; elsewhere nothing is known and every query says so.
+//! reads the sysfs topology, macOS only the physical core count; elsewhere nothing is known and every query says so.
 
 /// The logical CPU the calling thread runs on right now, if the platform can tell.
 #[cfg(target_os = "linux")]
@@ -33,7 +33,16 @@ pub fn physical_cores() -> Option<usize> {
     imp::physical_cores()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub fn physical_cores() -> Option<usize> {
+    let mut count = 0u32;
+    let mut len = size_of::<u32>();
+    // SAFETY: `count` has room for the `len` bytes written and the name is NUL-terminated.
+    let status = unsafe { libc::sysctlbyname(c"hw.physicalcpu".as_ptr(), (&raw mut count).cast(), &mut len, std::ptr::null_mut(), 0) };
+    (status == 0).then_some(count as usize).filter(|&n| n > 0)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn physical_cores() -> Option<usize> {
     None
 }
@@ -132,5 +141,11 @@ mod tests {
         if let Some(cores) = physical_cores() {
             assert!(cores >= 1);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_reports_physical_cores() {
+        assert!(physical_cores().is_some_and(|n| n > 0));
     }
 }

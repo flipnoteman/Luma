@@ -4,6 +4,7 @@
 
 pub mod backend;
 pub mod codegen;
+pub mod gemm;
 
 #[cfg(target_vendor = "apple")]
 include!(concat!(env!("OUT_DIR"), "/revisions.rs"));

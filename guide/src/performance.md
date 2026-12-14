@@ -140,18 +140,21 @@ the buffer (on NVIDIA GPUs through the read-only data cache, which a `read` bind
 or through the device's texture units, as exact gathers. A texture is a view of the source: on CUDA the
 buffer itself as a pitched texture (no copy when its base is 512-byte aligned and its rows a multiple of
 32 bytes apart, kept with the array while its buffer stays where it is; otherwise one copy into a CUDA
-array), on wgpu a copy of the image (a read and a write of it and a launch, made per use). The saving
+array), on Metal the buffer itself (a linear texture over the unified memory, no copy, kept with the array),
+on wgpu a copy of the image (a read and a write of it and a launch, made per use). The saving
 is a share of the kernel's time that the gathers take off (per pattern, measured on an RTX 3090 and an RTX
 3080 Laptop: bicubic warps and scattered bicubic positions about 25 %, bilinear warps 5-13 %, none for
 `resize`, smooth positions or scattered bilinear positions: those kernels are bound by DRAM), and a
 texture is read only where the saving is bigger than what the view costs (nothing for a view of the
 buffer itself; for a copy of the image on wgpu, 0.4 ms at 1080p, which no measured kernel recovers).
-The decision is made for the NVIDIA tuning profile, where it was measured. The kernels the fusion planner
+The decision is made for the NVIDIA tuning profile, where it was measured; on the Apple profile the
+measured saving is none (an M5 Pro reads `transform` and `rotate` 1.5-2 times faster from the buffer
+than from a texture, `approx2` at bicubic equally fast), so Metal reads the buffer. The kernels the fusion planner
 builds never read through a texture: gathers from a 2-D array at computed or data-dependent coordinates
 (single `take`s, lookup tables, four-tap bilinear footprints written as array operations, clamped
 windows) ran at 0.84-1.0 of the buffer's speed in texture reads on both GPUs, because they are bound by
 DRAM or by index arithmetic, and the planner sees flat indices, not a footprint a gather could take. So
-on wgpu, Metal (which has no textures) and the CPU backend the sources are read from buffers, and on CUDA
+on wgpu, Metal and the CPU backend the sources are read from buffers, and on CUDA
 the kernels above are measurably faster; `Profile` shows no extra launch. The one case where luma reads a
 texture without the model is the opt-in `Interp::LinearHardware`, the texture unit's own bilinear filter
 ([Interpolation](signal.md#reading-a-source-through-the-texture-units)); luma never chooses it.

@@ -150,7 +150,7 @@
   },
   "src/context/mod.rs": {
    "allow_dead": 1,
-   "env_read": 9,
+   "env_read": 8,
    "global_unjustified": 3,
    "lines": 1852
   },

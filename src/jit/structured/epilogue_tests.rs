@@ -125,7 +125,8 @@ fn ops_past_what_the_kernels_apply_stop_absorbing() {
 fn a_product_of_a_strategy_without_an_epilogue_kernel_absorbs_nothing() {
     use crate::numerics::Numerics;
     let ctx = Sites::forced(Context::with_tuning(ContextOptions::from_env().calibrate(false).numerics(Numerics::strict()), |_| {}).unwrap(), Laziness::Lazy);
-    if !ctx.caps().contains(crate::caps::Caps::GEMM_TILES) {
+    // A backend whose exact kernels take a hook (Metal's) applies the epilogue at the stores.
+    if !ctx.caps().contains(crate::caps::Caps::GEMM_TILES) || ctx.hal().gemm_fma_hooks() {
         return;
     }
     let (k, m, n) = (128, 128, 128);
@@ -476,4 +477,34 @@ fn a_site_whose_chain_is_read_by_its_own_reduction_is_eager_after_its_probe() {
 fn a_site_whose_masked_chain_is_read_by_its_own_reduction_is_eager_after_its_probe() {
     own_reduction_case(Masking::Causal);
     own_reduction_case(Masking::Array);
+}
+
+/// `relu(a.matmul_f32(b) + bias)` on the plan-only device of the CUDA persona (`hooks`: one whose backend also hooks the exact products):
+/// the launches it made and the epilogue decisions it logged.
+fn exact_bias_relu(hooks: bool) -> (u64, Vec<Decision>) {
+    use luma_core::hal::Persona;
+    let options = ContextOptions::from_env().persona(Persona::Rtx3090Cuda).synchronous_builds(true).numerics(crate::numerics::Numerics::default());
+    crate::testkit::hold_pool_timing();
+    let ctx = Sites::forced(if hooks { Context::with_fma_hooks(options) } else { Context::with_options(options) }.unwrap(), Laziness::Lazy);
+    ctx.set_counting(true);
+    ctx.record_decisions(true);
+    let (a, b) = (A::from_slice_on(&ctx, &ints(64 * 128, 1), [64, 128]).unwrap(), A::from_slice_on(&ctx, &ints(128 * 64, 2), [128, 64]).unwrap());
+    let bias = A::from_slice_on(&ctx, &ints(128, 5), [128, 1]).unwrap();
+    let out = (&a.matmul_f32(&b) + &bias).maximum(0.0);
+    let _ = out.to_vec().unwrap();
+    (ctx.counts().get(crate::Counter::LaunchDirect), epilogues(&ctx))
+}
+
+#[test]
+fn a_backend_that_hooks_exact_products_applies_the_epilogue_in_one_launch() {
+    let (launches, log) = exact_bias_relu(true);
+    assert_eq!(launches, 1, "{log:?}");
+    assert!(log.iter().any(|d| d.chosen == "absorbed 2 ops"), "{log:?}");
+}
+
+#[test]
+fn a_backend_that_does_not_hook_exact_products_runs_the_product_and_the_pass() {
+    let (launches, log) = exact_bias_relu(false);
+    assert_eq!(launches, 2, "{log:?}");
+    assert!(!log.iter().any(|d| d.chosen == "absorbed 2 ops"), "{log:?}");
 }

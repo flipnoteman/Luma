@@ -61,24 +61,33 @@ impl Table {
     }
 }
 
-/// The tensor-core spec of a tile, `None` for a tile that is not a TF32 product of the backend.
-fn spec_of(tile: MatmulTile, tri: bool) -> Option<GemmSpec> {
-    match tile {
-        MatmulTile::Gemm { rows, cols, lhs_t, rhs_t, exact: false } => Some(GemmSpec::new(rows, cols, lhs_t, rhs_t, GemmUnit::Tf32).with_tri(tri)),
-        MatmulTile::GemmRagged { rows, cols, lhs_t, rhs_t, exact: false, lanes } => Some(GemmSpec::new(rows, cols, lhs_t, rhs_t, GemmUnit::Tf32).with_lanes(lanes).with_tri(tri)),
-        _ => None,
-    }
+/// The spec of the product of a tile that the backend runs with a hook, `None` for a tile that is not one (an exact `f32` tile only where
+/// the backend hooks those: `Backend::gemm_fma_hooks`).
+fn spec_of(ctx: &Context, tile: MatmulTile, tri: bool) -> Option<GemmSpec> {
+    let (rows, cols, lhs_t, rhs_t, exact, lanes) = match tile {
+        MatmulTile::Gemm { rows, cols, lhs_t, rhs_t, exact } => (rows, cols, lhs_t, rhs_t, exact, None),
+        MatmulTile::GemmRagged { rows, cols, lhs_t, rhs_t, exact, lanes } => (rows, cols, lhs_t, rhs_t, exact, Some(lanes)),
+        _ => return None,
+    };
+    let hal = ctx.hal();
+    let unit = match exact {
+        true if hal.gemm_fma_hooks() => GemmUnit::Fma,
+        false if hal.gemm_hooks() => GemmUnit::Tf32,
+        _ => return None,
+    };
+    let spec = GemmSpec::new(rows, cols, lhs_t, rhs_t, unit).with_tri(tri);
+    Some(lanes.map_or(spec, |lanes| spec.with_lanes(lanes)))
 }
 
-/// The kernel of the plain product `plain` (a `Builtin::Matmul` on a TF32 tile, or on the backend's native tile) with the epilogue
+/// The kernel of the plain product `plain` (a `Builtin::Matmul` on a tile the backend hooks, or on its native tile) with the epilogue
 /// `program`, started compiling on first use. `None`: no such kernel (not such a tile, the backend has no hooks, the hook does not
 /// compile on it, the program is not one a hook computes). The caller checks `raw.is_ready()` before it launches: a kernel still
 /// compiling is not waited for.
 pub(crate) fn kernel(ctx: &Context, plain: Builtin, program: &EpiProgram) -> Result<Option<Arc<KernelCore>>> {
     let (Builtin::Matmul { tile, .. } | Builtin::MatmulTri { tile, .. }) = plain else { return Ok(None) };
     let native = matches!(tile, MatmulTile::Native { .. });
-    let spec = spec_of(tile, matches!(plain, Builtin::MatmulTri { .. }));
-    if (spec.is_none() && !native) || (spec.is_some() && !ctx.hal().gemm_hooks()) || !epi_hook::hookable(program) {
+    let spec = spec_of(ctx, tile, matches!(plain, Builtin::MatmulTri { .. }));
+    if (spec.is_none() && !native) || !epi_hook::hookable(program) {
         return Ok(None);
     }
     let id = epi_hook::hook_id(program);
@@ -176,10 +185,10 @@ mod tests {
         }
     }
 
-    /// A context on a device whose backend has hooks, or `None`.
+    /// A context on a device whose backend hooks a product (the tensor cores' or the exact one), or `None`.
     fn context() -> Option<Context> {
         let ctx = Context::new().ok()?;
-        ctx.hal().gemm_hooks().then_some(ctx)
+        (ctx.hal().gemm_hooks() || ctx.hal().gemm_fma_hooks()).then_some(ctx)
     }
 
     #[track_caller]

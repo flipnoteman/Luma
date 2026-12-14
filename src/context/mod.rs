@@ -860,7 +860,7 @@ impl Context {
         // only cut them in two (the host executor opens one beside a GPU context in the middle of a chain).
         if options.opens_cpu() { crate::file::settle_writes() } else { release_finished() }
         let backend: Box<dyn Backend> = match options.persona {
-            Some(persona) => Box::new(luma_core::hal::NullBackend::new(persona.spec())),
+            Some(persona) => opens::persona_backend(persona),
             None => open_backend(options.backend, options.device)?,
         };
         let info = backend.info();
@@ -1284,7 +1284,7 @@ impl Context {
     /// is being traced ends the recording.
     pub(crate) fn can_run_on_host(&self) -> bool {
         #[cfg(test)]
-        if self.inner.assume_busy.load(std::sync::atomic::Ordering::Relaxed) || std::env::var("LUMA_HOST_FAST").as_deref() != Ok("on") {
+        if self.inner.assume_busy.load(std::sync::atomic::Ordering::Relaxed) || self.jit().policy.host_fast() != Some(true) {
             return false;
         }
         !self.is_cpu()
@@ -1293,7 +1293,7 @@ impl Context {
             && !self.check_finite()
             && self.segment_bytes() >= 65536
             && !self.is_profiling()
-            && std::env::var("LUMA_HOST_FAST").as_deref() != Ok("off")
+            && self.jit().policy.host_fast() != Some(false)
     }
 
     /// The auxiliary CPU context host strategies run on, `None` on a CPU context, with `LUMA_HOST_EXEC=off`, or when the

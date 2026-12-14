@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use block2::RcBlock;
 use luma_core::{
     BackendError,
+    BindingKind,
     CompiledKernel,
     Dispatch,
     RawArg,
@@ -49,6 +50,7 @@ use super::{
     SET_BYTES_MAX,
     use_resource,
 };
+use super::texture::{Images, is_image};
 
 impl MetalBackend {
     // -- Encoding --
@@ -201,8 +203,13 @@ impl MetalBackend {
         match native.abi {
             MslAbi::Direct => {
                 let mut slot = 1;
-                for (_, arg) in kernel.bound(args) {
+                let mut images = Images::default();
+                for ((_, arg), info) in kernel.bound(args).zip(&kernel.bindings) {
                     match arg {
+                        RawArg::Storage { buffer, .. } if is_image(info.kind) => {
+                            self.bind_image(encoder, &mut batch.bound, &mut images, buffer, info.kind == BindingKind::Sampler, next_seq)?;
+                            continue;
+                        }
                         RawArg::Storage { buffer, .. } => {
                             let buf = raw(buffer)?;
                             self.mark_used(buf, next_seq);
@@ -227,8 +234,13 @@ impl MetalBackend {
             MslAbi::ArgBuffer => {
                 let mut packed = std::mem::take(&mut batch.scratch);
                 packed.clear();
-                for (_, arg) in kernel.bound(args) {
+                let mut images = Images::default();
+                for ((_, arg), info) in kernel.bound(args).zip(&kernel.bindings) {
                     let address = match arg {
+                        RawArg::Storage { buffer, .. } if is_image(info.kind) => {
+                            self.bind_image(encoder, &mut batch.bound, &mut images, buffer, info.kind == BindingKind::Sampler, next_seq)?;
+                            continue;
+                        }
                         RawArg::Storage { buffer, writable, .. } => {
                             let buf = raw(buffer)?;
                             self.mark_used(buf, next_seq);
@@ -249,7 +261,8 @@ impl MetalBackend {
             }
         }
 
-        let group = MTLSize { width: kernel.workgroup[0] as usize, height: kernel.workgroup[1] as usize, depth: kernel.workgroup[2] as usize };
+        let own = native.group.unwrap_or(kernel.workgroup);
+        let group = MTLSize { width: own[0] as usize, height: own[1] as usize, depth: own[2] as usize };
         match dispatch {
             Dispatch::Direct([x, y, z]) => {
                 encoder.dispatchThreadgroups_threadsPerThreadgroup(MTLSize { width: x as usize, height: y as usize, depth: z as usize }, group);
@@ -283,8 +296,13 @@ impl MetalBackend {
         match &cmd.abi {
             GraphAbi::Direct { args: (start, end), lengths } => {
                 let mut slot = 1;
+                let mut images = Images::default();
                 for arg in &graph.direct_args[*start as usize..*end as usize] {
                     match arg {
+                        GraphDirectArg::Image(buffer, sampler) => {
+                            self.bind_image(encoder, &mut batch.bound, &mut images, buffer, *sampler, seq)?;
+                            continue;
+                        }
                         GraphDirectArg::Storage(buffer, offset) => {
                             let buf = buffer.get();
                             self.mark_used(buf, seq);
@@ -303,11 +321,16 @@ impl MetalBackend {
                 }
             }
             GraphAbi::ArgBuffer { entries, lengths, packed } => {
+                let mut images = Images::default();
                 for entry in entries {
-                    if let GraphArgEntry::Storage { buffer, writable, .. } = entry {
-                        let buf = buffer.get();
-                        self.mark_used(buf, seq);
-                        use_resource(encoder, &mut batch.resident, buf, *writable);
+                    match entry {
+                        GraphArgEntry::Storage { buffer, writable, .. } => {
+                            let buf = buffer.get();
+                            self.mark_used(buf, seq);
+                            use_resource(encoder, &mut batch.resident, buf, *writable);
+                        }
+                        GraphArgEntry::Image(buffer, sampler) => self.bind_image(encoder, &mut batch.bound, &mut images, buffer, *sampler, seq)?,
+                        GraphArgEntry::Uniform(_) => {}
                     }
                 }
                 if let Some(packed) = packed {
@@ -317,6 +340,7 @@ impl MetalBackend {
                     packed.clear();
                     for entry in entries {
                         let address = match entry {
+                            GraphArgEntry::Image(..) => continue,
                             GraphArgEntry::Storage { buffer, offset, .. } => buffer.get().gpu_addr + offset,
                             GraphArgEntry::Uniform(range) => {
                                 let (buf, offset) = self.uniform_slot(batch, graph.slice(*range))?;

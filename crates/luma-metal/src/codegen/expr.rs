@@ -156,7 +156,31 @@ impl<'a> Em<'a> {
                 Some(i) => format!("_ll[{i}]"),
                 None => "0u".to_owned(),
             },
-            Expr::Texture { .. } => unreachable!("the Metal backend rejects texture kernels"),
+            Expr::Texture { op, binding, coords } => self.texture(*op, *binding, coords),
+        }
+    }
+
+    fn texture(&mut self, op: TextureOp, binding: u32, coords: &Expr) -> String {
+        let c = self.expr(coords);
+        let sampler = || match super::sampler_binding(self.m) {
+            Some(s) => format!("b{s}"),
+            None => "luma_missing_sampler".to_owned(),
+        };
+        match op {
+            TextureOp::Load => {
+                let f = "_luma_texture_load";
+                self.helpers.entry(f.to_owned()).or_insert_with(|| {
+                    format!(
+                        "static inline __attribute__((always_inline)) float4 {f}(texture2d<float, access::sample> t, int2 c) {{\n    return t.read(uint2(clamp(c, int2(0), int2(int(t.get_width()), int(t.get_height())) - 1)));\n}}\n"
+                    )
+                });
+                format!("{f}(b{binding}, int2({c}))")
+            }
+            TextureOp::Gather(k) => {
+                let comp = ["component::x", "component::y", "component::z", "component::w"][usize::from(k & 3)];
+                format!("b{binding}.gather({}, float2({c}), int2(0), {comp})", sampler())
+            }
+            TextureOp::Sample => format!("b{binding}.sample({}, float2({c}), level(0.0f))", sampler()),
         }
     }
 

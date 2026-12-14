@@ -31,7 +31,7 @@ impl Caps {
     pub(crate) const COOP_MATRIX: Self = Self(1 << 4);
     /// Texture reads of storage data.
     pub(crate) const TEXTURE: Self = Self(1 << 5);
-    /// Texture reads pay off on this device (measured: the NVIDIA profile).
+    /// Texture reads pay off on this device (measured: the NVIDIA profile; an M5 Pro reads `transform`/`rotate` 1.5-2x faster from buffers).
     pub(crate) const TEXTURE_PROFITABLE: Self = Self(1 << 6);
     /// A native matrix product.
     pub(crate) const NATIVE_GEMM: Self = Self(1 << 7);
