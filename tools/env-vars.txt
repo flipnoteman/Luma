@@ -23,6 +23,7 @@ LUMA_CHUNK_BYTES	user	W0	never	auto
 LUMA_COARSEN	tuning	W0	never	auto
 LUMA_COMPILE_THREADS	user	W0	never	auto
 LUMA_COOP	user	W3-R7	never	on (off | 0 disables the wgpu cooperative-matrix f16 unit, GemmUnit::CoopF16)
+LUMA_CORE_SRC_REVISION	internal	W5	never	set by crates/luma-core/build.rs
 LUMA_CPU_SPIN_US	user	W0	never	auto
 LUMA_CPU_THREADS	user	W0	never	all cores
 LUMA_CUDA_DUMP	user	W0	never	unset
@@ -46,7 +47,10 @@ LUMA_HOST_FAST	tuning	W0	never	auto (off disables; on read by crate tests)
 LUMA_HOST_EXEC	tuning	W3-HOSTCPU	never	auto (off closes the auxiliary CPU context: spilled arrays are uploaded and run on the device, the baseline of A/B and bit-equality tests)
 LUMA_HOST_BUDGET	user	W1-P1b	never	half of available host memory (cgroup-capped)
 LUMA_IO_THREADS	user	W2-P5a	never	min(8, available parallelism)
+LUMA_KIDX_TEST_SETTING	test	W5	never	unset
 LUMA_KIDX_VERIFY	test	W5-KIDX	never	off (1|on|true: a kernel loaded from the structural index is generated again and compared with its marker; on in the unit tests)
+LUMA_OWN_CACHE	test	W5	never	unset
+LUMA_OWN_PROCESS	test	W5	never	unset
 LUMA_READAHEAD	user	W3-READAHEAD	never	4 (segments of a file read ahead of the pin that needs them, within an eighth of the host budget; 0 turns read-ahead off and keeps file write-backs synchronous)
 LUMA_RING_BATCH_MIB	tuning	W4-AUTO-WAKE	never	probed (min(2 GiB, device memory/8, a third of the idle-buffer cap) of staging memory where the GPU sits at a low power state, else a submission per transfer; wgpu: a value forces that batch size without probing, 0 a submission per transfer)
 LUMA_LINALG_	internal	W0	never	prefix wildcard in docs (LUMA_LINALG_*)
@@ -74,6 +78,7 @@ LUMA_SINGLE_PASS_REDUCE	tuning	W0	never	auto
 LUMA_SMALLINT_SEEDS	test	W0	never	40
 LUMA_SLAB_BYTES	diagnostic	W3-P4	never	(unset: the planner chooses; bytes of a slab of a schedule, pinned for tests and reproduction: the slab length is bytes divided by the widest element, rounded down to a power of two and clamped to what the stage allows)
 LUMA_SPECULATE	tuning	W0	never	on
+LUMA_SRC_REVISION	internal	W5	never	set by build.rs
 LUMA_STAGING	tuning	W0	never	on
 LUMA_STRATEGY	user	W2-U2	never	unset (family:strategy[,..] forces a strategy of the registry where it fits; ext:<op>/<strategy> forces a strategy of a custom op of the public extension API)
 LUMA_SUBGROUPS	tuning	W0	never	on
