@@ -62,7 +62,14 @@ impl<'a> Eval<'a> {
         Some(words)
     }
 
-    /// The value of an operand that must have `len` elements if it is an array.
+    /// Whether `node` can be evaluated as far as its leaves go: every buffer it reads is held where the host reads it now, every
+    /// deferred value it reads can run there, and the work is within the budget. Computes and allocates nothing, so an expression that
+    /// reads a result still on the device is turned down before any of it is evaluated.
+    pub(super) fn feasible(&self, node: &Arc<Node>) -> bool {
+        let mut plan = Plan { ev: self, known: FxMap::default(), buffers: FxMap::default(), work: self.work };
+        plan.node(node)
+    }
+
     pub(super) fn src(&mut self, src: &Src, len: usize) -> Option<Opnd> {
         let words = match src {
             Src::Scalar(s) => return supported(s.ty).then_some(Opnd::Scalar(s.bits as u32)),
@@ -114,6 +121,9 @@ impl<'a> Eval<'a> {
     /// The words of any array that is host resident or computable on the host.
     pub(super) fn array<T: GpuType>(&mut self, array: &Array<T>) -> Option<Words> {
         let words = if let Some(node) = array.pending() {
+            if !self.feasible(node) {
+                return None;
+            }
             let words = self.node(node)?;
             if node.is_pending()
                 && let Some(storage) = store_words(self.ctx, node.len(), node.op().out_ty(), &words)
@@ -363,4 +373,71 @@ fn view_words(src: &Opnd, src_len: usize, map: &ViewMap, edge: Edge, fill: u32) 
         }
     }
     Some(result)
+}
+
+/// The walk of [`Eval::feasible`].
+struct Plan<'e, 'a> {
+    ev: &'e Eval<'a>,
+    known: FxMap<u64, bool>,
+    /// The buffers seen (a buffer read twice is charged once, as [`Eval::buffer`] does).
+    buffers: FxMap<u64, bool>,
+    work: usize,
+}
+
+impl Plan<'_, '_> {
+    fn charge(&mut self, n: usize) -> bool {
+        self.work += n;
+        self.work <= MAX_WORK
+    }
+
+    fn buffer(&mut self, storage: &Storage) -> bool {
+        if self.ev.bufs.contains_key(&storage.id()) {
+            return true;
+        }
+        if let Some(&known) = self.buffers.get(&storage.id()) {
+            return known;
+        }
+        let layout = storage.layout();
+        let ok = storage.len() <= MAX_HOST_ELEMS
+            && self.charge(storage.len())
+            && (layout.is_bits() || (layout.stride() == 4 && !layout.is_packed()))
+            && storage.with_host_bytes(|_| ()).is_some();
+        self.buffers.insert(storage.id(), ok);
+        ok
+    }
+
+    fn src(&mut self, src: &Src) -> bool {
+        match src {
+            Src::Scalar(s) => supported(s.ty),
+            Src::Buffer(storage) => self.buffer(storage),
+            Src::Node(node) => self.node(node),
+        }
+    }
+
+    fn node(&mut self, node: &Arc<Node>) -> bool {
+        if self.ev.nodes.contains_key(&node.id()) {
+            return true;
+        }
+        if let Some(&known) = self.known.get(&node.id()) {
+            return known;
+        }
+        let ok = self.node_ok(node);
+        self.known.insert(node.id(), ok);
+        ok
+    }
+
+    fn node_ok(&mut self, node: &Arc<Node>) -> bool {
+        if node.len() > MAX_HOST_ELEMS || node.failure().is_some() || node.is_looped() || !supported(node.op().out_ty()) {
+            return false;
+        }
+        if let Some(storage) = node.evaluated() {
+            return self.buffer(storage);
+        }
+        if let Some(reduced) = node.deferred_value() {
+            return reduced.host_feasible(self.ev.ctx);
+        }
+        let Some(args) = node.operands() else { return false };
+        // The operands past the operation's arity are not read.
+        self.charge(node.len()) && args.iter().take(node.op().kind.arity()).all(|src| self.src(src))
+    }
 }

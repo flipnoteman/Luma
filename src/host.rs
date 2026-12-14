@@ -151,7 +151,11 @@ pub(crate) fn try_eval_node(node: &Arc<Node>) -> Option<Arc<Storage>> {
     if let Some(reduced) = node.deferred_value() {
         return reduced.host_result(ctx).map(|storage| node.finish_host(storage));
     }
-    let words = Eval::new(ctx).node(node)?;
+    let mut ev = Eval::new(ctx);
+    if !ev.feasible(node) {
+        return None;
+    }
+    let words = ev.node(node)?;
     let storage = store_words(ctx, node.len(), node.op().out_ty(), &words)?;
     Some(node.finish_host(storage))
 }
@@ -169,6 +173,9 @@ pub(crate) fn try_eval_group(nodes: &[Arc<Node>]) -> bool {
     for node in nodes {
         if !node.is_pending() {
             continue;
+        }
+        if !ev.feasible(node) {
+            return false;
         }
         let Some(words) = ev.node(node) else { return false };
         out.push((node, words));
@@ -202,7 +209,11 @@ pub(crate) fn reduced_words(reduced: &Structured, ctx: &Context) -> Option<Vec<u
     let operand = reduced.operand();
     let ty = reduced.ty();
     let epi = reduced.epi();
-    let words = Eval::new(ctx).node(operand)?;
+    let mut ev = Eval::new(ctx);
+    if !ev.feasible(operand) {
+        return None;
+    }
+    let words = ev.node(operand)?;
     let mut out = Vec::with_capacity(reduced.ops().as_slice().len());
     for &op in reduced.ops().as_slice() {
         let mut value = fold(ty, op, words.iter().copied())?;
@@ -262,5 +273,33 @@ mod tests {
         assert!(!call_on_host);
         assert!(plain_on_host || !ctx.zero_copy() || ctx.is_cpu(), "the control did not run on the host either");
         assert_eq!(call.to_vec().unwrap(), vec![2.0, 4.0, 6.0]);
+    }
+
+    /// An expression over a buffer a device command holds is turned down before any of it is evaluated; one over buffers the host reads
+    /// is not.
+    #[test]
+    fn an_expression_over_a_buffer_the_device_holds_is_turned_down_up_front() {
+        let ctx = Context::new().unwrap();
+        if !ctx.can_run_on_host() {
+            return;
+        }
+        let data = |len: usize, salt: usize| (0..len).map(|i| ((i * 7 + salt) % 13) as f32 - 6.0).collect::<Vec<f32>>();
+        let x = Array::from_slice_on(&ctx, &data(256 * 64, 1), [64, 256]).unwrap();
+        let y = Array::from_slice_on(&ctx, &data(256 * 64, 2), [64, 256]).unwrap();
+        x.eval().unwrap();
+        y.eval().unwrap();
+        ctx.sync().unwrap();
+        let feasible = |array: &Array<f32>| Eval::new(&ctx).feasible(array.pending().expect("a pending expression"));
+        assert!(feasible(&(&x + &y)));
+        let held = y.storage().ok().expect("a buffer").pin_single_read().expect("a pin");
+        assert!(feasible(&(&x * 2.0)));
+        assert!(!feasible(&(&x + &y)));
+        drop(held);
+        assert!(feasible(&(&x + &y)));
+        // A small product is the host's to record where it is read; a larger one is the registry's.
+        let small = Array::from_slice_on(&ctx, &data(16 * 16, 3), [16, 16]).unwrap();
+        small.eval().unwrap();
+        ctx.sync().unwrap();
+        assert!(feasible(&(&small.matmul(&small) * 0.25)));
     }
 }

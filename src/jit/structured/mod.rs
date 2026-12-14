@@ -345,6 +345,18 @@ impl Structured {
         }
     }
 
+    /// Whether [`Structured::host_result`] may give a buffer the host reads, judged without recording or computing anything.
+    pub(crate) fn host_feasible(&self, ctx: &Context) -> bool {
+        match self.result.get() {
+            Some(Ok(storage)) => storage.with_host_bytes(|_| ()).is_some(),
+            Some(Err(_)) => false,
+            None => match &self.comp().run {
+                RunState::Reduce { .. } => crate::host::reduced_fits(self, ctx),
+                RunState::Contraction(run) => run.fits_host(ctx, self.location),
+            },
+        }
+    }
+
     /// The buffer of the value computed on the host, or the one already recorded; `None` if it cannot run on the host and has
     /// not been recorded.
     pub(crate) fn host_result(&self, ctx: &Context) -> Option<Arc<Storage>> {

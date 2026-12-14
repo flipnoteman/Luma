@@ -29,7 +29,7 @@ fn host_site(view: &ContractionView<'_>, geom: Geometry) -> usize {
 }
 
 /// Whether the host takes the product whatever the device is doing.
-fn small_for_host(geom: Geometry) -> bool {
+pub(super) fn small_for_host(geom: Geometry) -> bool {
     let (m, n, k) = (u64::from(geom.m), u64::from(geom.n), u64::from(geom.k));
     let limit = crate::host::MAX_HOST_ELEMS as u64;
     m * n * k <= crate::host::MAX_MATMUL_FMAS && m * k <= limit && k * n <= limit && m * n <= limit

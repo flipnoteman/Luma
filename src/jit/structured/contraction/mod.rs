@@ -171,7 +171,8 @@ pub(crate) fn run(lhs: &Array<f32>, rhs: &Array<f32>, attrs: ContractionAttrs, l
 
 /// Whether the host strategy takes the product (a small one, on a backend whose memory the host reads). Pure.
 pub(crate) fn host_fits(view: &ContractionView<'_>, ctx: &Context) -> bool {
-    ctx.caps().contains(Caps::HOST_PATH) && fits_host(&Subject::Contraction(view), ctx, &Residencies::DEVICE).is_some()
+    // A product the matrix unit takes is the registry's to run when it is forced: an expression on the host does not record it early.
+    ctx.caps().contains(Caps::HOST_PATH) && view.geometry().is_some_and(small_for_host) && fits_host(&Subject::Contraction(view), ctx, &Residencies::DEVICE).is_some()
 }
 
 /// What a launch of a product fails with when an operand or the result needs several buffers (the kernels read and write one).

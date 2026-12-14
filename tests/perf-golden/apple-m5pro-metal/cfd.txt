@@ -265,9 +265,9 @@ cfd/muscl/2d_iterate|156x122:20st|s|=
 cfd/muscl/2d_iterate|700x512:20st|c|ld=20 fl=1 sy=1 al=4 kb=1 kc=1
 cfd/muscl/2d_iterate|700x512:20st|w|ld=20 fl=1 sy=1
 cfd/muscl/2d_iterate|700x512:20st|s|=
-cfd/muscl/2d_per_step||dc|Inline add inline @euler.rs x20 ; Staging add staged tile=8x16 subs=10 @euler.rs x20
-cfd/muscl/2d_per_step|156x122:20st|c|ld=22 fl=1 sy=1 kb=3 kc=3
-cfd/muscl/2d_per_step|156x122:20st|w|ld=20 fl=1 sy=1
+cfd/muscl/2d_per_step||dc|Inline add inline @euler.rs x20 ; Staging add staged tile=8x8 subs=12 @euler.rs x20
+cfd/muscl/2d_per_step|156x122:20st|c|ld=20 fl=1 sy=1
+cfd/muscl/2d_per_step|156x122:20st|w|=
 cfd/muscl/2d_per_step|156x122:20st|s|=
 cfd/muscl/3d_build_step|48x40x12:10st|c|fl=1 sy=1
 cfd/muscl/3d_build_step|48x40x12:10st|w|=
@@ -279,10 +279,10 @@ cfd/muscl/3d_iterate|128x96x32:10st|s|ld=50 fl=1 sy=1
 cfd/muscl/3d_iterate|48x40x12:10st|c|ld=30 fl=1 sy=1 al=20 kb=1 kc=1
 cfd/muscl/3d_iterate|48x40x12:10st|w|ld=30 fl=1 sy=1
 cfd/muscl/3d_iterate|48x40x12:10st|s|=
-cfd/muscl/3d_per_step||dc|Coarsen add coarsen 1 @euler.rs x10 ; Coarsen sub coarsen 1 @euler.rs x10 ; Cut(Inlined { instructions: 1025, limit: 1024 }) add inlined 1025>1024 @euler.rs x10 ; Cut(Shared { weight: 100 }) assign shared weight 100 @euler.rs x10 ; Inline add inline @euler.rs x10 ; Inline add materialise subs=5 @euler.rs x10 ; Staging add direct @euler.rs x10
-cfd/muscl/3d_per_step|48x40x12:10st|c|ld=24 fl=1 sy=1 al=6 kb=6 kc=6
-cfd/muscl/3d_per_step|48x40x12:10st|w|ld=21 fl=1 sy=1 kb=2 kc=2
-cfd/muscl/3d_per_step|48x40x12:10st|s|ld=20 fl=1 sy=1
+cfd/muscl/3d_per_step||dc|Coarsen add coarsen 1 @euler.rs x10 ; Coarsen sub coarsen 1 @euler.rs x10 ; Cut(Inlined { instructions: 1025, limit: 1024 }) add inlined 1025>1024 @euler.rs x20 ; Inline add inline @euler.rs x10 ; Inline add materialise subs=5 @euler.rs x20 ; Inline sub inline @euler.rs x10 ; Staging add direct @euler.rs x10 ; Staging sub direct @euler.rs x10
+cfd/muscl/3d_per_step|48x40x12:10st|c|ld=25 fl=1 sy=1 al=6 kb=8 kc=8
+cfd/muscl/3d_per_step|48x40x12:10st|w|ld=20 fl=1 sy=1
+cfd/muscl/3d_per_step|48x40x12:10st|s|=
 cfd/parts/b1||dc|LineSolvePlan tridiagonal cyclic parts block=1 workgroup=128 shift=0 @linalg.rs ; LineSolvePlan tridiagonal thomas parts block=1 @linalg.rs x2
 cfd/parts/b1|187x70x24:i|c|ld=1 fl=1 sy=1
 cfd/parts/b1|187x70x24:i|w|=
