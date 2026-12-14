@@ -538,10 +538,10 @@ impl Tuning {
 
     const APPLE: Tuning = Tuning {
         profile: TuningProfile::Apple,
-        elementwise_workgroup: 64,
-        coarsen: Coarsen::Off,
-        vector: VectorMode::Off,
-        rownorm: RowNormMode::Off,
+        elementwise_workgroup: 256,
+        coarsen: Coarsen::Auto,
+        vector: VectorMode::Auto,
+        rownorm: RowNormMode::Auto,
         conv_workgroup: 128,
         conv_per_thread: 32,
         stencil_tile_bytes: 8 * 1024,
@@ -776,6 +776,7 @@ impl Tuning {
         (tuning.stage_margin_permille, tuning.coarsen_margin_permille) = match info.backend {
             BackendKind::Cuda => (340, 240),
             BackendKind::Wgpu if !info.cpu => (390, 220),
+            BackendKind::Metal => (380, 240),
             _ => (420, 240),
         };
         tuning.chol_margin_permille = match info.backend {
@@ -788,6 +789,8 @@ impl Tuning {
         // +0.2%, and a cell still fills (`telemetry_min` samples) after about 2000 executions of a strategy.
         if info.backend == BackendKind::Wgpu {
             tuning.telemetry_every = 256;
+        } else if info.backend == BackendKind::Metal {
+            tuning.telemetry_every = 128;
         }
         tuning.telemetry_every = match std::env::var(TELEMETRY_ENV).as_deref().map(str::trim) {
             Ok("off") => 0,
