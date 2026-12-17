@@ -25,6 +25,10 @@ impl Segment {
 
     /// The host stage whose result this segment holds is told that the result fed another operation (once).
     fn feed(&self, side: &super::Side) {
+        // Most segments are no host stage's result: a load keeps the pin from writing to a line other threads read.
+        if side.host_made.load(Ordering::Relaxed) == 0 {
+            return;
+        }
         let made = side.host_made.swap(0, Ordering::Relaxed);
         if made != 0 {
             self.ctx.jit().host_sites.note_fed(usize::from(made - 1));
