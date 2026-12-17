@@ -6,6 +6,10 @@ All notable changes to Luma are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-16
+
+### Metal, performance and fixes
+
 - Performance (Metal): matrix products run on Metal's own `simdgroup_matrix` kernels: exact `f32` (Apple GPU family 7 and later), `f16` and `f32` rounded to `f16`, and on family 8 and later `bf16` and `f32` rounded to `bf16`, with ragged shapes, transposed operands, split K, triangular operands, batches and the half-work product of a matrix with itself; the exact `f32` product applies an absorbed epilogue (`matmul + bias + relu`) in its store, in one launch. Each kernel is verified against a reference on first use. An M5 Pro, `matmul` 4096^3: `f32` 27.3 to 19.6 ms (7 TFLOP/s), `f16` 28.6 to 18.6, `bf16` 28.4 to 19.1; `qr` of 8192 x 4096 179 to 135 ms, `cholesky` of 4096^2 11.0 to 8.6 ms.
 - Metal: kernels compile in the background and are kept on disk: each pipeline in an `MTLBinaryArchive` of its own and every kernel in the structural index, so a later process loads a kernel without lowering it (a first compile of 52 ms is 10-13 ms from the cache). Kernels compile with IEEE order of `+` and `*` (fast transcendentals and contraction to `fma` are kept), so a sum adds in the order the plan says and a fused epilogue has the bits of the separate pass; `erf`, `asinh` and `atanh` are about 20 % slower for it.
 - Metal: a readback waits only for the command buffers that touch the buffer it reads, not for the whole queue; page-aligned host memory is shown to the GPU without a copy (`newBufferWithBytesNoCopy`), and host buffers of 64 KiB or more are allocated so on Apple platforms; a file-backed segment is read straight into the shared buffer. The device reports its GPU core count (IOKit) and its L2 size, and the copy workers follow the physical cores of macOS. The Apple tuning profile turns on coarsening, `float4` vectors and row normalisation kernels, with a workgroup of 256.
@@ -33,7 +37,7 @@ All notable changes to Luma are listed here. The format follows
 - Performance (wgpu): a kernel whose program's per-invocation work an earlier process counted is not counted again where the kernel is generated (the walk of the Kernel IR was 0.4 to 0.7 ms of a first call, `cfd/bc/ghost2d` 156x122 on an RTX 3090 16.2 to 15.7 ms).
 - Performance: the first call of a program that does not fit one kernel finds its cut by one level of the search for sub-programs to evaluate first (the group that makes the pieces cost least), and the whole search is made as the calls double, by the schedule of a program that fits one kernel (what it can save a call is what that cut leaves), the cut of the first call staying until then (the second call made it at once, and was 1.4 to 3.3 ms slower for it in `compute/mlkem/keygen`, `jit/fusion/stencil_pad2d` and others): the whole search was 15 of the 23 ms of the first call of `cfd/muscl/3d_iterate` 48x40x12 on an RTX 3090 (wgpu 23.0 to 21.5 ms, CUDA 17.1 to 6.3 ms; 128x96x32: wgpu 28.8 to 18.7 ms, CUDA 18.4 to 6.3 ms; 0.5.2 23.9, 30.1, 39.3 and 31.8 ms). The first call of a few programs (`cfd/bc/ghost3d`) launches one kernel more than the whole search would.
 
-## [0.6.0] - <date>
+### What changes
 
 What breaks at compile time: the 0.5.2 deprecations are gone (`Profile::splits` / `FusionSplit`, `ContextOptions::fast_math` / `tf32_matmul`, `Context::tf32_matmul()`, `LUMA_FAST_MATH` / `LUMA_TF32_MATMUL` / `LUMA_LINALG_TF32`), and backend implementors meet a reworked GEMM HAL. What changes without a compile error: the last bits of split float reductions, half-precision products and odd-shaped products, and when some library ops launch. The release publishes seven crates (`luma`, the five `luma-hal-*` crates and the new I/O crate, B14). The list below was reconciled with the public-API diff of every crate against v0.5.2 (`tools/public-api/surface.py` and `cargo semver-checks check-release`, baseline 3b9522b0).
 
@@ -1043,7 +1047,8 @@ Each of these is kept working until 0.6, which removes it; the replacement is in
 - A WGSL compute shader and an `Executor` that doubles every value of an array (`double_test`).
 - A library layout, with the shader loaded from a hard-coded relative path.
 
-[Unreleased]: https://github.com/flipnoteman/Luma/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/flipnoteman/Luma/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/flipnoteman/Luma/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/flipnoteman/Luma/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/flipnoteman/Luma/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/flipnoteman/Luma/compare/v0.4.1...v0.5.0
