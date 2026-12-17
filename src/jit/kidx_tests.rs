@@ -216,9 +216,20 @@ fn a_second_process_child() {
     assert_eq!(second.jit().acquire(&second, &key), Acquire::OnDisk);
     let (_, _, generated, loaded, lowered) = run(&second);
     assert_eq!((generated, loaded, lowered), (0, 2 + LIBRARY, 0), "the second process generates and lowers nothing and loads every kernel from disk");
-    let loaded_before = second.counts().get(Counter::KernelDiskLoaded);
+    let (loaded_before, compiled_before) = (second.counts().get(Counter::KernelDiskLoaded), second.counts().get(Counter::KernelCompiled));
     assert_eq!(run_product(&second), has_product.map(|_| 0), "and makes the product from its spec without parsing its shader");
-    assert_eq!(second.counts().get(Counter::KernelDiskLoaded) - loaded_before, u64::from(has_product.is_some()), "from the binary the cache keeps");
+    let product_loaded = second.counts().get(Counter::KernelDiskLoaded) - loaded_before;
+    let product_compiled = second.counts().get(Counter::KernelCompiled) - compiled_before;
+    if ctx().info().backend == luma_core::BackendKind::Metal {
+        // Metal keeps the pipeline of a product in its binary archive as soon as it is made.
+        assert_eq!((product_loaded, product_compiled), (u64::from(has_product.is_some()), 0), "from the binary the cache keeps");
+    } else if has_product.is_some() {
+        // CUDA's cubin of a product is made by its background worker once the builds have been quiet (and at process exit), not when the
+        // first context closes: a second context of the same process loads that binary if the worker has made it, else compiles the PTX again.
+        assert_eq!(product_loaded + product_compiled, 1, "from the binary the cache keeps if it has one, else from its PTX");
+    } else {
+        assert_eq!((product_loaded, product_compiled), (0, 0), "a backend without a product acquires nothing");
+    }
     drop(second);
     assert!(index.has_blob(&stem), "a kernel that was loaded keeps its marker");
 
