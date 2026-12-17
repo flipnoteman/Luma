@@ -15,7 +15,7 @@ std::thread_local! {
 pub(super) fn persona_backend(persona: Persona) -> Box<dyn Backend> {
     let spec = persona.spec();
     #[cfg(test)]
-    let spec = luma_core::hal::NullSpec { gemm_fma_hooks: FMA_HOOKS.with(std::cell::Cell::get), ..spec };
+    let spec = luma_core::hal::NullSpec { gemm_fma_hooks: spec.gemm_fma_hooks || FMA_HOOKS.with(std::cell::Cell::get), ..spec };
     Box::new(NullBackend::new(spec))
 }
 
