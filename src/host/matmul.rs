@@ -266,7 +266,9 @@ mod tests {
 
     /// The matrix unit takes the products an idle unified-memory device would otherwise launch for, reading the operands in place.
     fn matrix_unit() -> Option<Context> {
-        let ctx = Context::new().ok()?;
+        // The matrix unit's results differ from the device's in the last bits: the numerics must allow a host placement.
+        let numerics = crate::Numerics::default().with_reduced(crate::Reduced::HOST_PLACEMENT, true);
+        let ctx = Context::with_options(crate::ContextOptions::from_env().numerics(numerics)).ok()?;
         (FAST_SGEMM && ctx.can_run_on_host()).then_some(ctx)
     }
 

@@ -26,6 +26,8 @@ fn fits(ctx: &Context, stack: &Stack) -> bool {
         && stack.cells * stack.block <= MAX_ELEMS
         && ctx.zero_copy()
         && ctx.host_paths_measured()
+        // The host's solve differs from the device's in the last bits: only where the numerics allow results that do (as `hostexec::try_store`).
+        && ctx.numerics().host_placement()
         && !ctx.is_cpu()
         && !ctx.gpu_state_pinned()
         && ctx.can_run_on_host()
@@ -73,6 +75,12 @@ pub(super) fn solve(ctx: &Context, stack: &Stack, shape: Shape, inputs: [(&Buffe
 mod tests {
     use super::*;
     use crate::linalg::solve_tridiagonal;
+    use crate::{ContextOptions, Numerics, Reduced};
+
+    /// A context whose numerics let the host solve (its results differ from the device's in the last bits).
+    fn host_context() -> crate::error::Result<Context> {
+        Context::with_options(ContextOptions::from_env().numerics(Numerics::default().with_reduced(Reduced::HOST_PLACEMENT, true)))
+    }
 
     /// `lines` diagonally dominant systems of `n` cells (`[n, lines]`) and their solutions by the Thomas algorithm in `f64`.
     fn systems(ctx: &Context, n: usize, lines: usize) -> ([Array<f32>; 4], Vec<f32>) {
@@ -117,7 +125,7 @@ mod tests {
 
     #[test]
     fn a_few_long_lines_solve_on_the_host_over_the_operands_in_place() {
-        let Ok(ctx) = Context::new() else { return };
+        let Ok(ctx) = host_context() else { return };
         if !(ctx.can_run_on_host() && ctx.host_exec().is_some()) {
             return;
         }
@@ -130,7 +138,7 @@ mod tests {
 
     #[test]
     fn many_lines_stay_on_the_device() {
-        let Ok(ctx) = Context::new() else { return };
+        let Ok(ctx) = host_context() else { return };
         if !(ctx.can_run_on_host() && ctx.host_exec().is_some()) {
             return;
         }

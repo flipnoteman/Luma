@@ -495,7 +495,8 @@ fn amx_beats_gpu(view: &ContractionView<'_>, ctx: &Context, geom: Geometry) -> b
     use crate::host::{AMX_OPS_PER_NS, AMX_OVERHEAD_NS, FAST_SGEMM, GPU_GEMM_FLOOR_NS, GPU_GEMM_SHARE, GPU_NATIVE_GEMM_SHARE, MAX_AMX_ELEMS, MAX_AMX_FMAS, MAX_AMX_K};
     let (m, n, k) = (u64::from(geom.m), u64::from(geom.n), u64::from(geom.k));
     let fmas = m * n * k;
-    if !FAST_SGEMM || !ctx.zero_copy() || !ctx.host_paths_measured() || ctx.is_cpu() || ctx.gpu_state_pinned() || fmas > MAX_AMX_FMAS || k > MAX_AMX_K || m * k > MAX_AMX_ELEMS || k * n > MAX_AMX_ELEMS || m * n > MAX_AMX_ELEMS {
+    // The matrix unit sums in its own order, not the device's: only where the numerics allow results that differ in the last bits (as `hostexec::try_store`).
+    if !FAST_SGEMM || !ctx.zero_copy() || !ctx.host_paths_measured() || !ctx.numerics().host_placement() || ctx.is_cpu() || ctx.gpu_state_pinned() || fmas > MAX_AMX_FMAS || k > MAX_AMX_K || m * k > MAX_AMX_ELEMS || k * n > MAX_AMX_ELEMS || m * n > MAX_AMX_ELEMS {
         return false;
     }
     if view.lhs.structured().is_some() || view.rhs.structured().is_some() {
