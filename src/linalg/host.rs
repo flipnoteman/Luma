@@ -25,6 +25,7 @@ fn fits(ctx: &Context, stack: &Stack) -> bool {
     stack.lines <= MAX_LINES
         && stack.cells * stack.block <= MAX_ELEMS
         && ctx.zero_copy()
+        && ctx.host_paths_measured()
         && !ctx.is_cpu()
         && !ctx.gpu_state_pinned()
         && ctx.can_run_on_host()

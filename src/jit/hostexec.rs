@@ -264,7 +264,7 @@ fn forced(ctx: &Context) -> bool {
 /// holds (the gate of every host route, which the plan cache and the follow path stand aside for), and the decisions may follow the GPU's
 /// timing (no device state pinned for a test or a persona). The crate's tests keep to the device unless `LUMA_HOST_FAST=on` or they force.
 fn uma_open(ctx: &Context) -> bool {
-    (forced(ctx) || ctx.can_run_on_host()) && ctx.jit().policy.online() && !ctx.gpu_state_pinned()
+    ctx.host_paths_measured() && (forced(ctx) || ctx.can_run_on_host()) && ctx.jit().policy.online() && !ctx.gpu_state_pinned()
 }
 
 /// Slots of [`HostSites`] (a power of two).

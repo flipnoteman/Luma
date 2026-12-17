@@ -46,10 +46,10 @@ fn passes(attrs: &SortAttrs) -> u32 {
     u32::from(attrs.key_bits).clamp(1, 32).div_ceil(DIGIT_BITS)
 }
 
-/// The entry of a sort: `can_run_on_host() && len <= MAX_SORT_ELEMS && error().is_none()` (then `try_*` may decline).
+/// The entry of a sort: `can_run_on_host() && len <= max_sort_elems() && error().is_none()` (then `try_*` may decline).
 fn fits_host(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let a = attrs(subject);
-    (a.stage == SortStage::Entry && !a.errored && ctx.can_run_on_host() && a.len <= crate::host::MAX_SORT_ELEMS as u64).then_some(Params::Sort(SortParams::NONE))
+    (a.stage == SortStage::Entry && !a.errored && ctx.can_run_on_host() && a.len <= crate::host::max_sort_elems(ctx) as u64).then_some(Params::Sort(SortParams::NONE))
 }
 
 /// `use_sweep`: `lookback_scan && use_ballots && sweep_bytes(16) <= workgroup_storage && n < 1 << 30`.
@@ -87,11 +87,11 @@ fn fits_lines_radix(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Op
     (attrs(subject).stage == SortStage::Axis && b.dims[0] > crate::segsort::max_line(ctx)).then_some(Params::Sort(SortParams::NONE))
 }
 
-/// By key: 4-byte values that the host path does not take (`can_run_on_host() && len <= MAX_SORT_ELEMS`) travel through the radix
+/// By key: 4-byte values that the host path does not take (`can_run_on_host() && len <= max_sort_elems()`) travel through the radix
 /// passes with their keys.
 fn fits_by_key_payload(subject: &Subject<'_>, ctx: &Context, _: &Residencies) -> Option<Params> {
     let a = attrs(subject);
-    (a.stage == SortStage::ByKey && a.value4 && !(ctx.can_run_on_host() && a.len <= crate::host::MAX_SORT_ELEMS as u64)).then_some(Params::Sort(SortParams::NONE))
+    (a.stage == SortStage::ByKey && a.value4 && !(ctx.can_run_on_host() && a.len <= crate::host::max_sort_elems(ctx) as u64)).then_some(Params::Sort(SortParams::NONE))
 }
 
 /// By key otherwise: the permutation of an argsort (or sort with indices) and a gather.

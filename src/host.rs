@@ -29,8 +29,16 @@ pub(crate) use self::sort::{try_argsort, try_factorize, try_put, try_sort, try_s
 
 /// Most elements of an array an operation runs on the host for.
 pub(crate) const MAX_HOST_ELEMS: usize = 65_536;
-/// Most elements a sort, factorization or scatter runs on the host for (M5 Pro, radix sort of f32 keys: 4x faster than the device up to 32K, even at 100K).
-pub(crate) const MAX_SORT_ELEMS: usize = 131_072;
+/// Most elements a sort, factorization or scatter runs on the host for.
+const MAX_SORT_ELEMS: usize = 32_768;
+/// [`MAX_SORT_ELEMS`] where the host paths over unified memory were measured (`Context::host_paths_measured`; M5 Pro, radix sort of f32
+/// keys: 4x faster than the device up to 32K, even at 100K).
+const MAX_SORT_ELEMS_MEASURED: usize = 131_072;
+
+/// Most elements a sort, factorization or scatter of `ctx`'s device runs on the host for.
+pub(crate) fn max_sort_elems(ctx: &Context) -> usize {
+    if ctx.host_paths_measured() { MAX_SORT_ELEMS_MEASURED } else { MAX_SORT_ELEMS }
+}
 /// Most multiply-adds of a matrix product that runs on the host.
 pub(crate) const MAX_MATMUL_FMAS: u64 = 1_000_000;
 /// Most multiply-adds / elements of an operand or the result of a product the host's matrix unit (`FAST_SGEMM`) takes from an idle device.

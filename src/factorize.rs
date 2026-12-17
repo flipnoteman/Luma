@@ -43,7 +43,7 @@ impl<T: SortKey> Array<T> {
         let ctx = self.context();
         let n = self.len();
         if ctx.can_run_on_host()
-            && n <= crate::host::MAX_SORT_ELEMS
+            && n <= crate::host::max_sort_elems(ctx)
             && self.error().is_none()
             && let Some(pair) = crate::host::try_factorize(self)
         {

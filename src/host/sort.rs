@@ -9,7 +9,7 @@ use crate::ops::Rhs;
 use crate::shape::Shape;
 use crate::sort::{KeyTransform, SortKey};
 
-use super::{host_ok, MAX_SORT_ELEMS, store_words};
+use super::{host_ok, max_sort_elems, store_words};
 use super::eval::Opnd;
 use super::reduce::{array_words, with_words};
 use super::scalar::f;
@@ -94,7 +94,7 @@ fn unpack(packed: u64, descending: bool) -> (u32, u32) {
 
 /// The stable sort of the elements of `array`.
 fn sorted<T: SortKey>(array: &Array<T>, descending: bool) -> Option<(Vec<u64>, ElemTy)> {
-    with_words(array, MAX_SORT_ELEMS, |words, ty| (ty != ElemTy::Bool).then(|| (sorted_keys::<T>(words, descending), ty)))
+    with_words(array, max_sort_elems(array.context()), |words, ty| (ty != ElemTy::Bool).then(|| (sorted_keys::<T>(words, descending), ty)))
 }
 
 pub(crate) fn try_sort<T: SortKey>(array: &Array<T>, descending: bool) -> Option<Array<T>> {
@@ -171,7 +171,7 @@ fn factorized<T: SortKey>(words: &[u32], ty: ElemTy) -> (Vec<u32>, Vec<u32>) {
 /// The sorted distinct values of `array` and the index into them of every element. Floats treat
 /// all NaNs as one value and `-0.0` and `+0.0` as one (the first in sorted order, `-0.0`).
 pub(crate) fn try_factorize<T: SortKey>(array: &Array<T>) -> Option<(Array<T>, Array<u32>)> {
-    let (ty, uniques, codes) = with_words(array, MAX_SORT_ELEMS, |words, ty| {
+    let (ty, uniques, codes) = with_words(array, max_sort_elems(array.context()), |words, ty| {
         (ty != ElemTy::Bool).then(|| {
             let (uniques, codes) = factorized::<T>(words, ty);
             (ty, uniques, codes)
@@ -200,14 +200,14 @@ fn put<T: ScalarType>(target: &Array<T>, indices: &Array<u32>, values: &Rhs<'_, 
     if storage.segments() != 1 || storage.is_alias() || storage.layout() != ElemLayout::plain(4) || storage.with_host_bytes(|_| ()).is_none() {
         return None;
     }
-    let (index_words, _) = array_words(indices, MAX_SORT_ELEMS)?;
+    let (index_words, _) = array_words(indices, max_sort_elems(ctx))?;
     let value = match values {
         Rhs::Scalar(v) => Opnd::Scalar(Scalar::of(*v).ok()?.bits as u32),
         Rhs::Array(other) => {
             if !ctx.same_as(other.context()) || other.shape() != indices.shape() {
                 return None;
             }
-            Opnd::Arr(array_words(other, MAX_SORT_ELEMS)?.0)
+            Opnd::Arr(array_words(other, max_sort_elems(ctx))?.0)
         }
     };
     // What was recorded against the old contents runs before the write.

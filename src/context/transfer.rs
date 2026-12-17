@@ -178,6 +178,13 @@ impl Context {
         self.inner.zero_copy
     }
 
+    /// Whether the host paths over unified memory that were measured on Apple silicon (the host stage, the host line solve, the matrix
+    /// unit's product, the larger sort cap) may run: the device belongs to the profile they were measured on, and no other unified-memory
+    /// device (an integrated GPU on wgpu) takes them with thresholds that are not its own.
+    pub(crate) fn host_paths_measured(&self) -> bool {
+        self.inner.tuning.profile == luma_core::TuningProfile::Apple
+    }
+
     /// A storage buffer holding `data` at its start, written by the host without a GPU copy.
     /// Only with [`Context::zero_copy`]; give it back with [`Context::recycle`]. `data.len()`
     /// must be a multiple of 4.
