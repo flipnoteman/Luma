@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a020ef23.js";
+            window.path_to_searchindex_js = "searchindex-32356928.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-d68a3527.js"></script>
+        <script src="toc-bea0491a.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -278,6 +278,47 @@ a dropped context releases them (and its device).</li>
 on the diagonal of its Cholesky factor, a singular matrix a zero on the diagonal of <code>U</code> (the
 solve then gives <code>Inf</code>/<code>NaN</code>, the determinant 0). Shape errors poison the result as usual.</li>
 </ul>
+<h2 id="refined-solves"><a class="header" href="#refined-solves">Refined solves</a></h2>
+<p><code>solve</code> and <code>solve_spd</code> factor in <code>f32</code> and give a solution whose relative error is about the
+condition number of the matrix times <code>2^-24</code>. <code>Array::solve_refined(&amp;b)</code> (and <code>solve_spd_refined</code>,
+<code>solve_refined_to(&amp;b, target)</code>, <code>solve_spd_refined_to</code>) takes the same factorisation and refines the
+solution: the residual <code>b - A x</code> is accumulated in compensated arithmetic (Dot2: a dot product as if
+in twice the working precision, in one launch that reads <code>A</code> once for up to eight right-hand sides),
+the solution is kept as a pair of <code>f32</code> (<code>Df32</code>), and each correction is a solve with the factors
+already computed. For a matrix with condition number up to about <code>1e6</code> the result is the correctly
+rounded <code>f32</code> solution after two to four corrections, at the price of one residual launch and one
+solve per correction.</p>
+<pre><code class="language-rust">use luma::*;
+<span class="boring">let ctx = Context::new()?;
+</span>let a = Array::from_slice(&amp;[4.0f32, 1.0, 1.0, 3.0], [2, 2])?;
+let b = Array::from_slice(&amp;[1.0f32, 2.0], [1, 2])?;
+let solved = a.solve_refined(&amp;b);
+assert!(solved.converged);                       // every column met the target
+assert!(solved.achieved_rel_err &lt;= 6.0e-8);      // estimated from the last correction
+let x = solved.x.to_vec()?;
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<p>It returns a <code>Refined { x, achieved_rel_err, converged }</code>. <code>achieved_rel_err</code> is the size of the last
+correction relative to the solution, which estimates the error of the result when the corrections
+contract by half or better; <code>converged</code> is false when they stop contracting (a condition number
+of <code>1e7</code> and up for an <code>f32</code> factorisation: the factorisation is then too poor to refine with),
+after six corrections, or on a non-finite iterate. A system that does not converge returns the iterate
+with the smallest residual it saw, never worse than <code>solve</code>, and the decision log (<code>FactorPlan</code>)
+says <code>factor::refine_stalled</code>. A singular matrix gives the <code>NaN</code> and <code>Inf</code> entries <code>solve</code> gives.</p>
+<p>What it does not promise: the error is an estimate, not a bound; the matrix is the <code>f32</code> matrix as
+stored; the target cannot go below <code>2^-24</code> (the result is an <code>f32</code>); and it is an explicit request,
+so nothing makes <code>solve</code> refine and its bits do not change. The call synchronises (one readback after
+the second correction, one after each further one), so it is not for a recorded step: inside <code>iterate</code>,
+a trace or a graph capture the result is poisoned with <code>LumaError::Unsupported</code>.</p>
+<h2 id="matrix-structure"><a class="header" href="#matrix-structure">Matrix structure</a></h2>
+<p>A matrix known to be triangular, diagonal, a permutation or banded can skip the dense factorisation. Under
+<code>Numerics::algebraic()</code> or <code>fast()</code>, <code>solve</code> of a triangle (<code>Lu::lower</code>, <code>Lu::upper</code>, <code>Qr::r</code>) is <code>solve_triangular</code>, <code>det</code> of a
+triangle is the product of its diagonal, and <code>solve</code> of a diagonal matrix is a division. <code>Array::solve_banded</code> is an explicit
+opt-in for a banded matrix made by <code>Array::from_diagonals</code>. See <a href="algebra.html">Contractions and matrix structure</a>.</p>
+<h2 id="repeated-factorisations"><a class="header" href="#repeated-factorisations">Repeated factorisations</a></h2>
+<p>The second call of a factorisation with the same shape, batch, strategy and device (<code>lu</code>, <code>qr</code>, <code>cholesky</code>, <code>solve</code>, <code>inverse</code>,
+<code>solve_spd</code>) of an evaluated matrix records its launches while it runs, and later calls replay them over the new buffers. The
+results are the bits of the first call. A lazy matrix or a view as input, a matrix with a recorded property, profiling and
+<code>check_finite</code> bypass it. A context keeps at most 8 plans, and no workspace between replays.</p>
 <h2 id="svd-pseudo-inverse-rank-and-the-symmetric-eigenproblem"><a class="header" href="#svd-pseudo-inverse-rank-and-the-symmetric-eigenproblem">SVD, pseudo-inverse, rank and the symmetric eigenproblem</a></h2>
 <pre><code class="language-rust">use luma::*;
 
@@ -375,7 +416,7 @@ latency bound.</p>
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="signal.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="algebra.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -389,7 +430,7 @@ latency bound.</p>
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="signal.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="algebra.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

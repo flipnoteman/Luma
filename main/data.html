@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a020ef23.js";
+            window.path_to_searchindex_js = "searchindex-32356928.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-d68a3527.js"></script>
+        <script src="toc-bea0491a.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -252,7 +252,7 @@ let c = a.matmul_batched(&amp;identity);
 assert_eq!(c.shape(), Shape::from([2, 2, 2]));
 assert_eq!(c.to_vec()?, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
 <span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
-<h3 id="tensor-cores-tf32"><a class="header" href="#tensor-cores-tf32">Tensor cores (TF32)</a></h3>
+<h3 id="tensor-cores-and-matrix-units"><a class="header" href="#tensor-cores-and-matrix-units">Tensor cores and matrix units</a></h3>
 <p>On a CUDA device with tensor cores (compute capability 8.0 and up: Ampere, Ada, Hopper) <code>matmul</code>
 runs on them by default, in TF32: the operands are rounded to TF32, which keeps the 8-bit exponent
 of <code>f32</code> but only 10 bits of mantissa, and the products are accumulated in <code>f32</code>. Each entry
@@ -266,12 +266,49 @@ at 21 instead of 13, and the small and skinny products of a network (a 256-row b
 one call (a chain of fused multiply-adds in a fixed order per entry), and
 <code>ContextOptions::numerics(Numerics::strict())</code> (<code>LUMA_NUMERICS=strict</code>) makes every <code>matmul</code> of a context
 that product. <code>matmul_tf32</code> forces TF32 whatever the context says, and <code>matmul_batched</code> is always
-<code>f32</code>. On CUDA the <code>f32</code> product has kernels of its own for the shapes above (an RTX 3090: 23
+<code>f32</code>. On CUDA the <code>f32</code> product has kernels of its own (an RTX 3090: 23
 TFLOP/s at 8192 x 8192 x 8192, 18 at 1024 x 1024 x 1024); operands that are lazy expressions
-are evaluated once first and go through the same kernels. Products whose <code>M</code>, <code>N</code> and <code>K</code> are not all multiples of 4 and at least 32, and every other
-backend (wgpu, Metal, the CPU), compute the <code>f32</code> product, so the same program runs everywhere
-and differs only by the rounding where tensor cores are used. Transposed operands are read in
-place; other lazy operands are evaluated first, where the <code>f32</code> kernels fuse them.</p>
+are evaluated once first and go through the same kernels. The other backends (wgpu, Metal, the CPU)
+compute the <code>f32</code> product, so the same program runs everywhere and differs only by the rounding where
+tensor cores are used. The choice of precision is part of the context’s
+<a href="precision.html#numerics-the-one-control"><code>Numerics</code></a>.</p>
+<p><strong>Odd shapes.</strong> On CUDA a product whose <code>M</code>, <code>N</code> and <code>K</code> are not multiples of 4 runs on native kernels
+with masked tails (and a padded kernel for large ones), in TF32 under the default numerics and in
+exact <code>f32</code> under <code>strict</code> or with <code>matmul_f32</code>, not on a slower fallback. Skinny and small-<code>K</code> products
+keep their own kernels. The last bits of an odd-shaped product can differ from a multiple-of-4 one, because the
+sum over <code>K</code> is sliced differently.</p>
+<p><strong>Half-precision units.</strong> Products of <code>f16</code> and <code>bf16</code> arrays run on the half-precision matrix units under
+the default numerics: CUDA tensor cores (<code>mma</code> instructions, compute capability 8.0 and up) for both types,
+and cooperative matrices through Vulkan (wgpu) for <code>f16</code> on NVIDIA GPUs. The unit multiplies the operands
+exactly, accumulates in <code>f32</code> and the result is rounded once to the array’s type
+(<a href="half.html">Half-precision floats</a>). <code>LUMA_COOP=off</code> turns the wgpu unit off. <code>Numerics::strict()</code> widens
+and uses the <code>f32</code> kernels. The <code>f16-matmul</code> and <code>bf16-matmul</code> modifiers also round <code>f32</code> operands to the
+half type so that an <code>f32</code> product runs there (<a href="precision.html#numerics-the-one-control">Precision</a>).
+The Metal backend computes the <code>f32</code> product.</p>
+<p><strong>Products with an epilogue.</strong> An elementwise consumer of a product (a scalar operation, a bias that
+has the product’s shape or varies along one axis, an activation) is absorbed into the product: kernels that can
+apply it do so while storing, the others run it as one pass, and a consumer that fuses better with
+its own next operation reads the product as an expression. You write the plain expression:</p>
+<pre><code class="language-rust">use luma::*;
+
+let x = Array::from_slice(&amp;[1.0f32, -2.0, 3.0, 4.0], [2, 2])?;
+let w = Array::from_slice(&amp;[1.0f32, 0.0, 0.0, 1.0], [2, 2])?;
+let bias = Array::from_slice(&amp;[0.5f32, 0.5], [2, 1])?;
+let y = (x.matmul(&amp;w) + &amp;bias).maximum(0.0) * 2.0;
+assert_eq!(y.to_vec()?, vec![3.0, 0.0, 7.0, 9.0]);
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<p><strong>Gram products.</strong> <code>x.matmul_tn(&amp;x)</code> and <code>x.matmul_nt(&amp;x)</code> (the same array on both sides) are
+bit-symmetric: the kernels of a product of an array with itself compute one triangle (half the work) and the
+other is its mirror, so entry <code>(i, j)</code> and entry <code>(j, i)</code> are the same bits, also on TF32 tensor cores. The result is known to be
+symmetric, which the factorisations use (<a href="linear-algebra.html">Dense linear algebra</a>).</p>
+<pre><code class="language-rust">use luma::*;
+
+let x = Array::from_slice(&amp;[1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0], [3, 2])?;
+let g = x.matmul_tn(&amp;x);                       // 3 x 3
+let v = g.to_vec()?;
+assert_eq!(v, vec![17.0, 22.0, 27.0, 22.0, 29.0, 36.0, 27.0, 36.0, 45.0]);
+assert_eq!(v[1].to_bits(), v[3].to_bits());
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
 <p>An operand that is a pending expression is not stored first: its expression is evaluated inside
 the product’s loads, once per use. A standardised Gram (correlation-style) matrix of a table with
 one column per feature (<code>[samples, features]</code>) is one launch plus the statistics:</p>
@@ -305,6 +342,8 @@ let a = Array::&lt;f32&gt;::zeros([3, 2])?;
 let b = Array::&lt;f32&gt;::zeros([3, 2])?; // needs shape [N, 3]
 assert!(matches!(a.matmul(&amp;b).to_vec(), Err(LumaError::Op { .. })));
 <span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<h3 id="contractions-written-as-subscripts"><a class="header" href="#contractions-written-as-subscripts">Contractions written as subscripts</a></h3>
+<p><code>luma::einsum</code> contracts operands from a NumPy-style spec; see <a href="algebra.html">Contractions and matrix structure</a>.</p>
 <h2 id="statistics-along-an-axis"><a class="header" href="#statistics-along-an-axis">Statistics along an axis</a></h2>
 <p><code>reduce_axis(axis, [ops])</code> computes one to four reductions (<code>Reduction::Sum</code>, <code>Min</code>, <code>Max</code>,
 <code>SumOfSquares</code>, <code>Product</code>) along an axis in <strong>one pass</strong>: every element is read once for all of them. It

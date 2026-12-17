@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a020ef23.js";
+            window.path_to_searchindex_js = "searchindex-32356928.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-d68a3527.js"></script>
+        <script src="toc-bea0491a.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -524,10 +524,138 @@ assert_eq!(dst.to_vec()?, vec![1.0, 2.0, 3.0]);
 <span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
 <p>An access outside the bounds of such a kernel is undefined behavior: it may read or overwrite other
 arrays, crash the process or hang the device. A kernel built with and without the call is two kernels.</p>
+<h2 id="declaring-reach"><a class="header" href="#declaring-reach">Declaring reach</a></h2>
+<p>A kernel can say which elements of its arrays an invocation touches. The declaration changes
+nothing about how the kernel runs today; it is the contract the planner needs to run the kernel
+over parts of its arrays later, and a launch checks that the arrays have the shape the claim
+implies.</p>
+<pre><code class="language-rust">use luma::*;
+
+const SCALE: &amp;str = r#"
+@group(1) @binding(0) var&lt;storage, read&gt; x: array&lt;f32&gt;;
+@group(1) @binding(1) var&lt;storage, read_write&gt; y: array&lt;f32&gt;;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3&lt;u32&gt;) {
+    if (gid.x &gt;= luma.size.x) { return; }
+    y[gid.x] = 2.0 * x[gid.x];
+}
+"#;
+
+let kernel = default_context()?.kernel(SCALE).elementwise().build()?;
+assert_eq!(kernel.reach(), Reach::Elementwise);
+
+let x = Array::from_slice(&amp;[1.0f32, 2.0, 3.0], 3)?;
+let mut y = Array::&lt;f32&gt;::zeros(3)?;
+kernel.launch([3], args![&amp;x, &amp;mut y])?;
+assert_eq!(y.to_vec()?, vec![2.0, 4.0, 6.0]);
+
+// An array of another length is refused.
+let mut short = Array::&lt;f32&gt;::zeros(2)?;
+assert!(matches!(kernel.launch([3], args![&amp;x, &amp;mut short]), Err(LumaError::KernelReach { .. })));
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<ul>
+<li><code>.elementwise()</code>: invocation <code>g = x + size.x * (y + size.y * z)</code> reads element <code>g</code> of every
+storage binding it reads and writes element <code>g</code> of every storage binding it writes, and nothing
+else. Every storage binding holds exactly <code>size.x * size.y * size.z</code> elements. A result that
+depends on <code>g</code> itself (a counter, a coordinate) is not elementwise.</li>
+<li><code>.halo(radius)</code>: reads elements <code>g + d</code>, <code>|d| &lt;= radius</code>, of every input and writes only element
+<code>g</code>. The kernel must guard its own reads at the ends of the array.</li>
+<li>Neither accepts <code>launch_raw</code>, <code>view</code> arguments or textures.</li>
+<li>The default is <code>Reach::Whole</code>: no promise.</li>
+</ul>
+<p>The claim is trusted, not verified: a wrong one computes wrong values once the planner runs the
+kernel over parts of its arrays, and together with <code>unchecked_bounds</code> it is undefined behavior.</p>
+<h2 id="custom-ops-and-strategies"><a class="header" href="#custom-ops-and-strategies">Custom ops and strategies</a></h2>
+<p>A kernel is one implementation. A custom op groups several implementations (strategies) of one
+operation, chooses between them as the planner chooses between its own, and logs the choice
+(<code>DecisionSite::Extension</code>, see <code>Context::take_decisions</code>). <code>LUMA_STRATEGY=ext:&lt;op&gt;/&lt;strategy&gt;</code>
+forces one.</p>
+<pre><code class="language-rust">use luma::ext::{Bind, OutShape, Strategy};
+use luma::*;
+
+#[derive(luma::encase::ShaderType)]
+struct Params {
+    k: f32,
+}
+
+const SCALE: &amp;str = r#"
+struct Params { k: f32 }
+@group(1) @binding(0) var&lt;storage, read&gt; x: array&lt;f32&gt;;
+@group(1) @binding(1) var&lt;storage, read_write&gt; y: array&lt;f32&gt;;
+@group(1) @binding(2) var&lt;uniform&gt; p: Params;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3&lt;u32&gt;) {
+    if (gid.x &gt;= luma.size.x) { return; }
+    y[gid.x] = p.k * x[gid.x];
+}
+"#;
+
+let ctx = default_context()?;
+let scale = ctx
+    .custom_op("scale")
+    .input::&lt;f32&gt;()
+    .output::&lt;f32&gt;(OutShape::Same(0))          // the output has the shape of input 0
+    .params(4)                                  // bytes of the uniform block of `apply`
+    .strategy(Strategy::new("plain", |lower| {
+        let kernel = lower.kernel(SCALE).build()?;
+        let n = lower.inputs()[0].shape.len() as u32;
+        let params = lower.params().to_vec();
+        lower.launch(&amp;kernel, [n, 1, 1], &amp;[Bind::Input(0), Bind::Output(0), Bind::Uniform(params)])
+    }))
+    .build()?;
+
+let x = Array::from_slice(&amp;[1.0f32, 2.0, 3.0], 3)?;
+let y = scale.apply1::&lt;f32&gt;(&amp;[&amp;x], &amp;luma::ext::params_bytes(&amp;Params { k: 2.0 })?)?;
+assert_eq!(y.to_vec()?, vec![2.0, 4.0, 6.0]);
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<p>A strategy can say what it <code>needs</code> (device features), its <code>numerics</code> class (<code>Exact</code>,
+<code>Reassociating</code>, <code>Reduced</code>: the context’s numerics policy has to allow it), when it <code>fits</code>, and what
+it <code>cost</code>s in nanoseconds. Among the strategies that apply, the cheapest wins when all of them have
+a cost, otherwise the first registered; none is <code>LumaError::NoStrategy</code> with the reason for each.
+A strategy that cannot handle a call may return <code>LumaError::Declined</code> before it launched anything,
+and the next one runs.</p>
+<p>A custom op is a fusion barrier: its inputs are evaluated first and its outputs are buffers that
+later expressions read and fuse around. Its launches are recorded in order with everything else.
+An op that is a function of scalars should be an elementwise function instead, which fuses.
+Arrays split over several buffers are <code>LumaError::Chunked</code>. A panic in a strategy is returned as
+<code>LumaError::Extension</code>. A strategy must be idempotent and free of side effects apart from its
+launches, because the planner may run it again with the same arrays.</p>
+<p>Kernels built through <code>Lower::kernel</code> are bounds-checked unless the author calls the unsafe
+<code>unchecked_bounds</code>; a strategy cannot reach a buffer except through the <code>Bind</code> positions of a
+launch; scratch from <code>Lower::scratch</code> is charged to the memory budget and released after the op.</p>
+<h2 id="custom-elementwise-functions"><a class="header" href="#custom-elementwise-functions">Custom elementwise functions</a></h2>
+<p>A WGSL function of scalars can become an array operation that fuses with its neighbours into one
+kernel, like <code>sin</code> or <code>max</code>. Register it once; call it on arrays (and scalars) like any method.</p>
+<pre><code class="language-rust">use luma::*;
+
+let ctx = default_context()?;
+let ease = ctx.elementwise_fn::&lt;f32&gt;(
+    "ease",
+    "fn ease(a: f32, b: f32, x: f32) -&gt; f32 {
+        let t = clamp((x - a) / (b - a), 0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    }",
+)?;
+
+let x = Array::from_slice(&amp;[-1.0f32, 0.25, 0.5, 2.0], 4)?;
+// `ease` fuses with the arithmetic around it: one kernel.
+let y = ease.call3(0.0f32, 1.0f32, &amp;x * 1.0) * 2.0 + 1.0;
+assert_eq!(y.to_vec()?, vec![1.0, 1.3125, 2.0, 3.0]);
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<p>The function takes one to three parameters and returns a value, all of one scalar type (<code>f32</code>,
+<code>u32</code> or <code>i32</code>). It must be pure: no <code>var&lt;storage&gt;</code>, <code>var&lt;uniform&gt;</code>, <code>var&lt;workgroup&gt;</code> or
+<code>var&lt;private&gt;</code>, no arrays, pointers, atomics, barriers, subgroup, derivative or texture operations.
+Helper functions and constants in the same source are named <code>ease</code> or <code>ease_*</code>, so that two
+functions in one fused kernel cannot collide. A violation is <code>LumaError::ShaderCompile</code>. Registering
+a name twice with the same source gives the same function, with another source an error.</p>
+<p>The result is whatever the WGSL computes on each backend; the backend compiler may contract
+<code>a * b + c</code> into a fused multiply-add, as it does in fused chains of built-ins. The planner charges
+a call 4 <code>f32</code> operations when it decides how much to fuse (<code>ElementwiseFn::weight</code> changes it).
+A call is never evaluated on the host: small arrays still run on the device.</p>
 <h2 id="limits"><a class="header" href="#limits">Limits</a></h2>
 <ul>
 <li>Kernel arguments must be arrays that fit one buffer; an array split over several buffers
-fails with <code>LumaError::Chunked</code>.</li>
+fails with <code>LumaError::Chunked</code> (a declared reach does not lift this yet).</li>
 <li>You cannot pass a read-only view as <code>&amp;mut</code>, nor write the state of an <code>iterate</code> step.</li>
 <li>The shader features the device was opened with decide what WGSL compiles (<code>f64</code> needs
 <code>SHADER_F64</code>, subgroup operations need <code>SUBGROUP</code>; check <code>ctx.features()</code>). Cooperative matrices

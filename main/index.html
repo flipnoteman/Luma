@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a020ef23.js";
+            window.path_to_searchindex_js = "searchindex-32356928.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-d68a3527.js"></script>
+        <script src="toc-bea0491a.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -184,8 +184,12 @@
                         <h1 id="introduction"><a class="header" href="#introduction">Introduction</a></h1>
 <p>Luma is an array library for Rust that runs on the GPU. You write ordinary arithmetic on <code>Array</code>s;
 Luma records it, fuses chains of elementwise operations into a single kernel, and runs the result
-on whatever hardware you have (CUDA, Metal, or Vulkan and DX12 through <a href="https://wgpu.rs">wgpu</a>). If
-no GPU opens it falls back to a native SIMD CPU backend.</p>
+on whatever hardware you have (CUDA on NVIDIA GPUs, Metal on Apple GPUs, or Vulkan and DX12 through
+<a href="https://wgpu.rs">wgpu</a>). If no GPU opens it falls back to a native SIMD CPU backend. Arrays hold <code>f32</code>,
+<code>f64</code> (where the device has it), double-float <code>Df32</code>, two-byte <code>f16</code> / <code>bf16</code>, integers, booleans and
+complex numbers, and matrix products use the GPU’s matrix units (tensor cores, cooperative matrices)
+where the <a href="precision.html">numerics policy</a> allows them. <a href="explain.html"><code>explain</code></a> shows how a computation
+was laid out on the hardware and what it cost.</p>
 <p>It is meant for numerical code where the interesting part is the maths: stencils, finite-volume
 solvers, Monte Carlo, bit-sliced cryptography, small machine-learning kernels, the matrix
 products, group-bys, sorts and statistics of data-analysis tools, and the signal, image and linear-algebra
@@ -200,7 +204,7 @@ shaders, manage buffers or schedule submissions. When you need something Luma do
 no CUDA toolkit), a Metal device, or a Vulkan, Metal or DX12 driver for the wgpu backend. Add Luma
 to a project:</p>
 <pre><code class="language-toml">[dependencies]
-luma = "0.5"
+luma = "0.6"
 </code></pre>
 <p>With the default settings Luma opens the first backend that has a device, in the order CUDA, Metal,
 wgpu; <code>LUMA_BACKEND=cuda|metal|wgpu|cpu</code> (or <code>Context::cuda()</code>, <code>Context::metal()</code>, <code>Context::wgpu()</code>,
@@ -244,11 +248,14 @@ location of the operation that failed.</li>
 <li><a href="sparse.html">Sparse matrices</a>: <code>Sparse</code> in CSR, CSC and COO, conversions, sparse-dense products, elementwise operations.</li>
 <li><a href="fft.html">Fourier transforms</a> and <a href="complex.html">complex numbers</a>: <code>C32</code> arrays, FFTs of any length over any axes, FFT convolution.</li>
 <li><a href="linear-algebra.html">Dense linear algebra</a>: Cholesky, LU, QR, SVD, symmetric eigenproblem, solves and least squares, on matrices and batches.</li>
+<li><a href="algebra.html">Contractions and matrix structure</a>: <code>einsum</code>, traces, banded matrices.</li>
+<li><a href="precision.html">Precision</a> and <a href="half.html">Half-precision floats</a>: the <code>Numerics</code> policy, TF32 and matrix units, <code>f16</code> / <code>bf16</code> arrays.</li>
 <li><a href="signal.html">Interpolation, image transforms and filters</a>, <a href="images.html">Images and filters</a> and <a href="vision.html">Features, matching and image analysis</a>: warps, convolution, rank filters, colour spaces, corner and blob detectors, descriptors, matching.</li>
 <li><a href="accumulators.html">Incremental accumulation</a>: statistics of data that arrives in batches, kept as mergeable states on the device.</li>
-<li><a href="loops.html">Loops</a>, <a href="custom-kernels.html">Custom kernels</a> and the <a href="performance.html">Performance guide</a>: time stepping, your own WGSL, and how to see what Luma did.</li>
+<li><a href="loops.html">Loops</a>, <a href="custom-kernels.html">Custom kernels</a>, the <a href="performance.html">Performance guide</a> and <a href="explain.html">Explaining a computation</a>: time stepping, your own WGSL and custom operations, and how to see what Luma did.</li>
+<li><a href="memory.html">Memory</a> and <a href="files.html">File-backed arrays</a>: arrays larger than the device’s memory, budgets, arrays whose data is a file.</li>
 <li><a href="examples.html">Worked examples</a>: heat equation, Euler solver, ML-KEM, CPA.</li>
-<li><a href="environment.html">Environment variables</a> and the <a href="faq.html">FAQ</a> when something does not behave.</li>
+<li><a href="environment.html">Environment variables</a> and the <a href="faq.html">FAQ</a> when something does not behave; <a href="migration.html">Migration</a> when you upgrade; <a href="benchmarks.html">Benchmarks</a> for measured numbers against other libraries.</li>
 </ul>
 <p>The source repository, with the runnable programs referred to throughout the guide, is at
 <a href="https://github.com/flipnoteman/Luma">github.com/flipnoteman/Luma</a>. Every code block in this guide

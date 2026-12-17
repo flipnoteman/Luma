@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a020ef23.js";
+            window.path_to_searchindex_js = "searchindex-32356928.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-d68a3527.js"></script>
+        <script src="toc-bea0491a.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -461,6 +461,13 @@ Structures whose planning looked at other state (an in-place buffer takeover, pa
 buffer, failures, loops, reductions) are remembered as uncacheable and plan as before, and the cache backs
 off after a run of misses. <code>LUMA_PLAN_CACHE=off</code> switches this off and <code>LUMA_PLAN_CACHE=trace</code> prints what
 it records (<a href="environment.html">Environment variables</a>).</p>
+<h3 id="repeated-steps-are-replayed"><a class="header" href="#repeated-steps-are-replayed">Repeated steps are replayed</a></h3>
+<p>A loop of <code>x = step(&amp;x); x.eval()</code> builds the same graph at every step. Luma records the first step (the operations, how they were
+planned and the launches of its evaluation) and replays it for the steps that follow: the calls that match the recording make
+their nodes without planning them again, and the evaluation launches the recorded kernels over the new buffers and scalars. There
+is nothing to call and no way to ask for it. A step that does not match (another operation, a write, a read of an intermediate
+value, another thread) runs as it would without it, and a step that cannot be followed is only recorded once in a while. The
+values are those of the program as written. <a href="explain.html"><code>explain</code></a> bypasses it.</p>
 <h3 id="readbacks-in-a-loop"><a class="header" href="#readbacks-in-a-loop">Readbacks in a loop</a></h3>
 <p><code>step</code> followed by <code>.max().item()?</code> every iteration waits once per step. When the same step has
 been seen repeating, Luma computes the next few steps and their residuals during a readback and

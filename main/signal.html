@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a020ef23.js";
+            window.path_to_searchindex_js = "searchindex-32356928.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-d68a3527.js"></script>
+        <script src="toc-bea0491a.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -223,7 +223,8 @@ texture, a view that costs nothing and is kept with the array) the gather takes 
 <code>rotate</code> / <code>transform</code> and <code>approx2</code> at scattered positions, 5-13 % off a bilinear one, and it is
 chosen for those; kernels bound by memory (<code>approx2</code> at smooth positions, <code>resize</code>) keep the loads.
 A backend that has to copy the source to
-make a texture (wgpu) reads the buffer, as do the CPU and Metal backends, which have no textures.
+make a texture (wgpu) reads the buffer, as does the CPU backend, which has no textures; Metal makes
+textures of the buffers without a copy, but its measured saving is none, so it reads the buffer too.
 Only a source that is one two-dimensional slice (extent 1 along dimensions 2 and 3, sampled
 along dimensions 0 and 1) can be read through a texture. Nothing in the API changes and the
 choice is not configurable.</p>
@@ -233,7 +234,7 @@ multiples of 1/256), so along each axis a result is off from <code>Interp::Linea
 difference of the two neighbouring samples over 256. Luma never chooses it. It acts in two-dimensional
 sampling (<code>approx2</code>, <code>resize</code>, <code>rotate</code>, <code>transform</code>); <code>approx1</code> reads it as <code>Interp::Linear</code>. Where
 the source cannot be a texture (more than one two-dimensional slice, a width the device cannot
-bind as a texture, the CPU and Metal backends, which have no textures) it is exactly
+bind as a texture, the CPU backend, which has no textures) it is exactly
 <code>Interp::Linear</code>. On wgpu the source is copied into a texture for every launch.</p>
 <h2 id="images"><a class="header" href="#images">Images</a></h2>
 <p>An image is an array whose dimensions 0 and 1 are the image axes; the dimensions after them
@@ -288,7 +289,7 @@ that fit one buffer.</p>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="linear-algebra.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="algebra.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
@@ -302,7 +303,7 @@ that fit one buffer.</p>
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="linear-algebra.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="algebra.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 

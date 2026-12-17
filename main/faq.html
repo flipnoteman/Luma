@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a020ef23.js";
+            window.path_to_searchindex_js = "searchindex-32356928.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-d68a3527.js"></script>
+        <script src="toc-bea0491a.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -321,6 +321,12 @@ precision of PyTorch’s <code>allow_tf32</code>). <code>a.matmul_f32(&amp;b)</c
 the CPU) compute <code>f32</code> products, so results also differ between a CUDA run and one on another backend
 (<a href="data.html#tensor-cores-tf32">Tensor cores</a>). The dense linear algebra (<code>lu</code>, <code>qr</code>, <code>cholesky</code>, <code>svd</code>, …)
 uses <code>f32</code> products only.</p>
+<h2 id="suspected-planner-or-cache-bug"><a class="header" href="#suspected-planner-or-cache-bug">Suspected planner or cache bug</a></h2>
+<p>If a result is wrong, or a loop misbehaves, and you suspect luma’s planning rather than your program, run it once with
+<code>LUMA_SAFE=1</code>. It takes the most conservative path: no implicit trace following of loops, no plan cache, no lazy products that
+absorb an epilogue (products launch at the call), no exploration of rival strategies and no tuning file. Results are the same
+as without it; only the speed differs, and it is slower. If the problem goes away, please file an issue with a small program
+(see <a href="environment.html#all-variables"><code>LUMA_SAFE</code></a>); until it is fixed, <code>LUMA_SAFE=1</code> is the workaround.</p>
 <h2 id="performance"><a class="header" href="#performance">Performance</a></h2>
 <p><strong>The first run is slow, later ones are fast.</strong> Large kernels (especially <code>Df32</code>) take seconds
 to compile on some drivers. Luma keeps the driver’s compiled pipelines (wgpu), the CUDA PTX, the CPU backend’s machine code and the measured cost
@@ -334,7 +340,12 @@ are read as absent and rewritten once.</p>
 result is cached). <code>LUMA_CALIBRATE=0</code> skips it and uses fixed numbers for the GPU kind.</p>
 <p><strong>My loop is slow.</strong> See the <a href="performance.html">Performance guide</a> and <a href="loops.html">Loops</a>: use
 <code>iterate</code>/<code>iterate_all</code> where they apply, <code>eval</code> each step instead of reading, and look at
-<code>ctx.profile(..)</code> for kernel counts and split reasons.</p>
+<code>ctx.profile(..)</code> for kernel counts and the cuts (<code>Profile::cuts()</code>).</p>
+<p><strong>Why is this step slow?</strong> Run it once under <a href="explain.html"><code>Context::explain</code></a> (or call <code>Array::explain</code>
+on its result): the report lists the kernels in launch order with their estimated and measured times,
+what bounds each one, why expressions were cut, which strategy each operation chose and what it rejected,
+and where arrays lived, with suggestions. Attach its output (and the <code>LUMA_STRATEGY</code> ids it names) to a
+performance bug report.</p>
 
                     </main>
 

@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a020ef23.js";
+            window.path_to_searchindex_js = "searchindex-32356928.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-d68a3527.js"></script>
+        <script src="toc-bea0491a.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -256,7 +256,16 @@ at 2048, a <code>bf16</code> one at 256), but it is then rounded to the type (<c
 <p><code>matmul</code>, <code>matmul_nt</code>, <code>matmul_tn</code>, <code>matmul_tt</code> and <code>dot</code> widen the operands where the kernel loads
 them (an operand that is a lazy expression is fused as for <code>f32</code>), run the <code>f32</code> kernels (so the
 context’s TF32 setting applies, and the sums are <code>f32</code>) and round the result to the element type.
-It saves memory and the bandwidth of loading the operands; it is not faster arithmetic.</p>
+It saves memory and the bandwidth of loading the operands; it is not faster arithmetic.
+That is the definition under <code>Numerics::strict()</code>.</p>
+<p>Under the other presets (<code>default</code>, <code>algebraic</code>, <code>fast</code>: they include <code>Reduced::MATRIX_ACCUMULATE</code>) the
+products <code>matmul</code>, <code>matmul_nt</code>, <code>matmul_tn</code> and <code>matmul_tt</code> run on the half-precision matrix units where
+the device has them: CUDA devices of compute capability 8.0 and up (<code>f16</code> and <code>bf16</code>), and <code>f16</code> on NVIDIA
+GPUs through Vulkan on the wgpu backend (cooperative matrices; <code>LUMA_COOP=off</code> turns that off). The operands
+are multiplied exactly, the products accumulated in <code>f32</code> in the hardware’s order, and the result rounded
+once to the element type, so the bits can differ from the widening kernels in the last place of the <code>f32</code>
+sum. Every kernel variant is checked against a reference on its first use on a device, and a variant that
+disagrees is not used. Elsewhere the products widen as above. See <a href="precision.html">Precision</a>.</p>
 <h2 id="not-supported"><a class="header" href="#not-supported">Not supported</a></h2>
 <p><code>sort</code>, <code>sort_descending</code>, <code>sort_axis</code>, <code>argsort</code>, <code>argsort_descending</code>, <code>unique</code>, the set
 operations, <code>cumsum</code> and other scans, <code>searchsorted</code>, <code>topk</code>, scatter-add and the other atomics,

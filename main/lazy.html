@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a020ef23.js";
+            window.path_to_searchindex_js = "searchindex-32356928.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-d68a3527.js"></script>
+        <script src="toc-bea0491a.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -303,7 +303,9 @@ let r = &amp;e + &amp;e.slice(0, 1..1000).pad([(0, 1)], PadMode::Edge);
 assert_eq!(r.len(), 1000);
 <span class="boring">r.to_vec()?;
 </span><span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
-<h2 id="looking-at-what-ran-profile"><a class="header" href="#looking-at-what-ran-profile">Looking at what ran: <code>Profile</code></a></h2>
+<h2 id="looking-at-what-ran-profile-and-explain"><a class="header" href="#looking-at-what-ran-profile-and-explain">Looking at what ran: <code>Profile</code> and <code>explain()</code></a></h2>
+<p>(<code>ctx.explain(|| ..)</code> and <code>array.explain()</code> report the kernels together with the strategy chosen for each operation, where
+fusion was cut and why, and suggestions: see <a href="explain.html">Explaining a computation</a>.)</p>
 <p><code>ctx.profile(|| ..)</code> runs a closure and returns the GPU time of every kernel launched during it,
 by label, and the places where expressions were split. It needs timestamp queries on the device
 (<a href="https://docs.rs/luma/latest/luma/struct.Context.html"><code>Context::profiling_supported</code></a>).</p>

@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a020ef23.js";
+            window.path_to_searchindex_js = "searchindex-32356928.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-d68a3527.js"></script>
+        <script src="toc-bea0491a.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -247,6 +247,13 @@ if ctx.profiling_supported() {
 expression to a partial result, and a second that combines the partials (on CUDA the last workgroup of the first pass finishes the reduction in one launch). An array small enough
 for one workgroup takes one. Float sums combine in trees (see the <code>Array::sum</code> documentation), so the
 error stays far below that of a sequential sum.</p>
+<h3 id="arrays-of-several-segments"><a class="header" href="#arrays-of-several-segments">Arrays of several segments</a></h3>
+<p>An array larger than one buffer is held in several segments (<a href="files.html">File-backed arrays</a>, <code>LUMA_MEMORY_BUDGET</code>). A float
+reduction over such an array (<code>sum</code>, <code>norm</code>, <code>mean</code>, <code>var</code>, <code>reduce</code>) cuts the elements into blocks of at most 8192 and
+combines the block results through a fixed binary tree. The tree depends on the data and the block size only, so the result does
+not depend on the slab size, the order the slabs run in, or how much memory is free. The bits do differ from the tree of a
+single-segment array and from luma 0.5. They still depend on the segment length, which the memory budget sets (one eighth of it),
+and so on whether the array is one segment or several. Integer reductions and single-segment results are unchanged.</p>
 <p>Reductions that are pending when one of them is needed are recorded together. When a reduction is
 recorded (its value is read, used on the GPU or evaluated with <code>eval_all</code>), the other live, unrecorded
 <code>f32</code>, <code>u32</code> and <code>i32</code> reductions of the same length that read what it reads (or are small) go into

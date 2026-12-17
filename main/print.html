@@ -37,10 +37,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a020ef23.js";
+            window.path_to_searchindex_js = "searchindex-32356928.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-d68a3527.js"></script>
+        <script src="toc-bea0491a.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -182,8 +182,12 @@
                         <h1 id="introduction"><a class="header" href="#introduction">Introduction</a></h1>
 <p>Luma is an array library for Rust that runs on the GPU. You write ordinary arithmetic on <code>Array</code>s;
 Luma records it, fuses chains of elementwise operations into a single kernel, and runs the result
-on whatever hardware you have (CUDA, Metal, or Vulkan and DX12 through <a href="https://wgpu.rs">wgpu</a>). If
-no GPU opens it falls back to a native SIMD CPU backend.</p>
+on whatever hardware you have (CUDA on NVIDIA GPUs, Metal on Apple GPUs, or Vulkan and DX12 through
+<a href="https://wgpu.rs">wgpu</a>). If no GPU opens it falls back to a native SIMD CPU backend. Arrays hold <code>f32</code>,
+<code>f64</code> (where the device has it), double-float <code>Df32</code>, two-byte <code>f16</code> / <code>bf16</code>, integers, booleans and
+complex numbers, and matrix products use the GPU’s matrix units (tensor cores, cooperative matrices)
+where the <a href="#precision-1">numerics policy</a> allows them. <a href="#explaining-a-computation-explain"><code>explain</code></a> shows how a computation
+was laid out on the hardware and what it cost.</p>
 <p>It is meant for numerical code where the interesting part is the maths: stencils, finite-volume
 solvers, Monte Carlo, bit-sliced cryptography, small machine-learning kernels, the matrix
 products, group-bys, sorts and statistics of data-analysis tools, and the signal, image and linear-algebra
@@ -198,7 +202,7 @@ shaders, manage buffers or schedule submissions. When you need something Luma do
 no CUDA toolkit), a Metal device, or a Vulkan, Metal or DX12 driver for the wgpu backend. Add Luma
 to a project:</p>
 <pre><code class="language-toml">[dependencies]
-luma = "0.5"
+luma = "0.6"
 </code></pre>
 <p>With the default settings Luma opens the first backend that has a device, in the order CUDA, Metal,
 wgpu; <code>LUMA_BACKEND=cuda|metal|wgpu|cpu</code> (or <code>Context::cuda()</code>, <code>Context::metal()</code>, <code>Context::wgpu()</code>,
@@ -242,11 +246,14 @@ location of the operation that failed.</li>
 <li><a href="#sparse-matrices">Sparse matrices</a>: <code>Sparse</code> in CSR, CSC and COO, conversions, sparse-dense products, elementwise operations.</li>
 <li><a href="#fourier-transforms">Fourier transforms</a> and <a href="#complex-numbers">complex numbers</a>: <code>C32</code> arrays, FFTs of any length over any axes, FFT convolution.</li>
 <li><a href="#dense-linear-algebra">Dense linear algebra</a>: Cholesky, LU, QR, SVD, symmetric eigenproblem, solves and least squares, on matrices and batches.</li>
+<li><a href="#contractions-and-matrix-structure">Contractions and matrix structure</a>: <code>einsum</code>, traces, banded matrices.</li>
+<li><a href="#precision-1">Precision</a> and <a href="#half-precision-floats-f16-and-bf16">Half-precision floats</a>: the <code>Numerics</code> policy, TF32 and matrix units, <code>f16</code> / <code>bf16</code> arrays.</li>
 <li><a href="#interpolation-image-transforms-and-filters">Interpolation, image transforms and filters</a>, <a href="#images-and-filters">Images and filters</a> and <a href="#features-matching-and-image-analysis">Features, matching and image analysis</a>: warps, convolution, rank filters, colour spaces, corner and blob detectors, descriptors, matching.</li>
 <li><a href="#incremental-accumulation">Incremental accumulation</a>: statistics of data that arrives in batches, kept as mergeable states on the device.</li>
-<li><a href="#loops">Loops</a>, <a href="#custom-kernels">Custom kernels</a> and the <a href="#performance-guide">Performance guide</a>: time stepping, your own WGSL, and how to see what Luma did.</li>
+<li><a href="#loops">Loops</a>, <a href="#custom-kernels">Custom kernels</a>, the <a href="#performance-guide">Performance guide</a> and <a href="#explaining-a-computation-explain">Explaining a computation</a>: time stepping, your own WGSL and custom operations, and how to see what Luma did.</li>
+<li><a href="#memory-device-host-and-file-tiers">Memory</a> and <a href="#file-backed-arrays-1">File-backed arrays</a>: arrays larger than the device’s memory, budgets, arrays whose data is a file.</li>
 <li><a href="#worked-examples">Worked examples</a>: heat equation, Euler solver, ML-KEM, CPA.</li>
-<li><a href="#environment-variables">Environment variables</a> and the <a href="#faq-and-troubleshooting">FAQ</a> when something does not behave.</li>
+<li><a href="#environment-variables">Environment variables</a> and the <a href="#faq-and-troubleshooting">FAQ</a> when something does not behave; <a href="#migration">Migration</a> when you upgrade; <a href="#benchmarks">Benchmarks</a> for measured numbers against other libraries.</li>
 </ul>
 <p>The source repository, with the runnable programs referred to throughout the guide, is at
 <a href="https://github.com/flipnoteman/Luma">github.com/flipnoteman/Luma</a>. Every code block in this guide
@@ -612,7 +619,9 @@ let r = &amp;e + &amp;e.slice(0, 1..1000).pad([(0, 1)], PadMode::Edge);
 assert_eq!(r.len(), 1000);
 <span class="boring">r.to_vec()?;
 </span><span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
-<h2 id="looking-at-what-ran-profile"><a class="header" href="#looking-at-what-ran-profile">Looking at what ran: <code>Profile</code></a></h2>
+<h2 id="looking-at-what-ran-profile-and-explain"><a class="header" href="#looking-at-what-ran-profile-and-explain">Looking at what ran: <code>Profile</code> and <code>explain()</code></a></h2>
+<p>(<code>ctx.explain(|| ..)</code> and <code>array.explain()</code> report the kernels together with the strategy chosen for each operation, where
+fusion was cut and why, and suggestions: see <a href="#explaining-a-computation-explain">Explaining a computation</a>.)</p>
 <p><code>ctx.profile(|| ..)</code> runs a closure and returns the GPU time of every kernel launched during it,
 by label, and the places where expressions were split. It needs timestamp queries on the device
 (<a href="https://docs.rs/luma/latest/luma/struct.Context.html"><code>Context::profiling_supported</code></a>).</p>
@@ -928,6 +937,13 @@ if ctx.profiling_supported() {
 expression to a partial result, and a second that combines the partials (on CUDA the last workgroup of the first pass finishes the reduction in one launch). An array small enough
 for one workgroup takes one. Float sums combine in trees (see the <code>Array::sum</code> documentation), so the
 error stays far below that of a sequential sum.</p>
+<h3 id="arrays-of-several-segments"><a class="header" href="#arrays-of-several-segments">Arrays of several segments</a></h3>
+<p>An array larger than one buffer is held in several segments (<a href="#file-backed-arrays-1">File-backed arrays</a>, <code>LUMA_MEMORY_BUDGET</code>). A float
+reduction over such an array (<code>sum</code>, <code>norm</code>, <code>mean</code>, <code>var</code>, <code>reduce</code>) cuts the elements into blocks of at most 8192 and
+combines the block results through a fixed binary tree. The tree depends on the data and the block size only, so the result does
+not depend on the slab size, the order the slabs run in, or how much memory is free. The bits do differ from the tree of a
+single-segment array and from luma 0.5. They still depend on the segment length, which the memory budget sets (one eighth of it),
+and so on whether the array is one segment or several. Integer reductions and single-segment results are unchanged.</p>
 <p>Reductions that are pending when one of them is needed are recorded together. When a reduction is
 recorded (its value is read, used on the GPU or evaluated with <code>eval_all</code>), the other live, unrecorded
 <code>f32</code>, <code>u32</code> and <code>i32</code> reductions of the same length that read what it reads (or are small) go into
@@ -1141,7 +1157,7 @@ let c = a.matmul_batched(&amp;identity);
 assert_eq!(c.shape(), Shape::from([2, 2, 2]));
 assert_eq!(c.to_vec()?, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
 <span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
-<h3 id="tensor-cores-tf32"><a class="header" href="#tensor-cores-tf32">Tensor cores (TF32)</a></h3>
+<h3 id="tensor-cores-and-matrix-units"><a class="header" href="#tensor-cores-and-matrix-units">Tensor cores and matrix units</a></h3>
 <p>On a CUDA device with tensor cores (compute capability 8.0 and up: Ampere, Ada, Hopper) <code>matmul</code>
 runs on them by default, in TF32: the operands are rounded to TF32, which keeps the 8-bit exponent
 of <code>f32</code> but only 10 bits of mantissa, and the products are accumulated in <code>f32</code>. Each entry
@@ -1155,12 +1171,49 @@ at 21 instead of 13, and the small and skinny products of a network (a 256-row b
 one call (a chain of fused multiply-adds in a fixed order per entry), and
 <code>ContextOptions::numerics(Numerics::strict())</code> (<code>LUMA_NUMERICS=strict</code>) makes every <code>matmul</code> of a context
 that product. <code>matmul_tf32</code> forces TF32 whatever the context says, and <code>matmul_batched</code> is always
-<code>f32</code>. On CUDA the <code>f32</code> product has kernels of its own for the shapes above (an RTX 3090: 23
+<code>f32</code>. On CUDA the <code>f32</code> product has kernels of its own (an RTX 3090: 23
 TFLOP/s at 8192 x 8192 x 8192, 18 at 1024 x 1024 x 1024); operands that are lazy expressions
-are evaluated once first and go through the same kernels. Products whose <code>M</code>, <code>N</code> and <code>K</code> are not all multiples of 4 and at least 32, and every other
-backend (wgpu, Metal, the CPU), compute the <code>f32</code> product, so the same program runs everywhere
-and differs only by the rounding where tensor cores are used. Transposed operands are read in
-place; other lazy operands are evaluated first, where the <code>f32</code> kernels fuse them.</p>
+are evaluated once first and go through the same kernels. The other backends (wgpu, Metal, the CPU)
+compute the <code>f32</code> product, so the same program runs everywhere and differs only by the rounding where
+tensor cores are used. The choice of precision is part of the context’s
+<a href="#numerics-the-one-control"><code>Numerics</code></a>.</p>
+<p><strong>Odd shapes.</strong> On CUDA a product whose <code>M</code>, <code>N</code> and <code>K</code> are not multiples of 4 runs on native kernels
+with masked tails (and a padded kernel for large ones), in TF32 under the default numerics and in
+exact <code>f32</code> under <code>strict</code> or with <code>matmul_f32</code>, not on a slower fallback. Skinny and small-<code>K</code> products
+keep their own kernels. The last bits of an odd-shaped product can differ from a multiple-of-4 one, because the
+sum over <code>K</code> is sliced differently.</p>
+<p><strong>Half-precision units.</strong> Products of <code>f16</code> and <code>bf16</code> arrays run on the half-precision matrix units under
+the default numerics: CUDA tensor cores (<code>mma</code> instructions, compute capability 8.0 and up) for both types,
+and cooperative matrices through Vulkan (wgpu) for <code>f16</code> on NVIDIA GPUs. The unit multiplies the operands
+exactly, accumulates in <code>f32</code> and the result is rounded once to the array’s type
+(<a href="#half-precision-floats-f16-and-bf16">Half-precision floats</a>). <code>LUMA_COOP=off</code> turns the wgpu unit off. <code>Numerics::strict()</code> widens
+and uses the <code>f32</code> kernels. The <code>f16-matmul</code> and <code>bf16-matmul</code> modifiers also round <code>f32</code> operands to the
+half type so that an <code>f32</code> product runs there (<a href="#numerics-the-one-control">Precision</a>).
+The Metal backend computes the <code>f32</code> product.</p>
+<p><strong>Products with an epilogue.</strong> An elementwise consumer of a product (a scalar operation, a bias that
+has the product’s shape or varies along one axis, an activation) is absorbed into the product: kernels that can
+apply it do so while storing, the others run it as one pass, and a consumer that fuses better with
+its own next operation reads the product as an expression. You write the plain expression:</p>
+<pre><code class="language-rust">use luma::*;
+
+let x = Array::from_slice(&amp;[1.0f32, -2.0, 3.0, 4.0], [2, 2])?;
+let w = Array::from_slice(&amp;[1.0f32, 0.0, 0.0, 1.0], [2, 2])?;
+let bias = Array::from_slice(&amp;[0.5f32, 0.5], [2, 1])?;
+let y = (x.matmul(&amp;w) + &amp;bias).maximum(0.0) * 2.0;
+assert_eq!(y.to_vec()?, vec![3.0, 0.0, 7.0, 9.0]);
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<p><strong>Gram products.</strong> <code>x.matmul_tn(&amp;x)</code> and <code>x.matmul_nt(&amp;x)</code> (the same array on both sides) are
+bit-symmetric: the kernels of a product of an array with itself compute one triangle (half the work) and the
+other is its mirror, so entry <code>(i, j)</code> and entry <code>(j, i)</code> are the same bits, also on TF32 tensor cores. The result is known to be
+symmetric, which the factorisations use (<a href="#dense-linear-algebra">Dense linear algebra</a>).</p>
+<pre><code class="language-rust">use luma::*;
+
+let x = Array::from_slice(&amp;[1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0], [3, 2])?;
+let g = x.matmul_tn(&amp;x);                       // 3 x 3
+let v = g.to_vec()?;
+assert_eq!(v, vec![17.0, 22.0, 27.0, 22.0, 29.0, 36.0, 27.0, 36.0, 45.0]);
+assert_eq!(v[1].to_bits(), v[3].to_bits());
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
 <p>An operand that is a pending expression is not stored first: its expression is evaluated inside
 the product’s loads, once per use. A standardised Gram (correlation-style) matrix of a table with
 one column per feature (<code>[samples, features]</code>) is one launch plus the statistics:</p>
@@ -1194,6 +1247,8 @@ let a = Array::&lt;f32&gt;::zeros([3, 2])?;
 let b = Array::&lt;f32&gt;::zeros([3, 2])?; // needs shape [N, 3]
 assert!(matches!(a.matmul(&amp;b).to_vec(), Err(LumaError::Op { .. })));
 <span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<h3 id="contractions-written-as-subscripts"><a class="header" href="#contractions-written-as-subscripts">Contractions written as subscripts</a></h3>
+<p><code>luma::einsum</code> contracts operands from a NumPy-style spec; see <a href="#contractions-and-matrix-structure">Contractions and matrix structure</a>.</p>
 <h2 id="statistics-along-an-axis"><a class="header" href="#statistics-along-an-axis">Statistics along an axis</a></h2>
 <p><code>reduce_axis(axis, [ops])</code> computes one to four reductions (<code>Reduction::Sum</code>, <code>Min</code>, <code>Max</code>,
 <code>SumOfSquares</code>, <code>Product</code>) along an axis in <strong>one pass</strong>: every element is read once for all of them. It
@@ -2065,6 +2120,47 @@ a dropped context releases them (and its device).</li>
 on the diagonal of its Cholesky factor, a singular matrix a zero on the diagonal of <code>U</code> (the
 solve then gives <code>Inf</code>/<code>NaN</code>, the determinant 0). Shape errors poison the result as usual.</li>
 </ul>
+<h2 id="refined-solves"><a class="header" href="#refined-solves">Refined solves</a></h2>
+<p><code>solve</code> and <code>solve_spd</code> factor in <code>f32</code> and give a solution whose relative error is about the
+condition number of the matrix times <code>2^-24</code>. <code>Array::solve_refined(&amp;b)</code> (and <code>solve_spd_refined</code>,
+<code>solve_refined_to(&amp;b, target)</code>, <code>solve_spd_refined_to</code>) takes the same factorisation and refines the
+solution: the residual <code>b - A x</code> is accumulated in compensated arithmetic (Dot2: a dot product as if
+in twice the working precision, in one launch that reads <code>A</code> once for up to eight right-hand sides),
+the solution is kept as a pair of <code>f32</code> (<code>Df32</code>), and each correction is a solve with the factors
+already computed. For a matrix with condition number up to about <code>1e6</code> the result is the correctly
+rounded <code>f32</code> solution after two to four corrections, at the price of one residual launch and one
+solve per correction.</p>
+<pre><code class="language-rust">use luma::*;
+<span class="boring">let ctx = Context::new()?;
+</span>let a = Array::from_slice(&amp;[4.0f32, 1.0, 1.0, 3.0], [2, 2])?;
+let b = Array::from_slice(&amp;[1.0f32, 2.0], [1, 2])?;
+let solved = a.solve_refined(&amp;b);
+assert!(solved.converged);                       // every column met the target
+assert!(solved.achieved_rel_err &lt;= 6.0e-8);      // estimated from the last correction
+let x = solved.x.to_vec()?;
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<p>It returns a <code>Refined { x, achieved_rel_err, converged }</code>. <code>achieved_rel_err</code> is the size of the last
+correction relative to the solution, which estimates the error of the result when the corrections
+contract by half or better; <code>converged</code> is false when they stop contracting (a condition number
+of <code>1e7</code> and up for an <code>f32</code> factorisation: the factorisation is then too poor to refine with),
+after six corrections, or on a non-finite iterate. A system that does not converge returns the iterate
+with the smallest residual it saw, never worse than <code>solve</code>, and the decision log (<code>FactorPlan</code>)
+says <code>factor::refine_stalled</code>. A singular matrix gives the <code>NaN</code> and <code>Inf</code> entries <code>solve</code> gives.</p>
+<p>What it does not promise: the error is an estimate, not a bound; the matrix is the <code>f32</code> matrix as
+stored; the target cannot go below <code>2^-24</code> (the result is an <code>f32</code>); and it is an explicit request,
+so nothing makes <code>solve</code> refine and its bits do not change. The call synchronises (one readback after
+the second correction, one after each further one), so it is not for a recorded step: inside <code>iterate</code>,
+a trace or a graph capture the result is poisoned with <code>LumaError::Unsupported</code>.</p>
+<h2 id="matrix-structure"><a class="header" href="#matrix-structure">Matrix structure</a></h2>
+<p>A matrix known to be triangular, diagonal, a permutation or banded can skip the dense factorisation. Under
+<code>Numerics::algebraic()</code> or <code>fast()</code>, <code>solve</code> of a triangle (<code>Lu::lower</code>, <code>Lu::upper</code>, <code>Qr::r</code>) is <code>solve_triangular</code>, <code>det</code> of a
+triangle is the product of its diagonal, and <code>solve</code> of a diagonal matrix is a division. <code>Array::solve_banded</code> is an explicit
+opt-in for a banded matrix made by <code>Array::from_diagonals</code>. See <a href="#contractions-and-matrix-structure">Contractions and matrix structure</a>.</p>
+<h2 id="repeated-factorisations"><a class="header" href="#repeated-factorisations">Repeated factorisations</a></h2>
+<p>The second call of a factorisation with the same shape, batch, strategy and device (<code>lu</code>, <code>qr</code>, <code>cholesky</code>, <code>solve</code>, <code>inverse</code>,
+<code>solve_spd</code>) of an evaluated matrix records its launches while it runs, and later calls replay them over the new buffers. The
+results are the bits of the first call. A lazy matrix or a view as input, a matrix with a recorded property, profiling and
+<code>check_finite</code> bypass it. A context keeps at most 8 plans, and no workspace between replays.</p>
 <h2 id="svd-pseudo-inverse-rank-and-the-symmetric-eigenproblem"><a class="header" href="#svd-pseudo-inverse-rank-and-the-symmetric-eigenproblem">SVD, pseudo-inverse, rank and the symmetric eigenproblem</a></h2>
 <pre><code class="language-rust">use luma::*;
 
@@ -2154,6 +2250,108 @@ with 4096 rows 0.137 (ArrayFire’s <code>trsm</code> about 0.2).</li>
 <p>What is left of the gap to cuSOLVER is in the Cholesky and LU diagonal and panel kernels, which are
 latency bound.</p>
 <div style="break-before: page; page-break-before: always;"></div>
+<h1 id="contractions-and-matrix-structure"><a class="header" href="#contractions-and-matrix-structure">Contractions and matrix structure</a></h1>
+<p>This chapter covers <code>einsum</code>, <code>trace</code>, matrices built from their diagonals, and the algebraic
+rewrites that run under the <a href="#precision-1"><code>Numerics</code></a> presets.</p>
+<h2 id="contractions-written-as-subscripts-einsum"><a class="header" href="#contractions-written-as-subscripts-einsum">Contractions written as subscripts: <code>einsum</code></a></h2>
+<p><code>luma::einsum(spec, &amp;[&amp;a, &amp;b, ..])</code> contracts any number of operands from a NumPy-style spec. Subscripts list the axes of an
+operand <strong>slowest first</strong>, the way a matrix is written: the <code>[K, M]</code> array below is <code>"mk"</code> (<code>M</code> rows of <code>K</code> elements), so the
+product of the example is <code>einsum("mk,kn-&gt;mn", &amp;[&amp;a, &amp;b])</code>, and its transpose is <code>"mk,kn-&gt;nm"</code>. Without <code>-&gt;</code> the output is the
+labels that appear once, alphabetically. A label that is in no later operand and not in the output is summed; a label repeated
+inside one operand takes the diagonal (<code>"ii-&gt;i"</code>, <code>"ii"</code> is <code>a.trace()</code>). <code>...</code>, a repeated output label and arrays of more than
+four axes are errors, and so is a spec with an unknown label or the wrong number of operands (the result is poisoned).</p>
+<pre><code class="language-rust">use luma::*;
+
+let a = Array::from_slice(&amp;[1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0], [3, 2])?;
+let b = Array::from_slice(&amp;[1.0f32, 0.0, 0.0, 1.0, 1.0, 1.0], [2, 3])?;
+assert_eq!(einsum("mk,kn-&gt;mn", &amp;[&amp;a, &amp;b]).to_vec()?, a.matmul(&amp;b).to_vec()?);
+assert_eq!(einsum("mk,mk-&gt;", &amp;[&amp;a, &amp;a]).to_vec()?, [91.0]); // the squared Frobenius norm
+assert_eq!(einsum("mk-&gt;m", &amp;[&amp;a]).to_vec()?, [6.0, 15.0]);
+assert_eq!(a.trace().shape(), Shape::from([1]));
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<p>Operands are contracted pairwise from the left. Each pair runs as the first of three lowerings that fits: <code>matmul</code> or
+<code>matmul_batched</code> (one contracted label, at most one free label per operand and two batch labels), a generic comprehension for
+anything else (Hadamard and outer products, several contracted labels, three batch labels), and, if the generic lowering cannot run
+the pair, a copy followed by one <code>matmul_batched</code>. No valid spec is refused, but only the first tier is as fast as <code>matmul</code>. The sum
+of a pair runs over its contracted labels in the order they are written, the first label slowest. A pair that is not one matrix
+product switches from the generic lowering to copy-then-<code>matmul</code> once it has 4M multiply-adds on CUDA (about 130M on wgpu and
+Metal, 4M for a matrix-vector product there, always on the CPU).</p>
+<h3 id="path-search"><a class="header" href="#path-search">Path search</a></h3>
+<p>Under <code>Numerics::reassociate</code> (<code>algebraic()</code> and <code>fast()</code>) the order of the pairs is searched instead of taken from the left. The
+search is exhaustive up to four operands, a subset search up to eight, greedy above; the cost of an order is its flops plus its
+bytes at the device’s bandwidth plus a launch cost. The result is remembered per spec, shapes and numerics, and differs from the
+left-to-right one by rounding only.</p>
+<pre><code class="language-rust">use luma::*;
+
+let ctx = Context::with_options(ContextOptions::default().numerics(Numerics::algebraic()))?;
+// (a b) c is 3 x 3 x 3 + 3 x 3 x 40 multiply-adds; a (b c) is 3 x 40 x 40 + 3 x 3 x 40.
+let a = Array::&lt;f32&gt;::full_on(&amp;ctx, [3, 3], 1.0)?;
+let b = Array::&lt;f32&gt;::full_on(&amp;ctx, [3, 3], 1.0)?;
+let c = Array::&lt;f32&gt;::full_on(&amp;ctx, [40, 3], 1.0)?;
+let got = einsum("ab,bc,cd-&gt;ad", &amp;[&amp;a, &amp;b, &amp;c]).to_vec()?;
+assert!(got.iter().all(|&amp;v| (v - 9.0).abs() &lt; 1e-4));
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<h2 id="trace"><a class="header" href="#trace">Trace</a></h2>
+<p><code>Array::trace()</code> sums the diagonal of each matrix (axes 0 and 1; axes 2 and 3 are batches). The result has shape
+<code>[1, 1, b2, b3]</code>: <code>[1]</code> for one matrix. <code>einsum("ii", &amp;[&amp;a])</code> is the same value.</p>
+<pre><code class="language-rust">use luma::*;
+
+let a = Array::from_slice(&amp;[1.0f32, 2.0, 3.0, 4.0], [2, 2])?;
+assert_eq!(a.trace().to_vec()?, [5.0]);
+assert_eq!(einsum("ii", &amp;[&amp;a]).to_vec()?, [5.0]);
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<h2 id="matrices-from-their-diagonals"><a class="header" href="#matrices-from-their-diagonals">Matrices from their diagonals</a></h2>
+<p><code>Array::from_diagonals(&amp;[(offset, &amp;values), ..])</code> builds a square matrix from <code>(offset, values)</code> pairs: the values of the diagonal
+<code>offset</code> (above the main one for a positive offset, as in <code>diag_matrix</code>) as a column of <code>n - |offset|</code> elements, the same <code>n</code> for
+every pair. Everything else is zero, and equal offsets add up. The matrix is lazy and carries the property that it is banded.
+Exact constructions record what they are on the array’s handle (identity, diagonal, permutation, triangular with a unit diagonal,
+band, symmetric), also on evaluated results: <code>cholesky()</code> is lower triangular, and <code>matmul_tn(&amp;x, &amp;x)</code> is symmetric. The
+routes below read those properties; a matrix read from memory has none, and anything in doubt runs the dense path.</p>
+<p><code>solve_banded(&amp;b)</code> solves <code>A X = B</code> for a matrix with a band. It is an explicit request, so it needs no numerics policy, and it
+does not pivot across rows: <code>A</code> must be diagonally dominant or positive definite for the result to be accurate. Use <code>solve</code> for
+anything else. A tridiagonal or bidiagonal <code>A</code> of a single matrix runs the tridiagonal line solver, <code>O(n)</code> per right-hand side
+column. A band of 2 to 8 diagonals runs a block-tridiagonal solver (<code>O(n b^3)</code>). A wider band, a batch, or a band not narrower
+than about <code>n / sqrt(3)</code> runs the dense solve. A matrix that carries no band poisons the result. <code>solve</code> itself never routes a band.</p>
+<pre><code class="language-rust">use luma::*;
+
+let n = 5;
+let diag = Array::&lt;f32&gt;::full(n, 4.0)?;
+let off = Array::&lt;f32&gt;::full(n - 1, 1.0)?;
+let a = Array::from_diagonals(&amp;[(0, &amp;diag), (1, &amp;off), (-1, &amp;off)]);
+let b = a.matmul(&amp;Array::&lt;f32&gt;::full([1, n], 1.0)?);   // A * ones
+let x = a.solve_banded(&amp;b).to_vec()?;
+assert!(x.iter().all(|&amp;v| (v - 1.0).abs() &lt; 1e-5));
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<p>The automatic routes are rewrites, listed in the next section; each is a <code>Rewrite</code> decision in the decision log
+(<a href="#explaining-a-computation-explain">Explaining a computation</a>).</p>
+<h2 id="which-rewrites-run-at-which-numerics"><a class="header" href="#which-rewrites-run-at-which-numerics">Which rewrites run at which numerics</a></h2>
+<p>Every rewrite belongs to a class, measured against exact <code>f32</code> semantics. The flags of <code>Numerics</code> switch the classes on;
+<a href="#precision-1">Precision</a> describes the presets.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Class</th><th>Flag</th><th>The rewrite changes</th><th>Examples</th></tr>
+</thead>
+<tbody>
+<tr><td>Exact</td><td>always on</td><td>nothing</td><td><code>x * 1</code>, <code>-(-x)</code>; <code>diag(a b)</code> as the exact n² form</td></tr>
+<tr><td>ExactFinite</td><td><code>exact_finite</code></td><td>nothing for finite inputs (infinities, NaN differ)</td><td><code>x - x</code>, <code>x == x</code>; <code>matmul</code> of a banded matrix as shifted, scaled copies; <code>matmul</code> and <code>solve</code> of a permutation as row gathers; <code>solve</code> of a diagonal matrix as a division</td></tr>
+<tr><td>Reassociating</td><td><code>reassociate</code></td><td>the rounding</td><td>the order of an <code>einsum</code>; <code>(s a) b</code> as <code>s (a b)</code>; <code>x / c</code> as <code>x * (1 / c)</code>; a <code>fir</code> of 257 taps or more as an FFT convolution or as blocks of taps, whichever is faster</td></tr>
+<tr><td>Reformulating</td><td><code>reformulate</code></td><td>signed zeros, infinities, NaN</td><td><code>a I</code> as <code>a</code>; <code>a diag(v)</code> as <code>a ⊙ v</code>; <code>sum(a b)</code> as two sums and a vector product; the order of <code>(a b) v</code>; <code>solve</code> and <code>det</code> of a triangle as <code>solve_triangular</code> and the product of the diagonal; <code>x + 0</code>, <code>x * 0</code>, <code>x / x</code></td></tr>
+</tbody>
+</table>
+</div>
+<p><code>Numerics::default()</code> and <code>strict()</code> turn the three flags off, so the dense path runs and no bit changes (the exact rewrites
+still run, <code>diag(a b)</code> and the product with <code>K = 1</code> among them). <code>algebraic()</code> turns all three on, and <code>fast()</code> is <code>algebraic()</code>
+plus fast math. Under those numerics a product is lazy (it is recorded when its value is used, not at the call), so the rules can
+find it before it runs. Which rule fired is in the decision log.</p>
+<pre><code class="language-rust">use luma::*;
+
+let ctx = Context::with_options(ContextOptions::default().numerics(Numerics::algebraic()))?;
+let a = Array::from_slice_on(&amp;ctx, &amp;[1.0f32, 2.0, 3.0, 4.0], [2, 2])?;
+let eye = Array::&lt;f32&gt;::identity_on(&amp;ctx, [2, 2])?;
+assert_eq!(a.matmul(&amp;eye).to_vec()?, a.to_vec()?);   // a I is a
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<div style="break-before: page; page-break-before: always;"></div>
 <h1 id="interpolation-image-transforms-and-filters"><a class="header" href="#interpolation-image-transforms-and-filters">Interpolation, image transforms and filters</a></h1>
 <p>These functions follow ArrayFire’s <code>approx1</code>, <code>approx2</code>, <code>resize</code>, <code>rotate</code>, <code>translate</code>, <code>scale</code>,
 <code>skew</code>, <code>transform</code>, <code>transformCoordinates</code>, <code>fir</code> and <code>iir</code>, with its conventions, on <code>f32</code>
@@ -2196,7 +2394,8 @@ texture, a view that costs nothing and is kept with the array) the gather takes 
 <code>rotate</code> / <code>transform</code> and <code>approx2</code> at scattered positions, 5-13 % off a bilinear one, and it is
 chosen for those; kernels bound by memory (<code>approx2</code> at smooth positions, <code>resize</code>) keep the loads.
 A backend that has to copy the source to
-make a texture (wgpu) reads the buffer, as do the CPU and Metal backends, which have no textures.
+make a texture (wgpu) reads the buffer, as does the CPU backend, which has no textures; Metal makes
+textures of the buffers without a copy, but its measured saving is none, so it reads the buffer too.
 Only a source that is one two-dimensional slice (extent 1 along dimensions 2 and 3, sampled
 along dimensions 0 and 1) can be read through a texture. Nothing in the API changes and the
 choice is not configurable.</p>
@@ -2206,7 +2405,7 @@ multiples of 1/256), so along each axis a result is off from <code>Interp::Linea
 difference of the two neighbouring samples over 256. Luma never chooses it. It acts in two-dimensional
 sampling (<code>approx2</code>, <code>resize</code>, <code>rotate</code>, <code>transform</code>); <code>approx1</code> reads it as <code>Interp::Linear</code>. Where
 the source cannot be a texture (more than one two-dimensional slice, a width the device cannot
-bind as a texture, the CPU and Metal backends, which have no textures) it is exactly
+bind as a texture, the CPU backend, which has no textures) it is exactly
 <code>Interp::Linear</code>. On wgpu the source is copied into a texture for every launch.</p>
 <h2 id="images"><a class="header" href="#images">Images</a></h2>
 <p>An image is an array whose dimensions 0 and 1 are the image axes; the dimensions after them
@@ -2740,6 +2939,13 @@ Structures whose planning looked at other state (an in-place buffer takeover, pa
 buffer, failures, loops, reductions) are remembered as uncacheable and plan as before, and the cache backs
 off after a run of misses. <code>LUMA_PLAN_CACHE=off</code> switches this off and <code>LUMA_PLAN_CACHE=trace</code> prints what
 it records (<a href="#environment-variables">Environment variables</a>).</p>
+<h3 id="repeated-steps-are-replayed"><a class="header" href="#repeated-steps-are-replayed">Repeated steps are replayed</a></h3>
+<p>A loop of <code>x = step(&amp;x); x.eval()</code> builds the same graph at every step. Luma records the first step (the operations, how they were
+planned and the launches of its evaluation) and replays it for the steps that follow: the calls that match the recording make
+their nodes without planning them again, and the evaluation launches the recorded kernels over the new buffers and scalars. There
+is nothing to call and no way to ask for it. A step that does not match (another operation, a write, a read of an intermediate
+value, another thread) runs as it would without it, and a step that cannot be followed is only recorded once in a while. The
+values are those of the program as written. <a href="#explaining-a-computation-explain"><code>explain</code></a> bypasses it.</p>
 <h3 id="readbacks-in-a-loop"><a class="header" href="#readbacks-in-a-loop">Readbacks in a loop</a></h3>
 <p><code>step</code> followed by <code>.max().item()?</code> every iteration waits once per step. When the same step has
 been seen repeating, Luma computes the next few steps and their residuals during a readback and
@@ -2947,25 +3153,126 @@ model’s estimate, which weighs it against staging and materialising it
 device first opens) this is cheaper than splitting both factors (Dekker splitting takes about ten times as many
 operations for the error of the product). <code>LUMA_DF_FMA</code>
 and <code>ContextOptions::df_fma</code> force either way; the results are the same, only the speed differs.</p>
-<h2 id="matrix-products-tf32"><a class="header" href="#matrix-products-tf32">Matrix products: TF32</a></h2>
+<h2 id="numerics-the-one-control"><a class="header" href="#numerics-the-one-control">Numerics: the one control</a></h2>
+<p>A context has one numerics policy, <a href="https://docs.rs/luma/latest/luma/struct.Numerics.html"><code>Numerics</code></a>.
+It says which departures from exact <code>f32</code> semantics (IEEE <code>f32</code> operations, no TF32, no fast math)
+the context may make. Set it with <code>ContextOptions::numerics(..)</code> or <code>LUMA_NUMERICS</code>, read it with
+<code>Context::numerics()</code>. It is fixed when the context opens. The rest of this chapter’s switches
+(TF32 products, fast math, half-precision matrix units, host placement) are parts of it.</p>
+<h3 id="presets"><a class="header" href="#presets">Presets</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Preset</th><th>Allows</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Numerics::strict()</code></td><td>nothing: exact <code>f32</code>, no TF32, no rewrite that changes a bit</td></tr>
+<tr><td><code>Numerics::default()</code></td><td>TF32 <code>matmul</code> where the device has tensor cores, <code>f16</code> / <code>bf16</code> products on matrix units (<code>matrix-accumulate</code>); every rewrite is bit-exact</td></tr>
+<tr><td><code>Numerics::algebraic()</code></td><td>the default, and the rewrites that change rounding (<code>reassociate</code>), compute something equal in another way (<code>reformulate</code>) or are exact only for finite inputs (<code>exact-finite</code>); host placement (<code>host</code>)</td></tr>
+<tr><td><code>Numerics::fast()</code></td><td><code>algebraic</code>, and fast math: the cheaper <code>Df32</code> addition (<code>fast-math</code>)</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>LUMA_NUMERICS</code> takes a preset, then modifiers: <code>strict</code>, <code>default+tf32-linalg</code>,
+<code>algebraic-tf32-matmul</code>. The preset may be left out (<code>+tf32-linalg</code> is <code>default+tf32-linalg</code>).
+<code>Numerics::parse</code> reads the same text and <code>Display</code> writes it back.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Modifier</th><th>Effect</th><th>In a preset</th></tr>
+</thead>
+<tbody>
+<tr><td><code>tf32-matmul</code></td><td><code>matmul</code> runs in TF32 on tensor cores</td><td>default, algebraic, fast</td></tr>
+<tr><td><code>tf32-linalg</code></td><td>the update products of the factorisations run in TF32 (below)</td><td>none</td></tr>
+<tr><td><code>matrix-accumulate</code></td><td><code>f16</code> / <code>bf16</code> products on the half-precision matrix units: exact products, <code>f32</code> accumulation in the hardware’s order, one rounding to the array’s type</td><td>default, algebraic, fast</td></tr>
+<tr><td><code>f16-matmul</code></td><td>the <code>f32</code> operands of a product are rounded to <code>f16</code> (11 significant bits, a magnitude over 65504 becomes infinite) and multiplied on the half-precision matrix units</td><td>none</td></tr>
+<tr><td><code>bf16-matmul</code></td><td>as <code>f16-matmul</code> with <code>bf16</code> (8 significant bits, the range of <code>f32</code>), CUDA only; where both are on, <code>f16</code> is used</td><td>none</td></tr>
+<tr><td><code>fast-math</code></td><td>the cheaper <code>Df32</code> addition and subtraction (<a href="#fast-math">Fast math</a>)</td><td>fast</td></tr>
+<tr><td><code>host</code></td><td>a program over host-resident data may run on the CPU although its result may differ from the device’s in the last bits (<a href="#host-placement">Memory</a>)</td><td>algebraic, fast</td></tr>
+<tr><td><code>reassociate</code>, <code>reformulate</code>, <code>exact-finite</code></td><td>the three rewrite flags below</td><td>algebraic, fast</td></tr>
+</tbody>
+</table>
+</div>
+<p>A modifier is <code>+name</code> or <code>-name</code> and they apply in order: <code>default-tf32-matmul</code> is <code>default</code> with
+TF32 off. <code>strict</code> is <code>default-tf32-matmul-matrix-accumulate</code>.</p>
+<pre><code class="language-rust">use luma::*;
+
+assert_eq!(Numerics::parse("fast")?, Numerics::fast());
+let n = Numerics::parse("strict+tf32-linalg")?;
+assert!(n.tf32_linalg() &amp;&amp; !n.tf32_matmul() &amp;&amp; !n.fast_math());
+assert_eq!(n.to_string(), "strict+tf32-linalg");
+
+let ctx = Context::with_options(ContextOptions::default().numerics(Numerics::algebraic()))?;
+assert_eq!(ctx.numerics(), Numerics::algebraic());
+assert!(ctx.numerics().host_placement());
+<span class="boring">Ok::&lt;(), Box&lt;dyn std::error::Error&gt;&gt;(())</span></code></pre>
+<h3 id="rule-classes"><a class="header" href="#rule-classes">Rule classes</a></h3>
+<p>Luma simplifies expressions with rewrite rules. Each rule has a class, measured against exact <code>f32</code>
+semantics, whatever the context’s reduced-precision features are:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Class</th><th>The rewritten expression differs from the original</th><th>Runs when</th></tr>
+</thead>
+<tbody>
+<tr><td>Exact</td><td>never (<code>x * 1</code>, <code>-(-x)</code>, <code>min(x, x)</code>)</td><td>always</td></tr>
+<tr><td>ExactFinite</td><td>on infinity or NaN only (<code>x - x</code>, <code>x == x</code>, <code>x + (-y)</code>)</td><td><code>exact-finite</code></td></tr>
+<tr><td>Reassociating</td><td>in rounding (<code>(x * a) * b</code> folds its constants, <code>x / c</code> becomes <code>x * (1 / c)</code>, <code>powf(x, 2)</code> becomes <code>x * x</code>); float sums may change their order</td><td><code>reassociate</code></td></tr>
+<tr><td>Reformulating</td><td>at a signed zero, an infinity or NaN (<code>x + 0</code>, <code>x * 0</code>, <code>x / x</code>)</td><td><code>reformulate</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>Custom operations declare their own class (<code>NumericsClass</code>: Exact, Reassociating or Reduced) and a
+strategy is only chosen when the context allows it. With <code>algebraic</code> a few rules on matrix products
+also run: <code>a * identity</code> is <code>a</code>, a product with a diagonal matrix is a scaled product, <code>sum(a * b)</code>
+is a sum of the operands and a vector product, and a chain <code>(a * b) * v</code> is multiplied in the cheapest
+order (<a href="#matrices-statistics-and-grouping">Matrices, statistics and grouping</a>). To let those rules see a product before it is
+computed, a product is launched when its value is used, not at the call.</p>
+<h3 id="matrix-products-1"><a class="header" href="#matrix-products-1">Matrix products</a></h3>
 <p><code>matmul</code> on a CUDA device with tensor cores (compute capability 8.0 and up) runs in TF32 by
 default: the operands are rounded to a 10-bit mantissa (the exponent keeps <code>f32</code>’s 8 bits) and the
 products are accumulated in <code>f32</code>, so each entry is within 1.5e-3 of the sum of the absolute
-values of its terms of the <code>f32</code> product (the precision of PyTorch’s <code>allow_tf32</code>). Everything else computes the <code>f32</code> product: other backends, products whose
-<code>M</code>, <code>N</code> and <code>K</code> are not all multiples of 4 and at least 32, and <code>matmul_batched</code>, which is always
-<code>f32</code>. Where the digits matter:</p>
+values of its terms of the <code>f32</code> product (the precision of PyTorch’s <code>allow_tf32</code>). The shape does not
+matter on CUDA: products whose sizes are not multiples of 4 run on native kernels with masked tails.
+Other backends compute the <code>f32</code> product, and <code>matmul_batched</code> is always <code>f32</code>. Where the digits matter:</p>
 <ul>
 <li><code>a.matmul_f32(&amp;b)</code> is the exact <code>f32</code> product of one call (fused multiply-adds over <code>k</code> in a
 fixed order, so results are reproducible);</li>
-<li><code>ContextOptions::numerics(Numerics::strict())</code> or <code>LUMA_NUMERICS=strict</code> makes every <code>matmul</code> of a context
-that product (<code>Context::numerics()</code> reports the setting), and <code>a.matmul_tf32(&amp;b)</code> forces TF32
-whatever the context says.</li>
+<li><code>Numerics::strict()</code> (<code>LUMA_NUMERICS=strict</code>) makes every <code>matmul</code> of a context
+that product, and <code>a.matmul_tf32(&amp;b)</code> forces TF32 whatever the context says.</li>
 </ul>
 <p>The dense factorisations and solves (<a href="#dense-linear-algebra">Dense linear algebra</a>) do not follow the
 context setting: their update products are <code>matmul_f32</code>. Only the update products of Cholesky and
-the blocked triangular solves can take tensor cores, with the opt-in environment variable
-<code>LUMA_NUMERICS=default+tf32-linalg</code> (off by default). Accumulators’ <code>Covariance</code> also forms its products in
+the blocked triangular solves can take tensor cores, with <code>LUMA_NUMERICS=default+tf32-linalg</code>
+(off by default). Accumulators’ <code>Covariance</code> also forms its products in
 <code>f32</code>, never TF32 (<a href="#incremental-accumulation">Incremental accumulation</a>).</p>
+<p>For a solve that needs more digits than one <code>f32</code> factorisation gives, <code>Array::solve_refined(&amp;b)</code>
+(and <code>solve_spd_refined</code>, <code>solve_refined_to</code>) refines it per call, with compensated residuals, and
+returns the achieved error and whether it converged. It does not depend on the context’s numerics
+(<a href="#refined-solves">Refined solves</a>).</p>
+<p><code>f16</code> and <code>bf16</code> arrays (<a href="#half-precision-floats-f16-and-bf16">Half-precision floats</a>) take the half-precision matrix units
+under <code>matrix-accumulate</code> (CUDA tensor cores from compute capability 8.0, cooperative matrices on
+Vulkan for <code>f16</code> on NVIDIA GPUs). The operands are not rounded further, the unit accumulates in
+<code>f32</code> and the result is rounded once to the array’s type. <code>Numerics::strict()</code> widens the operands
+and runs the <code>f32</code> kernels. <code>f16-matmul</code> and <code>bf16-matmul</code> go further and round <code>f32</code> operands to
+the half type so that an <code>f32</code> product runs on those units: faster, and the error is that of the
+rounding of the operands.</p>
+<h3 id="reproducibility"><a class="header" href="#reproducibility">Reproducibility</a></h3>
+<p>The same <code>Numerics</code> on the same device and the same Luma version gives the same bits for
+the operations that do not reorder floats. Across devices:</p>
+<ul>
+<li>elementwise <code>+ - * /</code>, <code>sqrt</code>, <code>min</code>, <code>max</code>, <code>abs</code>, rounding, comparisons, casts and integer
+operations are the same on every device; <code>sin</code>, <code>exp</code> and the other library functions may differ
+in the last bits;</li>
+<li><code>matmul_f32</code> and <code>strict</code> products are a chain of fused multiply-adds in a fixed order per entry;</li>
+<li>TF32 and matrix-unit products depend on the hardware: a CUDA device with tensor cores and a device
+without them give different bits under <code>default</code>;</li>
+<li>float sums and other reductions combine in a tree whose shape is a function of the data (and, for
+arrays of several buffers, of a block size of at most 8192 elements), not of the device’s free
+memory or of how the array was streamed (<a href="#streamed-execution">Memory</a>).</li>
+</ul>
+<p>For results that must agree across devices to a stated bound, use <code>strict</code> and compare with a
+tolerance, or the compensated sums below.</p>
 <h2 id="casts-1"><a class="header" href="#casts-1">Casts</a></h2>
 <pre><code class="language-rust">use luma::*;
 
@@ -3037,9 +3344,10 @@ assert!(matches!(err.root(), LumaError::NonFinite));   // the message names this
 <span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
 <h2 id="fast-math"><a class="header" href="#fast-math">Fast math</a></h2>
 <p>By default Luma rewrites expressions only where the result is bit-identical (<code>x * 1</code>, <code>-(-x)</code>,
-<code>min(x, x)</code>, <code>abs(abs(x))</code>, <code>select</code> with two equal branches, <code>x * 0</code> on integers, …). <code>Numerics::fast()</code> (the <code>numerics</code> field of
-<a href="https://docs.rs/luma/latest/luma/struct.ContextOptions.html"><code>ContextOptions</code></a>,
-<code>LUMA_NUMERICS=fast</code>) also allows rewrites that change values, which can make a kernel shorter:</p>
+<code>min(x, x)</code>, <code>abs(abs(x))</code>, <code>select</code> with two equal branches, <code>x * 0</code> on integers, …). <code>Numerics::fast()</code>
+(<code>LUMA_NUMERICS=fast</code>) and <code>Numerics::algebraic()</code> also allow rewrites that change values, which can make a kernel
+shorter. The rows below are the rewrites of the three flags (<code>exact-finite</code>, <code>reassociate</code>,
+<code>reformulate</code>), which both presets set; the last row is the <code>fast-math</code> modifier, which only <code>fast</code> adds:</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -3053,6 +3361,7 @@ assert!(matches!(err.root(), LumaError::NonFinite));   // the message names this
 <tr><td><code>(x * a) * b</code> and <code>(x + a) + b</code> combine their constants (<code>f32</code> and <code>f64</code> only)</td><td>different rounding</td></tr>
 <tr><td><code>x / a</code> for a constant <code>a</code> becomes <code>x * (1 / a)</code> (<code>f32</code> and <code>f64</code> only)</td><td>different rounding</td></tr>
 <tr><td><code>powf(x, e)</code> with <code>e</code> of 1, 2 or 0.5 becomes <code>x</code>, <code>x * x</code>, <code>sqrt(x)</code></td><td>different rounding</td></tr>
+<tr><td><code>fir</code> with more than 256 taps runs as an FFT convolution or as blocks of taps, whichever is faster for its length, taps and batch (the default has fixed limits: the FFT from 384 taps for fewer than 16 signals)</td><td>different rounding</td></tr>
 <tr><td><code>Df32</code> adds and subtracts use the cheaper algorithm</td><td>the relative error grows with the cancellation (below <code>2^-47</code> of the larger operand, instead of <code>2^-46</code> of the result); reductions are excepted</td></tr>
 </tbody>
 </table>
@@ -3535,11 +3844,20 @@ accumulator would: the sum of a hundred thousand ones is exactly 100000 (an <cod
 at 2048, a <code>bf16</code> one at 256), but it is then rounded to the type (<code>100000</code> is <code>inf</code> in <code>f16</code>).
 <code>min</code>, <code>max</code>, <code>min_axis</code>, <code>max_axis</code>, <code>argmax</code> and <code>argmin</code> are exact. Widen explicitly
 (<code>x.to_f32().sum()</code>) to keep the sum in <code>f32</code>.</p>
-<h2 id="matrix-products-1"><a class="header" href="#matrix-products-1">Matrix products</a></h2>
+<h2 id="matrix-products-2"><a class="header" href="#matrix-products-2">Matrix products</a></h2>
 <p><code>matmul</code>, <code>matmul_nt</code>, <code>matmul_tn</code>, <code>matmul_tt</code> and <code>dot</code> widen the operands where the kernel loads
 them (an operand that is a lazy expression is fused as for <code>f32</code>), run the <code>f32</code> kernels (so the
 context’s TF32 setting applies, and the sums are <code>f32</code>) and round the result to the element type.
-It saves memory and the bandwidth of loading the operands; it is not faster arithmetic.</p>
+It saves memory and the bandwidth of loading the operands; it is not faster arithmetic.
+That is the definition under <code>Numerics::strict()</code>.</p>
+<p>Under the other presets (<code>default</code>, <code>algebraic</code>, <code>fast</code>: they include <code>Reduced::MATRIX_ACCUMULATE</code>) the
+products <code>matmul</code>, <code>matmul_nt</code>, <code>matmul_tn</code> and <code>matmul_tt</code> run on the half-precision matrix units where
+the device has them: CUDA devices of compute capability 8.0 and up (<code>f16</code> and <code>bf16</code>), and <code>f16</code> on NVIDIA
+GPUs through Vulkan on the wgpu backend (cooperative matrices; <code>LUMA_COOP=off</code> turns that off). The operands
+are multiplied exactly, the products accumulated in <code>f32</code> in the hardware’s order, and the result rounded
+once to the element type, so the bits can differ from the widening kernels in the last place of the <code>f32</code>
+sum. Every kernel variant is checked against a reference on its first use on a device, and a variant that
+disagrees is not used. Elsewhere the products widen as above. See <a href="#precision-1">Precision</a>.</p>
 <h2 id="not-supported"><a class="header" href="#not-supported">Not supported</a></h2>
 <p><code>sort</code>, <code>sort_descending</code>, <code>sort_axis</code>, <code>argsort</code>, <code>argsort_descending</code>, <code>unique</code>, the set
 operations, <code>cumsum</code> and other scans, <code>searchsorted</code>, <code>topk</code>, scatter-add and the other atomics,
@@ -3897,10 +4215,138 @@ assert_eq!(dst.to_vec()?, vec![1.0, 2.0, 3.0]);
 <span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
 <p>An access outside the bounds of such a kernel is undefined behavior: it may read or overwrite other
 arrays, crash the process or hang the device. A kernel built with and without the call is two kernels.</p>
+<h2 id="declaring-reach"><a class="header" href="#declaring-reach">Declaring reach</a></h2>
+<p>A kernel can say which elements of its arrays an invocation touches. The declaration changes
+nothing about how the kernel runs today; it is the contract the planner needs to run the kernel
+over parts of its arrays later, and a launch checks that the arrays have the shape the claim
+implies.</p>
+<pre><code class="language-rust">use luma::*;
+
+const SCALE: &amp;str = r#"
+@group(1) @binding(0) var&lt;storage, read&gt; x: array&lt;f32&gt;;
+@group(1) @binding(1) var&lt;storage, read_write&gt; y: array&lt;f32&gt;;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3&lt;u32&gt;) {
+    if (gid.x &gt;= luma.size.x) { return; }
+    y[gid.x] = 2.0 * x[gid.x];
+}
+"#;
+
+let kernel = default_context()?.kernel(SCALE).elementwise().build()?;
+assert_eq!(kernel.reach(), Reach::Elementwise);
+
+let x = Array::from_slice(&amp;[1.0f32, 2.0, 3.0], 3)?;
+let mut y = Array::&lt;f32&gt;::zeros(3)?;
+kernel.launch([3], args![&amp;x, &amp;mut y])?;
+assert_eq!(y.to_vec()?, vec![2.0, 4.0, 6.0]);
+
+// An array of another length is refused.
+let mut short = Array::&lt;f32&gt;::zeros(2)?;
+assert!(matches!(kernel.launch([3], args![&amp;x, &amp;mut short]), Err(LumaError::KernelReach { .. })));
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<ul>
+<li><code>.elementwise()</code>: invocation <code>g = x + size.x * (y + size.y * z)</code> reads element <code>g</code> of every
+storage binding it reads and writes element <code>g</code> of every storage binding it writes, and nothing
+else. Every storage binding holds exactly <code>size.x * size.y * size.z</code> elements. A result that
+depends on <code>g</code> itself (a counter, a coordinate) is not elementwise.</li>
+<li><code>.halo(radius)</code>: reads elements <code>g + d</code>, <code>|d| &lt;= radius</code>, of every input and writes only element
+<code>g</code>. The kernel must guard its own reads at the ends of the array.</li>
+<li>Neither accepts <code>launch_raw</code>, <code>view</code> arguments or textures.</li>
+<li>The default is <code>Reach::Whole</code>: no promise.</li>
+</ul>
+<p>The claim is trusted, not verified: a wrong one computes wrong values once the planner runs the
+kernel over parts of its arrays, and together with <code>unchecked_bounds</code> it is undefined behavior.</p>
+<h2 id="custom-ops-and-strategies"><a class="header" href="#custom-ops-and-strategies">Custom ops and strategies</a></h2>
+<p>A kernel is one implementation. A custom op groups several implementations (strategies) of one
+operation, chooses between them as the planner chooses between its own, and logs the choice
+(<code>DecisionSite::Extension</code>, see <code>Context::take_decisions</code>). <code>LUMA_STRATEGY=ext:&lt;op&gt;/&lt;strategy&gt;</code>
+forces one.</p>
+<pre><code class="language-rust">use luma::ext::{Bind, OutShape, Strategy};
+use luma::*;
+
+#[derive(luma::encase::ShaderType)]
+struct Params {
+    k: f32,
+}
+
+const SCALE: &amp;str = r#"
+struct Params { k: f32 }
+@group(1) @binding(0) var&lt;storage, read&gt; x: array&lt;f32&gt;;
+@group(1) @binding(1) var&lt;storage, read_write&gt; y: array&lt;f32&gt;;
+@group(1) @binding(2) var&lt;uniform&gt; p: Params;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3&lt;u32&gt;) {
+    if (gid.x &gt;= luma.size.x) { return; }
+    y[gid.x] = p.k * x[gid.x];
+}
+"#;
+
+let ctx = default_context()?;
+let scale = ctx
+    .custom_op("scale")
+    .input::&lt;f32&gt;()
+    .output::&lt;f32&gt;(OutShape::Same(0))          // the output has the shape of input 0
+    .params(4)                                  // bytes of the uniform block of `apply`
+    .strategy(Strategy::new("plain", |lower| {
+        let kernel = lower.kernel(SCALE).build()?;
+        let n = lower.inputs()[0].shape.len() as u32;
+        let params = lower.params().to_vec();
+        lower.launch(&amp;kernel, [n, 1, 1], &amp;[Bind::Input(0), Bind::Output(0), Bind::Uniform(params)])
+    }))
+    .build()?;
+
+let x = Array::from_slice(&amp;[1.0f32, 2.0, 3.0], 3)?;
+let y = scale.apply1::&lt;f32&gt;(&amp;[&amp;x], &amp;luma::ext::params_bytes(&amp;Params { k: 2.0 })?)?;
+assert_eq!(y.to_vec()?, vec![2.0, 4.0, 6.0]);
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<p>A strategy can say what it <code>needs</code> (device features), its <code>numerics</code> class (<code>Exact</code>,
+<code>Reassociating</code>, <code>Reduced</code>: the context’s numerics policy has to allow it), when it <code>fits</code>, and what
+it <code>cost</code>s in nanoseconds. Among the strategies that apply, the cheapest wins when all of them have
+a cost, otherwise the first registered; none is <code>LumaError::NoStrategy</code> with the reason for each.
+A strategy that cannot handle a call may return <code>LumaError::Declined</code> before it launched anything,
+and the next one runs.</p>
+<p>A custom op is a fusion barrier: its inputs are evaluated first and its outputs are buffers that
+later expressions read and fuse around. Its launches are recorded in order with everything else.
+An op that is a function of scalars should be an elementwise function instead, which fuses.
+Arrays split over several buffers are <code>LumaError::Chunked</code>. A panic in a strategy is returned as
+<code>LumaError::Extension</code>. A strategy must be idempotent and free of side effects apart from its
+launches, because the planner may run it again with the same arrays.</p>
+<p>Kernels built through <code>Lower::kernel</code> are bounds-checked unless the author calls the unsafe
+<code>unchecked_bounds</code>; a strategy cannot reach a buffer except through the <code>Bind</code> positions of a
+launch; scratch from <code>Lower::scratch</code> is charged to the memory budget and released after the op.</p>
+<h2 id="custom-elementwise-functions"><a class="header" href="#custom-elementwise-functions">Custom elementwise functions</a></h2>
+<p>A WGSL function of scalars can become an array operation that fuses with its neighbours into one
+kernel, like <code>sin</code> or <code>max</code>. Register it once; call it on arrays (and scalars) like any method.</p>
+<pre><code class="language-rust">use luma::*;
+
+let ctx = default_context()?;
+let ease = ctx.elementwise_fn::&lt;f32&gt;(
+    "ease",
+    "fn ease(a: f32, b: f32, x: f32) -&gt; f32 {
+        let t = clamp((x - a) / (b - a), 0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    }",
+)?;
+
+let x = Array::from_slice(&amp;[-1.0f32, 0.25, 0.5, 2.0], 4)?;
+// `ease` fuses with the arithmetic around it: one kernel.
+let y = ease.call3(0.0f32, 1.0f32, &amp;x * 1.0) * 2.0 + 1.0;
+assert_eq!(y.to_vec()?, vec![1.0, 1.3125, 2.0, 3.0]);
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<p>The function takes one to three parameters and returns a value, all of one scalar type (<code>f32</code>,
+<code>u32</code> or <code>i32</code>). It must be pure: no <code>var&lt;storage&gt;</code>, <code>var&lt;uniform&gt;</code>, <code>var&lt;workgroup&gt;</code> or
+<code>var&lt;private&gt;</code>, no arrays, pointers, atomics, barriers, subgroup, derivative or texture operations.
+Helper functions and constants in the same source are named <code>ease</code> or <code>ease_*</code>, so that two
+functions in one fused kernel cannot collide. A violation is <code>LumaError::ShaderCompile</code>. Registering
+a name twice with the same source gives the same function, with another source an error.</p>
+<p>The result is whatever the WGSL computes on each backend; the backend compiler may contract
+<code>a * b + c</code> into a fused multiply-add, as it does in fused chains of built-ins. The planner charges
+a call 4 <code>f32</code> operations when it decides how much to fuse (<code>ElementwiseFn::weight</code> changes it).
+A call is never evaluated on the host: small arrays still run on the device.</p>
 <h2 id="limits"><a class="header" href="#limits">Limits</a></h2>
 <ul>
 <li>Kernel arguments must be arrays that fit one buffer; an array split over several buffers
-fails with <code>LumaError::Chunked</code>.</li>
+fails with <code>LumaError::Chunked</code> (a declared reach does not lift this yet).</li>
 <li>You cannot pass a read-only view as <code>&amp;mut</code>, nor write the state of an <code>iterate</code> step.</li>
 <li>The shader features the device was opened with decide what WGSL compiles (<code>f64</code> needs
 <code>SHADER_F64</code>, subgroup operations need <code>SUBGROUP</code>; check <code>ctx.features()</code>). Cooperative matrices
@@ -3911,7 +4357,10 @@ exist on the wgpu backend only.</li>
 <p>Luma is fast when expressions fuse, the host does not wait on the GPU, and transfers are rare. This
 chapter shows how to see what Luma did, how it decides between plans, what cuts a kernel, what is
 cached, and a checklist for slow programs.</p>
-<h2 id="see-what-happened-profile"><a class="header" href="#see-what-happened-profile">See what happened: <code>Profile</code></a></h2>
+<h2 id="see-what-happened-profile-and-explain"><a class="header" href="#see-what-happened-profile-and-explain">See what happened: <code>Profile</code> and <code>explain()</code></a></h2>
+<p>For the kernels together with how luma chose them (strategies and their rejected candidates, cuts, memory movement, estimates
+against measurements and suggestions) use <a href="https://docs.rs/luma/latest/luma/struct.Context.html#method.explain"><code>Context::explain</code></a>
+or <code>array.explain()</code>: see <a href="#explaining-a-computation-explain">Explaining a computation</a>. <code>Profile</code> is the lower-level form below.</p>
 <p><a href="https://docs.rs/luma/latest/luma/struct.Context.html#method.profile"><code>Context::profile</code></a> runs a
 closure and returns the GPU time of every kernel launched in it, by label, and the places where an
 expression was cut into several kernels. It needs timestamp queries on the adapter
@@ -3932,7 +4381,7 @@ if ctx.profiling_supported() {
 <span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
 <p>A <a href="https://docs.rs/luma/latest/luma/struct.Profile.html"><code>Profile</code></a> has <code>kernels</code> (one
 <a href="https://docs.rs/luma/latest/luma/struct.KernelTiming.html"><code>KernelTiming</code></a> per label, the most
-expensive first: label, launches, total, min, max, and a <code>mean()</code> method), <code>decisions</code>, <code>cuts()</code>, <code>launches()</code> and <code>total()</code>.
+expensive first: label, launches, total, min, max, and a <code>mean()</code> method), <code>cuts()</code>, <code>timeline</code> (every launch in submission order), <code>launches()</code> and <code>total()</code>.
 Fused kernels are labelled by what they hold (<code>Fused(Mul, Add, Sqrt) f32</code>, <code>FusedReduce(Sum: Mul) f32</code>); your own kernels by <code>.label(..)</code> or their entry point.</p>
 <p>While profiling, every launch gets a compute pass of its own so that it can be timed. Use it to find
 where the GPU time goes, not to measure throughput. For the host’s time, time the calls themselves.</p>
@@ -3996,11 +4445,12 @@ slices of a padded array: the flux that two neighbouring cells read);</li>
 <li><strong>materialised</strong>: written to a buffer by one kernel and read back by another.</li>
 </ol>
 <p>Luma picks by estimated time. <a href="https://docs.rs/luma/latest/luma/struct.CostModel.html"><code>CostModel</code></a>
-holds the device’s throughputs: the cost of a launch (<code>launch_us</code>), memory bandwidth
+holds the device’s throughputs: memory bandwidth
 (<code>bandwidth_gbs</code>), simple <code>f32</code> operations per nanosecond (<code>f32_ops_per_ns</code>), and the cost of a
 <code>Df32</code> or <code>f64</code> add or multiply in units of an <code>f32</code> one (<code>df32_factor</code>, <code>f64_factor</code>). Every
 operation has a weight (a divide counts 4, an <code>exp</code> 8, a view read 6, a <code>Df32</code> multiply
-<code>df32_factor</code> times the <code>f32</code> one). A kernel’s estimated time is a launch plus the larger of its
+<code>df32_factor</code> times the <code>f32</code> one). A kernel’s estimated time is a launch (<code>DeviceParams::launch_ns</code>,
+from the host’s cost of a launch call and the device’s time for an empty kernel) plus the larger of its
 memory time and its arithmetic time. The model chooses the cheapest of the three plans when it
 estimates a clear gain (staging must beat recomputing by 10%, materialising by 25%), and the
 caps below still bound everything.</p>
@@ -4009,7 +4459,7 @@ caps below still bound everything.</p>
 // Measured when the context opens (about 150 ms on a GPU, once per machine: the result is cached).
 let ctx = Context::new()?;
 let model = ctx.cost_model();
-assert!(model.bandwidth_gbs &gt; 0.0 &amp;&amp; model.f32_ops_per_ns &gt; 0.0 &amp;&amp; model.launch_us &gt; 0.0);
+assert!(model.bandwidth_gbs &gt; 0.0 &amp;&amp; model.f32_ops_per_ns &gt; 0.0 &amp;&amp; ctx.params().launch_ns() &gt; 0.0);
 
 // Or fixed numbers for the kind of GPU, with no measurement:
 let fixed = Context::with_options(ContextOptions::default().calibrate(false))?;
@@ -4027,18 +4477,21 @@ the buffer (on NVIDIA GPUs through the read-only data cache, which a <code>read<
 or through the device’s texture units, as exact gathers. A texture is a view of the source: on CUDA the
 buffer itself as a pitched texture (no copy when its base is 512-byte aligned and its rows a multiple of
 32 bytes apart, kept with the array while its buffer stays where it is; otherwise one copy into a CUDA
-array), on wgpu a copy of the image (a read and a write of it and a launch, made per use). The saving
+array), on Metal the buffer itself (a linear texture over the unified memory, no copy, kept with the array),
+on wgpu a copy of the image (a read and a write of it and a launch, made per use). The saving
 is a share of the kernel’s time that the gathers take off (per pattern, measured on an RTX 3090 and an RTX
 3080 Laptop: bicubic warps and scattered bicubic positions about 25 %, bilinear warps 5-13 %, none for
 <code>resize</code>, smooth positions or scattered bilinear positions: those kernels are bound by DRAM), and a
 texture is read only where the saving is bigger than what the view costs (nothing for a view of the
 buffer itself; for a copy of the image on wgpu, 0.4 ms at 1080p, which no measured kernel recovers).
-The decision is made for the NVIDIA tuning profile, where it was measured. The kernels the fusion planner
+The decision is made for the NVIDIA tuning profile, where it was measured; on the Apple profile the
+measured saving is none (an M5 Pro reads <code>transform</code> and <code>rotate</code> 1.5-2 times faster from the buffer
+than from a texture, <code>approx2</code> at bicubic equally fast), so Metal reads the buffer. The kernels the fusion planner
 builds never read through a texture: gathers from a 2-D array at computed or data-dependent coordinates
 (single <code>take</code>s, lookup tables, four-tap bilinear footprints written as array operations, clamped
 windows) ran at 0.84-1.0 of the buffer’s speed in texture reads on both GPUs, because they are bound by
 DRAM or by index arithmetic, and the planner sees flat indices, not a footprint a gather could take. So
-on wgpu, Metal (which has no textures) and the CPU backend the sources are read from buffers, and on CUDA
+on wgpu, Metal and the CPU backend the sources are read from buffers, and on CUDA
 the kernels above are measurably faster; <code>Profile</code> shows no extra launch. The one case where luma reads a
 texture without the model is the opt-in <code>Interp::LinearHardware</code>, the texture unit’s own bilinear filter
 (<a href="#reading-a-source-through-the-texture-units">Interpolation</a>); luma never chooses it.</p>
@@ -4166,14 +4619,53 @@ loops chosen at run time, and the buffer of that set is reused by the next node.
 of about 10 000 operations (24 Keccak rounds written out) takes 3.4 ms of host time to record for 4096
 messages on an RTX 3090. A step of thousands of operations still pays for each of them every step, so the
 loop primitives, which trace the step once, are the cheaper form where they fit.</p>
-<h3 id="matrix-products-2"><a class="header" href="#matrix-products-2">Matrix products</a></h3>
+<p>A loop that builds the same graph step after step is also <em>followed</em>: luma records the first step (its
+calls, the cuts inside it and the launches of its evaluation) and later steps replay that record. The calls of
+a matching step make their nodes without the bookkeeping of a fresh one, and its evaluation replays the
+recorded launches over the step’s new buffers and scalars without walking the graph. Anything that does not
+match (another operation or operand pattern, a write, a read of an intermediate, another thread) falls back
+to the ordinary path for that step, with the same results. There is nothing to call and nothing to turn on.
+On the CPU backend this takes 1.4 to 2.4 times fewer host instructions per step on the benchmark loops
+(<code>hoststep/chain*</code>, <code>cfd/euler</code>, <code>cfd/muscl</code>; <code>tools/hosttime</code>). A step that cannot be followed (a <code>cache</code>
+or a read in the middle of it, a reduction, a matrix product) is tried again only now and then, so it costs
+about nothing extra.</p>
+<h3 id="wide-loads"><a class="header" href="#wide-loads">Wide loads</a></h3>
+<p>On NVIDIA GPUs (cuda and wgpu) a plain elementwise kernel over <code>f32</code>, <code>u32</code> or <code>i32</code> arrays (each read at the
+element it computes: no view, shift or gather; a length that is a multiple of 4) of mid size (8 to 64 waves of
+invocations, about 1 to 8 million elements on an RTX 3090) and of 2 to 48 instructions loads and stores 16
+bytes per access, four adjacent elements per invocation. Results are bit-identical; the gain is a few percent on
+those sizes and nothing on large arrays, which already run at the memory’s pace. <code>LUMA_VECTOR=off</code> turns it
+off, <code>LUMA_VECTOR=4</code> forces it on every eligible kernel (<a href="#environment-variables">Environment variables</a>).</p>
+<h3 id="rows-that-stay-on-the-chip"><a class="header" href="#rows-that-stay-on-the-chip">Rows that stay on the chip</a></h3>
+<p>A normalisation along the contiguous axis (softmax, log-softmax, layer norm, RMS norm, or any chain of reductions
+along the rows whose values an elementwise expression reads at every cell of the same row) is one kernel on the
+GPU backends, not a kernel per reduction and one more for the expression. A group of invocations owns a row: it
+reads the row once into workgroup memory, computes the reductions in turn (combined across the group with subgroup
+operations, or a tree in workgroup memory where the device has no subgroups of 32), and writes the expression’s
+values, so the row moves once in and once out. The 4096 x 4096 softmax and layer norm of the <code>xcompare</code> tool run
+in 0.17 ms on an RTX 3090 (0.33 before) and 0.39 ms on an RTX 3080 Laptop (0.75 before).</p>
+<p>The kernel is chosen where the device model estimates it faster than the launches it replaces by more than the model’s
+measured error (<code>explain()</code> and <code>Context::record_decisions</code> show the choice, <code>ReducePlan</code>, with both estimates). A row
+has to fit workgroup memory, 4 bytes per cell and input: on a device with 48 KiB (CUDA) a softmax (one input, two
+reductions) runs up to 12,032 cells per row, and 3,840 with 16 KiB; longer rows keep the launches, as do rows too
+short to fill a warp (a handful of cells) and batches too small to keep the memory busy. The values the reductions give
+(<code>x.max_axis(0)</code> in a softmax) are recorded as they always were, so an array that holds one reads it without a
+launch. The last bits of a sum may differ from the separate launches, as they do between any two ways to
+reduce a row. <code>LUMA_ROWNORM=off</code> turns the kernel off, <code>LUMA_ROWNORM=on</code> uses it wherever the chain fits it
+(<a href="#environment-variables">Environment variables</a>).</p>
+<h3 id="matrix-products-3"><a class="header" href="#matrix-products-3">Matrix products</a></h3>
 <p>On a CUDA device with tensor cores (compute capability 8.0 and up) <code>matmul</code> runs in TF32 by default: the
 operands are rounded to 10 bits of mantissa and the products accumulated in <code>f32</code>, so results differ from
 the exact <code>f32</code> product (each entry within 1.5e-3 of the sum of the absolute values of its terms). On an
 RTX 3090 a 4096 x 4096 x 4096 product runs at 34 TFLOP/s instead of 20. <code>ContextOptions::numerics(Numerics::strict())</code>
 or <code>LUMA_NUMERICS=strict</code> turns it off for a context, <code>matmul_f32</code> is the exact product of one call, and
 <code>matmul_tf32</code> forces TF32 (<a href="#tensor-cores-tf32">Tensor cores</a>). <code>matmul_batched</code> is always <code>f32</code>.
-Other backends compute <code>f32</code> products as before. A product whose output is small and whose <code>K</code> is long (a
+Other backends compute <code>f32</code> products as before. On CUDA every shape runs on the native kernels (exact and
+TF32): sizes that are not multiples of the tile run with masked tails or a padded copy instead of falling
+back to the slower shader kernels. An elementwise consumer of a product (a bias, an activation, a scale)
+can be applied by the product’s kernel as it stores its output (the shader kernels and the CUDA TF32
+kernels), which saves a pass over the result. <code>f16</code> / <code>bf16</code>
+products run on the half-precision matrix units where the device has them (<a href="#half-precision-floats-f16-and-bf16">Half-precision floats</a>). A product whose output is small and whose <code>K</code> is long (a
 Gram matrix, a gradient <code>Xᵀr</code>) runs as a kernel family with no workgroup staging, and <code>matmul_nt</code>,
 <code>matmul_tn</code> and <code>matmul_tt</code> read a transposed operand in place instead of copying it.</p>
 <h3 id="the-cpu-backend"><a class="header" href="#the-cpu-backend">The CPU backend</a></h3>
@@ -4185,12 +4677,41 @@ other targets keep the lanewise <code>libm</code> calls), and the line solves (<
 <code>solve_block_tridiagonal*</code>) are native Rust. A launch too small to pay for a hand-off runs on the calling
 thread, and idle workers poll for 200 microseconds before they sleep (<code>LUMA_CPU_SPIN_US</code>, <code>0</code> to sleep at
 once). Its kernels compile on a pool of threads (<code>LUMA_COMPILE_THREADS</code>, shared with the CUDA backend).</p>
+<h2 id="measured-selection"><a class="header" href="#measured-selection">Measured selection</a></h2>
+<p>luma ranks its strategies for an operation (the several kernels a matrix product, a sort or a scan can run) by static rules
+and, where it has timed them, by what they cost on your device. Measured selection lets a program learn which strategy is
+fastest <em>here</em>. It is <strong>off by default</strong>; nothing in this section changes a program that does not turn it on.</p>
+<ul>
+<li><strong><code>Context::tune(|| ...)</code></strong> runs the closure with every operation also run by its rivals. A rival runs after the
+operation’s own strategy has produced the result, into an output of its own, and is compared with the trusted result
+(bitwise within a bit class, within a bound across classes); a rival that differs is disqualified and logged. The pass
+fails with <code>LumaError::Profiling</code> on a device that cannot time launches.</li>
+<li><strong>A winner must earn it.</strong> A rival counts as a win only if it is at least 5 % faster than the strategy it was measured against,
+over samples that agree with each other (a slow window or a contended run spreads them and decides nothing), and a second
+round of fresh samples, taken while the two strategies alternate, confirms it. Anything less is recorded as a loss.</li>
+<li><strong><code>LUMA_TUNE=use|rw</code></strong> (<code>ContextOptions::tune_cache</code>) keeps what was learned in <code>tune-&lt;device key&gt;.bin</code> in the cache
+directory, per device, driver and version of the strategy sources. <code>use</code> reads it; <code>rw</code> also writes it when the context
+closes. A winner of the same bit class changes no bit and applies at once; a winner of another bit class applies only to a
+later context opened with <code>LUMA_EXPLORE=&lt;m&gt;,cross</code>.</li>
+<li><strong>A stored winner is measured again.</strong> The file was written by another process, maybe in a slow moment of the device, so the
+first operations of a process leave a stored winner alone, then run it and its incumbent timed side by side
+until each has <code>LUMA_TELEMETRY_MIN</code> samples. The winner is kept only if it is at least 3 % ahead; otherwise it is dropped for
+this process (one <code>log::info!</code> line) and the static choice runs. A tuned program is therefore never slower than an untuned
+one by more than the handful of executions that measure.</li>
+<li><strong><code>LUMA_EXPLORE=&lt;m&gt;</code></strong> (<code>ContextOptions::explore</code>) does the same while the program runs, one execution in <code>m</code>, within a
+budget of a few percent of the device time it measures.</li>
+</ul>
+<p>What it covers today: matrix products (tile variants), radix sorts and axis scans (<code>u32</code>, <code>i32</code>; <code>f32</code> with <code>,cross</code>).
+By-key scans and the other families read the file but are not explored.</p>
+<p>On the RTX 3090 and RTX 3080 Laptop (cuda and wgpu) no rival won by the margin on the benchmark rows (<code>luma-bench --suite jit --only jit/explore</code>, the sort and scan groups), so the default stays off; <code>luma-bench --tune</code> runs a group inside
+<code>Context::tune</code> and prints what was tried and why trials did not run.</p>
 <h2 id="transfers"><a class="header" href="#transfers">Transfers</a></h2>
 <p>The GPU is fast, the way to it is not. Data crosses it at <code>Array::from_slice</code> (upload),
 <code>to_vec</code> / <code>read_into</code> / <code>item</code> (readback, which also waits), and <code>write</code>.</p>
 <ul>
 <li>Keep data on the device: chain operations, and read back the final result and small scalars.
-<code>item()</code> of a reduction moves 4 bytes; <code>to_vec()</code> of the field moves all of it.</li>
+<code>item()</code> of a reduction moves 4 bytes; <code>to_vec()</code> of the field moves all of it. The tiers, budgets and eviction are in
+<a href="#memory-device-host-and-file-tiers">Memory: device, host and file tiers</a>.</li>
 <li>Use <code>read_into(&amp;mut buf)</code> for repeated readbacks into a buffer you own.</li>
 <li>Upload once. A uniform scalar changes without recompiling anything, a new array costs an upload.</li>
 <li>On unified memory, <code>from_slice</code> uploads into mappable buffers that are reused (zero-copy).</li>
@@ -4217,9 +4738,10 @@ bandwidth, the cost of strided, gathered and transposed reads relative to coales
 </ul>
 <h2 id="a-checklist-for-a-slow-program"><a class="header" href="#a-checklist-for-a-slow-program">A checklist for a slow program</a></h2>
 <ol>
-<li><strong>Profile it.</strong> <code>ctx.profile(|| ..)</code> with the slow section: how many launches? Which kernel
-dominates? Is the time in kernels at all, or in the host (then it is <code>eval</code>, readbacks, or
-array construction)?</li>
+<li><strong>Explain it.</strong> <code>ctx.explain(|| ..)</code> with the slow section (<a href="#explaining-a-computation-explain">Explaining a computation</a>):
+how many launches? Which kernel dominates, and what bounds it? Is the time in kernels at all, or in
+the host (then it is <code>eval</code>, readbacks, or array construction)? Read its suggestions.
+<code>ctx.profile(|| ..)</code> gives the bare kernel times.</li>
 <li><strong>Count launches</strong> per step. A step that should be one fused kernel and is ten means a cut:
 print <code>profile.cuts()</code> and read the reason.</li>
 <li><strong>Look for readbacks</strong> inside loops: <code>item()</code>, <code>to_vec()</code>, <code>max().item()?</code> per iteration. Move
@@ -4237,6 +4759,82 @@ the disk cache. Measure the second run.</li>
 <li><strong>Device.</strong> <code>LUMA_DEVICE=cpu</code> forces the native CPU backend, a fallback that runs on the host’s
 threads. On a laptop check which GPU opened (<a href="#choosing-a-device">FAQ</a>).</li>
 </ol>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="explaining-a-computation-explain"><a class="header" href="#explaining-a-computation-explain">Explaining a computation: <code>explain()</code></a></h1>
+<p><code>explain()</code> shows how luma laid a computation out on the hardware, like SQL <code>EXPLAIN ANALYZE</code>: the kernels it launched, where
+fusion was cut and why, the strategy it chose at each library operation and the candidates it rejected, how data moved,
+the estimated time against the measured time, and a table of suggestions.</p>
+<pre><code class="language-rust no_run">use luma::*;
+
+let ctx = Context::new()?;
+let x = Array::&lt;f32&gt;::full_on(&amp;ctx, 1 &lt;&lt; 20, 2.0)?;
+
+// An array: evaluate it and report how.
+let report = (&amp;x * 3.0 + 1.0).sqrt().explain()?;
+println!("{report}");
+
+// A closure: report on everything it leaves pending, and get its result back.
+let (sum, report) = ctx.explain(|| (&amp;x * 2.0).sum().item())?;
+println!("sum = {}\n{report:#}", sum?);
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<p><code>explain</code> is the <code>ANALYZE</code> form: the computation runs. There is no plan-only form.</p>
+<h2 id="reading-the-report"><a class="header" href="#reading-the-report">Reading the report</a></h2>
+<pre><code class="language-text">explain: &lt;device&gt; (cuda)   numerics default (tf32 matmul)   wall W ms   gpu G ms   timestamps: yes
+
+  #  kernel                          est       measured  bound    of peak   op       where
+  1  Fused(Mul) f32                  e1 us     m1 us     memory   NN% bw    mul      src/model.rs:41
+  2  Gemm tf32 128x128 native        e2 us     m2 us     compute  NN% flop  matmul   src/model.rs:42
+
+cuts:    (none)
+choices: matmul  src/model.rs:42  MatmulPlan  gemm 128x128 split=1   [est e2 us]
+           rejected: tiled 128x64 split=1 (est x us); skinny (shape)
+residency: resident R B (+0), uploaded 0 B, readback 4 B, evicted 0
+suggestions:
+  1. TransposeCopy  src/model.rs:42  a transposed operand is copied (N MB) before `matmul` ...
+</code></pre>
+<ul>
+<li><strong>kernels</strong> are in launch order. <code>est</code> is the cost model’s estimate (<code>{:#}</code> also says where it came from: <code>roofline</code>, the
+strategy’s own cost function, or <code>telemetry</code>, the mean of earlier measurements, which is often close to <code>measured</code> by
+construction). <code>bound</code> is the term of the roofline that dominates; <code>of peak</code> is the achieved bandwidth or arithmetic rate over
+the model’s. <code>op</code> and <code>where</code> are the operation of yours that caused the launch (<code>?</code> where the planner could not tell).</li>
+<li><strong>cuts</strong> are where an expression was cut into several kernels, and the reason (<a href="crate::SplitReason"><code>SplitReason</code></a>).</li>
+<li><strong>choices</strong> are every other decision the planner logged: the strategy of a product, reduction, sort or solve, inlining,
+staging, schedules and slabs of streamed arrays, rewrite rules. <code>{:#}</code> lists every rejected candidate with its estimate or the
+reason it did not apply (<code>caps</code>, <code>numerics</code>, <code>shape</code>, …).</li>
+<li><strong>residency</strong> is how the memory of the context changed, and what moved between the device and the host.</li>
+<li><strong>suggestions</strong>, largest estimated gain first:</li>
+</ul>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Kind</th><th>What it says</th></tr>
+</thead>
+<tbody>
+<tr><td><code>TransposeCopy</code></td><td>a transposed expression is copied before a product; <code>matmul_nt</code>/<code>matmul_tn</code> read a stored operand in place</td></tr>
+<tr><td><code>ForbiddenRewrite</code></td><td>a rewrite the numerics policy forbids (<code>sum(a·b)</code>, <code>trace(a·b)</code>, chain order, …) would be this much faster under <code>Numerics::algebraic()</code></td></tr>
+<tr><td><code>PolicyBlocked</code></td><td>the policy excludes a faster strategy (TF32 under <code>Numerics::strict()</code>)</td></tr>
+<tr><td><code>ShapeCliff</code></td><td>a dimension that is not a multiple of 4 sends a product through a padded copy</td></tr>
+<tr><td><code>LaunchBound</code></td><td>many small kernels whose launches dominate: batch, trace with <code>trace</code>/<code>compile</code>, or raise the fusion limit</td></tr>
+<tr><td><code>ModelOff</code></td><td>the cost model was off by more than 3x for a large kernel; selection on this shape may be off (<code>LUMA_CALIBRATE=1</code>)</td></tr>
+</tbody>
+</table>
+</div>
+<p>A suggestion is shown if its estimated gain is at least 10 us and 5% of the GPU time; <code>ForbiddenRewrite</code> is always shown, because
+it is a policy you set.</p>
+<h2 id="what-explain-changes-while-it-runs"><a class="header" href="#what-explain-changes-while-it-runs">What explain changes while it runs</a></h2>
+<ul>
+<li>Launches are timed one by one, as in [<code>Context::profile</code>], so the wall time is longer than the run without it. <code>explain</code> inside
+<code>profile</code> (or the other way) is an error.</li>
+<li>The plan cache and trace following sit out, so that every selection is seen; they work again afterwards. A compiled callable
+that replays recorded launches shows its kernels and timings but no decisions.</li>
+<li>Products and reductions stay lazy, so that the rewrite rules can see <code>sum(a·b)</code> before the product is formed. The kernels that
+run are the ones that would have run (rules the policy forbids are never applied); the results are bit-identical.</li>
+<li>Without GPU timestamps (<code>ctx.profiling_supported() == false</code>) <code>explain</code> still works: the report has no measured columns.</li>
+<li>Outside <code>explain</code> none of this costs anything.</li>
+</ul>
+<p>The result types are plain structs and enums (no <code>serde</code>): <a href="crate::Explain"><code>Explain</code></a>, <a href="crate::KernelExplain"><code>KernelExplain</code></a>,
+<a href="crate::CutExplain"><code>CutExplain</code></a>, <a href="crate::ChoiceExplain"><code>ChoiceExplain</code></a>, <a href="crate::ResidencyExplain"><code>ResidencyExplain</code></a> and
+<a href="crate::Suggestion"><code>Suggestion</code></a>. The raw log is <a href="crate::Context::take_decisions"><code>Context::take_decisions</code></a>.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="worked-examples"><a class="header" href="#worked-examples">Worked examples</a></h1>
 <p>Six tours of programs in the repository. The heat equation, the Euler solver and the data-science
@@ -5376,6 +5974,267 @@ above), so it costs no extra reads.</li>
 <li><code>flush_every</code> trades launches for memory: pushes between merges keep their batches alive.</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div>
+<h1 id="memory-device-host-and-file-tiers"><a class="header" href="#memory-device-host-and-file-tiers">Memory: device, host and file tiers</a></h1>
+<p>Luma keeps an array in the cheapest place that holds it. There are three tiers:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Tier</th><th>Holds</th><th>Limited by</th></tr>
+</thead>
+<tbody>
+<tr><td>Device</td><td>the arrays a kernel is using or has used lately</td><td><code>ContextOptions::memory_budget</code> (default: 80% of the device’s memory where the backend reports it)</td></tr>
+<tr><td>Host</td><td>arrays moved off the device, and copies kept of arrays that came back</td><td><code>ContextOptions::host_budget</code> (default: half of the available host memory, at most half of the cgroup limit)</td></tr>
+<tr><td>File</td><td>arrays opened with <code>Array::open</code> / <code>Array::create</code>, whose data is a byte range of a file</td><td>the disk</td></tr>
+</tbody>
+</table>
+</div>
+<p>Nothing in your program names a tier. An array bigger than the device budget, or a set of arrays that
+together exceed it, works: the context moves parts of arrays between the tiers as kernels need them. The
+rest of this chapter says how, and how to see it.</p>
+<h2 id="budgets"><a class="header" href="#budgets">Budgets</a></h2>
+<pre><code class="language-rust">use luma::*;
+
+let ctx = Context::with_options(
+    ContextOptions::default()
+        .memory_budget(64 &lt;&lt; 20)        // keep at most 64 MiB of array data on the device
+        .host_budget(Some(256 &lt;&lt; 20))   // and at most 256 MiB of host copies
+        .chunk_bytes(1 &lt;&lt; 20),          // split arrays into buffers of at most 1 MiB
+)?;
+assert_eq!(ctx.memory_stats().budget_bytes, Some(64 &lt;&lt; 20));
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<ul>
+<li><code>memory_budget</code> (<code>LUMA_MEMORY_BUDGET</code>) is the bytes of array data the context keeps on the device. It
+counts the buffers in use: array data, what recordings and loops keep, and scratch. Idle buffers in the
+pool are not counted (see <code>pooled_bytes</code> below). Without a budget, data moves to host memory only when
+the device reports that it is full. On the CPU backend there is no default budget.</li>
+<li><code>host_budget</code> (<code>LUMA_HOST_BUDGET</code>) limits the host memory for the parts moved off the device and for the
+copies kept of parts that were brought back. Over it, the kept copies are dropped first. Arrays that exist
+only in host memory stay, with a warning once.</li>
+<li><code>chunk_bytes</code> is the largest buffer an array is split into: a power of two from 1024 up to the largest
+bindable size. By default it is that largest size, or less when a budget is set, so that several pieces of
+an array fit in the budget. An array bigger than one buffer is split into several <em>segments</em>, one buffer
+each. Arrays of several segments cannot be passed to custom kernels.</li>
+</ul>
+<p><a href="#environment-variables">Environment variables</a> lists the variables and the options they set.</p>
+<h2 id="eviction"><a class="header" href="#eviction">Eviction</a></h2>
+<p>When a kernel needs room, the pager evicts segments that no pending kernel needs. What it does depends on
+what it knows about the segment:</p>
+<ul>
+<li><strong>Clean drop.</strong> A segment the host or a file already holds a valid copy of moves nothing: the device
+buffer is dropped. A segment of a file-backed array that was not written is dropped like this (the file is
+the copy). A segment that came back from host memory and was only read since keeps its host copy, so
+evicting it again is free.</li>
+<li><strong>Recompute.</strong> A cheap elementwise result of arrays that stay on the device (at least 16 KiB, in one
+buffer) is dropped and recomputed at its next use. That costs a kernel instead of a transfer. Its inputs
+are kept alive for it, and writing to one of them computes the result first.</li>
+<li><strong>Readback.</strong> Anything else is read back to host memory, or written back to its file if it is a
+file-backed segment that was changed.</li>
+</ul>
+<p>When the segment is needed again it is uploaded (from host memory), read from its file, or recomputed.
+A warning is logged once the first time an array moves to host memory, because that is usually a sign that the budget
+is too small for the program.</p>
+<h2 id="seeing-what-the-context-did"><a class="header" href="#seeing-what-the-context-did">Seeing what the context did</a></h2>
+<p><code>Context::memory_stats()</code> returns a <a href="https://docs.rs/luma/latest/luma/struct.MemoryStats.html"><code>MemoryStats</code></a>:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>resident_bytes</code></td><td>bytes of device buffers in use; this is what the budget counts</td></tr>
+<tr><td><code>pooled_bytes</code></td><td>bytes of idle buffers kept for reuse; <code>Context::trim()</code> returns them to the device</td></tr>
+<tr><td><code>spilled_bytes</code></td><td>bytes of array data moved from the device to host memory so far</td></tr>
+<tr><td><code>budget_bytes</code></td><td>the budget, <code>None</code> if there is none</td></tr>
+</tbody>
+</table>
+</div>
+<p>The sizes are those of the device buffers, which can be larger than the data (buffers are sized in
+eighth-octave classes, so at most 12.5% padding). What the driver keeps besides them (the device context,
+compiled kernels, a captured graph’s internals) is in neither count.</p>
+<p><code>Context::paging_stats()</code> returns a <a href="https://docs.rs/luma/latest/luma/struct.PagingStats.html"><code>PagingStats</code></a>,
+the counters of the pager:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>device_free_bytes</code></td><td>free device memory as the device reports it (everything on it, not only this context’s); <code>None</code> on wgpu and the CPU</td></tr>
+<tr><td><code>host_copy_bytes</code></td><td>bytes of host copies kept of segments that are on the device</td></tr>
+<tr><td><code>clean_evictions</code></td><td>evictions that moved nothing because a valid copy was kept</td></tr>
+<tr><td><code>readback_evictions</code></td><td>evictions that read the buffer back</td></tr>
+<tr><td><code>recompute_evictions</code></td><td>evictions that moved nothing and read nothing: the segment is recomputed at its next use</td></tr>
+<tr><td><code>lineage_pinned_bytes</code></td><td>bytes of arrays that segments evicted by recompute keep alive as inputs; a value that stays high is a leak to look at</td></tr>
+<tr><td><code>uploaded_bytes</code></td><td>bytes of segments brought back from host memory to the device</td></tr>
+<tr><td><code>recomputed_bytes</code></td><td>bytes of recompute-evicted segments that are on the device again</td></tr>
+<tr><td><code>io_read_bytes</code></td><td>bytes read from files into segments of file-backed arrays</td></tr>
+<tr><td><code>io_written_bytes</code></td><td>bytes written back to files, at eviction, <code>flush</code> and drop</td></tr>
+<tr><td><code>home_drops</code></td><td>buffers of file-backed segments dropped because the file holds their data</td></tr>
+<tr><td><code>home_writebacks</code></td><td>write-backs of changed file-backed segments to their files</td></tr>
+<tr><td><code>file_resident_bytes</code></td><td>bytes of device buffers that file-backed segments hold now</td></tr>
+<tr><td><code>readahead_peak_bytes</code></td><td>the most bytes of file reads under way ahead of the kernels that need them (read-ahead is bounded by an eighth of the host budget)</td></tr>
+<tr><td><code>writeback_peak_bytes</code></td><td>the most bytes of host staging memory background write-backs held at once</td></tr>
+</tbody>
+</table>
+</div>
+<p>A counter that grows while the program runs is the cost of a budget that is too small. A quick check:</p>
+<pre><code class="language-rust">use luma::*;
+
+let ctx = Context::with_options(ContextOptions::default().memory_budget(1 &lt;&lt; 20))?;
+let before = ctx.memory_stats();
+let x = Array::&lt;f32&gt;::full_on(&amp;ctx, 1 &lt;&lt; 16, 1.0)?;     // 256 KiB
+assert_eq!(x.sum().item()?, 65536.0);
+let after = ctx.memory_stats();
+assert!(after.resident_bytes &gt;= before.resident_bytes);
+assert_eq!(after.budget_bytes, Some(1 &lt;&lt; 20));
+
+let paging = ctx.paging_stats();                        // all zero while everything fits
+assert_eq!(paging.readback_evictions, 0);
+assert_eq!(paging.io_read_bytes, 0);
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<p><code>Context::explain</code> also reports the memory movement of a computation (<a href="#explaining-a-computation-explain">Explaining a computation</a>).
+For the transfers that happen at your calls (<code>from_slice</code>, <code>to_vec</code>, <code>write</code>) see
+<a href="#transfers">Transfers</a> in the performance guide.</p>
+<h2 id="streamed-execution"><a class="header" href="#streamed-execution">Streamed execution</a></h2>
+<p>A kernel over an array of several segments does not need the whole array on the device. Luma records
+such kernels and runs them segment by segment: each segment is brought to the device once for a whole
+chain of kernels, instead of once per kernel, and intermediate results that only the chain reads get no
+buffer of their own. A program like <code>((&amp;x * 2.0 + 1.0).sqrt()).sum()</code> over a 1 GiB array under a 512 MiB
+budget reads each segment once. Each segment is further cut into <em>slabs</em> where the kernels in the chain
+need less than a segment at a time (arrays of different element sizes, for example). The pager reads the next
+segments ahead while the current one runs, and writes changed segments of file-backed arrays back in the
+background. A read of an array through a shift, a whole buffer or data-dependent indices (a gather) of
+something the chain wrote ends the chain: the chain runs before it.</p>
+<p>The segment length follows from the budget (an eighth of it) and <code>chunk_bytes</code>.</p>
+<p><strong>Reductions are canonical.</strong> A float reduction over an array of several segments (<code>sum</code>, <code>mean</code>, <code>norm</code>,
+<code>var</code>, <code>reduce</code>) combines <em>canonical blocks</em> of at most 8192 elements through a fixed binary tree. The tree
+is a function of the data and the block size only, so the result does not depend on the slab size, the slab
+order or how much memory is free. It does depend on the segment length (which the budget sets) and so on whether the
+array is one segment or several. Integer reductions and single-segment reductions are unchanged. See
+<a href="#reductions-and-scans">Reductions and scans</a> for the reductions themselves and <a href="#reproducibility">Precision</a>
+for what is reproducible.</p>
+<pre><code class="language-rust">use luma::*;
+
+// 64 KiB of data in segments of 4 KiB: the sum streams through 16 segments.
+let ctx = Context::with_options(ContextOptions::default().chunk_bytes(4096))?;
+let x = Array::&lt;f32&gt;::full_on(&amp;ctx, 1 &lt;&lt; 14, 0.5)?;
+assert_eq!((&amp;x * 2.0).sum().item()?, 16384.0);
+assert_eq!((&amp;x + 1.0).max().item()?, 1.5);
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<h2 id="host-placement"><a class="header" href="#host-placement">Host placement</a></h2>
+<p>On a discrete GPU, a program over arrays that were moved to host memory would normally upload them,
+run, and read the result back. Luma also opens an auxiliary CPU context for the fused elementwise
+programs: it runs them over the host-resident data in place, without copying it, when the cost model
+says that is cheaper than the transfer (it prices the transfer both ways, the CPU’s launch cost and
+its memory bandwidth, and keeps a hysteresis of 10% so the choice does not flip). A step runs on the
+host only when every input is host-resident.</p>
+<p>Which programs may run there depends on the numerics (<a href="#numerics-the-one-control">Precision</a>).
+Under the default numerics only programs whose result is bit-identical wherever it is computed run on
+the host: IEEE <code>+ - / sqrt</code>, <code>min</code>, <code>max</code>, <code>abs</code>, rounding, comparisons, <code>select</code>, casts, integer and bit
+operations, with no float multiply that feeds an add. The <code>host</code> modifier (in <code>algebraic</code> and <code>fast</code>,
+<code>LUMA_NUMERICS=...+host</code>) also lets programs whose CPU result may differ in the last bits run there:
+library math, float sums, products, scans. Over host-resident data this is 1.0 to 1.8 times faster than
+upload-and-run at 16 to 256 MiB, and 3 to 10 times faster when the result is read back (measured on an
+RTX 3090 and an RTX 3080 Laptop).</p>
+<p><code>Context::explain</code> shows where a step ran and why (<a href="#explaining-a-computation-explain">Explaining a computation</a>).</p>
+<h2 id="file-backed-arrays"><a class="header" href="#file-backed-arrays">File-backed arrays</a></h2>
+<p>The third tier is a file. An array opened with <code>Array::open</code> has no device or host copy until a kernel
+needs a segment; evicting an unchanged segment moves nothing. The data never has to fit in device or host
+memory, and the same streamed execution applies. See <a href="#file-backed-arrays-1">File-backed arrays</a>.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="file-backed-arrays-1"><a class="header" href="#file-backed-arrays-1">File-backed arrays</a></h1>
+<p>An <code>Array</code> can live in a <strong>file</strong>. [<code>Array::open</code>] and [<code>Array::create</code>] give an array whose data is a
+byte range of a file; every operation that works on arrays works on it, and the data never has to
+fit in device or host memory. Nothing is read when the file is opened. A kernel that needs a part
+of the array (a <em>segment</em>: one buffer’s worth) makes the pager read that part of the file; when the
+device needs room, a part that was not written is simply dropped (the file is the copy: no transfer)
+and a part that was written goes back to the file first.</p>
+<pre><code class="language-rust">use luma::{Array, FileOptions};
+
+let dir = std::env::temp_dir().join(format!("luma-guide-files-{}", std::process::id()));
+std::fs::create_dir_all(&amp;dir)?;
+let path = dir.join("field.f32");
+
+// A file of 1000 zeros, writable; the first `flush` completes it.
+let mut field = Array::&lt;f32&gt;::create(&amp;path, [100, 10], FileOptions::raw())?;
+let x = Array::&lt;f32&gt;::from_slice(&amp;(0..1000).map(|i| i as f32).collect::&lt;Vec&lt;_&gt;&gt;(), [100, 10])?;
+(&amp;x * 2.0 + 1.0).store(&amp;mut field)?; // recorded on the device, written to the file as segments leave
+field.close()?;                      // flush, fdatasync, report errors
+
+// Open it again, read-only: the whole array is a lazy source like any other.
+let field = Array::&lt;f32&gt;::open(&amp;path, FileOptions::raw())?;
+assert_eq!(field.shape().dims(), [100, 10, 1, 1]); // the sidecar `field.f32.luma` gave the shape
+assert_eq!(field.sum().item()?, (0..1000).map(|i| (2 * i + 1) as f32).sum::&lt;f32&gt;());
+drop(field);
+std::fs::remove_dir_all(&amp;dir)?;
+<span class="boring">Ok::&lt;(), Box&lt;dyn std::error::Error&gt;&gt;(())</span></code></pre>
+<h2 id="formats"><a class="header" href="#formats">Formats</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th><code>FileOptions</code></th><th>File</th><th>Shape and element type</th></tr>
+</thead>
+<tbody>
+<tr><td><code>raw()</code></td><td>little-endian elements, the first dimension fastest</td><td><code>shape(..)</code>, or the sidecar <code>&lt;file&gt;.luma</code> that <code>create</code> writes (<code>dtype</code>, <code>shape</code>, <code>offset</code>, <code>state</code>)</td></tr>
+<tr><td><code>raw().offset(n)</code></td><td>the same, starting at byte <code>n</code></td><td>to open a region of a larger file</td></tr>
+<tr><td><code>npy()</code></td><td>a NumPy <code>.npy</code> file (versions 1 to 3, little endian)</td><td>from the header</td></tr>
+</tbody>
+</table>
+</div>
+<p>An <code>.npy</code> file is <strong>not reordered</strong>: a C-order file of shape <code>(a, b, c)</code> is an array of shape
+<code>[c, b, a]</code> (the first dimension varies fastest in luma), a Fortran-order file keeps its dimensions,
+and <code>create</code> writes Fortran order, so NumPy sees the same shape and the same indices. The element
+type <code>T</code> has to be the file’s: <code>f32</code>, <code>u32</code>, <code>i32</code>, <code>f64</code>, <code>u8</code>, <code>i8</code>, <code>u16</code>, <code>i16</code>, <code>f16</code> and
+<code>C32</code> (<code>bf16</code> raw only); <code>bool</code> (bit-packed on the device) and <code>Df32</code> files are not supported, nor are
+foreign or big-endian dtypes (<code>open</code> names the dtype it found).</p>
+<h2 id="writing"><a class="header" href="#writing">Writing</a></h2>
+<ul>
+<li><code>FileOptions::writable()</code> opens for writing (<code>create</code> always does); without it every write
+(<code>write</code>, <code>assign</code>, <code>+=</code>, a <code>&amp;mut</code> kernel argument, <code>store</code>) fails with <code>LumaError::ReadOnly</code>.</li>
+<li>A file array is <strong>never taken over in place</strong>: <code>&amp;file_array * 2.0</code> allocates its own result
+even when the file array was dropped, so a temporary can never write into a file.</li>
+<li><code>array.store(&amp;mut target)</code> evaluates <code>array</code> straight into <code>target</code>, one kernel per segment
+of <code>target</code>, so neither has to fit in memory. <code>array.write_to(path, opts)</code> stores into a temporary
+file next to <code>path</code>, syncs it and renames it onto <code>path</code>, so the file appears whole or not at all
+(an <code>.npy</code> atomically; a raw file and its sidecar are renamed one after the other, which is not atomic).</li>
+<li><code>flush()</code> writes every changed segment back and <code>fdatasync</code>s; <code>close()</code> does it and returns the
+error. <strong>Dropping an array also writes back what is left, but can only log a failure</strong>: call
+<code>close</code> where you need to know. A failed write-back is returned by the call that waits for it
+(the operation that needed the room, <code>flush</code>, <code>close</code>) and leaves the segment changed in memory,
+so nothing is lost and the next <code>flush</code> tries again.</li>
+<li>A file made by <code>create</code> is marked as being written (the sidecar says <code>state = writing</code>, an <code>.npy</code>
+gets a marker file <code>&lt;file&gt;.luma-writing</code>) until its first <code>flush</code>; opening it before that fails
+unless <code>FileOptions::recover()</code> says to use it as it is.</li>
+</ul>
+<h2 id="locks-and-sharing"><a class="header" href="#locks-and-sharing">Locks and sharing</a></h2>
+<p>A file is locked while any array on it lives: a shared advisory lock for read-only arrays, an
+exclusive one for writable arrays (<code>FileOptions::lock(false)</code> skips it; a file system without locks
+proceeds unlocked with a warning). A lock held by another process is a <code>LumaError::Io</code> whose source
+has kind <code>WouldBlock</code>. Inside one process an extent that overlaps an open one is refused
+(<code>ResourceBusy</code>) unless both are read-only, and an identical re-open returns an array on the same
+segments.</p>
+<h2 id="what-it-costs"><a class="header" href="#what-it-costs">What it costs</a></h2>
+<p>Wave 2 of the file arrays has no schedules: every kernel reads the segments it needs from the file
+(through the page cache, with the I/O threads of <code>LUMA_IO_THREADS</code>), so a chain that is cut into
+<em>k</em> kernels reads the file <em>k</em> times when the array is larger than the budget. <code>to_vec</code> and
+<code>read_into</code> of a file array that is not in memory read the file straight into the destination.
+<code>Context::paging_stats()</code> has the counters (<code>io_read_bytes</code>, <code>io_written_bytes</code>, <code>home_drops</code>,
+<code>home_writebacks</code>, <code>file_resident_bytes</code>). On the CPU backend, which has no device budget, the host budget
+(<code>ContextOptions::host_budget</code>) bounds the memory file data takes; other CPU arrays stay unbounded.</p>
+<h2 id="arrays-of-more-than-2³²-elements"><a class="header" href="#arrays-of-more-than-2³²-elements">Arrays of more than 2³² elements</a></h2>
+<p>A file may hold more elements than a <code>u32</code> counts (the dimensions each stay below 2³², their
+product below 2⁴⁸): such an array exists only as a file array. Elementwise operations, casts,
+comparisons and selects run on it, and so do the whole-array <code>sum</code>, <code>prod</code>, <code>min</code>, <code>max</code>, <code>any</code>
+and <code>all</code> (per-segment partial results combined in segment order). Everything that needs a 32-bit
+index or count is refused with <code>LumaError::DimensionTooLarge</code> (or <code>Chunked</code>): views, shifts,
+<code>reshape</code>, generators, <code>mean</code>, <code>var</code>, <code>std</code>, <code>count</code>, axis reductions, <code>argmax</code>, sorts. Divide the
+<code>sum</code> by the element count in <code>f64</code> yourself:</p>
+<pre><code class="language-rust no_run">use luma::{Array, FileOptions};
+// A 16 GiB file of `f32`: [65536, 65536] elements, more than a `u32` counts.
+let x = Array::&lt;f32&gt;::open("big.f32", FileOptions::raw().shape([65536, 65536]))?;
+let mean = f64::from(x.sum().item()?) / x.len() as f64;
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<div style="break-before: page; page-break-before: always;"></div>
 <h1 id="environment-variables"><a class="header" href="#environment-variables">Environment variables</a></h1>
 <p>Luma reads these when a context opens. <code>ContextOptions::from_env()</code> collects the ones that have
 a <a href="https://docs.rs/luma/latest/luma/struct.ContextOptions.html"><code>ContextOptions</code></a> field, and the
@@ -5394,14 +6253,18 @@ builder methods override them:</p>
 <tr><td><code>LUMA_CHECK_FINITE</code></td><td><code>check_finite</code> / <code>.check_finite(on)</code></td></tr>
 <tr><td><code>LUMA_CALIBRATE</code></td><td><code>calibrate</code> / <code>.calibrate(on)</code></td></tr>
 <tr><td><code>LUMA_NUMERICS</code></td><td><code>numerics</code> / <code>.numerics(Numerics)</code></td></tr>
+<tr><td><code>LUMA_TUNE</code></td><td><code>tune_cache</code> / <code>.tune_cache(TuneCache)</code> (read when the context opens if the field is <code>None</code>)</td></tr>
 </tbody>
 </table>
 </div>
 <p>The others (<code>LUMA_CACHE*</code>, <code>LUMA_CUDA_DUMP</code>, <code>LUMA_WGPU_DUMP</code>, <code>LUMA_CPU_THREADS</code>, <code>LUMA_CPU_SPIN_US</code>, <code>LUMA_COMPILE_THREADS</code>,
-<code>LUMA_EXIT_WAIT</code>, <code>LUMA_RECORD_DECISIONS</code>) are read from the environment only. The <em>Development switches</em> at the end of the table
-(<code>LUMA_TUNING</code>, <code>LUMA_FUSION_*</code>, <code>LUMA_LINALG_*</code>, <code>LUMA_CHOL_*</code>, <code>LUMA_NATIVE_*</code>, <code>LUMA_SAMPLER_*</code> and the rest) are not part of the supported interface: they exist to bisect and
-tune the library, may change meaning, and are removed before 0.6; programs should not depend on them. <code>LUMA_BENCH_*</code> belong to the
-<code>luma-bench</code> crate (last section).</p>
+<code>LUMA_EXIT_WAIT</code>, <code>LUMA_IO_THREADS</code>, <code>LUMA_READAHEAD</code>, <code>LUMA_RECORD_DECISIONS</code>, <code>LUMA_STRATEGY</code>, <code>LUMA_FORCE</code>, <code>LUMA_TELEMETRY</code>,
+<code>LUMA_VARIANT_BUDGET</code>, <code>LUMA_COOP</code>, <code>LUMA_SAFE</code>) are read from the environment only.</p>
+<p>The variables of the first table and of <a href="#all-variables">All variables</a> are the supported interface: a change to their meaning is
+listed in the changelog. The <em>Tuning and diagnostic switches</em> (<code>LUMA_TUNING</code>, <code>LUMA_FUSION_*</code>, <code>LUMA_LINALG_*</code>, <code>LUMA_CHOL_*</code>,
+<code>LUMA_NATIVE_*</code>, <code>LUMA_SAMPLER_*</code> and the rest of that table) exist to bisect and tune the library: they are documented, but their
+values and defaults may change in a minor release, so programs should not depend on them. <code>LUMA_BENCH_*</code> belong to the <code>luma-bench</code>
+crate (last section). Variables that 0.5 read and 0.6 no longer reads are listed in the <a href="#from-05-to-06">migration chapter</a>.</p>
 <h2 id="all-variables"><a class="header" href="#all-variables">All variables</a></h2>
 <div class="table-wrapper">
 <table>
@@ -5414,9 +6277,10 @@ tune the library, may change meaning, and are removed before 0.6; programs shoul
 <tr><td><code>LUMA_MEMORY_BUDGET</code></td><td>Bytes of array data kept on the device before spilling to host memory (idle buffers kept for reuse take up to half of it). Default: 80% of the device’s memory where the backend reports it, never on CPU devices, otherwise unlimited</td></tr>
 <tr><td><code>LUMA_CHUNK_BYTES</code></td><td>Largest buffer an array is split into, in bytes: a power of two from 1024 up to the largest bindable size, otherwise opening the context fails with <code>InvalidShape</code>; a value that is not a number is ignored</td></tr>
 <tr><td><code>LUMA_HOST_BUDGET</code></td><td>Bytes of host memory for host copies of device data: the segments moved off the device when <code>LUMA_MEMORY_BUDGET</code> is exceeded plus the copies kept of segments brought back (a segment whose bytes the host still holds is evicted without a transfer). Default: half of the available host memory, at most half of the cgroup limit. Over budget, kept copies are dropped first (least recently used first); segments that exist only in host memory stay, with a warning once. <code>Context::paging_stats()</code> reports the use</td></tr>
+<tr><td><code>LUMA_IO_THREADS</code></td><td>Threads of the process-wide file I/O pool that reads and writes the files of <a href="#file-backed-arrays-1">file-backed arrays</a> in 4 MiB pieces (default: the smaller of 8 and the available parallelism).</td></tr>
 <tr><td><code>LUMA_RECORD_DECISIONS</code></td><td><code>1</code>, <code>on</code> or <code>true</code>: contexts start recording the planner’s decisions (<code>Context::record_decisions(true)</code>; read them with <code>Context::take_decisions()</code>); nothing else about evaluation changes</td></tr>
-<tr><td><code>LUMA_NUMERICS</code></td><td><code>strict</code>, <code>default</code>, <code>algebraic</code> or <code>fast</code>, optionally followed by modifiers <code>+name</code> / <code>-name</code> (<code>tf32-matmul</code>, <code>tf32-linalg</code>, <code>fast-math</code>, <code>reassociate</code>, <code>reformulate</code>, <code>exact-finite</code>), e.g. <code>strict+tf32-linalg</code>; an unknown value panics in <code>ContextOptions::from_env</code>. <code>default</code> is TF32 <code>matmul</code> and nothing else; <code>strict</code> is exact <code>f32</code> everywhere (what <code>LUMA_TF32_MATMUL=0</code> was); <code>fast</code> adds <code>fast-math</code> (what <code>LUMA_FAST_MATH=1</code> was): allow rewrites that change values (<code>x + 0</code>, <code>x * 0</code>, <code>x - x</code>, <code>x / x</code>, constant reassociation and <code>x / c</code> as <code>x * (1 / c)</code> (both <code>f32</code> and <code>f64</code> only), <code>powf</code> with exponent 1, 2 or 0.5) and the cheaper <code>Df32</code> addition, whose error grows with the cancellation (below 2^-47 of the larger operand); exact rewrites (<code>x * 1</code>, <code>-(-x)</code>) always run</td></tr>
-<tr><td><code>LUMA_FAST_MATH</code>, <code>LUMA_TF32_MATMUL</code>, <code>LUMA_LINALG_TF32</code></td><td>deprecated aliases of <code>LUMA_NUMERICS</code>, read by <code>ContextOptions::from_env</code> until 0.6 with a one-time warning: <code>LUMA_FAST_MATH=1</code> adds <code>fast-math</code>, <code>LUMA_TF32_MATMUL=0</code> removes <code>tf32-matmul</code>, <code>LUMA_LINALG_TF32=1</code> adds <code>tf32-linalg</code>; they apply over <code>LUMA_NUMERICS</code></td></tr>
+<tr><td><code>LUMA_NUMERICS</code></td><td><code>strict</code>, <code>default</code>, <code>algebraic</code> or <code>fast</code>, optionally followed by modifiers <code>+name</code> / <code>-name</code> (<code>tf32-matmul</code>, <code>tf32-linalg</code>, <code>matrix-accumulate</code>, <code>f16-matmul</code>, <code>bf16-matmul</code>, <code>fast-math</code>, <code>reassociate</code>, <code>reformulate</code>, <code>exact-finite</code>), e.g. <code>strict+tf32-linalg</code>; an unknown value panics in <code>ContextOptions::from_env</code>. <code>default</code> is TF32 <code>matmul</code> and <code>matrix-accumulate</code> (<code>f16</code> / <code>bf16</code> products on the half-precision matrix units, CUDA compute capability 8.0 and up: operands multiplied exactly, accumulated in <code>f32</code> in hardware order, the result rounded once; <code>f32</code> arrays are unaffected) and nothing else; <code>f16-matmul</code> (in no preset) lets <code>f32</code> products round their operands to <code>f16</code> (11 significant bits, an operand past 65504 becomes infinite) and run on the half-precision matrix units (CUDA compute capability 8.0 and up, Vulkan cooperative matrices), <code>f32</code> accumulation, an error of up to 2^-10 of the sum of the absolute terms; only where the cost model finds the unit faster than the TF32 / <code>f32</code> kernel; <code>bf16-matmul</code> (in no preset) is the same rounding to <code>bf16</code> (8 significant bits, no overflow) on CUDA; <code>strict</code> is exact <code>f32</code> everywhere; <code>algebraic</code> allows the rewrites that change values, by class: <code>exact-finite</code> (<code>x - x</code>, <code>x == x</code>, <code>x + (-y)</code>: exact unless a value is infinite or NaN), <code>reassociate</code> (constant reassociation, <code>x / c</code> as <code>x * (1 / c)</code> (<code>f32</code> and <code>f64</code> only), <code>powf</code> with exponent 1, 2, -1 or 0.5) and <code>reformulate</code> (<code>x + 0</code>, <code>x * 0</code>, <code>x / x</code>, <code>powf</code> with exponent 0: they differ at a signed zero, an infinity or NaN); <code>fast</code> is <code>algebraic</code> plus <code>fast-math</code>, the cheaper <code>Df32</code> addition, whose error grows with the cancellation (below 2^-47 of the larger operand); exact rewrites (<code>x * 1</code>, <code>-(-x)</code>) always run</td></tr>
+<tr><td><code>LUMA_SAFE</code></td><td><code>1</code>, <code>on</code> or <code>true</code>: the conservative path, for working around a suspected planner, cache or loop-following bug. It turns off implicit trace following (loops that are not wrapped in <code>trace</code> / <code>until</code> / <code>iterate</code> are no longer recognised and replayed; the explicit forms work), the plan cache (<code>LUMA_PLAN_CACHE=off</code>), the lazy products whose epilogue is absorbed into the matrix product’s kernel (products launch at the call), <code>LUMA_EXPLORE</code> and the tuning file (<code>LUMA_TUNE</code>). Results are the same, only slower (first calls and loops most of all). Not covered: the loop, scan and reduction strategies the planner chooses by cost, kernel fusion and the persistent kernel cache (<code>LUMA_CACHE=off</code>). If it fixes a problem, please file an issue with the program and the output of <code>LUMA_RECORD_DECISIONS=1</code></td></tr>
 <tr><td><code>LUMA_CHECK_FINITE</code></td><td><code>1</code>, <code>on</code> or <code>true</code>: fail any operation whose <code>f32</code> or <code>Df32</code> result holds a NaN or Inf (<code>f64</code> is not checked; debug mode, waits for the GPU after every evaluated array)</td></tr>
 <tr><td><code>LUMA_CALIBRATE</code></td><td><code>0</code>, <code>off</code> or <code>false</code>: skip measuring the device’s throughputs when a context opens (about 150 ms on a GPU, once per machine: a clean result is kept in the cache directory, see <code>LUMA_CACHE</code>; a measurement that looks contended by other processes is dropped, and noted, so that processes use the profile’s numbers for a day before measuring again) and use the tuning profile’s fixed cost model</td></tr>
 <tr><td><code>LUMA_CACHE</code></td><td><code>0</code>, <code>off</code> or <code>false</code>: do not keep anything between processes. By default luma stores the driver’s compiled pipelines (wgpu <code>PipelineCache</code>, Vulkan), the PTX that the native CUDA backend compiles with the driver’s NVVM (keyed by NVVM version and device architecture), the machine code that the native <code>cpu</code> backend compiles (keyed by the host’s instruction set) and the measured cost model per adapter and driver (the native Metal backend keeps no compiled pipelines between processes), so a second run skips the multi-second compile of large (<code>Df32</code>) kernels and the calibration</td></tr>
@@ -5425,14 +6289,23 @@ tune the library, may change meaning, and are removed before 0.6; programs shoul
 <tr><td><code>LUMA_CPU_THREADS</code></td><td>Number of worker threads of the native <code>cpu</code> backend (default: the machine’s available parallelism; a value that is not a positive number is ignored)</td></tr>
 <tr><td><code>LUMA_COMPILE_THREADS</code></td><td>Worker threads that compile luma’s own kernels in the background on the <code>cuda</code> and <code>cpu</code> backends (default: the machine’s available parallelism; <code>0</code> compiles on the calling thread). A kernel is waited for at its first launch, which then reports a compile error. Exit waits (up to 20 s) for the compiles in progress</td></tr>
 <tr><td><code>LUMA_CPU_SPIN_US</code></td><td>Microseconds an idle worker of the native <code>cpu</code> backend polls for the next launch before it sleeps (default 200; <code>0</code> sleeps at once, which saves power and helps when the machine is oversubscribed, at the cost of a wake-up per launch). The worker on the other hardware thread of the core the launching thread runs on never polls (on Linux): it would slow the host work between launches</td></tr>
+<tr><td><code>LUMA_STRATEGY</code></td><td><code>family:strategy[,family:strategy...]</code> forces the named strategy of an operation family wherever it applies (today <code>reduce:host</code>, <code>merged</code>, <code>axis-merged</code>, <code>bits</code>, <code>single-pass</code>, <code>two-pass</code>, <code>axis</code>; <code>sort:host</code>, <code>radix_sweep</code>, <code>radix_ballots</code>, <code>radix_count_scan</code>, <code>lines</code>, <code>lines_radix</code>, <code>by_key_payload</code>, <code>by_key_permutation</code>, <code>by_key_axis</code>; <code>scan:rows</code>, <code>warp</code>, <code>lookback</code>, <code>chunk_single</code>, <code>chunk_three_pass</code>, <code>seq</code>, <code>fold_walk</code>, <code>by_key_single</code>, <code>by_key_chunked</code>; <code>scatter:host</code>, <code>plain</code>, <code>atomic_private</code>, <code>atomic_global</code>; <code>line_solve:cyclic</code>, <code>native</code>, <code>thomas</code>, <code>stacked_from_parts</code>; <code>factor:lu_calu_single</code>, <code>lu_calu_tournament</code>, <code>lu_small</code>, <code>lu_panel</code>, <code>lu_recursive</code>, <code>chol_small</code>, <code>chol_blocked</code>, <code>qr_tsqr_panel</code>, <code>qr_leaf</code>, <code>qr_recursive</code>, <code>tri_substitute</code>, <code>tri_trsv</code>, <code>tri_blocked</code>, <code>svd_small</code>, <code>svd_jacobi</code>, <code>svd_block_jacobi</code>, <code>svd_preconditioned</code>, <code>eigh_small</code>, <code>eigh_jacobi</code>, <code>eigh_block_jacobi</code>; one <code>factor</code> name applies at a time, and only where its stage runs; <code>conv:direct_tiled</code>, <code>direct</code>, <code>fft_single</code>, <code>fft_blocked</code>, <code>fir_direct</code>, <code>fir_blocks</code>, <code>fir_fft</code>; <code>window:separable_extremum</code>, <code>median_registers</code>, <code>median_bitwise</code>, <code>tiled</code>; <code>opaque:sparse_empty</code>, <code>sparse_scatter</code>, <code>sparse_spmv_merge</code>, <code>sparse_rows</code>); an operation it does not apply to runs as it would without, and the profile’s decisions (<code>ReducePlan</code>, <code>SortPlan</code>, <code>ScanPlan</code>, <code>ScatterPlan</code>, <code>LineSolvePlan</code>, <code>FactorPlan</code>, <code>ConvPlan</code>, <code>WindowPlan</code>, <code>OpaquePlan</code>) say so. An unknown family or strategy makes the context fail to open with <code>LumaError::InvalidOption</code>, and so does a family that only records its decision (<code>search</code>, <code>compact</code>, <code>merge</code>, <code>spectral</code>, <code>sample</code>: “family not ported”). For investigations and tests: two strategies of the same bit class give the same bits</td></tr>
+<tr><td><code>LUMA_TELEMETRY</code></td><td><code>off</code> or a number <code>n</code> (default 32): one execution of a strategy in <code>n</code> is timed on the device (an event pair on CUDA, timestamp queries on wgpu, a command buffer of its own on Metal, the launch’s own clock on the <code>cpu</code> backend), and the median of the last timings ranks strategies that give the same bits. <code>off</code> makes the context behave as if the feature did not exist. The sampled launch costs a few microseconds of host time</td></tr>
+<tr><td><code>LUMA_VARIANT_BUDGET</code></td><td>Most kernels of non-baseline strategies one operation family builds per context (default 48): over it a new kernel is refused where a strategy of the same bit class can run instead (the wgpu pipeline cache is dropped whole above 32 MB)</td></tr>
 <tr><td><code>LUMA_EXIT_WAIT</code></td><td><code>0</code> skips waiting at exit for the driver’s threads (the wgpu backend, on Linux; saves about 60 ms; risks the driver’s exit hang or abort). By default exit waits up to 2 s for the GPU and up to 2 s for busy driver compiler threads (NVIDIA’s Vulkan driver) and then ends the process with <code>_exit</code></td></tr>
 <tr><td><code>LUMA_WGPU_DUMP</code></td><td>a directory: the wgpu backend writes the WGSL of every kernel it builds from luma’s kernel IR there, as <code>&lt;label&gt;-&lt;hash&gt;.wgsl</code>. For inspecting generated code (the counterpart of <code>LUMA_CUDA_DUMP</code>)</td></tr>
-<tr><td>(<code>+tf32-linalg</code> of <code>LUMA_NUMERICS</code>)</td><td>the trailing-update products of the factorisations (<code>lu</code>, <code>qr</code>, <code>cholesky</code>, …) run in TF32 on CUDA with compute capability 8.0 and up; the factors then carry a backward error of about 1e-3 of the updates’ entries instead of 1e-7. Default: off (exact <code>f32</code> products); other backends ignore it. Replaces <code>LUMA_LINALG_TF32=1</code></td></tr>
+<tr><td><code>LUMA_EXPLORE</code></td><td><code>explore</code> / <code>.explore(Explore)</code> (read when the context opens if the field is <code>None</code>)</td></tr>
+<tr><td><code>LUMA_TUNE</code></td><td><code>off</code> (default), <code>use</code> or <code>rw</code>: the tuning file <code>tune-&lt;device key&gt;.bin</code> in the cache directory holds measured strategy costs, wins and verdicts per device, driver, strategy sources and shape class; <code>use</code> reads it (same-bit-class winners rank first, cells start measured), <code>rw</code> also writes what this process learned when its context closes. <code>Context::tune</code> is the explicit pass</td></tr>
+<tr><td><code>LUMA_DF_FMA</code></td><td><code>df_fma</code> / <code>.df_fma(fused)</code></td></tr>
+<tr><td><code>LUMA_COOP</code></td><td><code>off</code> or <code>0</code>: the wgpu backend does not use the cooperative-matrix <code>f16</code> unit (<code>coop_mat16x16&lt;f16&gt;</code> fragments with <code>f32</code> accumulation, on NVIDIA GPUs through Vulkan with the cooperative-matrix and <code>f16</code> features and 32-wide subgroups; each variant is checked against a reference on its first use) for <code>Array&lt;f16&gt;</code> products, and runs them on the shader kernels. Default: on where the device has the features</td></tr>
+<tr><td><code>LUMA_READAHEAD</code></td><td>Segments of a <a href="#file-backed-arrays-1">file-backed array</a> read ahead of the one a kernel needs (default 4, within an eighth of the host budget); <code>0</code> turns read-ahead off and keeps the write-backs of file arrays synchronous</td></tr>
+<tr><td>(<code>+tf32-linalg</code> of <code>LUMA_NUMERICS</code>)</td><td>the trailing-update products of the factorisations (<code>lu</code>, <code>qr</code>, <code>cholesky</code>, …) run in TF32 on CUDA with compute capability 8.0 and up; the factors then carry a backward error of about 1e-3 of the updates’ entries instead of 1e-7. Default: off (exact <code>f32</code> products); other backends ignore it</td></tr>
 </tbody>
 </table>
 </div>
-<h2 id="development-switches"><a class="header" href="#development-switches">Development switches</a></h2>
-<p>Unsupported: for bisecting and tuning luma itself. Each is removed before 0.6, so do not depend on them in programs.</p>
+<h2 id="tuning-and-diagnostic-switches"><a class="header" href="#tuning-and-diagnostic-switches">Tuning and diagnostic switches</a></h2>
+<p>For bisecting and tuning luma itself. Their values and defaults may change in a minor release, so do not depend on them in
+programs; a bug report that names one helps.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -5443,11 +6316,16 @@ tune the library, may change meaning, and are removed before 0.6; programs shoul
 <tr><td><code>LUMA_SUBGROUPS</code></td><td><code>off</code> keeps the built-in kernels off subgroup operations</td></tr>
 <tr><td><code>LUMA_SINGLE_PASS_REDUCE</code></td><td><code>off</code> makes reductions over several workgroups two launches on CUDA again (by default the last workgroup of the first pass finishes the reduction); <code>on</code> does the same single-pass reduction on the native CPU backend (other backends ignore it: WGSL does not order memory across workgroups)</td></tr>
 <tr><td><code>LUMA_LOOKBACK_SCAN</code></td><td><code>off</code> makes the scans of integers (<code>u32</code>, <code>i32</code>) and the <code>min</code> / <code>max</code> scans of long contiguous lines two passes over their input on CUDA again (by default one kernel reads the input once and its workgroups wait for each other’s prefix, a decoupled look-back, which gives the same results); <code>on</code> does the same single-pass scan on the native CPU backend (other backends ignore it: WGSL gives no forward progress or ordering of memory across workgroups). Sums and other floating-point scans keep two passes either way, so that they are reproducible run to run</td></tr>
+<tr><td><code>LUMA_TELEMETRY_MIN</code></td><td>Samples of a strategy and shape class before their median counts as a measured cost (default 8)</td></tr>
+<tr><td><code>LUMA_EXPLORE</code></td><td><code>off</code> (default), <code>m</code> or <code>m,cross</code>: one execution in <code>m</code> runs a rival strategy until it has <code>LUMA_TELEMETRY_MIN</code> samples. A rival that is not yet trusted first runs as a shadow trial after the chosen strategy (the result always comes from the chosen one), compared with the trusted result on the host; one of another bit class (<code>cross</code>) is only ever a shadow trial</td></tr>
 <tr><td><code>LUMA_FUSION_MAX_NODES</code></td><td>Most operations fused into one kernel (default 16384, at most 16384); an expression nests at most 512 levels (256 in builds with debug assertions)</td></tr>
 <tr><td><code>LUMA_FUSION_MAX_INPUTS</code></td><td>Lowers the most input buffers one fused kernel binds below what the device allows (the limit minus 3, at most 256), to behave like a device with fewer bindings; it cannot raise it. Arrays beyond it are packed into one buffer (<a href="#many-arrays-in-one-kernel">Performance</a>)</td></tr>
 <tr><td><code>LUMA_FUSION_MAX_LIVE</code></td><td>Most values a fused kernel keeps live at once before it is split in two (default depends on the GPU profile, <code>8..=4096</code>)</td></tr>
 <tr><td><code>LUMA_FUSION_MAX_INLINED</code></td><td>Most operations of one kernel after nested views of lazy expressions are unfolded into it; a bigger kernel evaluates the most repeated view first (default 1536 on the NVIDIA tuning profile, 1024 on every other, the CPU one included; <code>16..=16384</code>)</td></tr>
+<tr><td><code>LUMA_FORCE</code></td><td><code>class:alternative[,class:alternative...]</code> forces one alternative of a planning decision, to time each alternative with the same binary (<code>tools/perfsnap regret</code>): <code>stage:staged</code> runs the staged workgroup-memory kernel of a stencil-like program wherever one can be built, <code>stage:direct</code> never does (as <code>LUMA_STAGING=off</code>); <code>lazy:on|off</code> makes every matrix product lazy (a chain after it can run in its kernel) or launch at the call; <code>read:buffer|fuse</code> makes a consumer of a chain over a product read the buffer the chain was applied into, or the product run plain and the consumer’s kernel compute the chain; <code>epilogue:long</code> lets the shader kernels apply a chain of any length the program format holds (<code>auto</code> for each: the planner’s choice); <code>coarsen:off|auto|1|2|4|8</code> and <code>vector:off|auto|4</code> are <code>LUMA_COARSEN</code> and <code>LUMA_VECTOR</code>; <code>gemm-tile:&lt;rows&gt;x&lt;cols&gt;</code>, <code>gemm-split:&lt;slices&gt;</code> (1: none) and <code>gemm-route:aligned|ragged|padded</code> (<code>auto</code> for each) set the tile, the K slices and the kernel family of the backend’s own matrix products; the layout classes (only in a build with the <code>layout-force</code> cargo feature) move one threshold of a reduce, scan, scatter, convolution or banded decision: <code>scan-short:&lt;n&gt;</code>, <code>scan-warp:&lt;lines&gt;|off</code>, <code>scan-lookback:on|off</code>, <code>scan-lookback-fused:&lt;n&gt;</code>, <code>scan-strided:seq|&lt;cells&gt;</code>, <code>scan-rows:32|64</code>, <code>reduce-short:&lt;n&gt;</code>, <code>reduce-groups:&lt;n&gt;</code>, <code>reduce-per-thread:&lt;n&gt;</code>, <code>axis-defer:&lt;cells&gt;</code>, <code>private-groups:&lt;n&gt;</code>, <code>scatter-ratio:&lt;n&gt;</code>, <code>sort-lines:&lt;n&gt;</code>, <code>fir-fft:&lt;k&gt;</code>, <code>fir-batch:&lt;b&gt;</code>, <code>fft:single|blocked</code>, <code>banded-solve:line|dense</code> and <code>banded-matmul:shifts|dense</code>; and the transfer and submit classes <code>place:host|device</code> (a store over a spilled operand), <code>lineage:recompute|transfer</code> (how the pager evicts a recomputable segment) and <code>submit-hold:&lt;n&gt;</code> (dispatches held back while the GPU is busy). An alternative that does not fit a launch is not forced on it; an unknown class or alternative fails the context’s opening. Unset by default</td></tr>
 <tr><td><code>LUMA_COARSEN</code></td><td><code>off</code>, <code>auto</code> or <code>1</code>, <code>2</code>, <code>4</code>, <code>8</code>: how many elements each invocation of a fused elementwise kernel computes (thread coarsening: elements <code>i</code>, <code>i + T</code>, <code>i + 2T</code>, … for <code>T</code> invocations in the launch, the loads of all of them issued before the first store, results bit-identical to one per invocation). <code>auto</code> (the default on NVIDIA GPUs, <code>off</code> elsewhere) coarsens launches of at least 16 waves of invocations whose kernel waits on long dependent chains: many <code>f64</code> operations (8 elements) or gathers (4); a number forces that many wherever the kernel is a plain store (not for <code>bool</code> results, staged, segmented or scatter kernels), whatever the size</td></tr>
+<tr><td><code>LUMA_VECTOR</code></td><td><code>off</code>, <code>auto</code> or <code>4</code>: whether a plain elementwise kernel over <code>f32</code>, <code>u32</code> or <code>i32</code> arrays that it reads at the element it computes (no view, shift or gather) loads and stores 16 bytes per access (<code>vec4</code>; four adjacent elements per invocation, results bit-identical). <code>auto</code> (the default on NVIDIA GPUs, <code>off</code> elsewhere) does it for launches of 8 to 64 waves of invocations (0.6 to 4.7 million elements on an RTX 3080 Laptop, 1.0 to 8.1 million on an RTX 3090) of 2 to 48 instructions whose length is a multiple of 4: below that the longer invocation does not hide its start, above it the scalar kernel already moves the bytes at the memory’s pace; <code>4</code> does it for every such launch, whatever the size. May change between versions</td></tr>
+<tr><td><code>LUMA_ROWNORM</code></td><td><code>off</code>, <code>auto</code> or <code>on</code>: whether a chain of reductions along the contiguous axis and the elementwise expression that reads their values at every cell of the row (softmax, log-softmax, layer norm, RMS norm, …) runs as one kernel that keeps each row in workgroup memory (one read and one write per cell instead of a pass per reduction and one for the expression). <code>auto</code> (the default on the GPU backends; always <code>off</code> on the CPU and Metal backends) chooses it where the device model estimates it faster than the launches it replaces by more than its measured error; <code>on</code> uses it wherever the chain fits the kernel (a row longer than workgroup memory holds, a row of one cell, a view that is not a broadcast, a reduction along another axis and types other than <code>f32</code> never do), whatever the model says; <code>off</code> never. The last bits of the sums can differ from the separate launches</td></tr>
 <tr><td><code>LUMA_STAGING</code></td><td><code>off</code> turns off workgroup staging of expressions read through slices and pads at several offsets (fluxes, stencils of an expression), where each is computed once per cell of a workgroup tile; the cost model still chooses between recomputing them per read and evaluating them first</td></tr>
 <tr><td><code>LUMA_TRIDIAGONAL</code></td><td><code>thomas</code>, <code>cyclic</code> or <code>auto</code>: the algorithm of <code>solve_tridiagonal</code> / <code>solve_block_tridiagonal</code> (one invocation per line, or one workgroup per line by cyclic reduction); the default (<code>auto</code>) picks cyclic reduction for few, long lines on the NVIDIA and Apple tuning profiles only (and always for stacked blocks wider than 5 there)</td></tr>
 <tr><td><code>LUMA_PLAN_CACHE</code></td><td><code>off</code>, <code>0</code>, <code>false</code> or <code>no</code> switches off the plan cache of eager evaluation: an <code>eval</code> whose pending graph has the structure of an earlier one (the loop <code>x = step(&amp;x); x.eval()?</code>) normally runs that evaluation’s recorded launches over the new buffers and scalars instead of planning it again; results are bit-identical either way. <code>trace</code> prints what the cache records and why it gives up on a structure</td></tr>
@@ -5471,6 +6349,13 @@ tune the library, may change meaning, and are removed before 0.6; programs shoul
 <tr><td><code>LUMA_LINALG_FENCE</code></td><td><code>1</code> / <code>0</code>: put a storage fence before the workgroup barriers of the LU and QR panel kernels (default: on everywhere but the CPU backend; <code>0</code> is the opt-out)</td></tr>
 <tr><td><code>LUMA_LINALG_PANEL</code></td><td><code>8</code>, <code>16</code> or <code>32</code> (default 32): columns of the panels the LU and QR of a big matrix are factored in; narrower panels measured slower on an RTX 3080 Laptop</td></tr>
 <tr><td><code>LUMA_QR_TSQR</code></td><td><code>0</code>: factor the panels (up to 32 columns) of a single QR with the global-memory kernel that one workgroup runs through the whole panel, instead of the two level tall-skinny QR (default: the tree where the device and the panel allow it)</td></tr>
+<tr><td><code>LUMA_HOST_EXEC</code></td><td><code>off</code>, <code>0</code>, <code>false</code> or <code>no</code>: a context on a GPU opens no auxiliary CPU context, so host strategies never run and arrays held in host memory are uploaded and run on the device (the baseline the host placement is measured against); on a device with unified memory it also keeps programs over idle device buffers on the device</td></tr>
+<tr><td><code>LUMA_RING_BATCH_MIB</code></td><td>wgpu: MiB of staging memory a transfer ring batches before it submits (default: probed, a batch where the GPU idles at a low power state, otherwise one submission per transfer); a number forces that batch size without probing, <code>0</code> submits every transfer</td></tr>
+<tr><td><code>LUMA_SELCACHE</code></td><td><code>on</code> (default), <code>off</code> or <code>verify</code>: the strategy registry’s selection cache; <code>verify</code> runs the full selection on every cache hit and panics if it differs (debug builds check one hit in 16)</td></tr>
+<tr><td><code>LUMA_SLAB_BYTES</code></td><td>Pins the bytes of the slabs of the schedules that stream arrays of several segments (<code>ContextOptions::slab_bytes</code>, hidden): the slab length is the bytes divided by the widest element, rounded down to a power of two and clamped to what the stage allows. Default: the planner chooses. For reproducing a run</td></tr>
+<tr><td><code>LUMA_TRACE_VERIFY</code></td><td><code>n</code>: every <code>n</code>-th call of a variant of a <code>luma::trace</code> function traces it again and compares the structure (the default of <code>TraceOptions::verify_every</code>; 0, the default, is off)</td></tr>
+<tr><td><code>LUMA_DBG_NOPTXJIT</code></td><td>set: the CUDA backend compiles PTX through <code>cuLink</code> as a relocatable object, not with the driver’s PTX JIT compiler library (a debugging aid)</td></tr>
+<tr><td><code>LUMA_DBG_NORELINK</code></td><td>set: the CUDA backend never relinks a kernel with a register cap behind its first launch (a debugging aid)</td></tr>
 </tbody>
 </table>
 </div>
@@ -5648,6 +6533,12 @@ precision of PyTorch’s <code>allow_tf32</code>). <code>a.matmul_f32(&amp;b)</c
 the CPU) compute <code>f32</code> products, so results also differ between a CUDA run and one on another backend
 (<a href="#tensor-cores-tf32">Tensor cores</a>). The dense linear algebra (<code>lu</code>, <code>qr</code>, <code>cholesky</code>, <code>svd</code>, …)
 uses <code>f32</code> products only.</p>
+<h2 id="suspected-planner-or-cache-bug"><a class="header" href="#suspected-planner-or-cache-bug">Suspected planner or cache bug</a></h2>
+<p>If a result is wrong, or a loop misbehaves, and you suspect luma’s planning rather than your program, run it once with
+<code>LUMA_SAFE=1</code>. It takes the most conservative path: no implicit trace following of loops, no plan cache, no lazy products that
+absorb an epilogue (products launch at the call), no exploration of rival strategies and no tuning file. Results are the same
+as without it; only the speed differs, and it is slower. If the problem goes away, please file an issue with a small program
+(see <a href="#all-variables"><code>LUMA_SAFE</code></a>); until it is fixed, <code>LUMA_SAFE=1</code> is the workaround.</p>
 <h2 id="performance-3"><a class="header" href="#performance-3">Performance</a></h2>
 <p><strong>The first run is slow, later ones are fast.</strong> Large kernels (especially <code>Df32</code>) take seconds
 to compile on some drivers. Luma keeps the driver’s compiled pipelines (wgpu), the CUDA PTX, the CPU backend’s machine code and the measured cost
@@ -5661,9 +6552,139 @@ are read as absent and rewritten once.</p>
 result is cached). <code>LUMA_CALIBRATE=0</code> skips it and uses fixed numbers for the GPU kind.</p>
 <p><strong>My loop is slow.</strong> See the <a href="#performance-guide">Performance guide</a> and <a href="#loops">Loops</a>: use
 <code>iterate</code>/<code>iterate_all</code> where they apply, <code>eval</code> each step instead of reading, and look at
-<code>ctx.profile(..)</code> for kernel counts and split reasons.</p>
+<code>ctx.profile(..)</code> for kernel counts and the cuts (<code>Profile::cuts()</code>).</p>
+<p><strong>Why is this step slow?</strong> Run it once under <a href="#explaining-a-computation-explain"><code>Context::explain</code></a> (or call <code>Array::explain</code>
+on its result): the report lists the kernels in launch order with their estimated and measured times,
+what bounds each one, why expressions were cut, which strategy each operation chose and what it rejected,
+and where arrays lived, with suggestions. Attach its output (and the <code>LUMA_STRATEGY</code> ids it names) to a
+performance bug report.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="migration"><a class="header" href="#migration">Migration</a></h1>
+<h2 id="from-05-to-06"><a class="header" href="#from-05-to-06">From 0.5 to 0.6</a></h2>
+<p>0.6 removes what 0.5.2 deprecated and changes the bits of a few results; most programs written against 0.5.2
+compile unchanged. What stops compiling: the <code>fast_math</code> / <code>tf32_matmul</code> options and <code>Context::tf32_matmul()</code>
+(use <code>Numerics</code>), and <code>Profile::splits</code> / <code>FusionSplit</code> (use <code>Profile::cuts()</code>). What changes without a compile
+error: the variables <code>LUMA_FAST_MATH</code>, <code>LUMA_TF32_MATMUL</code> and <code>LUMA_LINALG_TF32</code> are no longer read, <code>f16</code> / <code>bf16</code>
+products on recent NVIDIA GPUs run on the matrix units, float reductions over arrays split into segments round
+differently, some matrix products are lazy, and products of odd shapes may differ in the last bits. Code that
+implements a backend (the <code>luma-hal-*</code> crates) has more to change: see
+<a href="#for-backend-implementers-06">For backend implementers</a>.</p>
+<p>The labels in brackets (B1, B2, …) are the entries of the <code>### Breaking</code> list of the 0.6.0 changelog.</p>
+<h3 id="numerics-is-the-only-precision-switch-b2"><a class="header" href="#numerics-is-the-only-precision-switch-b2"><code>Numerics</code> is the only precision switch (B2)</a></h3>
+<p>The options and variables deprecated in 0.5.2 are removed. Replace them as follows:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>0.5</th><th>0.6</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ContextOptions::fast_math(true)</code> / <code>.fast_math = true</code></td><td><code>ContextOptions::numerics(Numerics::fast())</code></td></tr>
+<tr><td><code>ContextOptions::tf32_matmul(false)</code> / <code>.tf32_matmul = false</code></td><td><code>ContextOptions::numerics(Numerics::strict())</code></td></tr>
+<tr><td><code>Context::tf32_matmul()</code></td><td><code>Context::numerics().tf32_matmul()</code></td></tr>
+<tr><td><code>LUMA_FAST_MATH=1</code></td><td><code>LUMA_NUMERICS=fast</code></td></tr>
+<tr><td><code>LUMA_TF32_MATMUL=0</code></td><td><code>LUMA_NUMERICS=strict</code> (or <code>default-tf32-matmul</code>)</td></tr>
+<tr><td><code>LUMA_LINALG_TF32=1</code></td><td><code>LUMA_NUMERICS=default+tf32-linalg</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>The removed variables are not an error: a process that still sets them gets the <code>default</code> policy, as if they were
+unset. Check scripts and CI configurations for them.</p>
+<pre><code class="language-rust">use luma::*;
+
+// 0.5: ContextOptions::default().tf32_matmul(false)
+let ctx = Context::with_options(ContextOptions::default().numerics(Numerics::strict()))?;
+assert!(!ctx.numerics().tf32_matmul());
+
+// 0.5: ContextOptions::default().fast_math(true)
+let fast = Numerics::fast();
+assert!(fast.fast_math() &amp;&amp; fast.reassociate);
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<p>See <a href="#precision-1">Precision</a> for the presets and modifiers.</p>
+<h3 id="profilecuts-replaces-profilesplits-b1"><a class="header" href="#profilecuts-replaces-profilesplits-b1"><code>Profile::cuts()</code> replaces <code>Profile::splits</code> (B1)</a></h3>
+<p><code>Profile::splits</code> and <code>FusionSplit</code> are removed, and <code>Profile</code> is <code>#[non_exhaustive]</code> (start from <code>Profile::default()</code>, not a struct literal). <code>Profile::cuts()</code> yields the same information, one
+<code>(operation, location, SplitReason)</code> per cut, in the order they happened; <code>Context::take_decisions()</code> right after
+<code>profile</code> or <code>finish_profiling</code> gives every planner decision, and <a href="#explaining-a-computation-explain"><code>explain</code></a> prints both with the
+kernels.</p>
+<pre><code class="language-rust">use luma::*;
+
+let ctx = Context::new()?;
+let x = Array::&lt;f32&gt;::full_on(&amp;ctx, 1024, 2.0)?;
+if ctx.profiling_supported() {
+    let (_, profile) = ctx.profile(|| (&amp;x * 3.0 + 1.0).eval())?;
+    // 0.5: for split in &amp;profile.splits { .. split.op, split.location, split.reason .. }
+    for (op, location, reason) in profile.cuts() {
+        println!("{op} at {location}: {reason:?}");
+    }
+}
+<span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
+<h3 id="changes-in-results"><a class="header" href="#changes-in-results">Changes in results</a></h3>
+<p>None of these changes a type; each can change bits a test compares exactly.</p>
+<ul>
+<li><strong><code>f16</code> / <code>bf16</code> products on matrix units (B9).</strong> <code>Numerics::default()</code>, <code>algebraic()</code> and <code>fast()</code> include
+<code>Reduced::MATRIX_ACCUMULATE</code>: <code>Array&lt;f16&gt;</code> / <code>Array&lt;bf16&gt;</code> products (<code>matmul</code>, <code>matmul_nt</code>, <code>matmul_tn</code>,
+<code>matmul_tt</code>) on a CUDA device of compute capability 8.0 or higher, and <code>f16</code> products on NVIDIA GPUs through
+Vulkan (wgpu cooperative matrices), run on the half-precision matrix units: the operands are multiplied exactly,
+accumulated in <code>f32</code> in the hardware’s order, and the result rounded once. In 0.5.2 they were widened and ran the
+<code>f32</code> kernels. <code>Numerics::strict()</code> keeps the 0.5.2 definition; <code>f32</code> products are unchanged
+(<a href="#half-precision-floats-f16-and-bf16">Half-precision floats</a>).</li>
+<li><strong>Reductions over arrays of several segments (B10).</strong> An array larger than the segment the memory budget allows
+is processed segment by segment. Float reductions over such an array (<code>sum</code>, <code>norm</code>, <code>mean</code>, <code>var</code>, <code>reduce</code>)
+now combine fixed-size blocks through a fixed binary tree, so their last bits differ from 0.5.2. The result no
+longer depends on slab size, slab order or free memory; it still depends on the segment length (set by the memory
+budget) and on <code>chunk_bytes</code> below 256 KiB. Arrays of one segment and integer reductions are unchanged
+(<a href="#reductions-and-scans">Reductions</a>).</li>
+<li><strong>Lazy matrix products (B11).</strong> A <code>matmul</code> (or variant, or a one-launch <code>matmul_batched</code>) whose call site has
+fused an elementwise consumer into a product before is recorded and launched when its value is needed, like an
+elementwise expression, instead of at the call. Shape, type and context errors are still reported at the call;
+resource and device errors (an allocation, a compile) come out where the value is forced, tagged with the
+operation and the source location of the call. The operands stay alive until then. Under <code>Numerics::algebraic()</code>
+and <code>fast()</code> every product is launched when its value is used, so that the rewrites can see it.</li>
+<li><strong>Products of odd shapes (B13).</strong> On CUDA, products whose sizes are not multiples of the kernel’s tile run on
+the native kernels with masked tails or a padded copy, which slice <code>K</code> differently from the 0.5.2 shader kernels:
+the last bits may differ. The default TF32 policy is unchanged, and <code>matmul_f32</code> is still the exact <code>f32</code> product.</li>
+</ul>
+<h3 id="new-crate-luma-io-b14"><a class="header" href="#new-crate-luma-io-b14">New crate: <code>luma-io</code> (B14)</a></h3>
+<p>The file I/O engine of <a href="#file-backed-arrays-1">file-backed arrays</a> is a crate of its own, <code>luma-io</code>, which <code>luma</code> depends on.
+Nothing changes for a program that depends on <code>luma</code> only; a lockfile gains the crate.</p>
+<h3 id="for-backend-implementers-06"><a class="header" href="#for-backend-implementers-06">For backend implementers</a></h3>
+<p>These matter only to code that implements or drives the HAL crates (<code>luma-hal-core</code> and the backend crates).</p>
+<ul>
+<li><code>Backend::finish_profiling</code> takes no <code>splits</code> argument (B1): a backend returns its kernel timings, and
+<code>Context::finish_profiling</code> attaches the cuts to the <code>Profile</code> itself.</li>
+<li><code>luma_core::GemmSpec</code> (B7): <code>exact: bool</code> is <code>unit: GemmUnit</code> (<code>Fma</code> for <code>exact</code>, <code>Tf32</code> for <code>!exact</code>; also
+<code>F16</code>, <code>Bf16</code>, <code>CoopF16</code>; non-exhaustive); new fields <code>lanes</code> (<code>GemmLanes</code>), <code>hook: Option&lt;HookId&gt;</code> and
+<code>out: GemmOut</code>. Build it with <code>GemmSpec::new(.., unit)</code> and <code>with_lanes</code> / <code>with_hook</code> / <code>with_out</code>, never
+with a literal. <code>Backend::gemm_tiles(exact: bool)</code> is <code>gemm_tiles(unit: GemmUnit)</code>.</li>
+<li><code>Backend::compile_gemm</code> takes the epilogue hook’s <code>KernelModule</code> as a second argument (<code>None</code> for a plain
+product). A backend without epilogue hooks returns <code>None</code> for a hooked spec and <code>false</code> from
+<code>Backend::gemm_hooks</code>. The GEMM kernels read an eight-word uniform <code>{m, n, k, kc, lda, ldb, a_off, b_off}</code>, and
+the shader kernels of a product with a triangular operand a fifth word <code>tri</code> after <code>kc</code>.</li>
+<li><code>MatmulSpec</code> has a new field <code>half</code>, and <code>kir::KernelModule</code> a new field <code>relaxed_atomic_loads</code>: struct
+literals need them.</li>
+<li>New <code>Backend</code> methods with defaults (B8): <code>kernel_revision</code>, <code>gemm_hooks</code>, <code>gemm_ragged</code>, <code>import_host</code>,
+the launch-timing methods and the transfer lane. Existing backends compile without implementing them.</li>
+<li><code>luma_cuda::codegen::CudaTranslated</code> (crate <code>luma-hal-cuda</code>) has a new field <code>counted</code>, and <code>luma_cpu::exec::AlignedBuf</code>
+(crate <code>luma-hal-cpu</code>) is no longer <code>UnwindSafe</code> / <code>RefUnwindSafe</code>.</li>
+</ul>
+<h3 id="new-in-06"><a class="header" href="#new-in-06">New in 0.6</a></h3>
+<ul>
+<li><a href="#explaining-a-computation-explain"><code>explain</code></a>: <code>Context::explain(|| ..)</code> and <code>Array::explain()</code> show the kernels a computation
+launched, why fusion was cut, the strategy chosen at each operation and what it cost, with suggestions.</li>
+<li><a href="#file-backed-arrays-1">File-backed arrays</a> (<code>Array::open</code>, <code>Array::create</code>, <code>store</code>, <code>write_to</code>, <code>flush</code>, <code>FileOptions</code>,
+<code>.npy</code>), including arrays of more than 2^32 elements, and arrays larger than device memory processed
+segment by segment (<a href="#memory-device-host-and-file-tiers">Memory</a>).</li>
+<li><a href="#contractions-and-matrix-structure"><code>einsum</code></a>, <code>Array::trace</code>, <code>Array::from_diagonals</code> and <code>Array::solve_banded</code>.</li>
+<li>Refined solves: <code>solve_refined</code> / <code>solve_spd_refined</code> return <code>Refined { x, achieved_rel_err, converged }</code>
+(<a href="#dense-linear-algebra">Dense linear algebra</a>).</li>
+<li>Custom operations with strategies (<code>Context::custom_op</code>, <code>luma::ext</code>), elementwise functions in WGSL
+(<code>Context::elementwise_fn</code>) and kernel reach (<code>KernelBuilder::elementwise</code>, <code>halo</code>)
+(<a href="#custom-kernels">Custom kernels</a>).</li>
+<li>Matrix units for <code>f16</code> / <code>bf16</code> on CUDA and <code>f16</code> cooperative matrices on wgpu; native CUDA kernels for every
+product shape; elementwise consumers fused into products.</li>
+<li>Measured selection (<code>Explore</code>, <code>TuneCache</code>, <code>Context::tune</code>), off by default
+(<a href="#measured-selection">Performance guide</a>).</li>
+<li>Loops that rebuild the same step are recorded once and replayed (<a href="#the-host-cost-of-an-eager-step">Performance guide</a>).</li>
+</ul>
 <h2 id="from-051-to-052"><a class="header" href="#from-051-to-052">From 0.5.1 to 0.5.2</a></h2>
 <p>0.5.2 is a patch release that adds a great deal (complex arrays and FFTs, sparse matrices, dense linear
 algebra, image and filter operations, feature detection, interpolation and warps, accumulators, texture
@@ -5680,7 +6701,7 @@ Some items are deprecated (removed in 0.6) and have replacements already.</p>
 <tr><td><code>ContextOptions::fast_math(true)</code></td><td><code>ContextOptions::numerics(Numerics::fast())</code></td></tr>
 <tr><td><code>ContextOptions::tf32_matmul(false)</code></td><td><code>ContextOptions::numerics(Numerics::strict())</code></td></tr>
 <tr><td><code>Context::tf32_matmul()</code></td><td><code>Context::numerics().tf32_matmul()</code></td></tr>
-<tr><td><code>LUMA_FAST_MATH=1</code></td><td><code>LUMA_NUMERICS=fast</code> (or <code>+fast-math</code>)</td></tr>
+<tr><td><code>LUMA_FAST_MATH=1</code></td><td><code>LUMA_NUMERICS=fast</code> (<code>+fast-math</code> alone is only the cheaper <code>Df32</code> addition: the rewrites are the flags <code>+exact-finite+reassociate+reformulate</code>)</td></tr>
 <tr><td><code>LUMA_TF32_MATMUL=0</code></td><td><code>LUMA_NUMERICS=strict</code> (or <code>-tf32-matmul</code>)</td></tr>
 <tr><td><code>LUMA_LINALG_TF32=1</code></td><td><code>LUMA_NUMERICS=default+tf32-linalg</code></td></tr>
 </tbody>
@@ -5787,7 +6808,7 @@ opt-in <code>Interp::LinearHardware</code>), <a href="#incremental-accumulation"
 <code>sort_by_key</code>, <code>set_unique</code>, <code>set_union</code> and <code>set_intersect</code>; the elementwise functions of ArrayFire’s
 <code>arith.h</code>.</li>
 <li><code>ContextOptions::numerics</code>, <code>Context::numerics()</code>, <code>matmul_f32</code>, <code>matmul_tf32</code>
-(<a href="#matrix-products-2">Performance guide</a>).</li>
+(<a href="#matrix-products-3">Performance guide</a>).</li>
 <li>The plan cache of eager evaluation (<code>LUMA_PLAN_CACHE</code>), compile worker threads (<code>LUMA_COMPILE_THREADS</code>)
 and the CPU backend’s native matrix products (<a href="#performance-guide">Performance guide</a>).</li>
 <li>A disk cache keyed by a hash of the sources that generate the code: the first run after the upgrade
@@ -5954,6 +6975,106 @@ pipelines (<a href="#environment-variables">Environment variables</a>).</li>
 </ul>
 <p>The complete list, including performance changes and fixes, is in the
 <a href="https://github.com/flipnoteman/Luma/blob/main/CHANGELOG.md">changelog</a>.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="benchmarks"><a class="header" href="#benchmarks">Benchmarks</a></h1>
+<p>This page collects the measured numbers of this release: luma against ArrayFire, against CuPy, JAX and Burn, and
+against the previous release of luma. Every number here comes from a results file in the repository, produced from
+the commit named in its header; the tables below are generated from those files, not typed by hand. A number
+without a device, library versions and a commit next to it is not a claim of this page.</p>
+<p>Speed depends on the device, the driver, the clocks and the sizes. Read a ratio as “on this device, at this
+size, with these versions”, and measure your own workload before relying on one.</p>
+<h2 id="how-the-numbers-are-taken"><a class="header" href="#how-the-numbers-are-taken">How the numbers are taken</a></h2>
+<ul>
+<li><strong>Same data, checked results.</strong> Every library gets identical inputs, and a row is reported only when its
+outputs agree with the others (and, where one exists, with a <code>f64</code> reference) at the tolerance of the
+operation. A row whose results disagree is marked and not timed.</li>
+<li><strong>Steady state.</strong> Each side is warmed up for at least 250 ms, then timed repetitions end in a full device
+synchronisation; the median is reported (and the minimum where the table says so). First-call (cold) times
+are separate tables and are never mixed with steady-state ones.</li>
+<li><strong>Interleaving.</strong> luma and ArrayFire run in one process, alternating ABBA / BAAB per row, so both see the same
+clock and power state. CuPy, JAX and Burn run in separate processes in a rotated order over three rounds on an
+idle device; that cannot be interleaved per repetition, and the tables say so.</li>
+<li><strong>Precision is labelled.</strong> Matrix products appear twice: exact <code>f32</code> (luma <code>matmul_f32</code> or <code>Numerics::strict()</code>,
+cuBLAS SGEMM, CuPy’s default, JAX with <code>jax_default_matmul_precision=highest</code>, Burn’s default) and TF32 (luma’s
+default on CUDA, ArrayFire with the cuBLAS math mode set to TF32, <code>CUPY_TF32=1</code>, JAX’s default on Ampere). The
+two are never compared with each other.</li>
+<li><strong>Fusion is labelled.</strong> CuPy elementwise chains run one kernel per operation unless a row says it uses
+<code>cupy.fuse</code> / <code>ElementwiseKernel</code>; JAX rows are jitted, with the compile time excluded from the steady-state
+time and reported separately.</li>
+</ul>
+<h2 id="luma-and-arrayfire-cuda"><a class="header" href="#luma-and-arrayfire-cuda">luma and ArrayFire (CUDA)</a></h2>
+<p><code>tools/afcompare</code> runs the same operations in luma and in ArrayFire 3.10.1 (through the Rust <code>arrayfire</code> 3.8.0
+bindings) on the same GPU. A ratio is ArrayFire’s time over luma’s: above 1, luma is faster. A row is a win above
+1.03, a tie within 3 % and a loss below 0.97.</p>
+<!-- RELEASE: replace with the output of
+     python3 tools/afcompare/summary.py results/v0.6.0/rtx3090/results.jsonl results/v0.6.0/rtx3080-laptop/results.jsonl --markdown
+     (rel-gates produces the files). -->
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>device</th><th>group</th><th style="text-align: right">rows</th><th style="text-align: right">geomean AF / luma</th><th style="text-align: right">wins</th><th style="text-align: right">ties</th><th style="text-align: right">losses</th></tr>
+</thead>
+<tbody>
+<tr><td>RTX 3090</td><td><em>(pending: afcompare v0.6.0 results)</em></td><td style="text-align: right"></td><td style="text-align: right"></td><td style="text-align: right"></td><td style="text-align: right"></td><td style="text-align: right"></td></tr>
+<tr><td>RTX 3080 Laptop</td><td><em>(pending: afcompare v0.6.0 results)</em></td><td style="text-align: right"></td><td style="text-align: right"></td><td style="text-align: right"></td><td style="text-align: right"></td><td style="text-align: right"></td></tr>
+</tbody>
+</table>
+</div>
+<p>Provenance: <em>(pending: luma commit, ArrayFire 3.10.1, driver and CUDA versions, date)</em>.</p>
+<p>The full tables, with every row, the results check and the kernel count of luma’s call, are in
+<code>tools/afcompare/results/v0.6.0/</code> (steady state, cold start, and the <code>signal</code>, <code>compact</code> and <code>mlp-step</code> groups);
+the 0.5.2 tables are in <code>tools/afcompare/results/v0.5.2/</code>. <code>afcompare</code> needs ArrayFire’s CUDA backend, so these
+tables are CUDA only; numbers for the Apple M1 come from <code>luma-bench</code> (last section).</p>
+<h2 id="luma-cupy-jax-and-burn"><a class="header" href="#luma-cupy-jax-and-burn">luma, CuPy, JAX and Burn</a></h2>
+<p><code>tools/xcompare</code> runs one list of cases (<code>cases.toml</code>: elementwise chains, reductions and softmax along an axis,
+layer norm, matrix products exact and TF32, batched small products, an MLP training step, sort, cumulative sum,
+FFTs, a 5 x 5 convolution, a heat-equation loop, <code>einsum</code> attention scores, a Cholesky solve) through each
+framework’s public API. A case a framework cannot express is listed as skipped, never approximated.</p>
+<!-- RELEASE: replace with tools/xcompare/results/<device>.md (generated by tools/xcompare/report.py). -->
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>case</th><th style="text-align: right">luma ms</th><th style="text-align: right">CuPy ms</th><th style="text-align: right">JAX ms</th><th style="text-align: right">Burn (cuda) ms</th><th style="text-align: right">Burn (wgpu) ms</th><th>precision</th></tr>
+</thead>
+<tbody>
+<tr><td><em>(pending: xcompare v0.6.0 results)</em></td><td style="text-align: right"></td><td style="text-align: right"></td><td style="text-align: right"></td><td style="text-align: right"></td><td style="text-align: right"></td><td></td></tr>
+</tbody>
+</table>
+</div>
+<p>Provenance: <em>(pending: luma commit, CuPy, JAX and Burn versions, driver, <code>nvidia-smi</code> clocks, date)</em>.</p>
+<h2 id="what-06-changed-against-052"><a class="header" href="#what-06-changed-against-052">What 0.6 changed against 0.5.2</a></h2>
+<p><code>tools/benchab.sh v0.5.2 &lt;commit&gt; &lt;host&gt;</code> runs the <code>luma-bench</code> suites of both versions interleaved on one
+device; <code>tools/benchcmp.py</code> compares them (a row is slower only when both its median and its minimum are).</p>
+<!-- RELEASE: replace with the per-device geomeans of benchcmp.py (rel-gates). -->
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>device</th><th>backend</th><th>suite</th><th style="text-align: right">rows</th><th style="text-align: right">geomean 0.5.2 / 0.6.0</th><th style="text-align: right">rows &gt; 2 % slower</th></tr>
+</thead>
+<tbody>
+<tr><td>RTX 3090</td><td>cuda, wgpu</td><td><em>(pending)</em></td><td style="text-align: right"></td><td style="text-align: right"></td><td style="text-align: right"></td></tr>
+<tr><td>RTX 3080 Laptop</td><td>cuda, wgpu</td><td><em>(pending)</em></td><td style="text-align: right"></td><td style="text-align: right"></td><td style="text-align: right"></td></tr>
+<tr><td>Apple M1</td><td>metal, wgpu, cpu</td><td><em>(pending: needs the M1)</em></td><td style="text-align: right"></td><td style="text-align: right"></td><td style="text-align: right"></td></tr>
+</tbody>
+</table>
+</div>
+<p>Every row more than 2 % slower than in 0.5.2 has a line in the <a href="https://github.com/flipnoteman/Luma/blob/main/CHANGELOG.md">changelog</a>
+saying why.</p>
+<h2 id="reproducing"><a class="header" href="#reproducing">Reproducing</a></h2>
+<p>ArrayFire 3.10 with its CUDA backend must be installed for <code>afcompare</code> (see <code>tools/afcompare/README.md</code>):</p>
+<pre><code class="language-sh">cd tools/afcompare
+AF_PATH=/opt/arrayfire cargo build --release
+AF_PATH=/opt/arrayfire LUMA_BACKEND=cuda target/release/afcompare --out out         # steady state
+AF_PATH=/opt/arrayfire LUMA_BACKEND=cuda target/release/afcompare cold --out out    # first calls
+python3 summary.py out/results.jsonl --markdown
+</code></pre>
+<p>luma against itself:</p>
+<pre><code class="language-sh">tools/benchab.sh v0.5.2 HEAD cpu            # the default suites, both versions interleaved, on the CPU backend
+</code></pre>
+<p>(<code>local</code>, <code>remote</code> or <code>any</code> instead of <code>cpu</code> submit the job to the repository’s GPU queue; see the header of
+<code>tools/benchab.sh</code>.)</p>
+<p>Run on an otherwise idle machine, with the GPU at its normal clocks; a laptop GPU should be on mains power.
+<code>luma-bench</code> (<code>crates/luma-bench</code>) lists its cases with <code>--list</code> and its groups with <code>--list-groups</code>.</p>
 
                     </main>
 

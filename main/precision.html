@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a020ef23.js";
+            window.path_to_searchindex_js = "searchindex-32356928.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-d68a3527.js"></script>
+        <script src="toc-bea0491a.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -284,25 +284,126 @@ model’s estimate, which weighs it against staging and materialising it
 device first opens) this is cheaper than splitting both factors (Dekker splitting takes about ten times as many
 operations for the error of the product). <code>LUMA_DF_FMA</code>
 and <code>ContextOptions::df_fma</code> force either way; the results are the same, only the speed differs.</p>
-<h2 id="matrix-products-tf32"><a class="header" href="#matrix-products-tf32">Matrix products: TF32</a></h2>
+<h2 id="numerics-the-one-control"><a class="header" href="#numerics-the-one-control">Numerics: the one control</a></h2>
+<p>A context has one numerics policy, <a href="https://docs.rs/luma/latest/luma/struct.Numerics.html"><code>Numerics</code></a>.
+It says which departures from exact <code>f32</code> semantics (IEEE <code>f32</code> operations, no TF32, no fast math)
+the context may make. Set it with <code>ContextOptions::numerics(..)</code> or <code>LUMA_NUMERICS</code>, read it with
+<code>Context::numerics()</code>. It is fixed when the context opens. The rest of this chapter’s switches
+(TF32 products, fast math, half-precision matrix units, host placement) are parts of it.</p>
+<h3 id="presets"><a class="header" href="#presets">Presets</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Preset</th><th>Allows</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Numerics::strict()</code></td><td>nothing: exact <code>f32</code>, no TF32, no rewrite that changes a bit</td></tr>
+<tr><td><code>Numerics::default()</code></td><td>TF32 <code>matmul</code> where the device has tensor cores, <code>f16</code> / <code>bf16</code> products on matrix units (<code>matrix-accumulate</code>); every rewrite is bit-exact</td></tr>
+<tr><td><code>Numerics::algebraic()</code></td><td>the default, and the rewrites that change rounding (<code>reassociate</code>), compute something equal in another way (<code>reformulate</code>) or are exact only for finite inputs (<code>exact-finite</code>); host placement (<code>host</code>)</td></tr>
+<tr><td><code>Numerics::fast()</code></td><td><code>algebraic</code>, and fast math: the cheaper <code>Df32</code> addition (<code>fast-math</code>)</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>LUMA_NUMERICS</code> takes a preset, then modifiers: <code>strict</code>, <code>default+tf32-linalg</code>,
+<code>algebraic-tf32-matmul</code>. The preset may be left out (<code>+tf32-linalg</code> is <code>default+tf32-linalg</code>).
+<code>Numerics::parse</code> reads the same text and <code>Display</code> writes it back.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Modifier</th><th>Effect</th><th>In a preset</th></tr>
+</thead>
+<tbody>
+<tr><td><code>tf32-matmul</code></td><td><code>matmul</code> runs in TF32 on tensor cores</td><td>default, algebraic, fast</td></tr>
+<tr><td><code>tf32-linalg</code></td><td>the update products of the factorisations run in TF32 (below)</td><td>none</td></tr>
+<tr><td><code>matrix-accumulate</code></td><td><code>f16</code> / <code>bf16</code> products on the half-precision matrix units: exact products, <code>f32</code> accumulation in the hardware’s order, one rounding to the array’s type</td><td>default, algebraic, fast</td></tr>
+<tr><td><code>f16-matmul</code></td><td>the <code>f32</code> operands of a product are rounded to <code>f16</code> (11 significant bits, a magnitude over 65504 becomes infinite) and multiplied on the half-precision matrix units</td><td>none</td></tr>
+<tr><td><code>bf16-matmul</code></td><td>as <code>f16-matmul</code> with <code>bf16</code> (8 significant bits, the range of <code>f32</code>), CUDA only; where both are on, <code>f16</code> is used</td><td>none</td></tr>
+<tr><td><code>fast-math</code></td><td>the cheaper <code>Df32</code> addition and subtraction (<a href="#fast-math">Fast math</a>)</td><td>fast</td></tr>
+<tr><td><code>host</code></td><td>a program over host-resident data may run on the CPU although its result may differ from the device’s in the last bits (<a href="memory.html#host-placement">Memory</a>)</td><td>algebraic, fast</td></tr>
+<tr><td><code>reassociate</code>, <code>reformulate</code>, <code>exact-finite</code></td><td>the three rewrite flags below</td><td>algebraic, fast</td></tr>
+</tbody>
+</table>
+</div>
+<p>A modifier is <code>+name</code> or <code>-name</code> and they apply in order: <code>default-tf32-matmul</code> is <code>default</code> with
+TF32 off. <code>strict</code> is <code>default-tf32-matmul-matrix-accumulate</code>.</p>
+<pre><code class="language-rust">use luma::*;
+
+assert_eq!(Numerics::parse("fast")?, Numerics::fast());
+let n = Numerics::parse("strict+tf32-linalg")?;
+assert!(n.tf32_linalg() &amp;&amp; !n.tf32_matmul() &amp;&amp; !n.fast_math());
+assert_eq!(n.to_string(), "strict+tf32-linalg");
+
+let ctx = Context::with_options(ContextOptions::default().numerics(Numerics::algebraic()))?;
+assert_eq!(ctx.numerics(), Numerics::algebraic());
+assert!(ctx.numerics().host_placement());
+<span class="boring">Ok::&lt;(), Box&lt;dyn std::error::Error&gt;&gt;(())</span></code></pre>
+<h3 id="rule-classes"><a class="header" href="#rule-classes">Rule classes</a></h3>
+<p>Luma simplifies expressions with rewrite rules. Each rule has a class, measured against exact <code>f32</code>
+semantics, whatever the context’s reduced-precision features are:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Class</th><th>The rewritten expression differs from the original</th><th>Runs when</th></tr>
+</thead>
+<tbody>
+<tr><td>Exact</td><td>never (<code>x * 1</code>, <code>-(-x)</code>, <code>min(x, x)</code>)</td><td>always</td></tr>
+<tr><td>ExactFinite</td><td>on infinity or NaN only (<code>x - x</code>, <code>x == x</code>, <code>x + (-y)</code>)</td><td><code>exact-finite</code></td></tr>
+<tr><td>Reassociating</td><td>in rounding (<code>(x * a) * b</code> folds its constants, <code>x / c</code> becomes <code>x * (1 / c)</code>, <code>powf(x, 2)</code> becomes <code>x * x</code>); float sums may change their order</td><td><code>reassociate</code></td></tr>
+<tr><td>Reformulating</td><td>at a signed zero, an infinity or NaN (<code>x + 0</code>, <code>x * 0</code>, <code>x / x</code>)</td><td><code>reformulate</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>Custom operations declare their own class (<code>NumericsClass</code>: Exact, Reassociating or Reduced) and a
+strategy is only chosen when the context allows it. With <code>algebraic</code> a few rules on matrix products
+also run: <code>a * identity</code> is <code>a</code>, a product with a diagonal matrix is a scaled product, <code>sum(a * b)</code>
+is a sum of the operands and a vector product, and a chain <code>(a * b) * v</code> is multiplied in the cheapest
+order (<a href="data.html">Matrices, statistics and grouping</a>). To let those rules see a product before it is
+computed, a product is launched when its value is used, not at the call.</p>
+<h3 id="matrix-products"><a class="header" href="#matrix-products">Matrix products</a></h3>
 <p><code>matmul</code> on a CUDA device with tensor cores (compute capability 8.0 and up) runs in TF32 by
 default: the operands are rounded to a 10-bit mantissa (the exponent keeps <code>f32</code>’s 8 bits) and the
 products are accumulated in <code>f32</code>, so each entry is within 1.5e-3 of the sum of the absolute
-values of its terms of the <code>f32</code> product (the precision of PyTorch’s <code>allow_tf32</code>). Everything else computes the <code>f32</code> product: other backends, products whose
-<code>M</code>, <code>N</code> and <code>K</code> are not all multiples of 4 and at least 32, and <code>matmul_batched</code>, which is always
-<code>f32</code>. Where the digits matter:</p>
+values of its terms of the <code>f32</code> product (the precision of PyTorch’s <code>allow_tf32</code>). The shape does not
+matter on CUDA: products whose sizes are not multiples of 4 run on native kernels with masked tails.
+Other backends compute the <code>f32</code> product, and <code>matmul_batched</code> is always <code>f32</code>. Where the digits matter:</p>
 <ul>
 <li><code>a.matmul_f32(&amp;b)</code> is the exact <code>f32</code> product of one call (fused multiply-adds over <code>k</code> in a
 fixed order, so results are reproducible);</li>
-<li><code>ContextOptions::numerics(Numerics::strict())</code> or <code>LUMA_NUMERICS=strict</code> makes every <code>matmul</code> of a context
-that product (<code>Context::numerics()</code> reports the setting), and <code>a.matmul_tf32(&amp;b)</code> forces TF32
-whatever the context says.</li>
+<li><code>Numerics::strict()</code> (<code>LUMA_NUMERICS=strict</code>) makes every <code>matmul</code> of a context
+that product, and <code>a.matmul_tf32(&amp;b)</code> forces TF32 whatever the context says.</li>
 </ul>
 <p>The dense factorisations and solves (<a href="linear-algebra.html">Dense linear algebra</a>) do not follow the
 context setting: their update products are <code>matmul_f32</code>. Only the update products of Cholesky and
-the blocked triangular solves can take tensor cores, with the opt-in environment variable
-<code>LUMA_NUMERICS=default+tf32-linalg</code> (off by default). Accumulators’ <code>Covariance</code> also forms its products in
+the blocked triangular solves can take tensor cores, with <code>LUMA_NUMERICS=default+tf32-linalg</code>
+(off by default). Accumulators’ <code>Covariance</code> also forms its products in
 <code>f32</code>, never TF32 (<a href="accumulators.html">Incremental accumulation</a>).</p>
+<p>For a solve that needs more digits than one <code>f32</code> factorisation gives, <code>Array::solve_refined(&amp;b)</code>
+(and <code>solve_spd_refined</code>, <code>solve_refined_to</code>) refines it per call, with compensated residuals, and
+returns the achieved error and whether it converged. It does not depend on the context’s numerics
+(<a href="linear-algebra.html#refined-solves">Refined solves</a>).</p>
+<p><code>f16</code> and <code>bf16</code> arrays (<a href="half.html">Half-precision floats</a>) take the half-precision matrix units
+under <code>matrix-accumulate</code> (CUDA tensor cores from compute capability 8.0, cooperative matrices on
+Vulkan for <code>f16</code> on NVIDIA GPUs). The operands are not rounded further, the unit accumulates in
+<code>f32</code> and the result is rounded once to the array’s type. <code>Numerics::strict()</code> widens the operands
+and runs the <code>f32</code> kernels. <code>f16-matmul</code> and <code>bf16-matmul</code> go further and round <code>f32</code> operands to
+the half type so that an <code>f32</code> product runs on those units: faster, and the error is that of the
+rounding of the operands.</p>
+<h3 id="reproducibility"><a class="header" href="#reproducibility">Reproducibility</a></h3>
+<p>The same <code>Numerics</code> on the same device and the same Luma version gives the same bits for
+the operations that do not reorder floats. Across devices:</p>
+<ul>
+<li>elementwise <code>+ - * /</code>, <code>sqrt</code>, <code>min</code>, <code>max</code>, <code>abs</code>, rounding, comparisons, casts and integer
+operations are the same on every device; <code>sin</code>, <code>exp</code> and the other library functions may differ
+in the last bits;</li>
+<li><code>matmul_f32</code> and <code>strict</code> products are a chain of fused multiply-adds in a fixed order per entry;</li>
+<li>TF32 and matrix-unit products depend on the hardware: a CUDA device with tensor cores and a device
+without them give different bits under <code>default</code>;</li>
+<li>float sums and other reductions combine in a tree whose shape is a function of the data (and, for
+arrays of several buffers, of a block size of at most 8192 elements), not of the device’s free
+memory or of how the array was streamed (<a href="memory.html#streamed-execution">Memory</a>).</li>
+</ul>
+<p>For results that must agree across devices to a stated bound, use <code>strict</code> and compare with a
+tolerance, or the compensated sums below.</p>
 <h2 id="casts"><a class="header" href="#casts">Casts</a></h2>
 <pre><code class="language-rust">use luma::*;
 
@@ -374,9 +475,10 @@ assert!(matches!(err.root(), LumaError::NonFinite));   // the message names this
 <span class="boring">Ok::&lt;(), luma::LumaError&gt;(())</span></code></pre>
 <h2 id="fast-math"><a class="header" href="#fast-math">Fast math</a></h2>
 <p>By default Luma rewrites expressions only where the result is bit-identical (<code>x * 1</code>, <code>-(-x)</code>,
-<code>min(x, x)</code>, <code>abs(abs(x))</code>, <code>select</code> with two equal branches, <code>x * 0</code> on integers, …). <code>Numerics::fast()</code> (the <code>numerics</code> field of
-<a href="https://docs.rs/luma/latest/luma/struct.ContextOptions.html"><code>ContextOptions</code></a>,
-<code>LUMA_NUMERICS=fast</code>) also allows rewrites that change values, which can make a kernel shorter:</p>
+<code>min(x, x)</code>, <code>abs(abs(x))</code>, <code>select</code> with two equal branches, <code>x * 0</code> on integers, …). <code>Numerics::fast()</code>
+(<code>LUMA_NUMERICS=fast</code>) and <code>Numerics::algebraic()</code> also allow rewrites that change values, which can make a kernel
+shorter. The rows below are the rewrites of the three flags (<code>exact-finite</code>, <code>reassociate</code>,
+<code>reformulate</code>), which both presets set; the last row is the <code>fast-math</code> modifier, which only <code>fast</code> adds:</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -390,6 +492,7 @@ assert!(matches!(err.root(), LumaError::NonFinite));   // the message names this
 <tr><td><code>(x * a) * b</code> and <code>(x + a) + b</code> combine their constants (<code>f32</code> and <code>f64</code> only)</td><td>different rounding</td></tr>
 <tr><td><code>x / a</code> for a constant <code>a</code> becomes <code>x * (1 / a)</code> (<code>f32</code> and <code>f64</code> only)</td><td>different rounding</td></tr>
 <tr><td><code>powf(x, e)</code> with <code>e</code> of 1, 2 or 0.5 becomes <code>x</code>, <code>x * x</code>, <code>sqrt(x)</code></td><td>different rounding</td></tr>
+<tr><td><code>fir</code> with more than 256 taps runs as an FFT convolution or as blocks of taps, whichever is faster for its length, taps and batch (the default has fixed limits: the FFT from 384 taps for fewer than 16 signals)</td><td>different rounding</td></tr>
 <tr><td><code>Df32</code> adds and subtracts use the cheaper algorithm</td><td>the relative error grows with the cancellation (below <code>2^-47</code> of the larger operand, instead of <code>2^-46</code> of the result); reductions are excepted</td></tr>
 </tbody>
 </table>
