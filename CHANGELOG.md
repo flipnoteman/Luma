@@ -6,6 +6,8 @@ All notable changes to Luma are listed here. The format follows
 
 ## [Unreleased]
 
+- Fixed: `Array::create_on` of a file the file system cannot size (a length past its largest file, `EFBIG`) left an empty file at the path; the file it created is removed again, as for every other failure of a create.
+
 ## [0.6.0] - 2026-12-16
 
 ### Metal, performance and fixes

@@ -183,9 +183,14 @@ impl IoFile {
     }
 
     /// Creates a writable file of `len` bytes; fails with `AlreadyExists` if the path exists.
+    /// A file it created but could not size (`EFBIG`, `ENOSPC`) is removed again.
     pub fn create_new(path: &Path, len: u64) -> io::Result<Self> {
         let file = OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
-        file.set_len(len)?;
+        if let Err(e) = file.set_len(len) {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(e);
+        }
         Ok(Self { file, path: path.to_path_buf(), writable: true, len: AtomicU64::new(len) })
     }
 
@@ -792,6 +797,14 @@ mod tests {
 
         let e = write_full(src.as_ptr(), 1, 0, |_, _| Ok(0)).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::WriteZero);
+    }
+
+    #[test]
+    fn a_new_file_that_cannot_be_sized_is_not_left_behind() {
+        let t = Temp::new("unsized");
+        // Past `off_t`: every file system refuses this length.
+        assert!(IoFile::create_new(&t.0, u64::MAX).is_err());
+        assert!(!t.0.exists());
     }
 
     #[test]
