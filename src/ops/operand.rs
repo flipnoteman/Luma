@@ -96,7 +96,7 @@ pub(crate) mod condition_sealed {
     pub trait Sealed {}
 }
 
-/// What [`select`], [`Array::sum_where`] and [`Fields::select`](crate::Fields::select) test: an
+/// What [`select`](crate::select), [`Array::sum_where`] and [`Fields::select`](crate::Fields::select) test: an
 /// `Array<bool>`, or an `Array<u32>` whose non-zero elements are true (code written when
 /// comparisons returned `u32` keeps working). Views are arrays, so they are conditions too.
 pub trait Condition: condition_sealed::Sealed {

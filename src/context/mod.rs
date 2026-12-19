@@ -358,7 +358,7 @@ pub struct ContextOptions {
     /// that a first call does not depend on the timing of the compile pool (a diagnostic option: hidden, not covered by semver).
     #[doc(hidden)]
     pub synchronous_builds: bool,
-    /// Forces the alternative of a decision class (`LUMA_FORCE`): `class:alternative[,class:alternative...]`, see [`Tuning::force`]. For
+    /// Forces the alternative of a decision class (`LUMA_FORCE`): `class:alternative[,class:alternative...]`, see `Tuning::force`. For
     /// measuring each alternative of a decision with the same binary (a diagnostic option: hidden, not covered by semver).
     #[doc(hidden)]
     pub force: Option<&'static str>,

@@ -14,7 +14,7 @@ impl<T: Numeric> Array<T> {
     /// the operands, keeping their order, so a non-associative operator gives unspecified
     /// results) and an elementwise expression of its two arguments: it is traced once on
     /// one-element placeholders and compiled into the scan kernels; anything else poisons the
-    /// result with [`LumaError::InvalidShape`].
+    /// result with [`LumaError::InvalidShape`](crate::LumaError::InvalidShape).
     ///
     /// Many contiguous lines (CUDA and other devices with 32-wide subgroups) are one kernel with a
     /// subgroup per line, reading and writing every cell once; the grouping of the operands, and
@@ -26,7 +26,7 @@ impl<T: Numeric> Array<T> {
     /// lines in blocks that one invocation walks, with neighbouring invocations on neighbouring
     /// lines, so every pass reads and writes memory in coalesced accesses; short lines are
     /// staged several to a workgroup. The arrays are evaluated first; arrays split over several
-    /// buffers fail with [`LumaError::Chunked`]. Scalars captured by `op` are uniforms, so
+    /// buffers fail with [`LumaError::Chunked`](crate::LumaError::Chunked). Scalars captured by `op` are uniforms, so
     /// changing them does not recompile. The results of an associative `op` are the same on every run.
     #[track_caller]
     pub fn scan(&self, axis: usize, op: impl Fn(&Array<T>, &Array<T>) -> Array<T>) -> Array<T> {
@@ -73,7 +73,7 @@ impl<T: Numeric> Array<T> {
     /// [`sum_axis`](Array::sum_axis), `f32` results are recorded when one of them is used (on a GPU
     /// backend, outside a step that is being recorded), the others pending over the same lines
     /// with them in one kernel; any other result is evaluated when the call returns. Another
-    /// number of reductions poisons every result with [`LumaError::InvalidShape`].
+    /// number of reductions poisons every result with [`LumaError::InvalidShape`](crate::LumaError::InvalidShape).
     ///
     /// [`Reduction::SumOfSquares`] of integers wraps, as [`Array::reduce`] does. Contiguous lines
     /// (`axis` 0) are reduced by a workgroup per chunk of a line, short ones a group of lines per
@@ -94,8 +94,8 @@ impl<T: Numeric> Array<T> {
     /// extents (axis 0 varies fastest).
     ///
     /// Available for `u32`, `i32` and `f32` arrays; the arrays of other types (`f64`, `Df32`)
-    /// poison the result with [`LumaError::Unsupported`]. Arrays split over several buffers fail
-    /// with [`LumaError::Chunked`]. See [`argmax_axis`](Array::argmax_axis) for the passes.
+    /// poison the result with [`LumaError::Unsupported`](crate::LumaError::Unsupported). Arrays split over several buffers fail
+    /// with [`LumaError::Chunked`](crate::LumaError::Chunked). See [`argmax_axis`](Array::argmax_axis) for the passes.
     #[track_caller]
     pub fn argmax(&self) -> Array<u32> {
         self.arg_lines(None, ReduceOp::ArgMax, "argmax", Location::caller())

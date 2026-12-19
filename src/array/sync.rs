@@ -30,7 +30,7 @@ impl<T: GpuType> Array<T> {
         Ok(T::from_repr(self.ctx.read_storage::<T::Repr>(storage)?, self.len()))
     }
 
-    /// Like [`Array::to_vec`], but copies into `out`, which must have exactly [`Array::len`]
+    /// Like [`Array::to_vec`](crate::Array::to_vec), but copies into `out`, which must have exactly [`Array::len`]
     /// elements. A buffer the host already owns needs no fresh pages from the operating system,
     /// which cost about as much as the transfer itself on large arrays: prefer this when
     /// reading results back repeatedly.
@@ -67,19 +67,19 @@ impl<T: GpuType> Array<T> {
 
     /// Records the array's pending computation and hands the batch to the GPU without waiting
     /// for it, like ArrayFire's `eval`: the GPU runs while the host records the next steps.
-    /// [`Context::sync`], [`Array::to_vec`] and [`Array::item`] wait. Lazy arrays other than this one
-    /// (and what it is computed from) stay lazy, unlike [`Context::flush`]. Returns the array's
+    /// [`Context::sync`](crate::Context::sync), [`Array::to_vec`](crate::Array::to_vec) and [`Array::item`](crate::Array::item) wait. Lazy arrays other than this one
+    /// (and what it is computed from) stay lazy, unlike [`Context::flush`](crate::Context::flush). Returns the array's
     /// error if it is poisoned.
     ///
     /// Nothing waits, so an error the GPU raises while running the batch only shows up at the
-    /// next call that waits ([`Context::sync`], [`Array::to_vec`], [`Array::item`]).
+    /// next call that waits ([`Context::sync`](crate::Context::sync), [`Array::to_vec`](crate::Array::to_vec), [`Array::item`](crate::Array::item)).
     ///
     /// While the GPU is still busy with earlier work, the computation is postponed to the next
-    /// `eval` that finds it idle, [`Context::sync`] or [`Context::flush`]; reading the array
+    /// `eval` that finds it idle, [`Context::sync`](crate::Context::sync) or [`Context::flush`](crate::Context::flush); reading the array
     /// computes it at once. Arrays the program drops before then are never computed, and the
     /// steps in between fuse, so a loop that evaluates every step costs about what one evaluating
     /// every few steps does. A program that calls `eval` and then does long work without touching
-    /// Luma should call [`Context::flush`] to start the GPU. A failure while computing the array
+    /// Luma should call [`Context::flush`](crate::Context::flush) to start the GPU. A failure while computing the array
     /// is returned here if the computation was not postponed, and otherwise by the array's next
     /// use.
     pub fn eval(&self) -> Result<()> {

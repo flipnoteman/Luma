@@ -57,7 +57,7 @@ impl fmt::Display for Bound {
     }
 }
 
-/// How a computation was laid out on the device, from [`Context::explain`] or [`Array::explain`].
+/// How a computation was laid out on the device, from [`Context::explain`](crate::Context::explain) or [`Array::explain`](crate::Array::explain).
 ///
 /// `{}` prints a compact report and `{:#}` adds every rejected candidate, the source of each estimate and the memory counters.
 #[derive(Debug, Clone)]
@@ -97,7 +97,7 @@ pub struct Explain {
 pub struct KernelExplain {
     /// Position in launch order.
     pub seq: u32,
-    /// The kernel label, as [`Profile`] has it: `Fused(Mul, Add) f32`, `Gemm tf32 128x128`, ...
+    /// The kernel label, as [`Profile`](crate::Profile) has it: `Fused(Mul, Add) f32`, `Gemm tf32 128x128`, ...
     pub label: String,
     /// The operation of the user that caused it: `matmul`, `sum`, ...; `?` where no site claimed the launch.
     pub op: &'static str,

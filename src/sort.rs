@@ -139,7 +139,7 @@ pub(crate) enum PayloadKind {
     Buffer,
 }
 
-/// The element types [`Array::sort`] and its kin are defined for: `u32`, `i32` and `f32`.
+/// The element types [`Array::sort`](crate::Array::sort) and its kin are defined for: `u32`, `i32` and `f32`.
 pub trait SortKey: ScalarType {
     #[doc(hidden)]
     const TRANSFORM: KeyTransform;
