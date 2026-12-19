@@ -6,12 +6,11 @@ All notable changes to Luma are listed here. The format follows
 
 ## [Unreleased]
 
-- Fixed: `Array::create_on` of a file the file system cannot size (a length past its largest file, `EFBIG`) left an empty file at the path; the file it created is removed again, as for every other failure of a create.
-
-## [0.6.0] - 2026-12-16
+## [0.6.0] - 2026-12-19
 
 ### Metal, performance and fixes
 
+- Fixed: `Array::create_on` of a file the file system cannot size (a length past its largest file, `EFBIG`) left an empty file at the path; the file it created is removed again, as for every other failure of a create.
 - Performance (Metal): matrix products run on Metal's own `simdgroup_matrix` kernels: exact `f32` (Apple GPU family 7 and later), `f16` and `f32` rounded to `f16`, and on family 8 and later `bf16` and `f32` rounded to `bf16`, with ragged shapes, transposed operands, split K, triangular operands, batches and the half-work product of a matrix with itself; the exact `f32` product applies an absorbed epilogue (`matmul + bias + relu`) in its store, in one launch. Each kernel is verified against a reference on first use. An M5 Pro, `matmul` 4096^3: `f32` 27.3 to 19.6 ms (7 TFLOP/s), `f16` 28.6 to 18.6, `bf16` 28.4 to 19.1; `qr` of 8192 x 4096 179 to 135 ms, `cholesky` of 4096^2 11.0 to 8.6 ms.
 - Metal: kernels compile in the background and are kept on disk: each pipeline in an `MTLBinaryArchive` of its own and every kernel in the structural index, so a later process loads a kernel without lowering it (a first compile of 52 ms is 10-13 ms from the cache). Kernels compile with IEEE order of `+` and `*` (fast transcendentals and contraction to `fma` are kept), so a sum adds in the order the plan says and a fused epilogue has the bits of the separate pass; `erf`, `asinh` and `atanh` are about 20 % slower for it.
 - Metal: a readback waits only for the command buffers that touch the buffer it reads, not for the whole queue; page-aligned host memory is shown to the GPU without a copy (`newBufferWithBytesNoCopy`), and host buffers of 64 KiB or more are allocated so on Apple platforms; a file-backed segment is read straight into the shared buffer. The device reports its GPU core count (IOKit) and its L2 size, and the copy workers follow the physical cores of macOS. The Apple tuning profile turns on coarsening, `float4` vectors and row normalisation kernels, with a workgroup of 256.
