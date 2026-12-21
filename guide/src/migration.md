@@ -93,9 +93,9 @@ None of these changes a type; each can change bits a test compares exactly.
   the native kernels with masked tails or a padded copy, which slice `K` differently from the 0.5.2 shader kernels:
   the last bits may differ. The default TF32 policy is unchanged, and `matmul_f32` is still the exact `f32` product.
 
-### New crate: `luma-io` (B14)
+### New crate: `luma-hal-io` (B14)
 
-The file I/O engine of [file-backed arrays](files.md) is a crate of its own, `luma-io`, which `luma` depends on.
+The file I/O engine of [file-backed arrays](files.md) is a crate of its own, `luma-hal-io` (library `luma_io`), which `luma` depends on.
 Nothing changes for a program that depends on `luma` only; a lockfile gains the crate.
 
 ### For backend implementers {#for-backend-implementers-06}
