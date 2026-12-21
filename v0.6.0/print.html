@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-32356928.js";
+            window.path_to_searchindex_js = "searchindex-dbe0965a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bea0491a.js"></script>
@@ -6643,8 +6643,8 @@ and <code>fast()</code> every product is launched when its value is used, so tha
 the native kernels with masked tails or a padded copy, which slice <code>K</code> differently from the 0.5.2 shader kernels:
 the last bits may differ. The default TF32 policy is unchanged, and <code>matmul_f32</code> is still the exact <code>f32</code> product.</li>
 </ul>
-<h3 id="new-crate-luma-io-b14"><a class="header" href="#new-crate-luma-io-b14">New crate: <code>luma-io</code> (B14)</a></h3>
-<p>The file I/O engine of <a href="#file-backed-arrays-1">file-backed arrays</a> is a crate of its own, <code>luma-io</code>, which <code>luma</code> depends on.
+<h3 id="new-crate-luma-hal-io-b14"><a class="header" href="#new-crate-luma-hal-io-b14">New crate: <code>luma-hal-io</code> (B14)</a></h3>
+<p>The file I/O engine of <a href="#file-backed-arrays-1">file-backed arrays</a> is a crate of its own, <code>luma-hal-io</code> (library <code>luma_io</code>), which <code>luma</code> depends on.
 Nothing changes for a program that depends on <code>luma</code> only; a lockfile gains the crate.</p>
 <h3 id="for-backend-implementers-06"><a class="header" href="#for-backend-implementers-06">For backend implementers</a></h3>
 <p>These matter only to code that implements or drives the HAL crates (<code>luma-hal-core</code> and the backend crates).</p>
