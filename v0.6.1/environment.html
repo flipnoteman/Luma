@@ -1,0 +1,399 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Environment variables - The Luma Guide</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="User guide for Luma, lazy GPU arrays for Rust on CUDA, Metal, wgpu and the CPU">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="favicon-8114d1fc.png">
+        <link rel="stylesheet" href="css/variables-8adf115d.css">
+        <link rel="stylesheet" href="css/general-e96d0476.css">
+        <link rel="stylesheet" href="css/chrome-d279d366.css">
+        <link rel="stylesheet" href="css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="theme/versions-b71651b3.css">
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "searchindex-dbe0965a.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="toc-bea0491a.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">The Luma Guide</h1>
+
+                    <div class="right-buttons">
+                        <a href="print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/flipnoteman/Luma" title="Git repository" aria-label="Git repository">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/flipnoteman/Luma/edit/main/guide/src/environment.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <span class=fa-svg id="git-edit-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M421.7 220.3l-11.3 11.3-22.6 22.6-205 205c-6.6 6.6-14.8 11.5-23.8 14.1L30.8 511c-8.4 2.5-17.5 .2-23.7-6.1S-1.5 489.7 1 481.2L38.7 353.1c2.6-9 7.5-17.2 14.1-23.8l205-205 22.6-22.6 11.3-11.3 33.9 33.9 62.1 62.1 33.9 33.9zM96 353.9l-9.3 9.3c-.9 .9-1.6 2.1-2 3.4l-25.3 86 86-25.3c1.3-.4 2.5-1.1 3.4-2l9.3-9.3H112c-8.8 0-16-7.2-16-16V353.9zM453.3 19.3l39.4 39.4c25 25 25 65.5 0 90.5l-14.5 14.5-22.6 22.6-11.3 11.3-33.9-33.9-62.1-62.1L314.3 67.7l11.3-11.3 22.6-22.6 14.5-14.5c25-25 65.5-25 90.5 0z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="environment-variables"><a class="header" href="#environment-variables">Environment variables</a></h1>
+<p>Luma reads these when a context opens. <code>ContextOptions::from_env()</code> collects the ones that have
+a <a href="https://docs.rs/luma/latest/luma/struct.ContextOptions.html"><code>ContextOptions</code></a> field, and the
+builder methods override them:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Variable</th><th><code>ContextOptions</code></th></tr>
+</thead>
+<tbody>
+<tr><td><code>LUMA_BACKEND</code></td><td><code>backend</code> / <code>.backend(kind)</code></td></tr>
+<tr><td><code>LUMA_DEVICE</code></td><td><code>device</code> / <code>.device(kind)</code></td></tr>
+<tr><td><code>LUMA_MEMORY_BUDGET</code></td><td><code>memory_budget</code> / <code>.memory_budget(bytes)</code></td></tr>
+<tr><td><code>LUMA_HOST_BUDGET</code></td><td><code>host_budget</code> / <code>.host_budget(Some(bytes))</code></td></tr>
+<tr><td><code>LUMA_CHUNK_BYTES</code></td><td><code>chunk_bytes</code> / <code>.chunk_bytes(bytes)</code></td></tr>
+<tr><td><code>LUMA_CHECK_FINITE</code></td><td><code>check_finite</code> / <code>.check_finite(on)</code></td></tr>
+<tr><td><code>LUMA_CALIBRATE</code></td><td><code>calibrate</code> / <code>.calibrate(on)</code></td></tr>
+<tr><td><code>LUMA_NUMERICS</code></td><td><code>numerics</code> / <code>.numerics(Numerics)</code></td></tr>
+<tr><td><code>LUMA_TUNE</code></td><td><code>tune_cache</code> / <code>.tune_cache(TuneCache)</code> (read when the context opens if the field is <code>None</code>)</td></tr>
+</tbody>
+</table>
+</div>
+<p>The others (<code>LUMA_CACHE*</code>, <code>LUMA_CUDA_DUMP</code>, <code>LUMA_WGPU_DUMP</code>, <code>LUMA_CPU_THREADS</code>, <code>LUMA_CPU_SPIN_US</code>, <code>LUMA_COMPILE_THREADS</code>,
+<code>LUMA_EXIT_WAIT</code>, <code>LUMA_IO_THREADS</code>, <code>LUMA_READAHEAD</code>, <code>LUMA_RECORD_DECISIONS</code>, <code>LUMA_STRATEGY</code>, <code>LUMA_FORCE</code>, <code>LUMA_TELEMETRY</code>,
+<code>LUMA_VARIANT_BUDGET</code>, <code>LUMA_COOP</code>, <code>LUMA_SAFE</code>) are read from the environment only.</p>
+<p>The variables of the first table and of <a href="#all-variables">All variables</a> are the supported interface: a change to their meaning is
+listed in the changelog. The <em>Tuning and diagnostic switches</em> (<code>LUMA_TUNING</code>, <code>LUMA_FUSION_*</code>, <code>LUMA_LINALG_*</code>, <code>LUMA_CHOL_*</code>,
+<code>LUMA_NATIVE_*</code>, <code>LUMA_SAMPLER_*</code> and the rest of that table) exist to bisect and tune the library: they are documented, but their
+values and defaults may change in a minor release, so programs should not depend on them. <code>LUMA_BENCH_*</code> belong to the <code>luma-bench</code>
+crate (last section). Variables that 0.5 read and 0.6 no longer reads are listed in the <a href="migration.html#from-05-to-06">migration chapter</a>.</p>
+<h2 id="all-variables"><a class="header" href="#all-variables">All variables</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Variable</th><th>Effect</th></tr>
+</thead>
+<tbody>
+<tr><td><code>LUMA_BACKEND</code></td><td><code>cuda</code>, <code>metal</code>, <code>wgpu</code>, <code>cpu</code> or <code>auto</code>: the backend (default <code>auto</code>: CUDA, then Metal, then wgpu, then the native <code>cpu</code> backend when no GPU opens)</td></tr>
+<tr><td><code>LUMA_DEVICE</code></td><td><code>gpu</code> or <code>cpu</code>: restrict the device kind (default: GPU, CPU as fallback; <code>cpu</code> is the native <code>cpu</code> backend, software Vulkan adapters are never used); also accepts a backend name (<code>cuda</code>, <code>metal</code>, <code>wgpu</code>) when <code>LUMA_BACKEND</code> is not set</td></tr>
+<tr><td><code>LUMA_MEMORY_BUDGET</code></td><td>Bytes of array data kept on the device before spilling to host memory (idle buffers kept for reuse take up to half of it). Default: 80% of the device’s memory where the backend reports it, never on CPU devices, otherwise unlimited</td></tr>
+<tr><td><code>LUMA_CHUNK_BYTES</code></td><td>Largest buffer an array is split into, in bytes: a power of two from 1024 up to the largest bindable size, otherwise opening the context fails with <code>InvalidShape</code>; a value that is not a number is ignored</td></tr>
+<tr><td><code>LUMA_HOST_BUDGET</code></td><td>Bytes of host memory for host copies of device data: the segments moved off the device when <code>LUMA_MEMORY_BUDGET</code> is exceeded plus the copies kept of segments brought back (a segment whose bytes the host still holds is evicted without a transfer). Default: half of the available host memory, at most half of the cgroup limit. Over budget, kept copies are dropped first (least recently used first); segments that exist only in host memory stay, with a warning once. <code>Context::paging_stats()</code> reports the use</td></tr>
+<tr><td><code>LUMA_IO_THREADS</code></td><td>Threads of the process-wide file I/O pool that reads and writes the files of <a href="files.html">file-backed arrays</a> in 4 MiB pieces (default: the smaller of 8 and the available parallelism).</td></tr>
+<tr><td><code>LUMA_RECORD_DECISIONS</code></td><td><code>1</code>, <code>on</code> or <code>true</code>: contexts start recording the planner’s decisions (<code>Context::record_decisions(true)</code>; read them with <code>Context::take_decisions()</code>); nothing else about evaluation changes</td></tr>
+<tr><td><code>LUMA_NUMERICS</code></td><td><code>strict</code>, <code>default</code>, <code>algebraic</code> or <code>fast</code>, optionally followed by modifiers <code>+name</code> / <code>-name</code> (<code>tf32-matmul</code>, <code>tf32-linalg</code>, <code>matrix-accumulate</code>, <code>f16-matmul</code>, <code>bf16-matmul</code>, <code>fast-math</code>, <code>reassociate</code>, <code>reformulate</code>, <code>exact-finite</code>), e.g. <code>strict+tf32-linalg</code>; an unknown value panics in <code>ContextOptions::from_env</code>. <code>default</code> is TF32 <code>matmul</code> and <code>matrix-accumulate</code> (<code>f16</code> / <code>bf16</code> products on the half-precision matrix units, CUDA compute capability 8.0 and up: operands multiplied exactly, accumulated in <code>f32</code> in hardware order, the result rounded once; <code>f32</code> arrays are unaffected) and nothing else; <code>f16-matmul</code> (in no preset) lets <code>f32</code> products round their operands to <code>f16</code> (11 significant bits, an operand past 65504 becomes infinite) and run on the half-precision matrix units (CUDA compute capability 8.0 and up, Vulkan cooperative matrices), <code>f32</code> accumulation, an error of up to 2^-10 of the sum of the absolute terms; only where the cost model finds the unit faster than the TF32 / <code>f32</code> kernel; <code>bf16-matmul</code> (in no preset) is the same rounding to <code>bf16</code> (8 significant bits, no overflow) on CUDA; <code>strict</code> is exact <code>f32</code> everywhere; <code>algebraic</code> allows the rewrites that change values, by class: <code>exact-finite</code> (<code>x - x</code>, <code>x == x</code>, <code>x + (-y)</code>: exact unless a value is infinite or NaN), <code>reassociate</code> (constant reassociation, <code>x / c</code> as <code>x * (1 / c)</code> (<code>f32</code> and <code>f64</code> only), <code>powf</code> with exponent 1, 2, -1 or 0.5) and <code>reformulate</code> (<code>x + 0</code>, <code>x * 0</code>, <code>x / x</code>, <code>powf</code> with exponent 0: they differ at a signed zero, an infinity or NaN); <code>fast</code> is <code>algebraic</code> plus <code>fast-math</code>, the cheaper <code>Df32</code> addition, whose error grows with the cancellation (below 2^-47 of the larger operand); exact rewrites (<code>x * 1</code>, <code>-(-x)</code>) always run</td></tr>
+<tr><td><code>LUMA_SAFE</code></td><td><code>1</code>, <code>on</code> or <code>true</code>: the conservative path, for working around a suspected planner, cache or loop-following bug. It turns off implicit trace following (loops that are not wrapped in <code>trace</code> / <code>until</code> / <code>iterate</code> are no longer recognised and replayed; the explicit forms work), the plan cache (<code>LUMA_PLAN_CACHE=off</code>), the lazy products whose epilogue is absorbed into the matrix product’s kernel (products launch at the call), <code>LUMA_EXPLORE</code> and the tuning file (<code>LUMA_TUNE</code>). Results are the same, only slower (first calls and loops most of all). Not covered: the loop, scan and reduction strategies the planner chooses by cost, kernel fusion and the persistent kernel cache (<code>LUMA_CACHE=off</code>). If it fixes a problem, please file an issue with the program and the output of <code>LUMA_RECORD_DECISIONS=1</code></td></tr>
+<tr><td><code>LUMA_CHECK_FINITE</code></td><td><code>1</code>, <code>on</code> or <code>true</code>: fail any operation whose <code>f32</code> or <code>Df32</code> result holds a NaN or Inf (<code>f64</code> is not checked; debug mode, waits for the GPU after every evaluated array)</td></tr>
+<tr><td><code>LUMA_CALIBRATE</code></td><td><code>0</code>, <code>off</code> or <code>false</code>: skip measuring the device’s throughputs when a context opens (about 150 ms on a GPU, once per machine: a clean result is kept in the cache directory, see <code>LUMA_CACHE</code>; a measurement that looks contended by other processes is dropped, and noted, so that processes use the profile’s numbers for a day before measuring again) and use the tuning profile’s fixed cost model</td></tr>
+<tr><td><code>LUMA_CACHE</code></td><td><code>0</code>, <code>off</code> or <code>false</code>: do not keep anything between processes. By default luma stores the driver’s compiled pipelines (wgpu <code>PipelineCache</code>, Vulkan), the PTX that the native CUDA backend compiles with the driver’s NVVM (keyed by NVVM version and device architecture), the machine code that the native <code>cpu</code> backend compiles (keyed by the host’s instruction set) and the measured cost model per adapter and driver (the native Metal backend keeps no compiled pipelines between processes), so a second run skips the multi-second compile of large (<code>Df32</code>) kernels and the calibration</td></tr>
+<tr><td><code>LUMA_CUDA_DUMP</code></td><td>a directory: the CUDA backend writes the NVVM IR (<code>.ll</code>), the PTX (<code>.ptx</code>) and the label (<code>.label</code>) of every kernel it builds or loads from the cache there, named like the cache entry. For inspecting generated code</td></tr>
+<tr><td><code>LUMA_CACHE_DIR</code></td><td>Directory of that cache (default <code>$XDG_CACHE_HOME/luma</code> when that is an absolute path, else <code>%LOCALAPPDATA%\luma</code> on Windows, else <code>~/.cache/luma</code>); files are written atomically, so processes may share it, and a damaged file is ignored. A wgpu pipeline cache that grows past 32 MB is dropped and starts again</td></tr>
+<tr><td><code>LUMA_CPU_THREADS</code></td><td>Number of worker threads of the native <code>cpu</code> backend (default: the machine’s available parallelism; a value that is not a positive number is ignored)</td></tr>
+<tr><td><code>LUMA_COMPILE_THREADS</code></td><td>Worker threads that compile luma’s own kernels in the background on the <code>cuda</code> and <code>cpu</code> backends (default: the machine’s available parallelism; <code>0</code> compiles on the calling thread). A kernel is waited for at its first launch, which then reports a compile error. Exit waits (up to 20 s) for the compiles in progress</td></tr>
+<tr><td><code>LUMA_CPU_SPIN_US</code></td><td>Microseconds an idle worker of the native <code>cpu</code> backend polls for the next launch before it sleeps (default 200; <code>0</code> sleeps at once, which saves power and helps when the machine is oversubscribed, at the cost of a wake-up per launch). The worker on the other hardware thread of the core the launching thread runs on never polls (on Linux): it would slow the host work between launches</td></tr>
+<tr><td><code>LUMA_STRATEGY</code></td><td><code>family:strategy[,family:strategy...]</code> forces the named strategy of an operation family wherever it applies (today <code>reduce:host</code>, <code>merged</code>, <code>axis-merged</code>, <code>bits</code>, <code>single-pass</code>, <code>two-pass</code>, <code>axis</code>; <code>sort:host</code>, <code>radix_sweep</code>, <code>radix_ballots</code>, <code>radix_count_scan</code>, <code>lines</code>, <code>lines_radix</code>, <code>by_key_payload</code>, <code>by_key_permutation</code>, <code>by_key_axis</code>; <code>scan:rows</code>, <code>warp</code>, <code>lookback</code>, <code>chunk_single</code>, <code>chunk_three_pass</code>, <code>seq</code>, <code>fold_walk</code>, <code>by_key_single</code>, <code>by_key_chunked</code>; <code>scatter:host</code>, <code>plain</code>, <code>atomic_private</code>, <code>atomic_global</code>; <code>line_solve:cyclic</code>, <code>native</code>, <code>thomas</code>, <code>stacked_from_parts</code>; <code>factor:lu_calu_single</code>, <code>lu_calu_tournament</code>, <code>lu_small</code>, <code>lu_panel</code>, <code>lu_recursive</code>, <code>chol_small</code>, <code>chol_blocked</code>, <code>qr_tsqr_panel</code>, <code>qr_leaf</code>, <code>qr_recursive</code>, <code>tri_substitute</code>, <code>tri_trsv</code>, <code>tri_blocked</code>, <code>svd_small</code>, <code>svd_jacobi</code>, <code>svd_block_jacobi</code>, <code>svd_preconditioned</code>, <code>eigh_small</code>, <code>eigh_jacobi</code>, <code>eigh_block_jacobi</code>; one <code>factor</code> name applies at a time, and only where its stage runs; <code>conv:direct_tiled</code>, <code>direct</code>, <code>fft_single</code>, <code>fft_blocked</code>, <code>fir_direct</code>, <code>fir_blocks</code>, <code>fir_fft</code>; <code>window:separable_extremum</code>, <code>median_registers</code>, <code>median_bitwise</code>, <code>tiled</code>; <code>opaque:sparse_empty</code>, <code>sparse_scatter</code>, <code>sparse_spmv_merge</code>, <code>sparse_rows</code>); an operation it does not apply to runs as it would without, and the profile’s decisions (<code>ReducePlan</code>, <code>SortPlan</code>, <code>ScanPlan</code>, <code>ScatterPlan</code>, <code>LineSolvePlan</code>, <code>FactorPlan</code>, <code>ConvPlan</code>, <code>WindowPlan</code>, <code>OpaquePlan</code>) say so. An unknown family or strategy makes the context fail to open with <code>LumaError::InvalidOption</code>, and so does a family that only records its decision (<code>search</code>, <code>compact</code>, <code>merge</code>, <code>spectral</code>, <code>sample</code>: “family not ported”). For investigations and tests: two strategies of the same bit class give the same bits</td></tr>
+<tr><td><code>LUMA_TELEMETRY</code></td><td><code>off</code> or a number <code>n</code> (default 32): one execution of a strategy in <code>n</code> is timed on the device (an event pair on CUDA, timestamp queries on wgpu, a command buffer of its own on Metal, the launch’s own clock on the <code>cpu</code> backend), and the median of the last timings ranks strategies that give the same bits. <code>off</code> makes the context behave as if the feature did not exist. The sampled launch costs a few microseconds of host time</td></tr>
+<tr><td><code>LUMA_VARIANT_BUDGET</code></td><td>Most kernels of non-baseline strategies one operation family builds per context (default 48): over it a new kernel is refused where a strategy of the same bit class can run instead (the wgpu pipeline cache is dropped whole above 32 MB)</td></tr>
+<tr><td><code>LUMA_EXIT_WAIT</code></td><td><code>0</code> skips waiting at exit for the driver’s threads (the wgpu backend, on Linux; saves about 60 ms; risks the driver’s exit hang or abort). By default exit waits up to 2 s for the GPU and up to 2 s for busy driver compiler threads (NVIDIA’s Vulkan driver) and then ends the process with <code>_exit</code></td></tr>
+<tr><td><code>LUMA_WGPU_DUMP</code></td><td>a directory: the wgpu backend writes the WGSL of every kernel it builds from luma’s kernel IR there, as <code>&lt;label&gt;-&lt;hash&gt;.wgsl</code>. For inspecting generated code (the counterpart of <code>LUMA_CUDA_DUMP</code>)</td></tr>
+<tr><td><code>LUMA_EXPLORE</code></td><td><code>explore</code> / <code>.explore(Explore)</code> (read when the context opens if the field is <code>None</code>)</td></tr>
+<tr><td><code>LUMA_TUNE</code></td><td><code>off</code> (default), <code>use</code> or <code>rw</code>: the tuning file <code>tune-&lt;device key&gt;.bin</code> in the cache directory holds measured strategy costs, wins and verdicts per device, driver, strategy sources and shape class; <code>use</code> reads it (same-bit-class winners rank first, cells start measured), <code>rw</code> also writes what this process learned when its context closes. <code>Context::tune</code> is the explicit pass</td></tr>
+<tr><td><code>LUMA_DF_FMA</code></td><td><code>df_fma</code> / <code>.df_fma(fused)</code></td></tr>
+<tr><td><code>LUMA_COOP</code></td><td><code>off</code> or <code>0</code>: the wgpu backend does not use the cooperative-matrix <code>f16</code> unit (<code>coop_mat16x16&lt;f16&gt;</code> fragments with <code>f32</code> accumulation, on NVIDIA GPUs through Vulkan with the cooperative-matrix and <code>f16</code> features and 32-wide subgroups; each variant is checked against a reference on its first use) for <code>Array&lt;f16&gt;</code> products, and runs them on the shader kernels. Default: on where the device has the features</td></tr>
+<tr><td><code>LUMA_READAHEAD</code></td><td>Segments of a <a href="files.html">file-backed array</a> read ahead of the one a kernel needs (default 4, within an eighth of the host budget); <code>0</code> turns read-ahead off and keeps the write-backs of file arrays synchronous</td></tr>
+<tr><td>(<code>+tf32-linalg</code> of <code>LUMA_NUMERICS</code>)</td><td>the trailing-update products of the factorisations (<code>lu</code>, <code>qr</code>, <code>cholesky</code>, …) run in TF32 on CUDA with compute capability 8.0 and up; the factors then carry a backward error of about 1e-3 of the updates’ entries instead of 1e-7. Default: off (exact <code>f32</code> products); other backends ignore it</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="tuning-and-diagnostic-switches"><a class="header" href="#tuning-and-diagnostic-switches">Tuning and diagnostic switches</a></h2>
+<p>For bisecting and tuning luma itself. Their values and defaults may change in a minor release, so do not depend on them in
+programs; a bug report that names one helps.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Variable</th><th>Effect</th></tr>
+</thead>
+<tbody>
+<tr><td><code>LUMA_TUNING</code></td><td><code>apple</code>, <code>nvidia</code>, <code>generic</code> or <code>cpu</code>: override the kernel tuning profile</td></tr>
+<tr><td><code>LUMA_SUBGROUPS</code></td><td><code>off</code> keeps the built-in kernels off subgroup operations</td></tr>
+<tr><td><code>LUMA_SINGLE_PASS_REDUCE</code></td><td><code>off</code> makes reductions over several workgroups two launches on CUDA again (by default the last workgroup of the first pass finishes the reduction); <code>on</code> does the same single-pass reduction on the native CPU backend (other backends ignore it: WGSL does not order memory across workgroups)</td></tr>
+<tr><td><code>LUMA_LOOKBACK_SCAN</code></td><td><code>off</code> makes the scans of integers (<code>u32</code>, <code>i32</code>) and the <code>min</code> / <code>max</code> scans of long contiguous lines two passes over their input on CUDA again (by default one kernel reads the input once and its workgroups wait for each other’s prefix, a decoupled look-back, which gives the same results); <code>on</code> does the same single-pass scan on the native CPU backend (other backends ignore it: WGSL gives no forward progress or ordering of memory across workgroups). Sums and other floating-point scans keep two passes either way, so that they are reproducible run to run</td></tr>
+<tr><td><code>LUMA_TELEMETRY_MIN</code></td><td>Samples of a strategy and shape class before their median counts as a measured cost (default 8)</td></tr>
+<tr><td><code>LUMA_EXPLORE</code></td><td><code>off</code> (default), <code>m</code> or <code>m,cross</code>: one execution in <code>m</code> runs a rival strategy until it has <code>LUMA_TELEMETRY_MIN</code> samples. A rival that is not yet trusted first runs as a shadow trial after the chosen strategy (the result always comes from the chosen one), compared with the trusted result on the host; one of another bit class (<code>cross</code>) is only ever a shadow trial</td></tr>
+<tr><td><code>LUMA_FUSION_MAX_NODES</code></td><td>Most operations fused into one kernel (default 16384, at most 16384); an expression nests at most 512 levels (256 in builds with debug assertions)</td></tr>
+<tr><td><code>LUMA_FUSION_MAX_INPUTS</code></td><td>Lowers the most input buffers one fused kernel binds below what the device allows (the limit minus 3, at most 256), to behave like a device with fewer bindings; it cannot raise it. Arrays beyond it are packed into one buffer (<a href="performance.html#many-arrays-in-one-kernel">Performance</a>)</td></tr>
+<tr><td><code>LUMA_FUSION_MAX_LIVE</code></td><td>Most values a fused kernel keeps live at once before it is split in two (default depends on the GPU profile, <code>8..=4096</code>)</td></tr>
+<tr><td><code>LUMA_FUSION_MAX_INLINED</code></td><td>Most operations of one kernel after nested views of lazy expressions are unfolded into it; a bigger kernel evaluates the most repeated view first (default 1536 on the NVIDIA tuning profile, 1024 on every other, the CPU one included; <code>16..=16384</code>)</td></tr>
+<tr><td><code>LUMA_FORCE</code></td><td><code>class:alternative[,class:alternative...]</code> forces one alternative of a planning decision, to time each alternative with the same binary (<code>tools/perfsnap regret</code>): <code>stage:staged</code> runs the staged workgroup-memory kernel of a stencil-like program wherever one can be built, <code>stage:direct</code> never does (as <code>LUMA_STAGING=off</code>); <code>lazy:on|off</code> makes every matrix product lazy (a chain after it can run in its kernel) or launch at the call; <code>read:buffer|fuse</code> makes a consumer of a chain over a product read the buffer the chain was applied into, or the product run plain and the consumer’s kernel compute the chain; <code>epilogue:long</code> lets the shader kernels apply a chain of any length the program format holds (<code>auto</code> for each: the planner’s choice); <code>coarsen:off|auto|1|2|4|8</code> and <code>vector:off|auto|4</code> are <code>LUMA_COARSEN</code> and <code>LUMA_VECTOR</code>; <code>gemm-tile:&lt;rows&gt;x&lt;cols&gt;</code>, <code>gemm-split:&lt;slices&gt;</code> (1: none) and <code>gemm-route:aligned|ragged|padded</code> (<code>auto</code> for each) set the tile, the K slices and the kernel family of the backend’s own matrix products; the layout classes (only in a build with the <code>layout-force</code> cargo feature) move one threshold of a reduce, scan, scatter, convolution or banded decision: <code>scan-short:&lt;n&gt;</code>, <code>scan-warp:&lt;lines&gt;|off</code>, <code>scan-lookback:on|off</code>, <code>scan-lookback-fused:&lt;n&gt;</code>, <code>scan-strided:seq|&lt;cells&gt;</code>, <code>scan-rows:32|64</code>, <code>reduce-short:&lt;n&gt;</code>, <code>reduce-groups:&lt;n&gt;</code>, <code>reduce-per-thread:&lt;n&gt;</code>, <code>axis-defer:&lt;cells&gt;</code>, <code>private-groups:&lt;n&gt;</code>, <code>scatter-ratio:&lt;n&gt;</code>, <code>sort-lines:&lt;n&gt;</code>, <code>fir-fft:&lt;k&gt;</code>, <code>fir-batch:&lt;b&gt;</code>, <code>fft:single|blocked</code>, <code>banded-solve:line|dense</code> and <code>banded-matmul:shifts|dense</code>; and the transfer and submit classes <code>place:host|device</code> (a store over a spilled operand), <code>lineage:recompute|transfer</code> (how the pager evicts a recomputable segment) and <code>submit-hold:&lt;n&gt;</code> (dispatches held back while the GPU is busy). An alternative that does not fit a launch is not forced on it; an unknown class or alternative fails the context’s opening. Unset by default</td></tr>
+<tr><td><code>LUMA_COARSEN</code></td><td><code>off</code>, <code>auto</code> or <code>1</code>, <code>2</code>, <code>4</code>, <code>8</code>: how many elements each invocation of a fused elementwise kernel computes (thread coarsening: elements <code>i</code>, <code>i + T</code>, <code>i + 2T</code>, … for <code>T</code> invocations in the launch, the loads of all of them issued before the first store, results bit-identical to one per invocation). <code>auto</code> (the default on NVIDIA GPUs, <code>off</code> elsewhere) coarsens launches of at least 16 waves of invocations whose kernel waits on long dependent chains: many <code>f64</code> operations (8 elements) or gathers (4); a number forces that many wherever the kernel is a plain store (not for <code>bool</code> results, staged, segmented or scatter kernels), whatever the size</td></tr>
+<tr><td><code>LUMA_VECTOR</code></td><td><code>off</code>, <code>auto</code> or <code>4</code>: whether a plain elementwise kernel over <code>f32</code>, <code>u32</code> or <code>i32</code> arrays that it reads at the element it computes (no view, shift or gather) loads and stores 16 bytes per access (<code>vec4</code>; four adjacent elements per invocation, results bit-identical). <code>auto</code> (the default on NVIDIA GPUs, <code>off</code> elsewhere) does it for launches of 8 to 64 waves of invocations (0.6 to 4.7 million elements on an RTX 3080 Laptop, 1.0 to 8.1 million on an RTX 3090) of 2 to 48 instructions whose length is a multiple of 4: below that the longer invocation does not hide its start, above it the scalar kernel already moves the bytes at the memory’s pace; <code>4</code> does it for every such launch, whatever the size. May change between versions</td></tr>
+<tr><td><code>LUMA_ROWNORM</code></td><td><code>off</code>, <code>auto</code> or <code>on</code>: whether a chain of reductions along the contiguous axis and the elementwise expression that reads their values at every cell of the row (softmax, log-softmax, layer norm, RMS norm, …) runs as one kernel that keeps each row in workgroup memory (one read and one write per cell instead of a pass per reduction and one for the expression). <code>auto</code> (the default on the GPU backends; always <code>off</code> on the CPU and Metal backends) chooses it where the device model estimates it faster than the launches it replaces by more than its measured error; <code>on</code> uses it wherever the chain fits the kernel (a row longer than workgroup memory holds, a row of one cell, a view that is not a broadcast, a reduction along another axis and types other than <code>f32</code> never do), whatever the model says; <code>off</code> never. The last bits of the sums can differ from the separate launches</td></tr>
+<tr><td><code>LUMA_STAGING</code></td><td><code>off</code> turns off workgroup staging of expressions read through slices and pads at several offsets (fluxes, stencils of an expression), where each is computed once per cell of a workgroup tile; the cost model still chooses between recomputing them per read and evaluating them first</td></tr>
+<tr><td><code>LUMA_TRIDIAGONAL</code></td><td><code>thomas</code>, <code>cyclic</code> or <code>auto</code>: the algorithm of <code>solve_tridiagonal</code> / <code>solve_block_tridiagonal</code> (one invocation per line, or one workgroup per line by cyclic reduction); the default (<code>auto</code>) picks cyclic reduction for few, long lines on the NVIDIA and Apple tuning profiles only (and always for stacked blocks wider than 5 there)</td></tr>
+<tr><td><code>LUMA_PLAN_CACHE</code></td><td><code>off</code>, <code>0</code>, <code>false</code> or <code>no</code> switches off the plan cache of eager evaluation: an <code>eval</code> whose pending graph has the structure of an earlier one (the loop <code>x = step(&amp;x); x.eval()?</code>) normally runs that evaluation’s recorded launches over the new buffers and scalars instead of planning it again; results are bit-identical either way. <code>trace</code> prints what the cache records and why it gives up on a structure</td></tr>
+<tr><td><code>LUMA_SPECULATE</code></td><td><code>off</code> stops readbacks in a loop (<code>step</code> then <code>.max().item()?</code> every iteration) from computing the next steps ahead</td></tr>
+<tr><td><code>LUMA_DF_FMA</code></td><td><code>0</code>, <code>off</code> or <code>false</code> makes <code>Df32</code> products split their factors (Dekker) instead of taking the error of a product from <code>fma</code>; <code>1</code>, <code>on</code> or <code>true</code> trusts that the device’s <code>fma</code> is fused. Default: a one-time test kernel decides per device (stored with the calibration, see <code>LUMA_CACHE</code>); the results are the same either way</td></tr>
+<tr><td><code>LUMA_MULTI_REDUCE</code></td><td><code>off</code> (or <code>1</code>) keeps every pending reduction in a kernel of its own; a number sets the most accumulators one kernel computes when several reductions of the same length are forced together (clamped to what a kernel can hold; default 16)</td></tr>
+<tr><td><code>LUMA_MULTI_REDUCE_AFTER</code></td><td>How many times a group of pending reductions is recorded one by one before the kernel that computes the group together is compiled in the background (default 4 on CUDA, 0 elsewhere: the group’s kernel is compiled at once)</td></tr>
+<tr><td><code>LUMA_NATIVE_SOLVE</code></td><td><code>off</code> runs the line solves (<code>solve_tridiagonal</code> and relatives) of a backend that has native ones (the CPU backend) as compiled shaders, like the GPU backends</td></tr>
+<tr><td><code>LUMA_NATIVE_GEMM</code></td><td><code>off</code> runs the matrix products of a backend that has native ones (the CPU backend) as compiled tile kernels, like the GPU backends</td></tr>
+<tr><td><code>LUMA_OWN_GEMM</code></td><td><code>off</code> keeps the <code>f32</code> matrix products on the shader kernels even where the backend has its own (the PTX kernels of the CUDA backend)</td></tr>
+<tr><td><code>LUMA_HOST_FAST</code></td><td><code>off</code> never runs small operations on the host; <code>on</code> is only read by the crate’s own tests. Default: operations on small arrays may run on the host on devices with zero-copy memory (never on CPU devices, while recording a loop, with <code>LUMA_CHECK_FINITE</code> or while profiling)</td></tr>
+<tr><td><code>LUMA_CHOL_NB</code></td><td><code>32</code>, <code>64</code>, <code>96</code> or <code>128</code>: rows of the diagonal blocks of the blocked Cholesky and triangular solves. Default: the largest of 128, 64 and 32 whose kernels fit in a workgroup’s memory</td></tr>
+<tr><td><code>LUMA_CHOL_WIDE</code></td><td>Columns of a blocked Cholesky that one outer step brings up to date with one product: a multiple of the block size (<code>LUMA_CHOL_NB</code>), at least the block size; default four blocks</td></tr>
+<tr><td><code>LUMA_TRSV</code></td><td><code>0</code> keeps triangular solves with up to 32 right-hand sides off the single-launch solve kernel (one matrix, on backends that run the look-back scan, see <code>LUMA_LOOKBACK_SCAN</code>); default on</td></tr>
+<tr><td><code>LUMA_TRSV_INV</code></td><td><code>1</code>: <code>solve_triangular</code> takes the diagonal blocks as explicit inverses (the solves of <code>solve</code> and <code>solve_spd</code> always do, from <code>LUMA_TRSV_INV_MIN</code> rows on)</td></tr>
+<tr><td><code>LUMA_TRSV_INV_MIN</code></td><td>Rows from which inverted diagonal blocks are used (default 768)</td></tr>
+<tr><td><code>LUMA_TRSV_KC</code></td><td><code>1</code>, <code>2</code>, <code>4</code>, <code>8</code>, <code>16</code> or <code>32</code>: right-hand-side columns one workgroup of the triangular-solve kernel takes (default 8); more are solved by workgroups of their own</td></tr>
+<tr><td><code>LUMA_SVD_PRECOND</code></td><td><code>off</code> turns off the decomposition of a big matrix through the QR factorisation of its tall form; a number changes the smaller side from which it applies (default 1024)</td></tr>
+<tr><td><code>LUMA_SAMPLER_COARSEN</code></td><td><code>1</code>, <code>2</code> or <code>4</code>: elements per invocation of the sampling kernels (<code>approx</code>, <code>approx2</code>, …; default 2)</td></tr>
+<tr><td><code>LUMA_SAMPLER_TILE</code></td><td><code>XxY</code> with <code>X * Y = 256</code> (for example <code>32x8</code>): the workgroup of the shaped sampling kernel, <code>X</code> along dimension 0 (default <code>32x8</code>)</td></tr>
+<tr><td><code>LUMA_LINALG_FENCE</code></td><td><code>1</code> / <code>0</code>: put a storage fence before the workgroup barriers of the LU and QR panel kernels (default: on everywhere but the CPU backend; <code>0</code> is the opt-out)</td></tr>
+<tr><td><code>LUMA_LINALG_PANEL</code></td><td><code>8</code>, <code>16</code> or <code>32</code> (default 32): columns of the panels the LU and QR of a big matrix are factored in; narrower panels measured slower on an RTX 3080 Laptop</td></tr>
+<tr><td><code>LUMA_QR_TSQR</code></td><td><code>0</code>: factor the panels (up to 32 columns) of a single QR with the global-memory kernel that one workgroup runs through the whole panel, instead of the two level tall-skinny QR (default: the tree where the device and the panel allow it)</td></tr>
+<tr><td><code>LUMA_HOST_EXEC</code></td><td><code>off</code>, <code>0</code>, <code>false</code> or <code>no</code>: a context on a GPU opens no auxiliary CPU context, so host strategies never run and arrays held in host memory are uploaded and run on the device (the baseline the host placement is measured against); on a device with unified memory it also keeps programs over idle device buffers on the device</td></tr>
+<tr><td><code>LUMA_RING_BATCH_MIB</code></td><td>wgpu: MiB of staging memory a transfer ring batches before it submits (default: probed, a batch where the GPU idles at a low power state, otherwise one submission per transfer); a number forces that batch size without probing, <code>0</code> submits every transfer</td></tr>
+<tr><td><code>LUMA_SELCACHE</code></td><td><code>on</code> (default), <code>off</code> or <code>verify</code>: the strategy registry’s selection cache; <code>verify</code> runs the full selection on every cache hit and panics if it differs (debug builds check one hit in 16)</td></tr>
+<tr><td><code>LUMA_SLAB_BYTES</code></td><td>Pins the bytes of the slabs of the schedules that stream arrays of several segments (<code>ContextOptions::slab_bytes</code>, hidden): the slab length is the bytes divided by the widest element, rounded down to a power of two and clamped to what the stage allows. Default: the planner chooses. For reproducing a run</td></tr>
+<tr><td><code>LUMA_TRACE_VERIFY</code></td><td><code>n</code>: every <code>n</code>-th call of a variant of a <code>luma::trace</code> function traces it again and compares the structure (the default of <code>TraceOptions::verify_every</code>; 0, the default, is off)</td></tr>
+<tr><td><code>LUMA_DBG_NOPTXJIT</code></td><td>set: the CUDA backend compiles PTX through <code>cuLink</code> as a relocatable object, not with the driver’s PTX JIT compiler library (a debugging aid)</td></tr>
+<tr><td><code>LUMA_DBG_NORELINK</code></td><td>set: the CUDA backend never relinks a kernel with a register cap behind its first launch (a debugging aid)</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="testing-variables"><a class="header" href="#testing-variables">Testing variables</a></h2>
+<p>These only affect the crate’s own test suite: the first three the differential fuzzer (<code>cargo test fuzz::</code>), <code>LUMA_TEST_CACHE</code> the cache directory:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Variable</th><th>Effect</th></tr>
+</thead>
+<tbody>
+<tr><td><code>LUMA_FUZZ_CASES</code></td><td>Number of random programs per fuzz test (default 256, 24 in debug builds)</td></tr>
+<tr><td><code>LUMA_FUZZ_SEED</code></td><td>Fixed seed (default: random; failing cases are also kept in <code>tests/proptest-regressions/</code>)</td></tr>
+<tr><td><code>LUMA_FUZZ_VERBOSE</code></td><td>Set to anything: print a line for each program that ends early on a documented limit</td></tr>
+<tr><td><code>LUMA_TEST_CACHE</code></td><td><code>1</code>: the process uses a cache directory under the system temporary directory (<code>luma-test-cache</code>) instead of the user’s, unless <code>LUMA_CACHE</code> or <code>LUMA_CACHE_DIR</code> is set (unit tests always do)</td></tr>
+<tr><td><code>LUMA_EXIT_ORDER_CHILD</code></td><td>Internal: marks the child process of the wgpu backend’s exit-handler-order test</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="luma-bench-variables"><a class="header" href="#luma-bench-variables">luma-bench variables</a></h2>
+<p>The <code>luma-bench</code> crate (<code>crates/luma-bench</code>) reads these:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Variable</th><th>Effect</th></tr>
+</thead>
+<tbody>
+<tr><td><code>LUMA_BENCH_REPS</code></td><td>Timed repetitions per case (default: 3 for a case slower than a second, 5 with <code>--quick</code>, 21 for one under 10 ms, otherwise 9)</td></tr>
+<tr><td><code>LUMA_BENCH_KERNELS</code></td><td>Set to anything: list the kernels of one call under each case (the <code>sparse</code> suite lists them under each of its rows)</td></tr>
+<tr><td><code>LUMA_BENCH_REF</code></td><td>Text recorded as the <code>ref</code> of every JSON result line (<code>tools/benchref.sh</code> sets it to the commit)</td></tr>
+<tr><td><code>LUMA_BENCH_SHAPES</code></td><td>Set (not on the CPU): the <code>matmul</code> suite runs its per-shape cases; <code>small</code> runs a shorter list</td></tr>
+<tr><td><code>LUMA_BENCH_TF32</code></td><td>Set (not on the CPU): the <code>matmul</code> suite compares TF32 with <code>f32</code> products; <code>small</code> runs a shorter list</td></tr>
+<tr><td><code>LUMA_BENCH_DECISIONS</code></td><td>A file path: write the planner’s decisions of every case as JSONL, cold (plan cache emptied) and then warm (replay), plus the launches per kernel; compare two logs with <code>tools/decisiondiff OLD NEW</code>. The harness treats the GPU as idle while it records, so two runs of one binary agree</td></tr>
+</tbody>
+</table>
+</div>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="files.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="faq.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="files.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="faq.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="elasticlunr-ef4e11c1.min.js"></script>
+        <script src="mark-09e88c2c.min.js"></script>
+        <script src="searcher-09f2665d.js"></script>
+
+        <script src="clipboard-1626706a.min.js"></script>
+        <script src="highlight-abc7f01d.js"></script>
+        <script src="book-609e4cb8.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="theme/versions-85bad2c7.js"></script>
+
+
+
+    </div>
+    </body>
+</html>
