@@ -6,9 +6,13 @@ All notable changes to Luma are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-21
+
+The code of 0.6.0, published in full: all seven crates (`luma`, the five `luma-hal-*` crates and `luma-hal-io`) at one version. 0.6.0 reached crates.io only as `luma-hal-core` and `luma-hal-io`, and 0.6.1 only as `luma-hal-core`. Nothing else changes: the notes of 0.6.0 below apply.
+
 ## [0.6.1] - 2026-12-21
 
-The code of 0.6.0, published in full. 0.6.0 reached crates.io only as `luma-hal-core` and `luma-hal-io`; 0.6.1 publishes all seven crates (`luma`, the five `luma-hal-*` crates and `luma-hal-io`) at one version. Nothing else changes: the notes of 0.6.0 below apply.
+Published only as `luma-hal-core`; see 0.6.2.
 
 ## [0.6.0] - 2026-12-19
 
@@ -1052,7 +1056,8 @@ Each of these is kept working until 0.6, which removes it; the replacement is in
 - A WGSL compute shader and an `Executor` that doubles every value of an array (`double_test`).
 - A library layout, with the shader loaded from a hard-coded relative path.
 
-[Unreleased]: https://github.com/flipnoteman/Luma/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/flipnoteman/Luma/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/flipnoteman/Luma/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/flipnoteman/Luma/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/flipnoteman/Luma/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/flipnoteman/Luma/compare/v0.5.1...v0.5.2
